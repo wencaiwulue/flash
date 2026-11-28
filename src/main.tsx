@@ -250,9 +250,9 @@ import {
   getAutoModeEnabledStateIfCached,
   initializeToolPermissionContext,
   initialPermissionModeFromCLI,
-  isDefaultPermissionModeAuto,
   parseToolListFromCLI,
   removeDangerousPermissions,
+  shouldSetAutoModeFlagCli,
   stripDangerousPermissionsForAutoMode,
   verifyAutoModeGateAccess,
 } from './utils/permissions/permissionSetup.js'
@@ -2260,10 +2260,13 @@ async function run(): Promise<CommanderCommand> {
         // Used by verifyAutoModeGateAccess to decide whether to notify on
         // auto-unavailable, and by tengu_auto_mode_config opt-in carousel.
         if (
-          (options as { enableAutoMode?: boolean }).enableAutoMode ||
-          permissionModeCli === 'auto' ||
-          permissionMode === 'auto' ||
-          (!permissionModeCli && isDefaultPermissionModeAuto())
+          shouldSetAutoModeFlagCli({
+            enableAutoMode: Boolean(
+              (options as { enableAutoMode?: boolean }).enableAutoMode,
+            ),
+            permissionModeCli,
+            permissionMode,
+          })
         ) {
           autoModeStateModule?.setAutoModeFlagCli(true)
         }

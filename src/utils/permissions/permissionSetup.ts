@@ -687,6 +687,26 @@ function isSymlinkTo({
     : false
 }
 
+function getDefaultPermissionModeFromSettings(): PermissionMode | undefined {
+  for (const source of [...getEnabledSettingSources()].reverse()) {
+    const sourceMode = getSettingsForSource(source)?.permissions
+      ?.defaultMode as PermissionMode | undefined
+    if (!sourceMode) continue
+    if (
+      (source === 'projectSettings' || source === 'localSettings') &&
+      (sourceMode === 'auto' || sourceMode === 'bypassPermissions')
+    ) {
+      logForDebugging(
+        `Ignoring settings defaultMode "${sourceMode}" from ${source}; auto and bypassPermissions require user, managed, or --settings`,
+        { level: 'warn' },
+      )
+      continue
+    }
+    return sourceMode
+  }
+  return undefined
+}
+
 /**
  * Safely convert CLI flags to a PermissionMode
  */
@@ -744,24 +764,7 @@ export function initialPermissionModeFromCLI({
       orderedModes.push(parsedMode)
     }
   }
-  let settingsMode: PermissionMode | undefined
-  for (const source of [...getEnabledSettingSources()].reverse()) {
-    const sourceMode = getSettingsForSource(source)?.permissions
-      ?.defaultMode as PermissionMode | undefined
-    if (!sourceMode) continue
-    if (
-      (source === 'projectSettings' || source === 'localSettings') &&
-      (sourceMode === 'auto' || sourceMode === 'bypassPermissions')
-    ) {
-      logForDebugging(
-        `Ignoring settings defaultMode "${sourceMode}" from ${source}; auto and bypassPermissions require user, managed, or --settings`,
-        { level: 'warn' },
-      )
-      continue
-    }
-    settingsMode = sourceMode
-    break
-  }
+  const settingsMode = getDefaultPermissionModeFromSettings()
   if (settingsMode) {
     // CCR only supports acceptEdits and plan — ignore other defaultModes from
     // settings (e.g. bypassPermissions would otherwise silently grant full
@@ -1451,12 +1454,28 @@ export async function checkAndDisableBypassPermissions(
   void gracefulShutdown(1, 'bypass_permissions_disabled')
 }
 
+export function shouldSetAutoModeFlagCli({
+  enableAutoMode,
+  permissionModeCli,
+  permissionMode,
+}: {
+  enableAutoMode: boolean
+  permissionModeCli: string | undefined
+  permissionMode: PermissionMode
+}): boolean {
+  return Boolean(
+    enableAutoMode ||
+      permissionModeCli === 'auto' ||
+      permissionMode === 'auto' ||
+      (!permissionModeCli &&
+        getDefaultPermissionModeFromSettings() === 'auto'),
+  )
+}
+
 export function isDefaultPermissionModeAuto(): boolean {
-  if (feature('TRANSCRIPT_CLASSIFIER')) {
-    const settings = getSettings_DEPRECATED() || {}
-    return settings.permissions?.defaultMode === 'auto'
-  }
-  return false
+  return feature('TRANSCRIPT_CLASSIFIER')
+    ? getDefaultPermissionModeFromSettings() === 'auto'
+    : false
 }
 
 /**

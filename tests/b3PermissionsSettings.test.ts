@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test'
-import { initialPermissionModeFromCLI } from '../src/utils/permissions/permissionSetup.ts'
+import {
+  initialPermissionModeFromCLI,
+  shouldSetAutoModeFlagCli,
+} from '../src/utils/permissions/permissionSetup.ts'
+import {
+  _resetForTesting,
+  getAutoModeFlagCli,
+  setAutoModeFlagCli,
+} from '../src/utils/permissions/autoModeState.ts'
 import type { PermissionMode } from '../src/utils/permissions/PermissionMode.ts'
 import {
   SETTING_SOURCES,
@@ -51,6 +59,17 @@ function resolveDefaultMode(options?: {
     permissionModeCli: options?.permissionModeCli,
     dangerouslySkipPermissions: options?.dangerouslySkipPermissions ?? false,
   })
+}
+
+function resolveAutoModeIntentFromDefaultMode(): boolean {
+  setAutoModeFlagCli(
+    shouldSetAutoModeFlagCli({
+      enableAutoMode: false,
+      permissionModeCli: undefined,
+      permissionMode: 'default',
+    }),
+  )
+  return getAutoModeFlagCli()
 }
 
 // Upstream 2.1.311 permissions.* schema alignment (Any file scope). Runtime
@@ -108,6 +127,7 @@ describe('permissions fail-closed resolution', () => {
     spies.forEach(spy => spy.mockRestore())
     spies.length = 0
     resetSettingsCache()
+    _resetForTesting()
   })
 
   it('honors an allowed user defaultMode', () => {
@@ -197,6 +217,28 @@ describe('permissions fail-closed resolution', () => {
     })
     expect(resolveDefaultMode().mode).toBe('auto')
   })
+
+  it('lets a user auto default produce downstream autoModeFlagCli intent', () => {
+    mockDefaultModeSources({ userSettings: 'auto' })
+    expect(resolveAutoModeIntentFromDefaultMode()).toBe(true)
+  })
+
+  it.each(['projectSettings', 'localSettings'] as const)(
+    'does not let %s auto produce downstream autoModeFlagCli intent',
+    source => {
+      mockDefaultModeSources({ [source]: 'auto' })
+      expect(resolveDefaultMode().mode).toBe('default')
+      expect(resolveAutoModeIntentFromDefaultMode()).toBe(false)
+    },
+  )
+
+  it.each(['flagSettings', 'policySettings'] as const)(
+    'lets %s auto produce downstream autoModeFlagCli intent',
+    source => {
+      mockDefaultModeSources({ [source]: 'auto' })
+      expect(resolveAutoModeIntentFromDefaultMode()).toBe(true)
+    },
+  )
 
   it('preserves --permission-mode priority over settings', () => {
     mockDefaultModeSources({ projectSettings: 'bypassPermissions' })
