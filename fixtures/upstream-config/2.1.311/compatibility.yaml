@@ -5123,6 +5123,7 @@ entries:
     implementation:
       - src/utils/config.ts
       - src/utils/settings/types.ts
+      - src/services/notifier.ts
     tests:
       - tests/b2ThemeNotifSettings.test.ts
     evidence:
@@ -5145,8 +5146,8 @@ entries:
         evidence: "settings > legacy ~/.claude.json > default auto"
       runtime:
         status: aligned
-        evidence: "flash 通知渠道读取仅设置 UI（supportedSettings/Config.tsx），无独立运行时消费者；getPreferredNotifChannel() 提供统一读口；tests/b2ThemeNotifSettings 3 用例"
-    notes: "preferredNotifChannel 在 flash 无独立运行时消费者（通知渠道逻辑不经此键）；仅设置 UI + 统一读口"
+        evidence: "services/notifier.ts sendNotification() 改读 getPreferredNotifChannel()；真实 sendNotification→sendToChannel 离线回归覆盖 settings>legacy>auto，保留 hooks 顺序、渠道 fallback 与失败语义；tests/b2ThemeNotifSettings 19 用例（真实 notifier 3 用例）"
+    notes: "settings 文件值控制实际通知投递；无 settings 值时保留 legacy/auto 兜底；单测终端方法为 test double，另有隔离 PTY 真实 CLI 的 OSC 9/BEL 证据，未向真实 OS 发送桌面通知"
     exclusion: null
     ownerBatch: 2
   - id: setting:prefersReducedMotion
@@ -8722,6 +8723,7 @@ entries:
     implementation:
       - src/utils/config.ts
       - src/utils/settings/types.ts
+      - src/components/design-system/ThemeProvider.tsx
       - src/QueryEngine.ts
       - src/components/Stats.tsx
     tests:
@@ -8746,7 +8748,7 @@ entries:
         evidence: "settings > legacy ~/.claude.json > default dark"
       runtime:
         status: aligned
-        evidence: "QueryEngine.ts:363/510、Stats.tsx:821/978、LogoV2.tsx:254、FastIcon.tsx:28 改 resolveThemeSetting(getThemeSetting())；tests/b2ThemeNotifSettings 3 用例"
+        evidence: "ThemeProvider.tsx defaultInitialTheme() 改读 getThemeSetting()，主 UI useTheme/useThemeSetting 实渲染覆盖 settings>legacy>dark，并保留 initialState 与 auto；QueryEngine.ts、Stats.tsx、LogoV2.tsx、FastIcon.tsx 同读口；tests/b2ThemeNotifSettings 19 用例（真实 provider 5 用例）；隔离 PTY 的 /theme 在 legacy=dark/settings=light 时选中 Light"
     notes: ""
     exclusion: null
     ownerBatch: 2

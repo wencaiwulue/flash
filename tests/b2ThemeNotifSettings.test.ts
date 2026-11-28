@@ -1,4 +1,20 @@
-import { beforeEach, describe, expect, it } from 'bun:test'
+import { beforeEach, describe, expect, it, mock } from 'bun:test'
+import { PassThrough } from 'node:stream'
+import { createElement } from 'react'
+import {
+  ThemeProvider,
+  useTheme,
+  useThemeSetting,
+} from '../src/components/design-system/ThemeProvider.tsx'
+import { renderSync } from '../src/ink/root.ts'
+import type { TerminalNotification } from '../src/ink/useTerminalNotification.ts'
+import { sendNotification } from '../src/services/notifier.ts'
+import { env } from '../src/utils/env.ts'
+import {
+  getSystemThemeName,
+  setCachedSystemTheme,
+} from '../src/utils/systemTheme.ts'
+import type { ThemeName, ThemeSetting } from '../src/utils/theme.ts'
 import {
   getPreferredNotifChannel,
   getTerminalProgressBarEnabled,
@@ -66,6 +82,152 @@ describe('getPreferredNotifChannel (settings layer + legacy fallback)', () => {
     setSettings('preferredNotifChannel', undefined)
     setGlobal('preferredNotifChannel', 'terminal_bell')
     expect(getPreferredNotifChannel()).toBe('terminal_bell')
+  })
+})
+
+async function renderThemeProvider(initialState?: ThemeSetting): Promise<{
+  setting: ThemeSetting
+  current: ThemeName
+}> {
+  const stdout = new PassThrough() as NodeJS.WriteStream
+  const stderr = new PassThrough() as NodeJS.WriteStream
+  const stdin = new PassThrough() as NodeJS.ReadStream
+  Object.assign(stdout, { columns: 80, rows: 24, isTTY: false })
+  Object.assign(stderr, { columns: 80, rows: 24, isTTY: false })
+  Object.assign(stdin, { isTTY: false })
+
+  let observed: { setting: ThemeSetting; current: ThemeName } | undefined
+  function ThemeConsumer() {
+    const [current] = useTheme()
+    observed = { setting: useThemeSetting(), current }
+    return null
+  }
+
+  const instance = renderSync(
+    createElement(
+      ThemeProvider,
+      { initialState },
+      createElement(ThemeConsumer),
+    ),
+    { stdout, stderr, stdin, patchConsole: false, exitOnCtrlC: false },
+  )
+  try {
+    await Bun.sleep(0)
+    if (!observed) throw new Error('Theme consumer did not render')
+    return observed
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+    stdout.end()
+    stderr.end()
+    stdin.end()
+  }
+}
+
+describe('ThemeProvider effective settings', () => {
+  beforeEach(() => {
+    setSettings('theme', undefined)
+    setGlobal('theme', undefined)
+  })
+
+  it('uses the settings-file theme instead of a different legacy value', async () => {
+    setGlobal('theme', 'dark')
+    setSettings('theme', 'light')
+
+    expect(await renderThemeProvider()).toEqual({
+      setting: 'light',
+      current: 'light',
+    })
+  })
+
+  it('uses the legacy theme when the settings file does not set one', async () => {
+    setGlobal('theme', 'light')
+
+    expect(await renderThemeProvider()).toEqual({
+      setting: 'light',
+      current: 'light',
+    })
+  })
+
+  it('defaults to dark when neither source sets a theme', async () => {
+    expect(await renderThemeProvider()).toEqual({
+      setting: 'dark',
+      current: 'dark',
+    })
+  })
+
+  it('keeps the explicit initialState override above both config sources', async () => {
+    setGlobal('theme', 'dark')
+    setSettings('theme', 'light')
+
+    expect(await renderThemeProvider('dark')).toEqual({
+      setting: 'dark',
+      current: 'dark',
+    })
+  })
+
+  it('preserves auto as the setting and resolves it to the system theme', async () => {
+    const previousSystemTheme = getSystemThemeName()
+    setCachedSystemTheme('light')
+    try {
+      expect(await renderThemeProvider('auto')).toEqual({
+        setting: 'auto',
+        current: 'light',
+      })
+    } finally {
+      setCachedSystemTheme(previousSystemTheme)
+    }
+  })
+})
+
+async function deliverNotification(): Promise<TerminalNotification> {
+  const terminal: TerminalNotification = {
+    notifyITerm2: mock(() => {}),
+    notifyKitty: mock(() => {}),
+    notifyGhostty: mock(() => {}),
+    notifyBell: mock(() => {}),
+    progress: mock(() => {}),
+  }
+  await sendNotification(
+    { message: 'test notification', notificationType: 'test' },
+    terminal,
+  )
+  return terminal
+}
+
+describe('sendNotification effective settings', () => {
+  beforeEach(() => {
+    setSettings('preferredNotifChannel', undefined)
+    setGlobal('preferredNotifChannel', undefined)
+  })
+
+  it('delivers through the settings-file channel instead of a different legacy value', async () => {
+    setGlobal('preferredNotifChannel', 'terminal_bell')
+    setSettings('preferredNotifChannel', 'iterm2')
+
+    const terminal = await deliverNotification()
+    expect(terminal.notifyITerm2).toHaveBeenCalledTimes(1)
+    expect(terminal.notifyBell).not.toHaveBeenCalled()
+  })
+
+  it('delivers through the legacy channel when the settings file does not set one', async () => {
+    setGlobal('preferredNotifChannel', 'terminal_bell')
+
+    const terminal = await deliverNotification()
+    expect(terminal.notifyBell).toHaveBeenCalledTimes(1)
+    expect(terminal.notifyITerm2).not.toHaveBeenCalled()
+  })
+
+  it('uses auto channel selection when neither source sets a channel', async () => {
+    const previousTerminal = env.terminal
+    env.terminal = 'iTerm.app'
+    try {
+      const terminal = await deliverNotification()
+      expect(terminal.notifyITerm2).toHaveBeenCalledTimes(1)
+      expect(terminal.notifyBell).not.toHaveBeenCalled()
+    } finally {
+      env.terminal = previousTerminal
+    }
   })
 })
 
