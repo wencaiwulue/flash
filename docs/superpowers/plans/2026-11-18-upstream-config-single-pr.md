@@ -16,6 +16,7 @@
 - `CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` 自 2.1.224 起 removed/no-op，不重新实现其旧上限。
 - Managed、permissions、sandbox 不得因容错或无效高优先级配置降级为较宽松策略。
 - 协议 fake 不等于真实 claude.ai/Desktop/Cloud/企业服务验证；缺少必要实测时保持 partial/blocked 和 Draft。
+- 2026-11-28 修订：Cloud/Desktop live 实测暂时排除出本轮解除 Draft 的条件，记录为独立后续事项；不得把未执行写成已通过。其他严格门禁与评审要求不变。
 - 常规 CI 使用脱敏 fixtures，不访问网络、真实账号、私有上游二进制或用户凭据。
 - 全量测试以 `bun run test` 退出码和无 `Failed test files` 为准；功能 spec 必须登记 coverage manifest。
 - 提交以 `Co-Authored-By: Claude <noreply@anthropic.com>` 结尾。
@@ -138,7 +139,7 @@
 - [ ] 固定 B4 stable，将每项分类为已有未接线、功能缺失、外部专属或 removed/deprecated。
 - [ ] 用协议 fake 先写成功、禁用、ineligible、畸形响应、服务失败和超时测试，再接入真实消费者。
 - [ ] 保留 OAuth、订阅、服务端 gate 和企业策略，不绕过外部限制。
-- [ ] 可行时执行脱敏 live 验证；不可用时保留 partial/blocked，不解除 Draft。
+- [x] Cloud/Desktop live 验证按 2026-11-28 用户决定暂时移出本轮解除 Draft 的条件；未执行，不作为通过证据，转独立后续事项。
 - [ ] 运行批次及全部发布门禁，更新矩阵/coverage/PR并完成 B4 提交区间评审。
 
 ### Task 7: B5 独立功能子项目
@@ -170,5 +171,5 @@
 - [ ] 处理 8 个原 afterBaseline 项、7 个 Desktop-only 项、16 个泛化 schema exclusions 和全部生命周期终态。
 - [ ] 运行历史/活动基线、最终严格模式及 `bun run test && bun run build && bun run typecheck && bun scripts/check-design-docs.ts`，要求每步退出码 0。
 - [ ] 用构建产物复测原始未知 hook 和代表性 settings/source/env 端到端场景。
-- [ ] 确认 PR CI、所有提交区间评审和必要 live 证据完成；仍有 active partial/missing/different/blocked 时保持 Draft。
+- [ ] 确认 PR CI、所有提交区间评审和必要 live 证据完成；仍有 active partial/missing/different/blocked 时保持 Draft。Cloud/Desktop 实测按 2026-11-28 修订不再作为本项前置。
 - [ ] 严格门禁和评审全部通过后更新最终动态统计并解除 Draft；合并前另行取得用户确认。
