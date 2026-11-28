@@ -33,7 +33,11 @@ import { logForDebugging } from '../debug.js'
 import { expandPath } from '../path.js'
 import { getPlatform, type Platform } from '../platform.js'
 import { settingsChangeDetector } from '../settings/changeDetector.js'
-import { SETTING_SOURCES, type SettingSource } from '../settings/constants.js'
+import {
+  isSettingSourceEnabled,
+  SETTING_SOURCES,
+  type SettingSource,
+} from '../settings/constants.js'
 import { getManagedSettingsDropInDir } from '../settings/managedPath.js'
 import {
   getInitialSettings,
@@ -161,6 +165,49 @@ function shouldAllowManagedReadPathsOnly(): boolean {
     getSettingsForSource('policySettings')?.sandbox?.filesystem
       ?.allowManagedReadPathsOnly === true
   )
+}
+
+const TRUSTED_SANDBOX_SETTING_SOURCES = [
+  'policySettings',
+  'flagSettings',
+  'userSettings',
+] as const
+
+type WeakerSandboxSetting =
+  | 'enableWeakerNestedSandbox'
+  | 'enableWeakerNetworkIsolation'
+
+function getTrustedSandboxSettings(): SettingsJson[] {
+  return TRUSTED_SANDBOX_SETTING_SOURCES.filter(source =>
+    isSettingSourceEnabled(source),
+  )
+    .map(source => getSettingsForSource(source))
+    .filter((settings): settings is SettingsJson => settings != null)
+}
+
+function isSandboxAdminRequired(): boolean {
+  const policySandbox = getSettingsForSource('policySettings')?.sandbox
+  if (policySandbox?.network?.allowManagedDomainsOnly === true) return true
+  if (policySandbox?.allowUnsandboxedCommands !== undefined) {
+    return policySandbox.allowUnsandboxedCommands === false
+  }
+  return (
+    getSettingsForSource('flagSettings')?.sandbox?.allowUnsandboxedCommands ===
+    false
+  )
+}
+
+function getAdminRequiredWeakerSetting(
+  settings: SettingsJson,
+  trustedSettings: SettingsJson[],
+  key: WeakerSandboxSetting,
+): boolean | undefined {
+  // Repository false still applies. Repository true is not a trusted grant, so
+  // resolve it only from managed, --settings, or the developer's user settings.
+  if (settings.sandbox?.[key] === false) return false
+  return trustedSettings
+    .map(sourceSettings => sourceSettings.sandbox?.[key])
+    .find(value => value !== undefined)
 }
 
 /**
@@ -347,14 +394,19 @@ export function convertToSandboxRuntimeConfig(
       }
     }
   }
-  // Ripgrep config for sandbox. User settings take priority; otherwise pass our rg.
+  // Ripgrep config comes only from trusted sources; repository settings cannot
+  // point the sandbox at a different executable. Otherwise pass our rg.
   // In embedded mode (argv0='rg' dispatch), sandbox-runtime spawns with argv0 set.
+  const trustedSandboxSettings = getTrustedSandboxSettings()
   const { rgPath, rgArgs, argv0 } = ripgrepCommand()
-  const ripgrepConfig = settings.sandbox?.ripgrep ?? {
+  const ripgrepConfig = trustedSandboxSettings
+    .map(sourceSettings => sourceSettings.sandbox?.ripgrep)
+    .find(config => config !== undefined) ?? {
     command: rgPath,
     args: rgArgs,
     argv0,
   }
+  const adminRequired = isSandboxAdminRequired()
 
   return {
     network: {
@@ -373,9 +425,20 @@ export function convertToSandboxRuntimeConfig(
       denyWrite,
     },
     ignoreViolations: settings.sandbox?.ignoreViolations,
-    enableWeakerNestedSandbox: settings.sandbox?.enableWeakerNestedSandbox,
-    enableWeakerNetworkIsolation:
-      settings.sandbox?.enableWeakerNetworkIsolation,
+    enableWeakerNestedSandbox: adminRequired
+      ? getAdminRequiredWeakerSetting(
+          settings,
+          trustedSandboxSettings,
+          'enableWeakerNestedSandbox',
+        )
+      : settings.sandbox?.enableWeakerNestedSandbox,
+    enableWeakerNetworkIsolation: adminRequired
+      ? getAdminRequiredWeakerSetting(
+          settings,
+          trustedSandboxSettings,
+          'enableWeakerNetworkIsolation',
+        )
+      : settings.sandbox?.enableWeakerNetworkIsolation,
     ripgrep: ripgrepConfig,
   }
 }

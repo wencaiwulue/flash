@@ -6025,17 +6025,17 @@ entries:
         evidence: "z.boolean() = 上游 Boolean"
       default:
         status: aligned
-        evidence: "上游 default=False；flash 透传 undefined → 下游默认 false（sandbox-adapter.ts:376）"
+        evidence: "上游 default=False；未设置时来源选择返回 undefined → 下游默认 false（convertToSandboxRuntimeConfig）"
       source:
         status: aligned
-        evidence: "settings.sandbox.enableWeakerNestedSandbox（convertToSandboxRuntimeConfig，sandbox-adapter.ts:376）"
+        evidence: "Scope=Any file with limits；非 admin-required 用 merged；admin-required 忽略 project/local true，仅从 managed > --settings flag > user 求值（官方 sandboxing + 2.1.311 strings th/M0）"
       precedence:
         status: aligned
-        evidence: "放宽嵌套沙箱隔离（默认 false，严格）"
+        evidence: "managed Boolean 优先；repository true 不覆盖 user/managed false，repository false 仍按 merged 生效；tests/b3SandboxSettings source restrictions"
       runtime:
         status: aligned
-        evidence: "convertToSandboxRuntimeConfig 透传（sandbox-adapter.ts:376）；tests/b3SandboxSettings convert 用例"
-    notes: "放宽嵌套沙箱隔离（非 fail-closed 方向，默认 false 严格）"
+        evidence: "convertToSandboxRuntimeConfig 用 isSandboxAdminRequired/getAdminRequiredWeakerSetting 来源求值；tests/b3SandboxSettings 31 用例"
+    notes: "默认 false 严格；admin-required 下 repository 放宽 fail-closed，非 admin-required 保持正常来源优先级"
     exclusion: null
     ownerBatch: 3
   - id: setting:sandbox.enableWeakerNetworkIsolation
@@ -6062,17 +6062,17 @@ entries:
         evidence: "z.boolean() = 上游 Boolean"
       default:
         status: aligned
-        evidence: "上游 default=False；flash 透传 undefined → 下游默认 false（sandbox-adapter.ts:377-378）"
+        evidence: "上游 default=False；未设置时来源选择返回 undefined → 下游默认 false（convertToSandboxRuntimeConfig）"
       source:
         status: aligned
-        evidence: "settings.sandbox.enableWeakerNetworkIsolation（convertToSandboxRuntimeConfig，sandbox-adapter.ts:377-378）"
+        evidence: "Scope=Any file with limits；非 admin-required 用 merged；admin-required 忽略 project/local true，仅从 managed > --settings flag > user 求值（官方 sandboxing + 2.1.311 strings th/M0）"
       precedence:
         status: aligned
-        evidence: "放宽网络隔离（默认 false，严格）"
+        evidence: "managed Boolean 优先；repository true 不覆盖 user/managed false，repository false 仍按 merged 生效；tests/b3SandboxSettings source restrictions"
       runtime:
         status: aligned
-        evidence: "convertToSandboxRuntimeConfig 透传（sandbox-adapter.ts:377-378）；tests/b3SandboxSettings convert 用例"
-    notes: "放宽网络隔离（非 fail-closed 方向，默认 false 严格）"
+        evidence: "convertToSandboxRuntimeConfig 用 isSandboxAdminRequired/getAdminRequiredWeakerSetting 来源求值；tests/b3SandboxSettings 31 用例"
+    notes: "默认 false 严格；admin-required 下 repository 放宽 fail-closed，非 admin-required 保持正常来源优先级"
     exclusion: null
     ownerBatch: 3
   - id: setting:sandbox.enabled
@@ -6990,17 +6990,17 @@ entries:
         evidence: "z.object({command:z.string(),args:z.array(z.string()).optional()}) = 上游 object"
       default:
         status: aligned
-        evidence: "默认系统 ripgrep（settings.sandbox?.ripgrep ?? {command:rgPath,args:rgArgs}，sandbox-adapter.ts:353-355）"
+        evidence: "trusted sources 均 unset 时回退 ripgrepCommand() 的 rgPath/rgArgs/argv0（convertToSandboxRuntimeConfig）"
       source:
         status: aligned
-        evidence: "settings.sandbox?.ripgrep ?? 系统 ripgrep 默认（sandbox-adapter.ts:353）"
+        evidence: "Scope=User or managed；2.1.311 strings Hp/v2t 证实 managed > --settings flag > user；project/local 被 getTrustedSandboxSettings 排除"
       precedence:
         status: aligned
-        evidence: "自定义 ripgrep 覆盖系统默认；用于沙箱文件搜索"
+        evidence: "managed > flag > user > 系统默认；project/local 不参与；tests/b3SandboxSettings source restrictions"
       runtime:
         status: aligned
-        evidence: "ripgrepConfig（sandbox-adapter.ts:353-355）+ checkDependencies（452-455）；tests/b3SandboxSettings schema 用例"
-    notes: "父对象。自定义沙箱内 ripgrep 命令；默认系统 ripgrep"
+        evidence: "convertToSandboxRuntimeConfig 从 getTrustedSandboxSettings 取首个 ripgrep，再回退 ripgrepCommand()；tests/b3SandboxSettings 31 用例"
+    notes: "父对象。仅 trusted source 可自定义沙箱内 ripgrep；默认与 CLI 相同的 ripgrep"
     exclusion: null
     ownerBatch: 3
   - id: setting:sandbox.ripgrep.args
@@ -7027,17 +7027,17 @@ entries:
         evidence: "z.array(z.string()) = 上游 string 数组"
       default:
         status: aligned
-        evidence: "默认系统 ripgrep 参数 rgArgs（ripgrepCommand()，sandbox-adapter.ts:352-355）"
+        evidence: "trusted sources 均未自定义时默认 ripgrepCommand() 的 rgArgs"
       source:
         status: aligned
-        evidence: "settings.sandbox.ripgrep.args ?? rgArgs（sandbox-adapter.ts:353-355）"
+        evidence: "随父对象仅 managed/flag/user；project/local args 被忽略（getTrustedSandboxSettings + tests/b3SandboxSettings）"
       precedence:
         status: aligned
-        evidence: "自定义 args 覆盖系统 rgArgs；checkDependencies 使用（452-455）"
+        evidence: "managed > flag > user 的首个 ripgrep object 提供 args；否则系统 rgArgs"
       runtime:
         status: aligned
-        evidence: "ripgrepConfig.args + checkDependencies args（sandbox-adapter.ts:353-355,452-455）；tests/b3SandboxSettings schema 用例"
-    notes: "沙箱内 ripgrep 参数；默认系统 rgArgs"
+        evidence: "ripgrepConfig.args 来自 trusted source 或 rgArgs；tests/b3SandboxSettings 校验 command/args 整体来源与优先级"
+    notes: "沙箱内 ripgrep 参数；project/local 不可注入，默认系统 rgArgs"
     exclusion: null
     ownerBatch: 3
   - id: setting:sandbox.ripgrep.command
@@ -7064,17 +7064,17 @@ entries:
         evidence: "z.string() = 上游 string"
       default:
         status: aligned
-        evidence: "默认系统 ripgrep 路径 rgPath（ripgrepCommand()，sandbox-adapter.ts:352-354）"
+        evidence: "trusted sources 均未自定义时默认 ripgrepCommand() 的 rgPath"
       source:
         status: aligned
-        evidence: "settings.sandbox.ripgrep.command ?? rgPath（sandbox-adapter.ts:353-354）"
+        evidence: "随父对象仅 managed/flag/user；project/local command 被忽略（getTrustedSandboxSettings + tests/b3SandboxSettings）"
       precedence:
         status: aligned
-        evidence: "自定义 command 覆盖系统 rgPath；checkDependencies 校验（452-455）"
+        evidence: "managed > flag > user 的首个 ripgrep object 提供 command；否则系统 rgPath"
       runtime:
         status: aligned
-        evidence: "ripgrepConfig.command + checkDependencies command（sandbox-adapter.ts:353-355,452-455）；tests/b3SandboxSettings schema 用例"
-    notes: "沙箱内 ripgrep 可执行文件路径；默认系统 ripgrep"
+        evidence: "ripgrepConfig.command 来自 trusted source 或 rgPath；tests/b3SandboxSettings 覆盖 project/local 拒绝及 user/flag/managed 优先级"
+    notes: "沙箱内 ripgrep 可执行文件路径；project/local 不可指定，默认系统 ripgrep"
     exclusion: null
     ownerBatch: 3
   - id: setting:sandbox.socatPath
