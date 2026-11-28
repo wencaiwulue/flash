@@ -3358,30 +3358,33 @@ entries:
     implementation:
       - src/utils/settings/types.ts
       - src/utils/auth.ts
+      - src/cli/handlers/auth.ts
+      - src/components/ConsoleOAuthFlow.tsx
     tests:
       - tests/b4IntegrationSettings.test.ts
+      - tests/b4ForceLoginOrg.test.ts
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
     dimensions:
       path:
         status: aligned
-        evidence: "settings/types.ts:692 forceLoginOrgUUID z.string().optional()"
+        evidence: "settings/types.ts forceLoginOrgUUID z.union([z.string(), z.array(z.string())]).optional()"
       type:
         status: aligned
-        evidence: "z.string() = 上游 string"
+        evidence: "单 UUID string 或 UUID string[]，与 inventory excerpt 及 2.1.311 native strings 一致"
       default:
         status: aligned
-        evidence: "上游 unset；未设时不强制 org"
+        evidence: "unset：任意组织可登录且不传 orgUUID；b4ForceLoginOrg 默认值测试"
       source:
         status: aligned
-        evidence: "上游 Any file，仅 managed 强制；flash 仅读 getSettingsForSource('policySettings')（auth.ts validateForceLoginOrg）"
+        evidence: "Any file；validateForceLoginOrg 仅 policySettings 强制，非 managed merged settings 仅用于登录预选"
       precedence:
         status: aligned
-        evidence: "managed-enforced：仅 managed settings 强制 org UUID"
+        evidence: "managed string/数组均强制且任一匹配即可；非 managed 单 string 预选，数组不预选、不强制"
       runtime:
         status: aligned
-        evidence: "validateForceLoginOrg 读 policySettings.forceLoginOrgUUID，profile 获取失败 fail closed（valid:false）；main.tsx:3440 调用；tests/b4IntegrationSettings 5 用例"
-    notes: "fail-closed：仅 managed 强制 org UUID；profile 获取失败拒绝登录（valid:false）"
+        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow；validateForceLoginOrg 支持数组、空数组 fail closed、profile 失败 fail closed；b4ForceLoginOrg 11 用例（含 profile 失败 fail closed、非 managed 数组不强制）"
+    notes: "PR #17 终审修复数组类型/校验与 OAuth 预选；保留 managed-only enforcement 和 token/profile 校验。"
     exclusion: null
     ownerBatch: 4
 
@@ -4823,30 +4826,32 @@ entries:
     implementation:
       - src/utils/settings/types.ts
       - src/utils/plugins/mcpbHandler.ts
+      - src/utils/plugins/pluginOptionsStorage.ts
     tests:
       - tests/b4IntegrationSettings.test.ts
+      - tests/b4PluginConfigSources.test.ts
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
     dimensions:
       path:
         status: aligned
-        evidence: "settings/types.ts:881 pluginConfigs z.record(pluginId -> {mcpServers?, options?})"
+        evidence: "settings/types.ts pluginConfigs z.record(pluginId -> {mcpServers?, options?})"
       type:
         status: aligned
         evidence: "record(pluginId -> {mcpServers?, options?}) = 上游 object（pluginId -> {options, mcpServers}）"
       default:
         status: aligned
-        evidence: "上游 unset"
+        evidence: "上游 unset；无配置时 MCP 返回 null、options 返回空对象"
       source:
         status: aligned
-        evidence: "上游 User or managed"
+        evidence: "文档 User or managed；2.1.311 native strings TK=[userSettings,flagSettings,policySettings]；project/local 不生效"
       precedence:
         status: aligned
-        evidence: "user/managed 可设置"
+        evidence: "按 user → --settings → managed 逐 options 字段及逐 server 合并，高优先级覆盖同名字段"
       runtime:
         status: aligned
-        evidence: "mcpbHandler.ts:149,292 读写 pluginConfigs[pluginId].mcpServers[serverName]/options；tests/b4IntegrationSettings 5 用例"
-    notes: "插件配置：pluginId -> {mcpServers, options}，敏感值入 secure storage"
+        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options；写入/删除只读写 userSettings，敏感值仍入 secure storage；b4PluginConfigSources 14 用例"
+    notes: "PR #17 终审修复 merged repository 注入及写入 user settings 时的跨插件泄漏；--settings 接受行为来自 2.1.311 二进制。"
     exclusion: null
     ownerBatch: 4
 
@@ -5321,30 +5326,33 @@ entries:
     implementation:
       - src/utils/settings/types.ts
       - src/utils/teleport.tsx
+      - src/utils/teleport/environmentSelection.ts
+      - src/components/RemoteEnvironmentDialog.tsx
     tests:
       - tests/b4IntegrationSettings.test.ts
+      - tests/b4RemoteEnvironmentSources.test.ts
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
     dimensions:
       path:
         status: aligned
-        evidence: "settings/types.ts:924 remote.defaultEnvironmentId z.string()"
+        evidence: "settings/types.ts remote.defaultEnvironmentId z.string()"
       type:
         status: aligned
         evidence: "z.string() = 上游 string"
       default:
         status: aligned
-        evidence: "上游 unset"
+        evidence: "unset：优先 anthropic_cloud，再选非 bridge，最后首项；既有 teleport 选择顺序不变"
       source:
         status: aligned
-        evidence: "上游 Any file；ccpool_ ID 只从 user/managed/--settings 读"
+        evidence: "Any file；resolveDefaultEnvironment 逐源读取，ccpool_ 仅 user/managed/--settings；project/local 值记录为 ignored"
       precedence:
         status: aligned
-        evidence: "user/managed/--settings 可设置"
+        evidence: "SETTING_SOURCES 高到低求值；被忽略的 ccpool_ 不遮挡较低合法值；env_ 正常合并优先；--environment 单会话最高"
       runtime:
         status: aligned
-        evidence: "teleport.tsx:1329 读 settings.remote.defaultEnvironmentId，匹配 environment_id（1354-1367）；tests/b4IntegrationSettings 5 用例"
-    notes: "默认 teleport 环境 ID（ccpool_ 前缀）"
+        evidence: "teleportToRemote 请求 environment_id 使用 resolver；/remote-env 渲染 ignored pool 警告；b4RemoteEnvironmentSources 11 用例（含真实 POST body、Ink render 与 ccpool_ 选择写入 userSettings）"
+    notes: "PR #17 终审修复 repository ccpool_ 导向与合法低优先级回退；2.1.311 native strings dt=[policySettings,flagSettings,userSettings]。"
     exclusion: null
     ownerBatch: 4
 

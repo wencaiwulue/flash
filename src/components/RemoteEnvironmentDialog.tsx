@@ -11,7 +11,10 @@ import {
   type SettingSource,
 } from '../utils/settings/constants.js'
 import { updateSettingsForSource } from '../utils/settings/settings.js'
-import { getEnvironmentSelectionInfo } from '../utils/teleport/environmentSelection.js'
+import {
+  getEnvironmentSelectionInfo,
+  type IgnoredEnvironment,
+} from '../utils/teleport/environmentSelection.js'
 import type { EnvironmentResource } from '../utils/teleport/environments.js'
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js'
 import { Select } from './CustomSelect/select.js'
@@ -36,6 +39,8 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
     useState<EnvironmentResource | null>(null)
   const [selectedEnvironmentSource, setSelectedEnvironmentSource] =
     useState<SettingSource | null>(null)
+  const [ignoredEnvironment, setIgnoredEnvironment] =
+    useState<IgnoredEnvironment | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -47,6 +52,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
         setEnvironments(result.availableEnvironments)
         setSelectedEnvironment(result.selectedEnvironment)
         setSelectedEnvironmentSource(result.selectedEnvironmentSource)
+        setIgnoredEnvironment(result.ignoredEnvironment)
         setLoadingState(null)
       } catch (err) {
         if (cancelled) return
@@ -77,11 +83,16 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       return
     }
 
-    updateSettingsForSource('localSettings', {
-      remote: {
-        defaultEnvironmentId: selectedEnv.environment_id,
+    updateSettingsForSource(
+      selectedEnv.environment_id.startsWith('ccpool_')
+        ? 'userSettings'
+        : 'localSettings',
+      {
+        remote: {
+          defaultEnvironmentId: selectedEnv.environment_id,
+        },
       },
-    })
+    )
 
     onDone(
       `Set default remote environment to ${chalk.bold(selectedEnv.name)} (${selectedEnv.environment_id})`,
@@ -110,6 +121,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
   if (!selectedEnvironment) {
     return (
       <Dialog title={DIALOG_TITLE} subtitle={SETUP_HINT} onCancel={onDone}>
+        <IgnoredEnvironmentWarning ignoredEnvironment={ignoredEnvironment} />
         <Text>No remote environments available.</Text>
       </Dialog>
     )
@@ -120,6 +132,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
     return (
       <SingleEnvironmentContent
         environment={selectedEnvironment}
+        ignoredEnvironment={ignoredEnvironment}
         onDone={onDone}
       />
     )
@@ -131,10 +144,26 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       environments={environments}
       selectedEnvironment={selectedEnvironment}
       selectedEnvironmentSource={selectedEnvironmentSource}
+      ignoredEnvironment={ignoredEnvironment}
       loadingState={loadingState}
       onSelect={handleSelect}
       onCancel={onDone}
     />
+  )
+}
+
+function IgnoredEnvironmentWarning({
+  ignoredEnvironment,
+}: {
+  ignoredEnvironment: IgnoredEnvironment | null
+}): React.ReactNode {
+  if (!ignoredEnvironment) return null
+  return (
+    <Text color="warning">
+      Ignoring self-hosted pool default {ignoredEnvironment.id} from{' '}
+      {getSettingSourceName(ignoredEnvironment.source)} settings; self-hosted
+      pools require user, managed, or --settings.
+    </Text>
   )
 }
 
@@ -153,9 +182,11 @@ function EnvironmentLabel({
 
 function SingleEnvironmentContent({
   environment,
+  ignoredEnvironment,
   onDone,
 }: {
   environment: EnvironmentResource
+  ignoredEnvironment: IgnoredEnvironment | null
   onDone: () => void
 }): React.ReactNode {
   // Handle Enter to continue
@@ -163,6 +194,7 @@ function SingleEnvironmentContent({
 
   return (
     <Dialog title={DIALOG_TITLE} subtitle={SETUP_HINT} onCancel={onDone}>
+      <IgnoredEnvironmentWarning ignoredEnvironment={ignoredEnvironment} />
       <EnvironmentLabel environment={environment} />
     </Dialog>
   )
@@ -172,6 +204,7 @@ function MultipleEnvironmentsContent({
   environments,
   selectedEnvironment,
   selectedEnvironmentSource,
+  ignoredEnvironment,
   loadingState,
   onSelect,
   onCancel,
@@ -179,6 +212,7 @@ function MultipleEnvironmentsContent({
   environments: EnvironmentResource[]
   selectedEnvironment: EnvironmentResource
   selectedEnvironmentSource: SettingSource | null
+  ignoredEnvironment: IgnoredEnvironment | null
   loadingState: LoadingState
   onSelect: (value: string) => void
   onCancel: () => void
@@ -202,6 +236,7 @@ function MultipleEnvironmentsContent({
       onCancel={onCancel}
       hideInputGuide
     >
+      <IgnoredEnvironmentWarning ignoredEnvironment={ignoredEnvironment} />
       <Text dimColor>{SETUP_HINT}</Text>
       {loadingState === 'updating' ? (
         <LoadingState message="Updating…" />

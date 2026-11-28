@@ -16,7 +16,7 @@ import { getFsImplementation } from '../fsOperations.js'
 import { logError } from '../log.js'
 import { getSecureStorage } from '../secureStorage/index.js'
 import {
-  getSettings_DEPRECATED,
+  getSettingsForSource,
   updateSettingsForSource,
 } from '../settings/settings.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
@@ -126,6 +126,37 @@ function serverSecretsKey(pluginId: string, serverName: string): string {
   return `${pluginId}/${serverName}`
 }
 
+/** pluginConfigs accepts user, --settings, and managed values, never repository files. */
+export function getPluginConfigFromAllowedSources(pluginId: string): {
+  options: UserConfigValues | undefined
+  mcpServers: Record<string, UserConfigValues> | undefined
+} {
+  let options: UserConfigValues | undefined
+  let mcpServers: Record<string, UserConfigValues> | undefined
+
+  for (const source of [
+    'userSettings',
+    'flagSettings',
+    'policySettings',
+  ] as const) {
+    const config = getSettingsForSource(source)?.pluginConfigs?.[pluginId]
+    if (config?.options) {
+      options = { ...options, ...config.options }
+    }
+    if (config?.mcpServers) {
+      mcpServers ??= {}
+      for (const [serverName, values] of Object.entries(config.mcpServers)) {
+        mcpServers[serverName] = {
+          ...mcpServers[serverName],
+          ...values,
+        }
+      }
+    }
+  }
+
+  return { options, mcpServers }
+}
+
 /**
  * Load user configuration for an MCP server, merging non-sensitive values
  * (from settings.json) with sensitive values (from secureStorage keychain).
@@ -144,9 +175,8 @@ export function loadMcpServerUserConfig(
   serverName: string,
 ): UserConfigValues | null {
   try {
-    const settings = getSettings_DEPRECATED()
     const nonSensitive =
-      settings.pluginConfigs?.[pluginId]?.mcpServers?.[serverName]
+      getPluginConfigFromAllowedSources(pluginId).mcpServers?.[serverName]
 
     const sensitive =
       getSecureStorage().read()?.pluginSecrets?.[
@@ -287,7 +317,7 @@ export function saveMcpServerUserConfig(
     // sensitive keys doesn't scrub them, the disk copy merges back in. Instead:
     // set each sensitive key to explicit `undefined` — mergeWith (with the
     // customizer at settings.ts:349) treats explicit undefined as a delete.
-    const settings = getSettings_DEPRECATED()
+    const settings = getSettingsForSource('userSettings') ?? {}
     const existingInSettings =
       settings.pluginConfigs?.[pluginId]?.mcpServers?.[serverName] ?? {}
     const keysToScrubFromSettings = Object.keys(existingInSettings).filter(k =>

@@ -73,6 +73,7 @@ import {
   getSettings_DEPRECATED,
   getSettingsForSource,
 } from './settings/settings.js'
+import type { SettingsJson } from './settings/types.js'
 import { sleep } from './sleep.js'
 import { jsonParse } from './slowOperations.js'
 import { clearToolSchemaCache } from './toolSchemaCache.js'
@@ -1913,6 +1914,15 @@ export type OrgValidationResult =
   | { valid: true }
   | { valid: false; message: string }
 
+/** Only a single configured UUID can preselect an OAuth organization. */
+export function getForceLoginOrgPreselection(
+  settings: Pick<SettingsJson, 'forceLoginOrgUUID'>,
+): string | undefined {
+  return typeof settings.forceLoginOrgUUID === 'string'
+    ? settings.forceLoginOrgUUID
+    : undefined
+}
+
 /**
  * Validate that the active OAuth token belongs to the organization required
  * by `forceLoginOrgUUID` in managed settings. Returns a result object
@@ -1939,6 +1949,22 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
     return { valid: true }
   }
 
+  const requiredOrgUuids =
+    typeof requiredOrgUuid === 'string' ? [requiredOrgUuid] : requiredOrgUuid
+  if (requiredOrgUuids.length === 0) {
+    return {
+      valid: false,
+      message:
+        'forceLoginOrgUUID in managed settings is set to an empty array.\n' +
+        'No organizations are permitted. This is almost certainly a misconfiguration.\n' +
+        'Contact your administrator.',
+    }
+  }
+  const requiredOrgDescription =
+    requiredOrgUuids.length === 1
+      ? `organization ${requiredOrgUuids[0]}`
+      : `one of these organizations: ${requiredOrgUuids.join(', ')}`
+
   // Ensure the access token is fresh before hitting the profile endpoint.
   // No-op for env-var tokens (refreshToken is null).
   await checkAndRefreshOAuthTokenIfNeeded()
@@ -1963,7 +1989,7 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
       valid: false,
       message:
         `Unable to verify organization for the current authentication token.\n` +
-        `This machine requires organization ${requiredOrgUuid} but the profile could not be fetched.\n` +
+        `This machine requires ${requiredOrgDescription} but the profile could not be fetched.\n` +
         `This may be a network error, or the token may lack the user:profile scope required for\n` +
         `verification (tokens from 'claude setup-token' do not include this scope).\n` +
         `Try again, or obtain a full-scope token via 'claude auth login'.`,
@@ -1971,7 +1997,7 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
   }
 
   const tokenOrgUuid = profile.organization.uuid
-  if (tokenOrgUuid === requiredOrgUuid) {
+  if (requiredOrgUuids.includes(tokenOrgUuid)) {
     return { valid: true }
   }
 
@@ -1985,7 +2011,7 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
       message:
         `The ${envVarName} environment variable provides a token for a\n` +
         `different organization than required by this machine's managed settings.\n\n` +
-        `Required organization: ${requiredOrgUuid}\n` +
+        `Required organization: ${requiredOrgUuids.join(', ')}\n` +
         `Token organization:   ${tokenOrgUuid}\n\n` +
         `Remove the environment variable or obtain a token for the correct organization.`,
     }
@@ -1995,7 +2021,7 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
     valid: false,
     message:
       `Your authentication token belongs to organization ${tokenOrgUuid},\n` +
-      `but this machine requires organization ${requiredOrgUuid}.\n\n` +
+      `but this machine requires ${requiredOrgDescription}.\n\n` +
       `Please log in with the correct organization: claude auth login`,
   }
 }

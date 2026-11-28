@@ -14,6 +14,16 @@ describe('B4 integration settings', () => {
     expect(parseSetting('forceLoginOrgUUID', 42).success).toBe(false)
   })
 
+  it('forceLoginOrgUUID accepts an array of UUID strings', () => {
+    expect(
+      parseSetting('forceLoginOrgUUID', ['org-uuid-123', 'org-uuid-456'])
+        .success,
+    ).toBe(true)
+    expect(parseSetting('forceLoginOrgUUID', ['org-uuid-123', 42]).success).toBe(
+      false,
+    )
+  })
+
   it('pluginTrustMessage accepts a string (managed-only)', () => {
     expect(parseSetting('pluginTrustMessage', 'Trust this plugin?').success).toBe(true)
     expect(parseSetting('pluginTrustMessage', 42).success).toBe(false)

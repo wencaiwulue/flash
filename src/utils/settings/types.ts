@@ -688,11 +688,14 @@ export const SettingsSchema = lazySchema(() =>
         .describe(
           'Force a specific login method: "claudeai" for Claude Pro/Max, "console" for Console billing',
         ),
-      // Organization UUID to use for OAuth login (will be added as URL param to authorization URL)
+      // A single UUID preselects the OAuth organization; managed settings may
+      // allow any UUID from an array.
       forceLoginOrgUUID: z
-        .string()
+        .union([z.string(), z.array(z.string())])
         .optional()
-        .describe('Organization UUID to use for OAuth login'),
+        .describe(
+          'Organization UUID to require for OAuth login. Accepts a single UUID string or an array of UUIDs (any one is permitted). When set in managed settings, login fails if the authenticated account does not belong to a listed organization.',
+        ),
       otelHeadersHelper: z
         .string()
         .optional()
