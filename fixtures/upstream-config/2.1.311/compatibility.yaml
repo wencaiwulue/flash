@@ -4610,7 +4610,7 @@ entries:
     verifiedVersion: 2.1.311
     currentReview:
       by: kimi
-      at: 2026-11-16
+      at: 2026-11-28
       baseline: 2.1.311
     spec: upstream-config-b3-security-filesystem
     implementation:
@@ -4632,14 +4632,14 @@ entries:
         evidence: "上游 default=null；未设 defaultMode 时按 CLI/优先级求值"
       source:
         status: aligned
-        evidence: "initialPermissionModeFromCLI 读 getSettings_DEPRECATED().permissions.defaultMode（permissionSetup.ts:743-773）"
+        evidence: "inventory sourceRules：Scope=Any file，但 project/local 的 auto/bypassPermissions 不生效；initialPermissionModeFromCLI 用 getEnabledSettingSources()+getSettingsForSource() 按真实来源选取，忽略这两类值并回退到合法来源"
       precedence:
         status: aligned
-        evidence: "dangerouslySkipPermissions > --permission-mode > settings.defaultMode；remote(CLAUDE_CODE_REMOTE) 仅 acceptEdits/plan/default"
+        evidence: "dangerouslySkipPermissions > --permission-mode > settings.defaultMode；settings 按 policy > flag > local > project > user 求值，project/local 危险值被跳过且可回退到合法 user，managed 合法值优先；remote(CLAUDE_CODE_REMOTE) 仅 acceptEdits/plan/default"
       runtime:
         status: aligned
-        evidence: "permissionSetup.ts orderedModes 求值；tests/b3PermissionsSettings fail-closed 用例（defaultMode 生效/disable 阻止 bypass/remote 忽略 bypass）"
-    notes: "fail-closed：remote 环境忽略 bypassPermissions defaultMode（防 remote 授予完全访问）并告警"
+        evidence: "permissionSetup.ts orderedModes 求值；tests/b3PermissionsSettings 27 用例（schema 5 + runtime 22），覆盖 project/local 危险值忽略、user/flag/managed 危险值生效、安全模式、合法来源回退、CLI 优先、disableBypass 与 remote"
+    notes: "fail-closed：project/local 的 auto/bypassPermissions 被忽略并可回退到合法来源；remote 环境忽略其余不支持的模式并告警"
     exclusion: null
     ownerBatch: 3
   - id: setting:permissions.deny

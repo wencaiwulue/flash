@@ -14,10 +14,14 @@ import type {
 import { getCwd } from '../cwd.js'
 import { isEnvTruthy } from '../envUtils.js'
 import type { SettingSource } from '../settings/constants.js'
-import { SETTING_SOURCES } from '../settings/constants.js'
+import {
+  getEnabledSettingSources,
+  SETTING_SOURCES,
+} from '../settings/constants.js'
 import {
   getSettings_DEPRECATED,
   getSettingsFilePathForSource,
+  getSettingsForSource,
   getUseAutoModeDuringPlan,
   hasAutoModeOptIn,
 } from '../settings/settings.js'
@@ -740,8 +744,25 @@ export function initialPermissionModeFromCLI({
       orderedModes.push(parsedMode)
     }
   }
-  if (settings.permissions?.defaultMode) {
-    const settingsMode = settings.permissions.defaultMode as PermissionMode
+  let settingsMode: PermissionMode | undefined
+  for (const source of [...getEnabledSettingSources()].reverse()) {
+    const sourceMode = getSettingsForSource(source)?.permissions
+      ?.defaultMode as PermissionMode | undefined
+    if (!sourceMode) continue
+    if (
+      (source === 'projectSettings' || source === 'localSettings') &&
+      (sourceMode === 'auto' || sourceMode === 'bypassPermissions')
+    ) {
+      logForDebugging(
+        `Ignoring settings defaultMode "${sourceMode}" from ${source}; auto and bypassPermissions require user, managed, or --settings`,
+        { level: 'warn' },
+      )
+      continue
+    }
+    settingsMode = sourceMode
+    break
+  }
+  if (settingsMode) {
     // CCR only supports acceptEdits and plan — ignore other defaultModes from
     // settings (e.g. bypassPermissions would otherwise silently grant full
     // access in a remote environment).

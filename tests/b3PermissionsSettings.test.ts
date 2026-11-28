@@ -1,7 +1,57 @@
-import { afterEach, describe, expect, it } from 'bun:test'
-import { PermissionsSchema } from '../src/utils/settings/types.ts'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { initialPermissionModeFromCLI } from '../src/utils/permissions/permissionSetup.ts'
-import { setSessionSettingsCache } from '../src/utils/settings/settingsCache.ts'
+import type { PermissionMode } from '../src/utils/permissions/PermissionMode.ts'
+import {
+  SETTING_SOURCES,
+  type SettingSource,
+} from '../src/utils/settings/constants.ts'
+import * as settingsModule from '../src/utils/settings/settings.ts'
+import {
+  resetSettingsCache,
+  setSessionSettingsCache,
+} from '../src/utils/settings/settingsCache.ts'
+import { PermissionsSchema } from '../src/utils/settings/types.ts'
+
+const spies: Array<{ mockRestore: () => void }> = []
+
+function mockDefaultModeSources(
+  modes: Partial<Record<SettingSource, PermissionMode>>,
+  { disableBypass = false }: { disableBypass?: boolean } = {},
+): void {
+  const mergedMode = [...SETTING_SOURCES]
+    .reverse()
+    .map(source => modes[source])
+    .find(mode => mode !== undefined)
+  setSessionSettingsCache({
+    settings: {
+      permissions: {
+        ...(mergedMode ? { defaultMode: mergedMode } : {}),
+        ...(disableBypass
+          ? { disableBypassPermissionsMode: 'disable' }
+          : {}),
+      },
+    } as never,
+    errors: [],
+  })
+  spies.push(
+    spyOn(settingsModule, 'getSettingsForSource').mockImplementation(source => {
+      const mode = modes[source]
+      return (mode
+        ? { permissions: { defaultMode: mode } }
+        : null) as never
+    }),
+  )
+}
+
+function resolveDefaultMode(options?: {
+  permissionModeCli?: string
+  dangerouslySkipPermissions?: boolean
+}) {
+  return initialPermissionModeFromCLI({
+    permissionModeCli: options?.permissionModeCli,
+    dangerouslySkipPermissions: options?.dangerouslySkipPermissions ?? false,
+  })
+}
 
 // Upstream 2.1.311 permissions.* schema alignment (Any file scope). Runtime
 // fail-closed semantics (deny-first, remote defaultMode restriction,
@@ -55,50 +105,124 @@ describe('permissions schema', () => {
 describe('permissions fail-closed resolution', () => {
   afterEach(() => {
     delete process.env.CLAUDE_CODE_REMOTE
+    spies.forEach(spy => spy.mockRestore())
+    spies.length = 0
+    resetSettingsCache()
   })
 
-  it('honors an allowed defaultMode', () => {
-    setSessionSettingsCache({
-      settings: { permissions: { defaultMode: 'acceptEdits' } } as never,
-      errors: [],
+  it('honors an allowed user defaultMode', () => {
+    mockDefaultModeSources({ userSettings: 'acceptEdits' })
+    expect(resolveDefaultMode().mode).toBe('acceptEdits')
+  })
+
+  it.each(['projectSettings', 'localSettings'] as const)(
+    'ignores bypassPermissions from %s',
+    source => {
+      mockDefaultModeSources({ [source]: 'bypassPermissions' })
+      expect(resolveDefaultMode().mode).toBe('default')
+    },
+  )
+
+  it.each(['projectSettings', 'localSettings'] as const)(
+    'ignores auto from %s',
+    source => {
+      mockDefaultModeSources({ [source]: 'auto' })
+      expect(resolveDefaultMode().mode).toBe('default')
+    },
+  )
+
+  it.each(['auto', 'bypassPermissions'] as const)(
+    'honors %s from userSettings',
+    mode => {
+      mockDefaultModeSources({ userSettings: mode })
+      expect(resolveDefaultMode().mode).toBe(mode)
+    },
+  )
+
+  it.each(['flagSettings', 'policySettings'] as const)(
+    'honors auto from %s',
+    source => {
+      mockDefaultModeSources({ [source]: 'auto' })
+      expect(resolveDefaultMode().mode).toBe('auto')
+    },
+  )
+
+  it.each(['flagSettings', 'policySettings'] as const)(
+    'honors bypassPermissions from %s',
+    source => {
+      mockDefaultModeSources({ [source]: 'bypassPermissions' })
+      expect(resolveDefaultMode().mode).toBe('bypassPermissions')
+    },
+  )
+
+  it.each([
+    { source: 'projectSettings', mode: 'acceptEdits' },
+    { source: 'projectSettings', mode: 'plan' },
+    { source: 'localSettings', mode: 'acceptEdits' },
+    { source: 'localSettings', mode: 'plan' },
+  ] as const)('preserves safe $mode from $source', ({ source, mode }) => {
+    mockDefaultModeSources({ [source]: mode })
+    expect(resolveDefaultMode().mode).toBe(mode)
+  })
+
+  it.each([
+    {
+      source: 'projectSettings',
+      unsafeMode: 'bypassPermissions',
+      userMode: 'auto',
+    },
+    {
+      source: 'localSettings',
+      unsafeMode: 'auto',
+      userMode: 'bypassPermissions',
+    },
+  ] as const)(
+    'falls back from unsafe $unsafeMode in $source to $userMode in userSettings',
+    ({ source, unsafeMode, userMode }) => {
+      mockDefaultModeSources({
+        userSettings: userMode,
+        [source]: unsafeMode,
+      })
+      expect(resolveDefaultMode().mode).toBe(userMode)
+    },
+  )
+
+  it('gives a managed unsafe-capable mode priority over every lower source', () => {
+    mockDefaultModeSources({
+      userSettings: 'acceptEdits',
+      projectSettings: 'plan',
+      localSettings: 'bypassPermissions',
+      flagSettings: 'bypassPermissions',
+      policySettings: 'auto',
     })
-    const r = initialPermissionModeFromCLI({
-      permissionModeCli: undefined,
-      dangerouslySkipPermissions: false,
-    })
-    expect(r.mode).toBe('acceptEdits')
+    expect(resolveDefaultMode().mode).toBe('auto')
+  })
+
+  it('preserves --permission-mode priority over settings', () => {
+    mockDefaultModeSources({ projectSettings: 'bypassPermissions' })
+    expect(resolveDefaultMode({ permissionModeCli: 'plan' }).mode).toBe('plan')
+  })
+
+  it('preserves --dangerously-skip-permissions priority over settings', () => {
+    mockDefaultModeSources({ localSettings: 'plan' })
+    expect(
+      resolveDefaultMode({ dangerouslySkipPermissions: true }).mode,
+    ).toBe('bypassPermissions')
   })
 
   it('fail-closed: bypassPermissions is skipped when disabled by settings', () => {
-    setSessionSettingsCache({
-      settings: {
-        permissions: {
-          defaultMode: 'bypassPermissions',
-          disableBypassPermissionsMode: 'disable',
-        },
-      } as never,
-      errors: [],
-    })
-    const r = initialPermissionModeFromCLI({
-      permissionModeCli: undefined,
-      dangerouslySkipPermissions: false,
-    })
-    expect(r.mode).not.toBe('bypassPermissions')
-    expect(r.notification).toMatch(/disabled/i)
+    mockDefaultModeSources(
+      { userSettings: 'bypassPermissions' },
+      { disableBypass: true },
+    )
+    const result = resolveDefaultMode()
+    expect(result.mode).not.toBe('bypassPermissions')
+    expect(result.notification).toMatch(/disabled/i)
   })
 
   it('fail-closed: remote ignores a bypassPermissions defaultMode', () => {
     process.env.CLAUDE_CODE_REMOTE = '1'
-    setSessionSettingsCache({
-      settings: {
-        permissions: { defaultMode: 'bypassPermissions' },
-      } as never,
-      errors: [],
-    })
-    const r = initialPermissionModeFromCLI({
-      permissionModeCli: undefined,
-      dangerouslySkipPermissions: false,
-    })
-    expect(r.mode).not.toBe('bypassPermissions')
+    mockDefaultModeSources({ userSettings: 'bypassPermissions' })
+    expect(resolveDefaultMode().mode).not.toBe('bypassPermissions')
   })
 })
