@@ -423,6 +423,59 @@ describe('pluginConfigs user writes', () => {
     })
   })
 
+  it('keeps the old cached MCP value after a failed settings write', () => {
+    const userSettings = serverConfig('old')
+    mockSources(userSettings, { userSettings })
+    expect(loadMcpServerUserConfig(pluginId, serverName)).toEqual({
+      value: 'old',
+    })
+    spyOn(
+      settingsModule,
+      'updateSettingsForSource',
+    ).mockReturnValue({ error: new Error('ENOSPC: disk full') })
+
+    expect(() =>
+      saveMcpServerUserConfig(
+        pluginId,
+        serverName,
+        { value: 'new', added: 'unpersisted' },
+        {
+          value: { type: 'string', title: 'Value' },
+          added: { type: 'string', title: 'Added' },
+        },
+      ),
+    ).toThrow('ENOSPC: disk full')
+
+    expect(loadMcpServerUserConfig(pluginId, serverName)).toEqual({
+      value: 'old',
+    })
+  })
+
+  it('keeps the old cached options after a failed settings write', () => {
+    const userSettings = optionConfig('old')
+    mockSources(userSettings, { userSettings })
+    expect(loadPluginOptions(pluginId)).toEqual({ value: 'old' })
+    spyOn(
+      settingsModule,
+      'updateSettingsForSource',
+    ).mockReturnValue({ error: new Error('ENOSPC: disk full') })
+
+    expect(() =>
+      savePluginOptions(
+        pluginId,
+        { value: 'new', added: 'unpersisted' },
+        {
+          value: { type: 'string', title: 'Value' },
+          added: { type: 'string', title: 'Added' },
+        },
+      ),
+    ).toThrow('ENOSPC: disk full')
+
+    // Do not let the loader's own memoization hide a mutated settings object.
+    clearPluginOptionsCache()
+    expect(loadPluginOptions(pluginId)).toEqual({ value: 'old' })
+  })
+
   it('rejects MCP saves before secure storage when user settings are disabled', () => {
     const { secureUpdate } = mockSources(
       {},

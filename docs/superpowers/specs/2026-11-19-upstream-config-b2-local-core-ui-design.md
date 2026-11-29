@@ -124,6 +124,12 @@ coverage：[upstream-config-b2-local-core-ui.yaml](../../architecture/coverage/u
 - 终端/界面：theme、preferredNotifChannel、terminalProgressBarEnabled 六维度 aligned（Any file + legacy fallback，补 settings 层 helper + 消费者改接；PR #17 终审补齐 ThemeProvider/sendNotification 真实消费者，tests/b2ThemeNotifSettings 19 用例）。
 - IDE：autoConnectIde、autoInstallIdeExtension 六维度 aligned（Global config scope，运行时本即读 GlobalConfig，补 settings schema zod 声明对齐 path/type，tests/b2ThemeNotifSettings 2 schema 用例）。
 - thinking/压缩与编辑器：autoCompactEnabled、fileCheckpointingEnabled、editorMode 六维度 aligned（Any file，补 settings 层 helper + 消费者改接并保留 env precedence，tests/b2CompactEditorSettings 9 用例）。editorMode 的 /vim 写路径仍 GlobalConfig，与上游写 user settings 有 gap，留待写路径对齐。
-- 模型/teammate：model、modelOverrides、teammateMode 六维度 aligned（model/modelOverrides 已实现对齐验证+记录；teammateMode 为 settings > legacy > 默认 in-process，保留 --teammate-mode CLI override precedence，tests/b2ModelTeammateSettings 13 用例 + tests/b2TeammateModeConfig 真实 UI 1 用例；unset UI/snapshot fallback 均为 in-process）。
+- 模型/teammate：model、modelOverrides、teammateMode 六维度 aligned（model/modelOverrides 已实现对齐验证+记录；teammateMode 为 settings > legacy > 默认 in-process，保留 --teammate-mode CLI override precedence，tests/b2ModelTeammateSettings 13 用例 + tests/b2TeammateModeConfig 真实 UI 6 用例；unset UI/snapshot fallback 均为 in-process）。
 - 矩阵 setting aligned=26，`--batch 2` 0 诊断，design-docs 0 errors。
 - **B2 配置读取路径对齐完成**：42 条中 26 条 aligned、1 条 excluded（teammateDefaultModel lifecycle=removed）。其余 15 条为功能缺口或复杂 precedence，不属"读取路径对齐"范畴，留作各子系统专门切入：modelSettings/modelPicker.*/modelPricing.*（无 zod 无运行时读取，功能缺口）、autoMode.*（allow/soft_deny/environment 已实现，hard_deny/classifyAllShell 功能缺口 + feature('TRANSCRIPT_CLASSIFIER') 门控 + scope 含 local/flag 待核对）、autoCompactWindow（复杂 --autocompact/env/modelSettings precedence）、autoScrollEnabled（无消费者需实现 auto-scroll 行为）。
+
+## 11. PR #17 最终验收 Config 真实消费者整改（2026-11-29）
+
+最终复审发现两个展示行仍绕开有效值 getter：`teammateMode` 在 settings=tmux、legacy unset 时误显示 in-process；`preferredNotifChannel` 在 settings=terminal_bell、legacy=auto 时误显示 Auto。最小修复仅把 `Config.tsx` 两行的 `value` 分别改接 `getTeammateMode()` 与 `getPreferredNotifChannel()`。teammate 行不把 CLI override 混进 value，既有 `[overridden: …]` label 单独保留；显式 `auto`、onChange、legacy 写入范围和通知投递逻辑均未改。
+
+真实 Ink/AppState/Keybinding `Config` 回归先隔离无关默认值后观察 RED **1 pass / 5 fail**：三个 teammate 用例分别错选 legacy in-process/tmux/auto，notification 覆盖用例错显示 Auto，unset notification 因 undefined 进入 `toString()` 而无法渲染；既有 unset teammate 默认用例保持通过。修复后 GREEN **6 pass / 0 fail**，覆盖 settings > legacy、显式 auto、CLI label/effective value 分离、notification Terminal Bell 与 unset Auto。矩阵两条的 runtime 证据由这些真实 UI 消费者补强，未修改 fixture 基线；这是离线 Ink 证据，不是外部 teammate 或 OS 通知实测。

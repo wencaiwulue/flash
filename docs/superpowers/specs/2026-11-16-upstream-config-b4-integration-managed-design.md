@@ -43,7 +43,7 @@ status: draft
 
 - **forceLoginOrgUUID** → `src/utils/auth.ts` `validateForceLoginOrg`（managed-enforced，非法值/profile 失败 fail closed）与 `getForceLoginOrgPreselection`；后者接入 `cli/handlers/auth.ts`、`ConsoleOAuthFlow.tsx`，并由 `entrypoints/sdk/auth.ts` 接入 `cli/print.ts` 的 SDK `claude_authenticate` URL 流。
 - **pluginTrustMessage** → `src/utils/plugins/marketplaceHelpers.ts:184`（managed-only）。
-- **pluginConfigs** → `mcpbHandler.ts` 的 `getPluginConfigFromAllowedSources` 同时供 MCP server 与 `pluginOptionsStorage.ts` 的 options 读取，仅遍历 enabled user/flag/managed；对象按优先级覆盖，数组复用 `settingsMergeCustomizer` append+dedupe。保存/删除只在 user source enabled 时针对 user settings，敏感值仍走 secure storage。
+- **pluginConfigs** → `mcpbHandler.ts` 的 `getPluginConfigFromAllowedSources` 同时供 MCP server 与 `pluginOptionsStorage.ts` 的 options 读取，仅遍历 enabled user/flag/managed；对象按优先级覆盖，数组复用 `settingsMergeCustomizer` append+dedupe。保存/删除只在 user source enabled 时针对 user settings；两条保存路径在 mutation 前用 `clone()` 复制 cached user snapshot，写盘失败不污染生产读者，敏感值仍走 secure storage。
 - **remote.defaultEnvironmentId** → `teleport/environmentSelection.ts` 的 `resolveDefaultEnvironment` 仅按 enabled 来源求值；`teleport.tsx` 与 `/remote-env` 共用 cloud → 非 bridge → 首项 fallback。`RemoteEnvironmentDialog.tsx` 显示被忽略的 pool，显式选择写 user settings 并清除 project/local 旧 default。remote policy 整对象先过 schema；非法时按 MDM → managed file → HKCU 回退，其他非法字段不暴露给消费者，仅保留原始 forceLoginOrgUUID 供 auth fail closed。
 
 ### 决策表（4 条 aligned）
@@ -52,7 +52,7 @@ status: draft
 | --- | --- | --- | --- | --- | --- |
 | forceLoginOrgUUID | `z.union([z.string(), z.array(z.string())]).optional()` | unset；任意组织可登录且不预选 | Any file；**仅 managed 强制**且数组任一匹配；非 managed 单 string 预选，数组不预选/不强制 | 既有 token/profile 校验不变；managed 空数组、非 string/混合数组与 profile 失败均 fail closed；CLI/组件/SDK 共用单值预选 helper | 文档 `inventory.json` excerpt；2.1.311 native `claude_authenticate` 的 `typeof forceLoginOrgUUID === "string"`、`orgUUID` 与 `skipBrowserOpen:!0`；`b4ForceLoginOrg.test.ts`、`b4SdkAuth.test.ts` |
 | pluginTrustMessage | `types.ts:1189` `z.string()` | unset | **Managed**；仅读 policySettings | `marketplaceHelpers.ts:184` `getSettingsForSource('policySettings')?.pluginTrustMessage` | `marketplaceHelpers.ts` |
-| pluginConfigs | `z.record(pluginId -> {mcpServers?, options?})` | unset；MCP null / options 空对象 | 文档 User or managed；2.1.311 二进制另证实 `--settings`；按 enabled user → flag → managed 逐字段合并，project/local 与 disabled 来源忽略；数组 append+dedupe | `mcpServers` 与 `options` 共用来源过滤及 settings merge customizer；写/删只在 user enabled 时碰 userSettings | 文档 `inventory.json`；2.1.311 native `TK=[...]` + `new Set(Io())` enabled 过滤；本仓库 `settingsMergeCustomizer`；`b4PluginConfigSources.test.ts` |
+| pluginConfigs | `z.record(pluginId -> {mcpServers?, options?})` | unset；MCP null / options 空对象 | 文档 User or managed；2.1.311 二进制另证实 `--settings`；按 enabled user → flag → managed 逐字段合并，project/local 与 disabled 来源忽略；数组 append+dedupe | `mcpServers` 与 `options` 共用来源过滤及 settings merge customizer；写/删只在 user enabled 时碰 userSettings，保存 mutation 使用 cloned snapshot，失败不泄漏新值 | 文档 `inventory.json`；2.1.311 native `TK=[...]` + `new Set(Io())` enabled 过滤；本仓库 `settingsMergeCustomizer`；`b4PluginConfigSources.test.ts` |
 | remote.defaultEnvironmentId | `z.string()` | unset；cloud → 非 bridge → 首项 | Any enabled file；`ccpool_` 只从 enabled user/managed/--settings；被忽略/非法值不遮挡合法回退；`--environment` 单会话优先 | 真实 POST 与 `/remote-env` 共用 resolver/fallback；显式选择写 user 并清 project/local 旧 default；非法 remote policy 回退 MDM | 文档 `inventory.json` precedence；2.1.311 native `eRe()/Io()/dt` 与 `/remote-env` user 写入/local 清理；`b4RemoteEnvironmentSources.test.ts` |
 
 三层证据边界：官方语义固定在 `fixtures/upstream-config/2.1.311/inventory.json`（settings-reference SHA-256 `7817ed…`）；本机 `/opt/homebrew/bin/claude` 为 2.1.212，仅作辅助，终审判定另从 npm `@anthropic-ai/claude-code-darwin-arm64@2.1.311` 提取 native binary，SHA-256 与 `inventory.json` 基线值 `85d8c087…` 一致；本仓库没有覆盖这三条读取规则的 external-stubs 私有协议契约，既有 B4 spec 与 settings 来源常量作为仓库契约。所有新增测试均为离线真实消费者测试，未访问真实 OAuth/环境服务。
@@ -152,3 +152,11 @@ coverage：[upstream-config-b4-integration-managed.yaml](../../architecture/cove
 4. MCP 与 options 保存在任何 secureStorage 读取、更新或 scrub 前检查 user source；disabled 时抛出明确错误，不再只写敏感值或只 scrub 旧值后静默返回。
 
 本轮直接观察 RED **76 pass / 8 fail**，最小修复后为 **84 pass / 0 fail**；其中唯一后续调整是把 managed 错误断言改成既有 env-token 分支的 `Required organization: org-a` 文案。完整 focused 七文件 **102 pass / 0 fail**，matrix/design 门禁保持通过。复审补充的 managed fallback 红测为 **49 pass / 2 fail**，修复后完整 focused 七文件 **105 pass / 0 fail**，typecheck 再次通过。
+
+## 14. PR #17 最终验收整改（2026-11-29）
+
+1. MCP/options 保存先通过既有 `slowOperations.clone()` 复制 user settings，再添加或 scrub 字段；`updateSettingsForSource` 返回 `ENOSPC` 时仍抛出，secure-storage-first 与 disabled-user fail-fast 不变。真实 loader 回归 RED 为 **27 pass / 2 fail**（旧值被 `new` 与 `unpersisted` 字段污染），GREEN 为 **29 pass / 0 fail**；options 在失败后清自身 memo cache，避免旧 memo 值掩盖缓存 mutation。
+2. Linux `CI=true`、Bun 1.3.14 下用 sanitized `logError` 捕获证实 teleport 在 POST 前由 `getMainLoopModel()` 的默认订阅/auth 解析抛出缺少 CI 凭据；macOS 本地环境的凭据解释了平台差异。环境选择测试显式传 `model: 'test-model'`，生产 teleport 不改，session ID 与 POST body 断言保留。null 诊断同时报告 axios POST 次数且不打印 token。
+3. `/remote-env` Ink 测试改为等待环境列表可见、每次 ArrowDown 后目标行获得焦点、Enter 后完成或显示错误；在首个输出条件满足后仅让出一个 event-loop turn 以挂载 passive input effect，不再依赖 10/20ms 固定等待。修复前本地 Linux 重现 **14 pass / 12 fail**（CI 另有 1 个 Ink 选择失败）；显式 model 后 26/0，条件等待完成后 Linux 连续三次 **26 pass / 0 fail**。这是本地 Linux 容器证据，仍需远端 GitHub Linux CI 确认；没有 live 云端 session 请求。
+
+矩阵两条保持 aligned；本节的 runtime/失败路径证据来自真实生产函数与离线 test doubles，未修改 fixture 基线。

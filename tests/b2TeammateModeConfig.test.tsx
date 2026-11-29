@@ -9,6 +9,10 @@ import { AppStateProvider } from '../src/state/AppState.tsx'
 import type { LocalJSXCommandContext } from '../src/commands.ts'
 import { saveGlobalConfig } from '../src/utils/config.ts'
 import { setSessionSettingsCache } from '../src/utils/settings/settingsCache.ts'
+import {
+  clearCliTeammateModeOverride,
+  setCliTeammateModeOverride,
+} from '../src/utils/swarm/backends/teammateModeSnapshot.ts'
 
 let activeRoot: Root | undefined
 const previousAgentTeams = process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
@@ -83,8 +87,13 @@ async function mountConfig() {
 
 beforeEach(() => {
   process.env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = '1'
+  clearCliTeammateModeOverride('in-process')
   setSessionSettingsCache({ settings: {}, errors: [] })
-  saveGlobalConfig(current => ({ ...current, teammateMode: undefined }))
+  saveGlobalConfig(current => ({
+    ...current,
+    teammateMode: undefined,
+    preferredNotifChannel: 'auto',
+  }))
 })
 
 afterEach(() => {
@@ -104,4 +113,82 @@ test('Config renders the effective in-process default when teammateMode is unset
     .split('\n')
     .find(line => line.includes('Teammate mode'))
   expect(teammateRow).toMatch(/Teammate mode\s+in-process/)
+})
+
+test('Config renders settings-file teammateMode over the legacy value', async () => {
+  setSessionSettingsCache({
+    settings: { teammateMode: 'tmux' },
+    errors: [],
+  })
+  saveGlobalConfig(current => ({ ...current, teammateMode: 'in-process' }))
+
+  const streams = await mountConfig()
+  const row = streams
+    .output()
+    .split('\n')
+    .find(line => line.includes('Teammate mode'))
+  expect(row).toMatch(/Teammate mode\s+tmux/)
+})
+
+test('Config preserves an explicit auto teammateMode', async () => {
+  setSessionSettingsCache({
+    settings: { teammateMode: 'auto' },
+    errors: [],
+  })
+  saveGlobalConfig(current => ({ ...current, teammateMode: 'tmux' }))
+
+  const streams = await mountConfig()
+  const row = streams
+    .output()
+    .split('\n')
+    .find(line => line.includes('Teammate mode'))
+  expect(row).toMatch(/Teammate mode\s+auto/)
+})
+
+test('Config keeps the CLI override label separate from the effective value', async () => {
+  setSessionSettingsCache({
+    settings: { teammateMode: 'in-process' },
+    errors: [],
+  })
+  saveGlobalConfig(current => ({ ...current, teammateMode: 'auto' }))
+  setCliTeammateModeOverride('tmux')
+
+  const streams = await mountConfig()
+  const row = streams
+    .output()
+    .split('\n')
+    .find(line => line.includes('Teammate mode'))
+  expect(row).toContain('Teammate mode [overridden: tmux]')
+  expect(row).toMatch(/in-process/)
+})
+
+test('Config renders settings-file notification channel over legacy auto', async () => {
+  setSessionSettingsCache({
+    settings: { preferredNotifChannel: 'terminal_bell' },
+    errors: [],
+  })
+  saveGlobalConfig(current => ({
+    ...current,
+    preferredNotifChannel: 'auto',
+  }))
+
+  const streams = await mountConfig()
+  const row = streams
+    .output()
+    .split('\n')
+    .find(line => /Local notifications|Notifications/.test(line))
+  expect(row).toMatch(/(?:Local notifications|Notifications).*Terminal Bell/)
+})
+
+test('Config renders the default notification channel when unset', async () => {
+  saveGlobalConfig(current => ({
+    ...current,
+    preferredNotifChannel: undefined,
+  }))
+  const streams = await mountConfig()
+  const row = streams
+    .output()
+    .split('\n')
+    .find(line => /Local notifications|Notifications/.test(line))
+  expect(row).toMatch(/(?:Local notifications|Notifications).*Auto/)
 })

@@ -18,6 +18,7 @@ import { logForDebugging } from '../debug.js'
 import { logError } from '../log.js'
 import { getSecureStorage } from '../secureStorage/index.js'
 import { getEnabledSettingSources } from '../settings/constants.js'
+import { clone } from '../slowOperations.js'
 import {
   getSettingsForSource,
   updateSettingsForSource,
@@ -163,7 +164,7 @@ export function savePluginOptions(
   const userSettingsEnabled =
     getEnabledSettingSources().includes('userSettings')
   const settings = userSettingsEnabled
-    ? (getSettingsForSource('userSettings') ?? {})
+    ? clone(getSettingsForSource('userSettings') ?? {})
     : {}
   const existingInSettings = userSettingsEnabled
     ? (settings.pluginConfigs?.[pluginId]?.options ?? {})

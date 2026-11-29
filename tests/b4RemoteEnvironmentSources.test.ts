@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'stream'
+import stripAnsi from 'strip-ansi'
 import axios from 'axios'
 import { RemoteEnvironmentDialog } from '../src/components/RemoteEnvironmentDialog.tsx'
 import { KeybindingSetup } from '../src/keybindings/KeybindingProviderSetup.tsx'
@@ -8,6 +9,7 @@ import { render } from '../src/ink.ts'
 import * as authModule from '../src/utils/auth.ts'
 import * as repositoryModule from '../src/utils/detectRepository.ts'
 import * as gitModule from '../src/utils/git.ts'
+import * as logModule from '../src/utils/log.ts'
 import { AppStateProvider } from '../src/state/AppState.tsx'
 import * as oauthClient from '../src/services/oauth/client.ts'
 import * as settingsModule from '../src/utils/settings/settings.ts'
@@ -61,6 +63,34 @@ function mockEnvironmentList(items = environments) {
   )
 }
 
+async function waitFor(
+  condition: () => boolean,
+  description: string,
+  output: () => string,
+): Promise<void> {
+  const deadline = Date.now() + 2000
+  while (!condition()) {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for ${description}:\n${stripAnsi(output())}`,
+      )
+    }
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  // Output can flush before the newly mounted input hook's passive effect.
+  // Yield one event-loop turn after the condition, rather than sleeping a
+  // guessed number of milliseconds before sending the keypress.
+  await new Promise<void>(resolve => setImmediate(resolve))
+}
+
+function hasFocusedEnvironment(output: string, environmentId: string): boolean {
+  return stripAnsi(output)
+    .split('\n')
+    .some(
+      line => line.includes('❯') && line.includes(`(${environmentId})`),
+    )
+}
+
 async function createSessionAndReadEnvironment(items = environments) {
   spyOn(authModule, 'checkAndRefreshOAuthTokenIfNeeded').mockResolvedValue(
     undefined,
@@ -78,14 +108,23 @@ async function createSessionAndReadEnvironment(items = environments) {
     status: 200,
     data: { id: 'session-id', title: 'Test session' },
   })
+  const loggedErrors: string[] = []
+  spyOn(logModule, 'logError').mockImplementation(error => {
+    const message = error instanceof Error ? error.message : String(error)
+    loggedErrors.push(message.replaceAll('oauth-token', '[redacted]'))
+  })
 
   const result = await teleportToRemote({
     initialMessage: null,
     title: 'Test session',
+    model: 'test-model',
     reuseOutcomeBranch: 'test-branch',
     signal: new AbortController().signal,
   })
-  expect(result?.id).toBe('session-id')
+  expect(
+    result?.id,
+    `teleportToRemote returned null; axios POST calls: ${post.mock.calls.length}; logged errors: ${loggedErrors.join(' | ') || 'none'}`,
+  ).toBe('session-id')
   const body = post.mock.calls.at(-1)?.[1] as { environment_id?: string }
   return body.environment_id
 }
@@ -145,11 +184,23 @@ async function selectSecondEnvironment(options: {
       patchConsole: false,
     },
   )
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await waitFor(
+    () => hasFocusedEnvironment(output, items[0]!.environment_id),
+    'the environment list',
+    () => output,
+  )
   stdin.write('\x1b[B')
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await waitFor(
+    () => hasFocusedEnvironment(output, items[1]!.environment_id),
+    'ArrowDown to be processed',
+    () => output,
+  )
   stdin.write('\r')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await waitFor(
+    () => done.mock.calls.length > 0 || stripAnsi(output).includes('Error:'),
+    'Enter to be processed',
+    () => output,
+  )
   instance.unmount()
   return { update, done, output }
 }
@@ -387,6 +438,10 @@ describe('/remote-env source-aware selection', () => {
       'updateSettingsForSource',
     ).mockReturnValue({ error: null })
     const stdout = new PassThrough()
+    let output = ''
+    stdout.on('data', chunk => {
+      output += chunk.toString()
+    })
     const stdin = new PassThrough() as PassThrough & {
       isTTY: boolean
       setRawMode: (value: boolean) => void
@@ -414,13 +469,29 @@ describe('/remote-env source-aware selection', () => {
         patchConsole: false,
       },
     )
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(
+      () => hasFocusedEnvironment(output, 'env_cloud'),
+      'the environment list',
+      () => output,
+    )
     stdin.write('\x1b[B')
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await waitFor(
+      () => hasFocusedEnvironment(output, 'env_project'),
+      'the first ArrowDown to be processed',
+      () => output,
+    )
     stdin.write('\x1b[B')
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await waitFor(
+      () => hasFocusedEnvironment(output, 'ccpool_project'),
+      'the second ArrowDown to be processed',
+      () => output,
+    )
     stdin.write('\r')
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(
+      () => update.mock.calls.length > 0,
+      'Enter to be processed',
+      () => output,
+    )
     instance.unmount()
 
     expect(update).toHaveBeenCalledWith('userSettings', {
@@ -458,6 +529,10 @@ describe('/remote-env source-aware selection', () => {
     })
     mockEnvironmentList(ordered)
     const stdout = new PassThrough()
+    let output = ''
+    stdout.on('data', chunk => {
+      output += chunk.toString()
+    })
     const stdin = new PassThrough() as PassThrough & {
       isTTY: boolean
       setRawMode: (value: boolean) => void
@@ -485,11 +560,23 @@ describe('/remote-env source-aware selection', () => {
         patchConsole: false,
       },
     )
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(
+      () => hasFocusedEnvironment(output, 'env_old'),
+      'the environment list',
+      () => output,
+    )
     stdin.write('\x1b[B')
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await waitFor(
+      () => hasFocusedEnvironment(output, 'ccpool_new'),
+      'ArrowDown to be processed',
+      () => output,
+    )
     stdin.write('\r')
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(
+      () => done.mock.calls.length > 0 || stripAnsi(output).includes('Error:'),
+      'Enter to be processed',
+      () => output,
+    )
     instance.unmount()
 
     expect(update).toHaveBeenCalledWith('userSettings', {
@@ -679,7 +766,11 @@ describe('/remote-env source-aware selection', () => {
         patchConsole: false,
       },
     )
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(
+      () => stripAnsi(output).includes('Ignoring self-hosted pool default'),
+      'the ignored environment warning',
+      () => output,
+    )
     instance.unmount()
 
     expect(output).toContain('Ignoring self-hosted pool default')

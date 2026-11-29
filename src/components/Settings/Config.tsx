@@ -24,6 +24,8 @@ import {
 import { normalizeApiKeyForConfig } from '../../utils/authPortable.js'
 import {
   getGlobalConfig,
+  getPreferredNotifChannel,
+  getTeammateMode,
   getAutoUpdaterDisabledReason,
   formatAutoUpdaterDisabledReason,
   getRemoteControlAtStartup,
@@ -766,7 +768,7 @@ export function Config({
         feature('KAIROS') || feature('KAIROS_PUSH_NOTIFICATION')
           ? 'Local notifications'
           : 'Notifications',
-      value: globalConfig.preferredNotifChannel,
+      value: getPreferredNotifChannel(),
       options: [
         'auto',
         'iterm2',
@@ -1050,7 +1052,7 @@ export function Config({
             {
               id: 'teammateMode',
               label,
-              value: globalConfig.teammateMode ?? 'in-process',
+              value: getTeammateMode(),
               options: ['auto', 'tmux', 'in-process'],
               type: 'enum' as const,
               onChange(mode: string) {

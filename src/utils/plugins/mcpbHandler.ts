@@ -23,7 +23,7 @@ import {
   settingsMergeCustomizer,
   updateSettingsForSource,
 } from '../settings/settings.js'
-import { jsonParse, jsonStringify } from '../slowOperations.js'
+import { clone, jsonParse, jsonStringify } from '../slowOperations.js'
 import { getSystemDirectories } from '../systemDirectories.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
 /**
@@ -364,7 +364,7 @@ export function saveMcpServerUserConfig(
     const userSettingsEnabled =
       getEnabledSettingSources().includes('userSettings')
     const settings = userSettingsEnabled
-      ? (getSettingsForSource('userSettings') ?? {})
+      ? clone(getSettingsForSource('userSettings') ?? {})
       : {}
     const existingInSettings = userSettingsEnabled
       ? (settings.pluginConfigs?.[pluginId]?.mcpServers?.[serverName] ?? {})

@@ -688,7 +688,10 @@ function isSymlinkTo({
 }
 
 function getDefaultPermissionModeFromSettings(): PermissionMode | undefined {
-  for (const source of [...getEnabledSettingSources()].reverse()) {
+  const enabledSources = new Set(getEnabledSettingSources())
+  for (let i = SETTING_SOURCES.length - 1; i >= 0; i--) {
+    const source = SETTING_SOURCES[i]!
+    if (!enabledSources.has(source)) continue
     const sourceMode = getSettingsForSource(source)?.permissions
       ?.defaultMode as PermissionMode | undefined
     if (!sourceMode) continue

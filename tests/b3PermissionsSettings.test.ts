@@ -13,6 +13,7 @@ import {
   SETTING_SOURCES,
   type SettingSource,
 } from '../src/utils/settings/constants.ts'
+import * as settingsConstants from '../src/utils/settings/constants.ts'
 import * as settingsModule from '../src/utils/settings/settings.ts'
 import {
   resetSettingsCache,
@@ -24,7 +25,10 @@ const spies: Array<{ mockRestore: () => void }> = []
 
 function mockDefaultModeSources(
   modes: Partial<Record<SettingSource, PermissionMode>>,
-  { disableBypass = false }: { disableBypass?: boolean } = {},
+  {
+    disableBypass = false,
+    enabledSources,
+  }: { disableBypass?: boolean; enabledSources?: SettingSource[] } = {},
 ): void {
   const mergedMode = [...SETTING_SOURCES]
     .reverse()
@@ -49,6 +53,13 @@ function mockDefaultModeSources(
         : null) as never
     }),
   )
+  if (enabledSources) {
+    spies.push(
+      spyOn(settingsConstants, 'getEnabledSettingSources').mockReturnValue(
+        enabledSources,
+      ),
+    )
+  }
 }
 
 function resolveDefaultMode(options?: {
@@ -217,6 +228,55 @@ describe('permissions fail-closed resolution', () => {
     })
     expect(resolveDefaultMode().mode).toBe('auto')
   })
+
+  it('selects managed over flag regardless of enabled-source input order', () => {
+    mockDefaultModeSources(
+      {
+        userSettings: 'acceptEdits',
+        localSettings: 'plan',
+        flagSettings: 'bypassPermissions',
+        policySettings: 'auto',
+      },
+      {
+        enabledSources: [
+          'policySettings',
+          'localSettings',
+          'userSettings',
+          'flagSettings',
+        ],
+      },
+    )
+    expect(resolveDefaultMode().mode).toBe('auto')
+  })
+
+  it.each([
+    {
+      modes: {
+        userSettings: 'auto',
+        projectSettings: 'plan',
+        localSettings: 'acceptEdits',
+      },
+      enabledSources: [
+        'localSettings',
+        'userSettings',
+        'projectSettings',
+      ],
+      expected: 'acceptEdits',
+    },
+    {
+      modes: { userSettings: 'auto', projectSettings: 'plan' },
+      enabledSources: ['projectSettings', 'userSettings'],
+      expected: 'plan',
+    },
+  ] as const)(
+    'selects $expected using canonical local > project > user order',
+    ({ modes, enabledSources, expected }) => {
+      mockDefaultModeSources(modes, {
+        enabledSources: [...enabledSources],
+      })
+      expect(resolveDefaultMode().mode).toBe(expected)
+    },
+  )
 
   it('lets a user auto default produce downstream autoModeFlagCli intent', () => {
     mockDefaultModeSources({ userSettings: 'auto' })

@@ -4639,13 +4639,13 @@ entries:
         evidence: "上游 default=null；未设 defaultMode 时按 CLI/优先级求值"
       source:
         status: aligned
-        evidence: "inventory sourceRules：Scope=Any file，但 project/local 的 auto/bypassPermissions 不生效；共享 getDefaultPermissionModeFromSettings 用 getEnabledSettingSources()+getSettingsForSource() 按真实来源选取，供 initialPermissionModeFromCLI/isDefaultPermissionModeAuto/shouldSetAutoModeFlagCli 使用，忽略危险值并回退到合法来源"
+        evidence: "inventory sourceRules：Scope=Any file，但 project/local 的 auto/bypassPermissions 不生效；共享 getDefaultPermissionModeFromSettings 按 canonical SETTING_SOURCES 逆序并过滤 enabled 来源，不受用户输入顺序影响，供 initialPermissionModeFromCLI/isDefaultPermissionModeAuto/shouldSetAutoModeFlagCli 使用，忽略危险值并回退到合法来源"
       precedence:
         status: aligned
         evidence: "dangerouslySkipPermissions > --permission-mode > settings.defaultMode；settings 按 policy > flag > local > project > user 求值，project/local 危险值被跳过且可回退到合法 user，managed 合法值优先；remote(CLAUDE_CODE_REMOTE) 仅 acceptEdits/plan/default"
       runtime:
         status: aligned
-        evidence: "permissionSetup.ts orderedModes 与 main.tsx autoModeFlagCli 共享来源选择；tests/b3PermissionsSettings 32 用例（schema 5 + runtime 27），覆盖来源限制、合法来源、安全模式、回退、CLI 优先、disableBypass、remote 及下游 auto intent（project/local false，user/flag/managed true）"
+        evidence: "permissionSetup.ts orderedModes 与 main.tsx autoModeFlagCli 共享来源选择；tests/b3PermissionsSettings 35 用例（schema 5 + runtime 30），覆盖来源限制、合法来源、安全模式、回退、CLI 优先、disableBypass、remote 及下游 auto intent（project/local false，user/flag/managed true）"
     notes: "fail-closed：project/local 的 auto/bypassPermissions 被忽略并可回退到合法来源，repository auto 不再产生 autoModeFlagCli intent；remote 环境忽略其余不支持的模式并告警"
     exclusion: null
     ownerBatch: 3
@@ -4853,7 +4853,7 @@ entries:
         evidence: "按 user → --settings → managed 逐 options 字段及逐 server 合并，高优先级覆盖同名字段；数组复用 settingsMergeCustomizer append+dedupe"
       runtime:
         status: aligned
-        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options 且只读 enabled 来源；userSettings disabled 时保存在 secureStorage 前明确失败；enabled 时写入/删除只读写该文件，敏感值仍入 secure storage；b4PluginConfigSources 27 用例"
+        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options 且只读 enabled 来源；userSettings disabled 时保存在 secureStorage 前明确失败；enabled 时写入前 clone cached settings，写失败不污染真实 reader；删除只读写该文件，敏感值仍入 secure storage；b4PluginConfigSources 29 用例"
     notes: "PR #17 终审修复 merged repository 注入及跨插件泄漏；独立复审补 enabled sources 与数组 append/dedupe；--settings 接受行为来自 2.1.311 二进制。"
     exclusion: null
     ownerBatch: 4
@@ -5132,8 +5132,10 @@ entries:
       - src/utils/config.ts
       - src/utils/settings/types.ts
       - src/services/notifier.ts
+      - src/components/Settings/Config.tsx
     tests:
       - tests/b2ThemeNotifSettings.test.ts
+      - tests/b2TeammateModeConfig.test.tsx
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
     dimensions:
@@ -5154,7 +5156,7 @@ entries:
         evidence: "settings > legacy ~/.claude.json > default auto"
       runtime:
         status: aligned
-        evidence: "services/notifier.ts sendNotification() 改读 getPreferredNotifChannel()；真实 sendNotification→sendToChannel 离线回归覆盖 settings>legacy>auto，保留 hooks 顺序、渠道 fallback 与失败语义；tests/b2ThemeNotifSettings 19 用例（真实 notifier 3 用例）"
+        evidence: "services/notifier.ts sendNotification() 改读 getPreferredNotifChannel()；真实 sendNotification→sendToChannel 离线回归覆盖 settings>legacy>auto，保留 hooks 顺序、渠道 fallback 与失败语义；tests/b2ThemeNotifSettings 19 用例（真实 notifier 3 用例），Config.tsx 显示也读 getPreferredNotifChannel；b2TeammateModeConfig 覆盖 settings=terminal_bell > legacy=auto 与 unset=Auto"
     notes: "settings 文件值控制实际通知投递；无 settings 值时保留 legacy/auto 兜底；单测终端方法为 test double，另有隔离 PTY 真实 CLI 的 OSC 9/BEL 证据，未向真实 OS 发送桌面通知"
     exclusion: null
     ownerBatch: 2
@@ -8647,8 +8649,8 @@ entries:
         evidence: "--teammate-mode CLI override（captureTeammateModeSnapshot cliTeammateModeOverride 优先）> settings > legacy"
       runtime:
         status: aligned
-        evidence: "teammateModeSnapshot.ts captureTeammateModeSnapshot=getTeammateMode()，CLI 单会话 override 不变；Config unset UI 与 snapshot 异常 fallback 均为 in-process；tests/b2ModelTeammateSettings 13 用例（含默认、settings>legacy、legacy、snapshot CLI/UI clear），tests/b2TeammateModeConfig 真实 Ink UI 1 用例，离线测试"
-    notes: "2.1.311 native schema strings 含 auto/tmux/iterm2/in-process，默认值依冻结文档取 in-process；本任务保持既有 enum 与 CLI override。UI unset 显示已修为 in-process；Config.tsx 与 clearCliTeammateModeOverride 写路径仍 GlobalConfig，与读路径 settings 优先存在同源 gap，留待写路径对齐"
+        evidence: "teammateModeSnapshot.ts captureTeammateModeSnapshot=getTeammateMode()，CLI 单会话 override 不变；Config unset UI 与 snapshot 异常 fallback 均为 in-process；tests/b2ModelTeammateSettings 13 用例（含默认、settings>legacy、legacy、snapshot CLI/UI clear），tests/b2TeammateModeConfig 真实 Ink UI 6 用例（unset、settings>legacy、显式 auto、CLI label/有效值分离及通知显示），离线测试"
+    notes: "2.1.311 native schema strings 含 auto/tmux/iterm2/in-process，默认值依冻结文档取 in-process；本任务保持既有 enum 与 CLI override。Config.tsx 读路径已用 getTeammateMode；clearCliTeammateModeOverride 写路径仍 GlobalConfig，保持已记录的 legacy 写路径范围"
     exclusion: null
     ownerBatch: 2
   - id: setting:terminalProgressBarEnabled
