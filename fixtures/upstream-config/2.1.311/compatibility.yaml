@@ -3386,7 +3386,7 @@ entries:
         evidence: "managed string/数组均强制且任一匹配即可；非 managed 单 string 预选，数组不预选、不强制"
       runtime:
         status: aligned
-        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow/SDK claude_authenticate；validateForceLoginOrg 支持数组，空数组、非 string/混合数组与 profile 失败均 fail closed；b4ForceLoginOrg 23 + b4SdkAuth 9 用例"
+        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow/SDK claude_authenticate；validateForceLoginOrg 支持数组，空数组、非 string/混合数组与 profile 失败均 fail closed；b4ForceLoginOrg 25 + b4SdkAuth 9 用例"
     notes: "PR #17 终审修复数组类型/校验与 OAuth 预选；独立复审补 SDK claude_authenticate 真实 wiring 与 malformed managed 输入 fail-closed；保留 managed-only enforcement 和 token/profile 校验。"
     exclusion: null
     ownerBatch: 4
@@ -5355,7 +5355,7 @@ entries:
         evidence: "按 SETTING_SOURCES 优先级过滤 enabled 来源后高到低求值；被忽略/非法值不遮挡合法回退；--environment 单会话最高；/remote-env 显式选择写 user 并清除 project/local 旧 default"
       runtime:
         status: aligned
-        evidence: "teleportToRemote POST 与 /remote-env 共用 resolver/fallback；remote policy 的非法 defaultEnvironmentId 单独回退 MDM 同名字段且保留 forceLoginOrgUUID 等其他 managed 字段；b4RemoteEnvironmentSources 25 用例（含空/单 project sources、顺序变化、非法 policy、Ink 选择后真实 POST 为 ccpool_new）"
+        evidence: "teleportToRemote POST 与 /remote-env 共用 resolver/fallback；remote policy 整对象 schema 失败后沿 MDM → managed file → HKCU 回退，仅保留原始 forceLoginOrgUUID 供 fail-closed 校验，其他非法字段不进入消费者；b4RemoteEnvironmentSources 26 用例（含空/单 project sources、顺序变化、非法 policy、Ink 选择后真实 POST 为 ccpool_new）"
     notes: "PR #17 独立复审修复 enabled-source 绕过、fallback 不一致、显式选择被旧 env_ 遮挡和非法 remote policy；2.1.311 native strings eRe()/Io()/dt 与 /remote-env user 写入/local 清理为证据。"
     exclusion: null
     ownerBatch: 4

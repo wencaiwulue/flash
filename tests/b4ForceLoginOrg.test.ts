@@ -224,8 +224,52 @@ describe('forceLoginOrgUUID managed validation', () => {
     expect(profile).not.toHaveBeenCalled()
   })
 
-  it('keeps managed org enforcement when an unrelated remote policy field is malformed', async () => {
+  it('uses validated MDM security fields without dropping the remote org pin', async () => {
     spyOn(
+      remoteManagedSettings,
+      'getRemoteManagedSettingsSyncFromCache',
+    ).mockReturnValue({
+      forceLoginOrgUUID: 'org-a',
+      allowManagedHooksOnly: 'invalid',
+    })
+    spyOn(mdmSettings, 'getMdmSettings').mockReturnValue({
+      settings: { allowManagedHooksOnly: true },
+      errors: [],
+    })
+    resetSettingsCache()
+
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      forceLoginOrgUUID: 'org-a',
+      allowManagedHooksOnly: true,
+    })
+  })
+
+  it('keeps a malformed remote org pin fail-closed during managed fallback', async () => {
+    spyOn(
+      remoteManagedSettings,
+      'getRemoteManagedSettingsSyncFromCache',
+    ).mockReturnValue({
+      forceLoginOrgUUID: 42,
+      allowManagedHooksOnly: 'invalid',
+    })
+    spyOn(mdmSettings, 'getMdmSettings').mockReturnValue({
+      settings: { allowManagedHooksOnly: true },
+      errors: [],
+    })
+    spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue({})
+    const profile = spyOn(
+      profileModule,
+      'getOauthProfileFromOauthToken',
+    ).mockResolvedValue({ organization: { uuid: 'org-a' } } as never)
+    resetSettingsCache()
+
+    const result = await validateForceLoginOrg()
+    expect(result.valid).toBe(false)
+    if (!result.valid) expect(result.message).toContain('must be a string')
+    expect(profile).not.toHaveBeenCalled()
+  })
+
+  it('keeps managed org enforcement when an unrelated remote policy field is malformed', async () => {    spyOn(
       remoteManagedSettings,
       'getRemoteManagedSettingsSyncFromCache',
     ).mockReturnValue({

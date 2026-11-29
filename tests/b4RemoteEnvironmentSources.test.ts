@@ -281,6 +281,30 @@ describe('remote.defaultEnvironmentId session creation', () => {
     expect(result.selectedEnvironmentSource).toBe('policySettings')
   })
 
+  it('continues to HKCU fallback for an invalid remote environment ID', async () => {
+    spyOn(settingsConstants, 'getEnabledSettingSources').mockReturnValue([
+      'policySettings',
+    ])
+    spyOn(
+      remoteManagedSettings,
+      'getRemoteManagedSettingsSyncFromCache',
+    ).mockReturnValue({ remote: { defaultEnvironmentId: 42 } })
+    spyOn(mdmSettings, 'getMdmSettings').mockReturnValue({
+      settings: {},
+      errors: [],
+    })
+    spyOn(mdmSettings, 'getHkcuSettings').mockReturnValue({
+      settings: remoteSettings('ccpool_managed'),
+      errors: [],
+    })
+    mockEnvironmentList()
+    resetSettingsCache()
+
+    const result = await getEnvironmentSelectionInfo()
+    expect(result.selectedEnvironment?.environment_id).toBe('ccpool_managed')
+    expect(result.selectedEnvironmentSource).toBe('policySettings')
+  })
+
   it('keeps CLI --environment precedence over settings', async () => {
     spyOn(authModule, 'checkAndRefreshOAuthTokenIfNeeded').mockResolvedValue(
       undefined,

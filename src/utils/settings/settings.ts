@@ -345,44 +345,39 @@ function getSettingsForSourceUncached(
   if (source === 'policySettings') {
     const remoteSettings = getRemoteManagedSettingsSyncFromCache()
     if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-      const defaultEnvironmentId =
-        remoteSettings.remote?.defaultEnvironmentId
-      if (
-        defaultEnvironmentId === undefined ||
-        typeof defaultEnvironmentId === 'string'
-      ) {
-        return remoteSettings
-      }
-
-      // Validate the field consumed by teleport without discarding unrelated
-      // managed security policy (notably forceLoginOrgUUID) on schema failure.
-      const mdmResult = getMdmSettings()
-      return {
-        ...remoteSettings,
-        remote: {
-          ...remoteSettings.remote,
-          defaultEnvironmentId:
-            mdmResult.settings.remote?.defaultEnvironmentId,
-        },
-      }
+      const parsed = SettingsSchema().safeParse(remoteSettings)
+      if (parsed.success) return parsed.data
     }
 
+    let fallbackSettings: SettingsJson | null = null
     const mdmResult = getMdmSettings()
     if (Object.keys(mdmResult.settings).length > 0) {
-      return mdmResult.settings
+      fallbackSettings = mdmResult.settings
+    } else {
+      const { settings: fileSettings } = loadManagedFileSettings()
+      if (fileSettings) {
+        fallbackSettings = fileSettings
+      } else {
+        const hkcu = getHkcuSettings()
+        if (Object.keys(hkcu.settings).length > 0) {
+          fallbackSettings = hkcu.settings
+        }
+      }
     }
 
-    const { settings: fileSettings } = loadManagedFileSettings()
-    if (fileSettings) {
-      return fileSettings
+    // An invalid remote object must not expose unvalidated fields to policy
+    // consumers. Preserve only the raw org pin so auth can reject malformed or
+    // empty values instead of mistaking schema fallback for an unset policy.
+    if (
+      remoteSettings &&
+      Object.prototype.hasOwnProperty.call(remoteSettings, 'forceLoginOrgUUID')
+    ) {
+      return {
+        ...(fallbackSettings ?? {}),
+        forceLoginOrgUUID: remoteSettings.forceLoginOrgUUID,
+      } as SettingsJson
     }
-
-    const hkcu = getHkcuSettings()
-    if (Object.keys(hkcu.settings).length > 0) {
-      return hkcu.settings
-    }
-
-    return null
+    return fallbackSettings
   }
 
   const settingsFilePath = getSettingsFilePathForSource(source)
