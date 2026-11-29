@@ -94,14 +94,20 @@ async function selectSecondEnvironment(options: {
   items: Array<{ environment_id: string; name: string; kind: string }>
   sources: Partial<Record<SettingSource, SettingsJson>>
   updateImplementation: typeof settingsModule.updateSettingsForSource
+  enabledSources?: SettingSource[]
 }) {
-  const { items, sources, updateImplementation } = options
+  const { items, sources, updateImplementation, enabledSources } = options
   spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue(
     sources.localSettings ?? sources.projectSettings ?? sources.userSettings ?? {},
   )
   spyOn(settingsModule, 'getSettingsForSource').mockImplementation(
     source => sources[source] ?? null,
   )
+  if (enabledSources) {
+    spyOn(settingsConstants, 'getEnabledSettingSources').mockReturnValue(
+      enabledSources,
+    )
+  }
   const update = spyOn(
     settingsModule,
     'updateSettingsForSource',
@@ -543,6 +549,66 @@ describe('/remote-env source-aware selection', () => {
     expect(sources.projectSettings?.remote?.defaultEnvironmentId).toBe('env_old')
     expect(resolveDefaultEnvironment().id).toBe('env_old')
   })
+
+  it('rejects selection without writes when user settings are disabled', async () => {
+    const { update, done, output } = await selectSecondEnvironment({
+      items: [
+        { environment_id: 'env_old', name: 'Old cloud', kind: 'anthropic_cloud' },
+        { environment_id: 'ccpool_new', name: 'New pool', kind: 'byoc' },
+      ],
+      sources: { projectSettings: remoteSettings('env_old') },
+      enabledSources: ['projectSettings'],
+      updateImplementation: () => ({ error: null }),
+    })
+
+    expect(update).not.toHaveBeenCalled()
+    expect(done).not.toHaveBeenCalled()
+    expect(output.replace(/\s+/g, ' ')).toContain('user settings are disabled')
+  })
+
+  it('does not clear a disabled local settings source during selection', async () => {
+    const { update, done } = await selectSecondEnvironment({
+      items: [
+        { environment_id: 'env_old', name: 'Old cloud', kind: 'anthropic_cloud' },
+        { environment_id: 'ccpool_new', name: 'New pool', kind: 'byoc' },
+      ],
+      sources: {
+        userSettings: {},
+        localSettings: remoteSettings('env_old'),
+      },
+      enabledSources: ['userSettings', 'projectSettings'],
+      updateImplementation: () => ({ error: null }),
+    })
+
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith('userSettings', {
+      remote: { defaultEnvironmentId: 'ccpool_new' },
+    })
+    expect(update).not.toHaveBeenCalledWith('localSettings', expect.anything())
+    expect(done).toHaveBeenCalled()
+  })
+
+  it.each(['flagSettings', 'policySettings'] as const)(
+    'reports a higher-priority %s environment pin after selection',
+    async source => {
+      const { done } = await selectSecondEnvironment({
+        items: [
+          { environment_id: 'env_old', name: 'Old cloud', kind: 'anthropic_cloud' },
+          { environment_id: 'ccpool_new', name: 'New pool', kind: 'byoc' },
+        ],
+        sources: {
+          userSettings: {},
+          [source]: remoteSettings('env_old'),
+        },
+        updateImplementation: () => ({ error: null }),
+      })
+
+      const message = done.mock.calls[0]?.[0] as string
+      expect(message).toContain('Set default remote environment')
+      expect(message).toContain('env_old')
+      expect(message).toContain('takes precedence')
+    },
+  )
 
   it('renders the ignored pool warning in the dialog', async () => {
     spyOn(

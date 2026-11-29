@@ -3386,7 +3386,7 @@ entries:
         evidence: "managed string/数组均强制且任一匹配即可；非 managed 单 string 预选，数组不预选、不强制"
       runtime:
         status: aligned
-        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow/SDK claude_authenticate；validateForceLoginOrg 支持数组，空数组、非 string/混合数组与 profile 失败均 fail closed；b4ForceLoginOrg 22 + b4SdkAuth 8 用例"
+        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow/SDK claude_authenticate；validateForceLoginOrg 支持数组，空数组、非 string/混合数组与 profile 失败均 fail closed；b4ForceLoginOrg 23 + b4SdkAuth 9 用例"
     notes: "PR #17 终审修复数组类型/校验与 OAuth 预选；独立复审补 SDK claude_authenticate 真实 wiring 与 malformed managed 输入 fail-closed；保留 managed-only enforcement 和 token/profile 校验。"
     exclusion: null
     ownerBatch: 4
@@ -4853,7 +4853,7 @@ entries:
         evidence: "按 user → --settings → managed 逐 options 字段及逐 server 合并，高优先级覆盖同名字段；数组复用 settingsMergeCustomizer append+dedupe"
       runtime:
         status: aligned
-        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options 且只读 enabled 来源；写入/删除只在 userSettings enabled 时读写该文件，敏感值仍入 secure storage；b4PluginConfigSources 27 用例"
+        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options 且只读 enabled 来源；userSettings disabled 时保存在 secureStorage 前明确失败；enabled 时写入/删除只读写该文件，敏感值仍入 secure storage；b4PluginConfigSources 27 用例"
     notes: "PR #17 终审修复 merged repository 注入及跨插件泄漏；独立复审补 enabled sources 与数组 append/dedupe；--settings 接受行为来自 2.1.311 二进制。"
     exclusion: null
     ownerBatch: 4
@@ -5355,7 +5355,7 @@ entries:
         evidence: "按 SETTING_SOURCES 优先级过滤 enabled 来源后高到低求值；被忽略/非法值不遮挡合法回退；--environment 单会话最高；/remote-env 显式选择写 user 并清除 project/local 旧 default"
       runtime:
         status: aligned
-        evidence: "teleportToRemote POST 与 /remote-env 共用 resolver/fallback；remote policy 先经 SettingsSchema 校验再回退 MDM；b4RemoteEnvironmentSources 21 用例（含空/单 project sources、顺序变化、非法 policy、Ink 选择后真实 POST 为 ccpool_new）"
+        evidence: "teleportToRemote POST 与 /remote-env 共用 resolver/fallback；remote policy 的非法 defaultEnvironmentId 单独回退 MDM 同名字段且保留 forceLoginOrgUUID 等其他 managed 字段；b4RemoteEnvironmentSources 25 用例（含空/单 project sources、顺序变化、非法 policy、Ink 选择后真实 POST 为 ccpool_new）"
     notes: "PR #17 独立复审修复 enabled-source 绕过、fallback 不一致、显式选择被旧 env_ 遮挡和非法 remote policy；2.1.311 native strings eRe()/Io()/dt 与 /remote-env user 写入/local 清理为证据。"
     exclusion: null
     ownerBatch: 4

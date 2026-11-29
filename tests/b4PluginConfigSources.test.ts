@@ -46,13 +46,15 @@ function mockSources(
       enabledSources,
     )
   }
+  const secureUpdate = mock(() => ({ success: true }))
   spyOn(secureStorageModule, 'getSecureStorage').mockReturnValue({
     name: 'test',
     read: () => secureStorage,
     readAsync: async () => secureStorage,
-    update: () => ({ success: true }),
+    update: secureUpdate,
     delete: () => true,
   })
+  return { secureUpdate }
 }
 
 beforeEach(() => clearPluginOptionsCache())
@@ -421,11 +423,11 @@ describe('pluginConfigs user writes', () => {
     })
   })
 
-  it('does not write MCP values to disabled user settings', () => {
-    mockSources(
+  it('rejects MCP saves before secure storage when user settings are disabled', () => {
+    const { secureUpdate } = mockSources(
       {},
       { userSettings: serverConfig('existing') },
-      null,
+      { pluginSecrets: { [`${pluginId}/${serverName}`]: { token: 'old' } } },
       ['projectSettings'],
     )
     const update = spyOn(
@@ -433,20 +435,23 @@ describe('pluginConfigs user writes', () => {
       'updateSettingsForSource',
     ).mockReturnValue({ error: null })
 
-    saveMcpServerUserConfig(
-      pluginId,
-      serverName,
-      { value: 'new' },
-      { value: { type: 'string', title: 'Value' } },
-    )
+    expect(() =>
+      saveMcpServerUserConfig(
+        pluginId,
+        serverName,
+        { token: 'new' },
+        { token: { type: 'string', title: 'Token', sensitive: true } },
+      ),
+    ).toThrow('user settings are disabled')
     expect(update).not.toHaveBeenCalled()
+    expect(secureUpdate).not.toHaveBeenCalled()
   })
 
-  it('does not write options to disabled user settings', () => {
-    mockSources(
+  it('rejects option saves before secure storage when user settings are disabled', () => {
+    const { secureUpdate } = mockSources(
       {},
       { userSettings: optionConfig('existing') },
-      null,
+      { pluginSecrets: { [pluginId]: { token: 'old' } } },
       ['projectSettings'],
     )
     const update = spyOn(
@@ -454,12 +459,15 @@ describe('pluginConfigs user writes', () => {
       'updateSettingsForSource',
     ).mockReturnValue({ error: null })
 
-    savePluginOptions(
-      pluginId,
-      { value: 'new' },
-      { value: { type: 'string', title: 'Value' } },
-    )
+    expect(() =>
+      savePluginOptions(
+        pluginId,
+        { token: 'new' },
+        { token: { type: 'string', title: 'Token', sensitive: true } },
+      ),
+    ).toThrow('user settings are disabled')
     expect(update).not.toHaveBeenCalled()
+    expect(secureUpdate).not.toHaveBeenCalled()
   })
 
   it('does not delete disabled user settings', () => {

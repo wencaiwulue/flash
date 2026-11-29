@@ -7,6 +7,7 @@ import { useKeybinding } from '../keybindings/useKeybinding.js'
 import { toError } from '../utils/errors.js'
 import { logError } from '../utils/log.js'
 import {
+  getEnabledSettingSources,
   getSettingSourceName,
   type SettingSource,
 } from '../utils/settings/constants.js'
@@ -16,6 +17,7 @@ import {
 } from '../utils/settings/settings.js'
 import {
   getEnvironmentSelectionInfo,
+  resolveDefaultEnvironment,
   type IgnoredEnvironment,
 } from '../utils/teleport/environmentSelection.js'
 import type { EnvironmentResource } from '../utils/teleport/environments.js'
@@ -90,6 +92,13 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       return
     }
 
+    const enabledSources = new Set(getEnabledSettingSources())
+    if (!enabledSources.has('userSettings')) {
+      setError('Cannot select a remote environment: user settings are disabled')
+      setLoadingState(null)
+      return
+    }
+
     // Write the trusted user selection first. If that fails, leave repository
     // overrides untouched. Later cleanup failures roll back earlier writes so
     // the dialog never reports a selection that the resolver will not use.
@@ -106,6 +115,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       },
     ]
     for (const source of ['projectSettings', 'localSettings'] as const) {
+      if (!enabledSources.has(source)) continue
       const previous =
         getSettingsForSource(source)?.remote?.defaultEnvironmentId
       if (previous !== undefined) {
@@ -144,8 +154,15 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       applied.push(write)
     }
 
+    const effective = resolveDefaultEnvironment()
+    const precedenceNote =
+      effective.id !== undefined &&
+      effective.id !== selectedEnv.environment_id &&
+      effective.source !== undefined
+        ? ` — note: ${getSettingSourceName(effective.source)} settings pin ${effective.id}, which takes precedence here`
+        : ''
     onDone(
-      `Set default remote environment to ${chalk.bold(selectedEnv.name)} (${selectedEnv.environment_id})`,
+      `Set default remote environment to ${chalk.bold(selectedEnv.name)} (${selectedEnv.environment_id})${precedenceNote}`,
     )
   }
 

@@ -1937,11 +1937,11 @@ export async function validateForceLoginOrg(
   // `claude ssh` remote: real auth lives on the local machine and is injected
   // by the proxy. The placeholder token can't be validated against the profile
   // endpoint. The local side already ran this check before establishing the session.
-  if (process.env.ANTHROPIC_UNIX_SOCKET) {
+  if (accessToken === undefined && process.env.ANTHROPIC_UNIX_SOCKET) {
     return { valid: true }
   }
 
-  if (!isAnthropicAuthEnabled()) {
+  if (accessToken === undefined && !isAnthropicAuthEnabled()) {
     return { valid: true }
   }
 

@@ -44,7 +44,7 @@ status: draft
 - **forceLoginOrgUUID** → `src/utils/auth.ts` `validateForceLoginOrg`（managed-enforced，非法值/profile 失败 fail closed）与 `getForceLoginOrgPreselection`；后者接入 `cli/handlers/auth.ts`、`ConsoleOAuthFlow.tsx`，并由 `entrypoints/sdk/auth.ts` 接入 `cli/print.ts` 的 SDK `claude_authenticate` URL 流。
 - **pluginTrustMessage** → `src/utils/plugins/marketplaceHelpers.ts:184`（managed-only）。
 - **pluginConfigs** → `mcpbHandler.ts` 的 `getPluginConfigFromAllowedSources` 同时供 MCP server 与 `pluginOptionsStorage.ts` 的 options 读取，仅遍历 enabled user/flag/managed；对象按优先级覆盖，数组复用 `settingsMergeCustomizer` append+dedupe。保存/删除只在 user source enabled 时针对 user settings，敏感值仍走 secure storage。
-- **remote.defaultEnvironmentId** → `teleport/environmentSelection.ts` 的 `resolveDefaultEnvironment` 仅按 enabled 来源求值；`teleport.tsx` 与 `/remote-env` 共用 cloud → 非 bridge → 首项 fallback。`RemoteEnvironmentDialog.tsx` 显示被忽略的 pool，显式选择写 user settings 并清除 project/local 旧 default。remote policy 在 per-source loader 中先过 schema，非法时回退下一 managed 来源。
+- **remote.defaultEnvironmentId** → `teleport/environmentSelection.ts` 的 `resolveDefaultEnvironment` 仅按 enabled 来源求值；`teleport.tsx` 与 `/remote-env` 共用 cloud → 非 bridge → 首项 fallback。`RemoteEnvironmentDialog.tsx` 显示被忽略的 pool，显式选择写 user settings 并清除 project/local 旧 default。remote policy 的非法 defaultEnvironmentId 单独回退 MDM 同名字段，不丢弃同对象中的 managed 安全字段。
 
 ### 决策表（4 条 aligned）
 
@@ -141,3 +141,14 @@ coverage：[upstream-config-b4-integration-managed.yaml](../../architecture/cove
 13. pluginConfigs 恢复 built-in marketplace 的 alias/bare-ID → full-ID 读取顺序，跨来源合并仍遵守 enabled/trusted 过滤和 full-ID 字段优先级。
 
 红绿证据：首轮 8 项整改记录为 teleport **11 pass / 7 fail → 18 pass / 0 fail**、plugin **14 pass / 9 fail → 23 pass / 0 fail**、managed 输入 **11 pass / 6 fail**，SDK starter 初红为模块/接线缺失；后续 5 项在同一真实消费者套件中补充回归；中断代理未留下可核验的逐项 RED 计数，因此不虚构红测数字。最终单文件结果为 forceLoginOrg **22 pass**、plugin **27 pass**、remote **21 pass**、SDK auth **8 pass**，均 0 fail；focused 七文件 **96 pass / 0 fail**，typecheck、matrix batch 4 与 design gate 均通过。所有 OAuth、profile、环境列表与 POST 均为离线 double，未访问真实服务。
+
+## 13. PR #17 二次独立复审整改（2026-11-29）
+
+二次复审的跨组件测试补足了首轮只看单文件的盲区：
+
+1. remote managed settings 不再因任一字段 schema 失败而整份丢弃。仅对非法 `remote.defaultEnvironmentId` 使用 MDM 的对应字段回退，原始 `forceLoginOrgUUID` 等其他 managed 字段保留，因此非法组织配置仍由 `validateForceLoginOrg` fail closed，合法组织 pin 不会被静默移除。
+2. `validateForceLoginOrg(accessToken)` 对 SDK 新返回 token 跳过 SSH/ambient-auth 的既有豁免；无参数 CLI 调用保持原行为。`ANTHROPIC_AUTH_TOKEN` 不再让 headless SDK 的错误组织 OAuth token 绕过校验。
+3. `/remote-env` 在 user source 未启用时拒绝写入并显示错误；project/local 只清理 enabled 文件。写完后重新解析有效值，并按 2.1.311 native 原文追加 `settings pin …, which takes precedence here`，不再把 flag/managed 的旧默认值掩盖成无提示成功。
+4. MCP 与 options 保存在任何 secureStorage 读取、更新或 scrub 前检查 user source；disabled 时抛出明确错误，不再只写敏感值或只 scrub 旧值后静默返回。
+
+本轮直接观察 RED **76 pass / 8 fail**，最小修复后为 **84 pass / 0 fail**；其中唯一后续调整是把 managed 错误断言改成既有 env-token 分支的 `Required organization: org-a` 文案。完整 focused 七文件 **102 pass / 0 fail**，matrix/design 门禁保持通过。

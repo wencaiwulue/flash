@@ -133,6 +133,21 @@ describe('SDK claude_authenticate managed organization validation', () => {
     expect(install).not.toHaveBeenCalled()
   })
 
+  it('does not let an ambient API token bypass validation of a newly returned OAuth token', async () => {
+    process.env.ANTHROPIC_AUTH_TOKEN = 'ambient-api-token'
+    mockManagedOrg('org-a')
+    spyOn(
+      profileModule,
+      'getOauthProfileFromOauthToken',
+    ).mockResolvedValue({ organization: { uuid: 'org-b' } } as never)
+    const install = spyOn(authHandler, 'installOAuthTokens').mockResolvedValue()
+
+    await expect(installSDKOAuthTokens(tokens)).rejects.toThrow(
+      'requires organization org-a',
+    )
+    expect(install).not.toHaveBeenCalled()
+  })
+
   it('validates the returned token before installing a permitted organization', async () => {
     mockManagedOrg(['org-a', 'org-b'])
     const events: string[] = []

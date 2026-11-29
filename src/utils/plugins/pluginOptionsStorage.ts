@@ -94,6 +94,9 @@ export function savePluginOptions(
   values: PluginOptionValues,
   schema: PluginOptionSchema,
 ): void {
+  if (!getEnabledSettingSources().includes('userSettings')) {
+    throw new Error('Cannot save plugin options: user settings are disabled')
+  }
   const nonSensitive: PluginOptionValues = {}
   const sensitive: Record<string, string> = {}
 

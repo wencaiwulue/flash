@@ -345,8 +345,26 @@ function getSettingsForSourceUncached(
   if (source === 'policySettings') {
     const remoteSettings = getRemoteManagedSettingsSyncFromCache()
     if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-      const parsed = SettingsSchema().safeParse(remoteSettings)
-      if (parsed.success) return parsed.data
+      const defaultEnvironmentId =
+        remoteSettings.remote?.defaultEnvironmentId
+      if (
+        defaultEnvironmentId === undefined ||
+        typeof defaultEnvironmentId === 'string'
+      ) {
+        return remoteSettings
+      }
+
+      // Validate the field consumed by teleport without discarding unrelated
+      // managed security policy (notably forceLoginOrgUUID) on schema failure.
+      const mdmResult = getMdmSettings()
+      return {
+        ...remoteSettings,
+        remote: {
+          ...remoteSettings.remote,
+          defaultEnvironmentId:
+            mdmResult.settings.remote?.defaultEnvironmentId,
+        },
+      }
     }
 
     const mdmResult = getMdmSettings()

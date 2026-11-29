@@ -16,6 +16,9 @@ import {
 } from '../src/utils/auth.ts'
 import * as authModule from '../src/utils/auth.ts'
 import * as settingsModule from '../src/utils/settings/settings.ts'
+import { resetSettingsCache } from '../src/utils/settings/settingsCache.ts'
+import * as remoteManagedSettings from '../src/services/remoteManagedSettings/syncCacheState.ts'
+import * as mdmSettings from '../src/utils/settings/mdm/settings.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 
 const originalEnv = {
@@ -46,6 +49,7 @@ describe('forceLoginOrgUUID managed validation', () => {
   afterEach(() => {
     mock.restore()
     clearOAuthTokenCache()
+    resetSettingsCache()
     if (originalEnv.oauthToken === undefined) {
       delete process.env.CLAUDE_CODE_OAUTH_TOKEN
     } else {
@@ -218,6 +222,34 @@ describe('forceLoginOrgUUID managed validation', () => {
 
     expect(await validateForceLoginOrg()).toEqual({ valid: true })
     expect(profile).not.toHaveBeenCalled()
+  })
+
+  it('keeps managed org enforcement when an unrelated remote policy field is malformed', async () => {
+    spyOn(
+      remoteManagedSettings,
+      'getRemoteManagedSettingsSyncFromCache',
+    ).mockReturnValue({
+      forceLoginOrgUUID: 'org-a',
+      remote: { defaultEnvironmentId: 42 },
+    })
+    spyOn(mdmSettings, 'getMdmSettings').mockReturnValue({
+      settings: { remote: { defaultEnvironmentId: 'env_mdm' } },
+      errors: [],
+    })
+    spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue({})
+    spyOn(
+      profileModule,
+      'getOauthProfileFromOauthToken',
+    ).mockResolvedValue({ organization: { uuid: 'org-b' } } as never)
+    resetSettingsCache()
+
+    const result = await validateForceLoginOrg()
+    expect(result.valid).toBe(false)
+    if (!result.valid) expect(result.message).toContain('Required organization: org-a')
+    expect(settingsModule.getSettingsForSource('policySettings')).toMatchObject({
+      forceLoginOrgUUID: 'org-a',
+      remote: { defaultEnvironmentId: 'env_mdm' },
+    })
   })
 })
 

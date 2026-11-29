@@ -269,6 +269,9 @@ export function saveMcpServerUserConfig(
   schema: UserConfigSchema,
 ): void {
   try {
+    if (!getEnabledSettingSources().includes('userSettings')) {
+      throw new Error('Cannot save plugin configuration: user settings are disabled')
+    }
     const nonSensitive: UserConfigValues = {}
     const sensitive: Record<string, string> = {}
 
