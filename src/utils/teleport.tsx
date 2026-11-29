@@ -64,7 +64,10 @@ import {
   getOAuthHeaders,
   type SessionResource,
 } from './teleport/api.js'
-import { resolveDefaultEnvironment } from './teleport/environmentSelection.js'
+import {
+  resolveDefaultEnvironment,
+  selectFallbackEnvironment,
+} from './teleport/environmentSelection.js'
 import { fetchEnvironments } from './teleport/environments.js'
 import { createAndUploadGitBundle } from './teleport/gitBundle.js'
 
@@ -1354,9 +1357,7 @@ export async function teleportToRemote(options: {
         environments.find(
           env => env.environment_id === defaultEnvironmentId,
         )) ||
-      cloudEnv ||
-      environments.find(env => env.kind !== 'bridge') ||
-      environments[0]
+      selectFallbackEnvironment(environments)
 
     if (!selectedEnvironment) {
       logError(new Error('No environments available for session creation'))

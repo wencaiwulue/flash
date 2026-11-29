@@ -12,9 +12,16 @@ import { AppStateProvider } from '../src/state/AppState.tsx'
 import * as oauthClient from '../src/services/oauth/client.ts'
 import * as settingsModule from '../src/utils/settings/settings.ts'
 import type { SettingSource } from '../src/utils/settings/constants.ts'
+import * as settingsConstants from '../src/utils/settings/constants.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
+import { resetSettingsCache } from '../src/utils/settings/settingsCache.ts'
+import * as remoteManagedSettings from '../src/services/remoteManagedSettings/syncCacheState.ts'
+import * as mdmSettings from '../src/utils/settings/mdm/settings.ts'
 import * as environmentSelectionModule from '../src/utils/teleport/environmentSelection.ts'
-import { getEnvironmentSelectionInfo } from '../src/utils/teleport/environmentSelection.ts'
+import {
+  getEnvironmentSelectionInfo,
+  resolveDefaultEnvironment,
+} from '../src/utils/teleport/environmentSelection.ts'
 import * as environmentsModule from '../src/utils/teleport/environments.ts'
 import { teleportToRemote } from '../src/utils/teleport.tsx'
 
@@ -35,20 +42,26 @@ function remoteSettings(defaultEnvironmentId: string): SettingsJson {
 function mockSettings(
   merged: SettingsJson,
   sources: Partial<Record<SettingSource, SettingsJson>>,
+  enabledSources?: SettingSource[],
 ) {
   spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue(merged)
   spyOn(settingsModule, 'getSettingsForSource').mockImplementation(
     source => sources[source] ?? null,
   )
+  if (enabledSources) {
+    spyOn(settingsConstants, 'getEnabledSettingSources').mockReturnValue(
+      enabledSources,
+    )
+  }
 }
 
-function mockEnvironmentList() {
+function mockEnvironmentList(items = environments) {
   spyOn(environmentsModule, 'fetchEnvironments').mockResolvedValue(
-    environments as never,
+    items as never,
   )
 }
 
-async function createSessionAndReadEnvironment() {
+async function createSessionAndReadEnvironment(items = environments) {
   spyOn(authModule, 'checkAndRefreshOAuthTokenIfNeeded').mockResolvedValue(
     undefined,
   )
@@ -60,7 +73,7 @@ async function createSessionAndReadEnvironment() {
     null,
   )
   spyOn(gitModule, 'findGitRoot').mockReturnValue(null)
-  mockEnvironmentList()
+  mockEnvironmentList(items)
   const post = spyOn(axios, 'post').mockResolvedValue({
     status: 200,
     data: { id: 'session-id', title: 'Test session' },
@@ -77,7 +90,68 @@ async function createSessionAndReadEnvironment() {
   return body.environment_id
 }
 
-afterEach(() => mock.restore())
+async function selectSecondEnvironment(options: {
+  items: Array<{ environment_id: string; name: string; kind: string }>
+  sources: Partial<Record<SettingSource, SettingsJson>>
+  updateImplementation: typeof settingsModule.updateSettingsForSource
+}) {
+  const { items, sources, updateImplementation } = options
+  spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue(
+    sources.localSettings ?? sources.projectSettings ?? sources.userSettings ?? {},
+  )
+  spyOn(settingsModule, 'getSettingsForSource').mockImplementation(
+    source => sources[source] ?? null,
+  )
+  const update = spyOn(
+    settingsModule,
+    'updateSettingsForSource',
+  ).mockImplementation(updateImplementation)
+  mockEnvironmentList(items)
+  const stdout = new PassThrough()
+  let output = ''
+  stdout.on('data', chunk => {
+    output += chunk.toString()
+  })
+  const stdin = new PassThrough() as PassThrough & {
+    isTTY: boolean
+    setRawMode: (value: boolean) => void
+    ref: () => void
+    unref: () => void
+  }
+  stdin.isTTY = true
+  stdin.setRawMode = () => {}
+  stdin.ref = () => {}
+  stdin.unref = () => {}
+  const done = mock()
+  const instance = await render(
+    React.createElement(
+      AppStateProvider,
+      null,
+      React.createElement(
+        KeybindingSetup,
+        null,
+        React.createElement(RemoteEnvironmentDialog, { onDone: done }),
+      ),
+    ),
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+    },
+  )
+  await new Promise(resolve => setTimeout(resolve, 20))
+  stdin.write('\x1b[B')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  stdin.write('\r')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  instance.unmount()
+  return { update, done, output }
+}
+
+afterEach(() => {
+  mock.restore()
+  resetSettingsCache()
+})
 
 describe('remote.defaultEnvironmentId session creation', () => {
   it.each(['projectSettings', 'localSettings'] as const)(
@@ -112,6 +186,93 @@ describe('remote.defaultEnvironmentId session creation', () => {
       projectSettings: remoteSettings('env_project'),
     })
     expect(await createSessionAndReadEnvironment()).toBe('env_project')
+  })
+
+  it('does not resolve any file-based value when settingSources is empty', async () => {
+    mockSettings(
+      remoteSettings('ccpool_managed'),
+      {
+        userSettings: remoteSettings('env_project'),
+        projectSettings: remoteSettings('ccpool_project'),
+        policySettings: remoteSettings('ccpool_managed'),
+      },
+      [],
+    )
+    expect(await createSessionAndReadEnvironment()).toBe('env_cloud')
+  })
+
+  it('uses only project settings when it is the sole enabled file source', async () => {
+    mockSettings(
+      remoteSettings('ccpool_managed'),
+      {
+        userSettings: remoteSettings('ccpool_user'),
+        projectSettings: remoteSettings('env_project'),
+        policySettings: remoteSettings('ccpool_managed'),
+      },
+      ['projectSettings'],
+    )
+    expect(await createSessionAndReadEnvironment()).toBe('env_project')
+  })
+
+  it('does not let disabled local or managed values block an enabled user pool', async () => {
+    mockSettings(
+      remoteSettings('env_project'),
+      {
+        userSettings: remoteSettings('ccpool_user'),
+        localSettings: remoteSettings('ccpool_local'),
+        policySettings: remoteSettings('env_project'),
+      },
+      ['userSettings'],
+    )
+    expect(await createSessionAndReadEnvironment()).toBe('ccpool_user')
+  })
+
+  it('uses the same anthropic_cloud fallback for display and teleport', async () => {
+    const ordered = [
+      { environment_id: 'ccpool_byoc', name: 'BYOC', kind: 'byoc' },
+      { environment_id: 'env_ordered_cloud', name: 'Cloud', kind: 'anthropic_cloud' },
+      { environment_id: 'env_bridge', name: 'Bridge', kind: 'bridge' },
+    ]
+    mockSettings({}, {})
+    expect(await createSessionAndReadEnvironment(ordered)).toBe(
+      'env_ordered_cloud',
+    )
+    const info = await getEnvironmentSelectionInfo()
+    expect(info.selectedEnvironment?.environment_id).toBe('env_ordered_cloud')
+  })
+
+  it('ignores a malformed policy value and falls back to a valid user value', async () => {
+    mockSettings(
+      {},
+      {
+        userSettings: remoteSettings('ccpool_user'),
+        policySettings: {
+          remote: { defaultEnvironmentId: 42 },
+        } as unknown as SettingsJson,
+      },
+      ['userSettings', 'policySettings'],
+    )
+    expect(await createSessionAndReadEnvironment()).toBe('ccpool_user')
+  })
+
+  it('rejects malformed remote policy and falls back to valid MDM settings', async () => {
+    spyOn(settingsConstants, 'getEnabledSettingSources').mockReturnValue([
+      'policySettings',
+    ])
+    spyOn(
+      remoteManagedSettings,
+      'getRemoteManagedSettingsSyncFromCache',
+    ).mockReturnValue({ remote: { defaultEnvironmentId: 42 } })
+    spyOn(mdmSettings, 'getMdmSettings').mockReturnValue({
+      settings: remoteSettings('ccpool_managed'),
+      errors: [],
+    })
+    mockEnvironmentList()
+    resetSettingsCache()
+
+    const result = await getEnvironmentSelectionInfo()
+    expect(result.selectedEnvironment?.environment_id).toBe('ccpool_managed')
+    expect(result.selectedEnvironmentSource).toBe('policySettings')
   })
 
   it('keeps CLI --environment precedence over settings', async () => {
@@ -235,6 +396,152 @@ describe('/remote-env source-aware selection', () => {
     expect(update).toHaveBeenCalledWith('userSettings', {
       remote: { defaultEnvironmentId: 'ccpool_project' },
     })
+  })
+
+  it('makes an explicit pool selection win over stale project and local env_ defaults', async () => {
+    const ordered = [
+      { environment_id: 'env_old', name: 'Old cloud', kind: 'anthropic_cloud' },
+      { environment_id: 'ccpool_new', name: 'New pool', kind: 'byoc' },
+    ]
+    const sources: Partial<Record<SettingSource, SettingsJson>> = {
+      userSettings: {},
+      projectSettings: remoteSettings('env_old'),
+      localSettings: remoteSettings('env_old'),
+    }
+    spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue(
+      remoteSettings('env_old'),
+    )
+    spyOn(settingsModule, 'getSettingsForSource').mockImplementation(
+      source => sources[source] ?? null,
+    )
+    const update = spyOn(
+      settingsModule,
+      'updateSettingsForSource',
+    ).mockImplementation((source, settings) => {
+      const existing = sources[source] ?? {}
+      sources[source] = {
+        ...existing,
+        ...settings,
+        remote: { ...existing.remote, ...settings.remote },
+      }
+      return { error: null }
+    })
+    mockEnvironmentList(ordered)
+    const stdout = new PassThrough()
+    const stdin = new PassThrough() as PassThrough & {
+      isTTY: boolean
+      setRawMode: (value: boolean) => void
+      ref: () => void
+      unref: () => void
+    }
+    stdin.isTTY = true
+    stdin.setRawMode = () => {}
+    stdin.ref = () => {}
+    stdin.unref = () => {}
+    const done = mock()
+    const instance = await render(
+      React.createElement(
+        AppStateProvider,
+        null,
+        React.createElement(
+          KeybindingSetup,
+          null,
+          React.createElement(RemoteEnvironmentDialog, { onDone: done }),
+        ),
+      ),
+      {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        patchConsole: false,
+      },
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+    stdin.write('\x1b[B')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    stdin.write('\r')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    instance.unmount()
+
+    expect(update).toHaveBeenCalledWith('userSettings', {
+      remote: { defaultEnvironmentId: 'ccpool_new' },
+    })
+    expect(update).toHaveBeenCalledWith('projectSettings', {
+      remote: { defaultEnvironmentId: undefined },
+    })
+    expect(update).toHaveBeenCalledWith('localSettings', {
+      remote: { defaultEnvironmentId: undefined },
+    })
+    expect(done).toHaveBeenCalled()
+    expect(await createSessionAndReadEnvironment(ordered)).toBe('ccpool_new')
+  })
+
+  it.each([
+    'Invalid JSON syntax in settings file at /tmp/settings.json',
+    'EACCES: permission denied',
+  ])('reports a user-settings write failure without changing the selection: %s', async message => {
+    const items = [
+      { environment_id: 'env_old', name: 'Old cloud', kind: 'anthropic_cloud' },
+      { environment_id: 'ccpool_new', name: 'New pool', kind: 'byoc' },
+    ]
+    const sources: Partial<Record<SettingSource, SettingsJson>> = {
+      userSettings: {},
+      projectSettings: remoteSettings('env_old'),
+      localSettings: remoteSettings('env_old'),
+    }
+    const { update, done, output } = await selectSecondEnvironment({
+      items,
+      sources,
+      updateImplementation: source =>
+        source === 'userSettings'
+          ? { error: new Error(message) }
+          : { error: null },
+    })
+
+    expect(done).not.toHaveBeenCalled()
+    expect(output.replace(/\s+/g, ' ')).toContain(message)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith('userSettings', {
+      remote: { defaultEnvironmentId: 'ccpool_new' },
+    })
+    expect(resolveDefaultEnvironment().id).toBe('env_old')
+  })
+
+  it('rolls back earlier writes when clearing a repository override fails', async () => {
+    const items = [
+      { environment_id: 'env_old', name: 'Old cloud', kind: 'anthropic_cloud' },
+      { environment_id: 'ccpool_new', name: 'New pool', kind: 'byoc' },
+    ]
+    const sources: Partial<Record<SettingSource, SettingsJson>> = {
+      userSettings: remoteSettings('env_user_previous'),
+      projectSettings: remoteSettings('env_old'),
+      localSettings: remoteSettings('env_old'),
+    }
+    const { done, output } = await selectSecondEnvironment({
+      items,
+      sources,
+      updateImplementation: (source, settings) => {
+        if (source === 'localSettings') {
+          return { error: new Error('EACCES: local settings are read-only') }
+        }
+        const existing = sources[source] ?? {}
+        sources[source] = {
+          ...existing,
+          ...settings,
+          remote: { ...existing.remote, ...settings.remote },
+        }
+        return { error: null }
+      },
+    })
+
+    expect(done).not.toHaveBeenCalled()
+    expect(output.replace(/\s+/g, ' ')).toContain(
+      'EACCES: local settings are read-only',
+    )
+    expect(sources.userSettings?.remote?.defaultEnvironmentId).toBe(
+      'env_user_previous',
+    )
+    expect(sources.projectSettings?.remote?.defaultEnvironmentId).toBe('env_old')
+    expect(resolveDefaultEnvironment().id).toBe('env_old')
   })
 
   it('renders the ignored pool warning in the dialog', async () => {

@@ -17,6 +17,7 @@ import type { LoadedPlugin } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
 import { logError } from '../log.js'
 import { getSecureStorage } from '../secureStorage/index.js'
+import { getEnabledSettingSources } from '../settings/constants.js'
 import {
   getSettingsForSource,
   updateSettingsForSource,
@@ -156,14 +157,21 @@ export function savePluginOptions(
   //
   // Read and mutate only the user file; merged settings would copy
   // repository-scoped pluginConfigs into ~/.claude/settings.json.
-  const settings = getSettingsForSource('userSettings') ?? {}
-  const existingInSettings = settings.pluginConfigs?.[pluginId]?.options ?? {}
+  const userSettingsEnabled =
+    getEnabledSettingSources().includes('userSettings')
+  const settings = userSettingsEnabled
+    ? (getSettingsForSource('userSettings') ?? {})
+    : {}
+  const existingInSettings = userSettingsEnabled
+    ? (settings.pluginConfigs?.[pluginId]?.options ?? {})
+    : {}
   const keysToScrubFromSettings = Object.keys(existingInSettings).filter(k =>
     sensitiveKeysInThisSave.has(k),
   )
   if (
-    Object.keys(nonSensitive).length > 0 ||
-    keysToScrubFromSettings.length > 0
+    userSettingsEnabled &&
+    (Object.keys(nonSensitive).length > 0 ||
+      keysToScrubFromSettings.length > 0)
   ) {
     if (!settings.pluginConfigs) {
       settings.pluginConfigs = {}
@@ -217,7 +225,9 @@ export function deletePluginOptions(pluginId: string): void {
   // mergeWith-deletion contract is internal plumbing — it shouldn't shape
   // the Zod schema. enabledPlugins gets away with it only because its other
   // arms (string[] | boolean) are non-objects that stay distinct.
-  const settings = getSettingsForSource('userSettings') ?? {}
+  const settings = getEnabledSettingSources().includes('userSettings')
+    ? (getSettingsForSource('userSettings') ?? {})
+    : {}
   type PluginConfigs = NonNullable<typeof settings.pluginConfigs>
   if (settings.pluginConfigs?.[pluginId]) {
     // Partial<Record<K,V>> = Record<K, V | undefined> — gives us the widening

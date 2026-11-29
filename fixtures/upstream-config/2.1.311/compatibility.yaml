@@ -3360,9 +3360,12 @@ entries:
       - src/utils/auth.ts
       - src/cli/handlers/auth.ts
       - src/components/ConsoleOAuthFlow.tsx
+      - src/entrypoints/sdk/auth.ts
+      - src/cli/print.ts
     tests:
       - tests/b4IntegrationSettings.test.ts
       - tests/b4ForceLoginOrg.test.ts
+      - tests/b4SdkAuth.test.ts
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
     dimensions:
@@ -3383,8 +3386,8 @@ entries:
         evidence: "managed string/数组均强制且任一匹配即可；非 managed 单 string 预选，数组不预选、不强制"
       runtime:
         status: aligned
-        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow；validateForceLoginOrg 支持数组、空数组 fail closed、profile 失败 fail closed；b4ForceLoginOrg 11 用例（含 profile 失败 fail closed、非 managed 数组不强制）"
-    notes: "PR #17 终审修复数组类型/校验与 OAuth 预选；保留 managed-only enforcement 和 token/profile 校验。"
+        evidence: "getForceLoginOrgPreselection 接入 CLI/ConsoleOAuthFlow/SDK claude_authenticate；validateForceLoginOrg 支持数组，空数组、非 string/混合数组与 profile 失败均 fail closed；b4ForceLoginOrg 22 + b4SdkAuth 8 用例"
+    notes: "PR #17 终审修复数组类型/校验与 OAuth 预选；独立复审补 SDK claude_authenticate 真实 wiring 与 malformed managed 输入 fail-closed；保留 managed-only enforcement 和 token/profile 校验。"
     exclusion: null
     ownerBatch: 4
 
@@ -4844,14 +4847,14 @@ entries:
         evidence: "上游 unset；无配置时 MCP 返回 null、options 返回空对象"
       source:
         status: aligned
-        evidence: "文档 User or managed；2.1.311 native strings TK=[userSettings,flagSettings,policySettings]；project/local 不生效"
+        evidence: "文档 User or managed；2.1.311 native strings TK=[userSettings,flagSettings,policySettings] 且经 Io() enabled set 过滤；project/local 与 disabled user/flag/managed 不生效"
       precedence:
         status: aligned
-        evidence: "按 user → --settings → managed 逐 options 字段及逐 server 合并，高优先级覆盖同名字段"
+        evidence: "按 user → --settings → managed 逐 options 字段及逐 server 合并，高优先级覆盖同名字段；数组复用 settingsMergeCustomizer append+dedupe"
       runtime:
         status: aligned
-        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options；写入/删除只读写 userSettings，敏感值仍入 secure storage；b4PluginConfigSources 14 用例"
-    notes: "PR #17 终审修复 merged repository 注入及写入 user settings 时的跨插件泄漏；--settings 接受行为来自 2.1.311 二进制。"
+        evidence: "getPluginConfigFromAllowedSources 同时服务 mcpServers/options 且只读 enabled 来源；写入/删除只在 userSettings enabled 时读写该文件，敏感值仍入 secure storage；b4PluginConfigSources 27 用例"
+    notes: "PR #17 终审修复 merged repository 注入及跨插件泄漏；独立复审补 enabled sources 与数组 append/dedupe；--settings 接受行为来自 2.1.311 二进制。"
     exclusion: null
     ownerBatch: 4
 
@@ -5325,6 +5328,7 @@ entries:
     spec: upstream-config-b4-integration-managed
     implementation:
       - src/utils/settings/types.ts
+      - src/utils/settings/settings.ts
       - src/utils/teleport.tsx
       - src/utils/teleport/environmentSelection.ts
       - src/components/RemoteEnvironmentDialog.tsx
@@ -5342,17 +5346,17 @@ entries:
         evidence: "z.string() = 上游 string"
       default:
         status: aligned
-        evidence: "unset：优先 anthropic_cloud，再选非 bridge，最后首项；既有 teleport 选择顺序不变"
+        evidence: "unset：teleport 与 /remote-env 共用 selectFallbackEnvironment，优先 anthropic_cloud，再选非 bridge，最后首项"
       source:
         status: aligned
-        evidence: "Any file；resolveDefaultEnvironment 逐源读取，ccpool_ 仅 user/managed/--settings；project/local 值记录为 ignored"
+        evidence: "Any file；resolveDefaultEnvironment 仅遍历 getEnabledSettingSources，ccpool_ 仅 enabled user/managed/--settings；enabled project/local 值记录为 ignored；非法 policy 值不信任并回退"
       precedence:
         status: aligned
-        evidence: "SETTING_SOURCES 高到低求值；被忽略的 ccpool_ 不遮挡较低合法值；env_ 正常合并优先；--environment 单会话最高"
+        evidence: "按 SETTING_SOURCES 优先级过滤 enabled 来源后高到低求值；被忽略/非法值不遮挡合法回退；--environment 单会话最高；/remote-env 显式选择写 user 并清除 project/local 旧 default"
       runtime:
         status: aligned
-        evidence: "teleportToRemote 请求 environment_id 使用 resolver；/remote-env 渲染 ignored pool 警告；b4RemoteEnvironmentSources 11 用例（含真实 POST body、Ink render 与 ccpool_ 选择写入 userSettings）"
-    notes: "PR #17 终审修复 repository ccpool_ 导向与合法低优先级回退；2.1.311 native strings dt=[policySettings,flagSettings,userSettings]。"
+        evidence: "teleportToRemote POST 与 /remote-env 共用 resolver/fallback；remote policy 先经 SettingsSchema 校验再回退 MDM；b4RemoteEnvironmentSources 21 用例（含空/单 project sources、顺序变化、非法 policy、Ink 选择后真实 POST 为 ccpool_new）"
+    notes: "PR #17 独立复审修复 enabled-source 绕过、fallback 不一致、显式选择被旧 env_ 遮挡和非法 remote policy；2.1.311 native strings eRe()/Io()/dt 与 /remote-env user 写入/local 清理为证据。"
     exclusion: null
     ownerBatch: 4
 

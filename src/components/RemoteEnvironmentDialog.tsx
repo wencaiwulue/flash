@@ -10,7 +10,10 @@ import {
   getSettingSourceName,
   type SettingSource,
 } from '../utils/settings/constants.js'
-import { updateSettingsForSource } from '../utils/settings/settings.js'
+import {
+  getSettingsForSource,
+  updateSettingsForSource,
+} from '../utils/settings/settings.js'
 import {
   getEnvironmentSelectionInfo,
   type IgnoredEnvironment,
@@ -31,6 +34,10 @@ type Props = {
 }
 
 type LoadingState = 'loading' | 'updating' | null
+type RemoteEnvironmentSettingSource =
+  | 'userSettings'
+  | 'projectSettings'
+  | 'localSettings'
 
 export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
   const [loadingState, setLoadingState] = useState<LoadingState>('loading')
@@ -83,16 +90,59 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       return
     }
 
-    updateSettingsForSource(
-      selectedEnv.environment_id.startsWith('ccpool_')
-        ? 'userSettings'
-        : 'localSettings',
+    // Write the trusted user selection first. If that fails, leave repository
+    // overrides untouched. Later cleanup failures roll back earlier writes so
+    // the dialog never reports a selection that the resolver will not use.
+    const writes: Array<{
+      source: RemoteEnvironmentSettingSource
+      value: string | undefined
+      previous: string | undefined
+    }> = [
       {
-        remote: {
-          defaultEnvironmentId: selectedEnv.environment_id,
-        },
+        source: 'userSettings',
+        value: selectedEnv.environment_id,
+        previous: getSettingsForSource('userSettings')?.remote
+          ?.defaultEnvironmentId,
       },
-    )
+    ]
+    for (const source of ['projectSettings', 'localSettings'] as const) {
+      const previous =
+        getSettingsForSource(source)?.remote?.defaultEnvironmentId
+      if (previous !== undefined) {
+        writes.push({ source, value: undefined, previous })
+      }
+    }
+
+    const applied: typeof writes = []
+    for (const write of writes) {
+      const result = updateSettingsForSource(write.source, {
+        remote: { defaultEnvironmentId: write.value },
+      })
+      if (result.error) {
+        logError(result.error)
+        const rollbackErrors: string[] = []
+        for (const appliedWrite of [...applied].reverse()) {
+          const rollback = updateSettingsForSource(appliedWrite.source, {
+            remote: { defaultEnvironmentId: appliedWrite.previous },
+          })
+          if (rollback.error) {
+            logError(rollback.error)
+            rollbackErrors.push(
+              `${getSettingSourceName(appliedWrite.source)}: ${rollback.error.message}`,
+            )
+          }
+        }
+        setError(
+          `Failed to update ${getSettingSourceName(write.source)} settings: ${result.error.message}` +
+            (rollbackErrors.length > 0
+              ? `; rollback also failed for ${rollbackErrors.join(', ')}`
+              : ''),
+        )
+        setLoadingState(null)
+        return
+      }
+      applied.push(write)
+    }
 
     onDone(
       `Set default remote environment to ${chalk.bold(selectedEnv.name)} (${selectedEnv.environment_id})`,

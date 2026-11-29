@@ -195,7 +195,10 @@ import {
 import { getLastCacheSafeParams } from 'src/utils/forkedAgent.js'
 import { getAccountInformation } from 'src/utils/auth.js'
 import { OAuthService } from 'src/services/oauth/index.js'
-import { installOAuthTokens } from 'src/cli/handlers/auth.js'
+import {
+  installSDKOAuthTokens,
+  startSDKOAuthFlow,
+} from 'src/entrypoints/sdk/auth.js'
 import { getAPIProvider } from 'src/utils/model/providers.js'
 import type { HookCallbackMatcher } from 'src/types/hooks.js'
 import { AwsAuthStatusManager } from 'src/utils/awsAuthStatusManager.js'
@@ -3580,25 +3583,22 @@ function runHeadlessStreaming(
             urlResolver = resolve
           })
 
-          const flow = service
-            .startOAuthFlow(
-              async (manualUrl, automaticUrl) => {
-                // automaticUrl is always defined when skipBrowserOpen is set;
-                // the signature is optional only for the existing single-arg callers.
-                urlResolver({ manualUrl, automaticUrl: automaticUrl! })
-              },
-              {
-                loginWithClaudeAi: loginWithClaudeAi ?? true,
-                skipBrowserOpen: true,
-              },
-            )
+          const flow = startSDKOAuthFlow(
+            service,
+            loginWithClaudeAi,
+            async (manualUrl, automaticUrl) => {
+              // automaticUrl is always defined when skipBrowserOpen is set;
+              // the signature is optional only for the existing single-arg callers.
+              urlResolver({ manualUrl, automaticUrl: automaticUrl! })
+            },
+          )
             .then(async tokens => {
               // installOAuthTokens: performLogout (clear stale state) →
               // store profile → saveOAuthTokensIfNeeded → clearOAuthTokenCache
               // → clearAuthRelatedCaches. After this resolves, the memoized
               // getClaudeAIOAuthTokens in this process is invalidated; the
               // next API call re-reads keychain/file and works. No respawn.
-              await installOAuthTokens(tokens)
+              await installSDKOAuthTokens(tokens)
               logEvent('tengu_oauth_success', {
                 loginWithClaudeAi: loginWithClaudeAi ?? true,
               })

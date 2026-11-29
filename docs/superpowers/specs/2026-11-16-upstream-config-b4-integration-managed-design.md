@@ -41,25 +41,25 @@ status: draft
 
 本轮对齐的 4 条均为"settings 文件 → settingsCache → 运行时消费者"读取路径：
 
-- **forceLoginOrgUUID** → `src/utils/auth.ts` `validateForceLoginOrg`（managed-enforced，profile 失败 fail closed）与 `getForceLoginOrgPreselection`；后者接入 `cli/handlers/auth.ts` 和 `ConsoleOAuthFlow.tsx` 的既有 OAuth URL 流。
+- **forceLoginOrgUUID** → `src/utils/auth.ts` `validateForceLoginOrg`（managed-enforced，非法值/profile 失败 fail closed）与 `getForceLoginOrgPreselection`；后者接入 `cli/handlers/auth.ts`、`ConsoleOAuthFlow.tsx`，并由 `entrypoints/sdk/auth.ts` 接入 `cli/print.ts` 的 SDK `claude_authenticate` URL 流。
 - **pluginTrustMessage** → `src/utils/plugins/marketplaceHelpers.ts:184`（managed-only）。
-- **pluginConfigs** → `mcpbHandler.ts` 的 `getPluginConfigFromAllowedSources` 同时供 MCP server 与 `pluginOptionsStorage.ts` 的 options 读取；保存/删除只针对 user settings，敏感值仍走 secure storage。
-- **remote.defaultEnvironmentId** → `teleport/environmentSelection.ts` 的 `resolveDefaultEnvironment` 按来源求值；`teleport.tsx` 用于创建会话，`RemoteEnvironmentDialog.tsx` 显示被忽略的 pool。
+- **pluginConfigs** → `mcpbHandler.ts` 的 `getPluginConfigFromAllowedSources` 同时供 MCP server 与 `pluginOptionsStorage.ts` 的 options 读取，仅遍历 enabled user/flag/managed；对象按优先级覆盖，数组复用 `settingsMergeCustomizer` append+dedupe。保存/删除只在 user source enabled 时针对 user settings，敏感值仍走 secure storage。
+- **remote.defaultEnvironmentId** → `teleport/environmentSelection.ts` 的 `resolveDefaultEnvironment` 仅按 enabled 来源求值；`teleport.tsx` 与 `/remote-env` 共用 cloud → 非 bridge → 首项 fallback。`RemoteEnvironmentDialog.tsx` 显示被忽略的 pool，显式选择写 user settings 并清除 project/local 旧 default。remote policy 在 per-source loader 中先过 schema，非法时回退下一 managed 来源。
 
 ### 决策表（4 条 aligned）
 
 | key | path/type | default | source/precedence | runtime | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| forceLoginOrgUUID | `z.union([z.string(), z.array(z.string())]).optional()` | unset；任意组织可登录且不预选 | Any file；**仅 managed 强制**且数组任一匹配；非 managed 单 string 预选，数组不预选/不强制 | 既有 token/profile 校验不变；managed 空数组与 profile 失败均 fail closed；CLI/组件共用单值预选 helper | 文档 `inventory.json` excerpt；2.1.311 native strings 的 `typeof ... === "string"` 与数组 `includes`；`b4ForceLoginOrg.test.ts` |
+| forceLoginOrgUUID | `z.union([z.string(), z.array(z.string())]).optional()` | unset；任意组织可登录且不预选 | Any file；**仅 managed 强制**且数组任一匹配；非 managed 单 string 预选，数组不预选/不强制 | 既有 token/profile 校验不变；managed 空数组、非 string/混合数组与 profile 失败均 fail closed；CLI/组件/SDK 共用单值预选 helper | 文档 `inventory.json` excerpt；2.1.311 native `claude_authenticate` 的 `typeof forceLoginOrgUUID === "string"`、`orgUUID` 与 `skipBrowserOpen:!0`；`b4ForceLoginOrg.test.ts`、`b4SdkAuth.test.ts` |
 | pluginTrustMessage | `types.ts:1189` `z.string()` | unset | **Managed**；仅读 policySettings | `marketplaceHelpers.ts:184` `getSettingsForSource('policySettings')?.pluginTrustMessage` | `marketplaceHelpers.ts` |
-| pluginConfigs | `z.record(pluginId -> {mcpServers?, options?})` | unset；MCP null / options 空对象 | 文档 User or managed；2.1.311 二进制另证实 `--settings`；按 user → flag → managed 逐字段合并，project/local 忽略 | `mcpServers` 与 `options` 共用来源过滤；写/删只碰 userSettings，不把 merged repository 配置复制到用户文件 | 文档 `inventory.json`；2.1.311 native strings `TK=["userSettings","flagSettings","policySettings"]`；`b4PluginConfigSources.test.ts` |
-| remote.defaultEnvironmentId | `z.string()` | unset；cloud → 非 bridge → 首项 | Any file；`ccpool_` 只从 user/managed/--settings；高到低求值，被忽略值不遮挡较低合法值；`env_` 正常优先级；`--environment` 单会话优先 | 真实 POST body 使用合法 ID；`/remote-env` 返回并渲染 ignored id/source；ccpool_ 选择写 userSettings | 文档 `inventory.json` precedence；2.1.311 native strings `dt=["policySettings","flagSettings","userSettings"]`；`b4RemoteEnvironmentSources.test.ts` |
+| pluginConfigs | `z.record(pluginId -> {mcpServers?, options?})` | unset；MCP null / options 空对象 | 文档 User or managed；2.1.311 二进制另证实 `--settings`；按 enabled user → flag → managed 逐字段合并，project/local 与 disabled 来源忽略；数组 append+dedupe | `mcpServers` 与 `options` 共用来源过滤及 settings merge customizer；写/删只在 user enabled 时碰 userSettings | 文档 `inventory.json`；2.1.311 native `TK=[...]` + `new Set(Io())` enabled 过滤；本仓库 `settingsMergeCustomizer`；`b4PluginConfigSources.test.ts` |
+| remote.defaultEnvironmentId | `z.string()` | unset；cloud → 非 bridge → 首项 | Any enabled file；`ccpool_` 只从 enabled user/managed/--settings；被忽略/非法值不遮挡合法回退；`--environment` 单会话优先 | 真实 POST 与 `/remote-env` 共用 resolver/fallback；显式选择写 user 并清 project/local 旧 default；非法 remote policy 回退 MDM | 文档 `inventory.json` precedence；2.1.311 native `eRe()/Io()/dt` 与 `/remote-env` user 写入/local 清理；`b4RemoteEnvironmentSources.test.ts` |
 
 三层证据边界：官方语义固定在 `fixtures/upstream-config/2.1.311/inventory.json`（settings-reference SHA-256 `7817ed…`）；本机 `/opt/homebrew/bin/claude` 为 2.1.212，仅作辅助，终审判定另从 npm `@anthropic-ai/claude-code-darwin-arm64@2.1.311` 提取 native binary，SHA-256 与 `inventory.json` 基线值 `85d8c087…` 一致；本仓库没有覆盖这三条读取规则的 external-stubs 私有协议契约，既有 B4 spec 与 settings 来源常量作为仓库契约。所有新增测试均为离线真实消费者测试，未访问真实 OAuth/环境服务。
 
 ## 5. 失败语义与工程取舍
 
-- **managed-enforced（forceLoginOrgUUID）**：仅 managed settings 强制 org UUID；string 归一为单元素数组，数组任一匹配即可，空数组直接拒绝且不请求 profile；profile 获取失败 **fail closed**（valid:false，拒绝登录），不得对齐为"失败放行"。非 managed 值只供单 string OAuth 预选，不参与 token/org 强制校验。
+- **managed-enforced（forceLoginOrgUUID）**：仅 managed settings 强制 org UUID；string 归一为单元素数组，数组任一匹配即可，空数组直接拒绝且不请求 profile；number/null/object/混合数组同样返回 descriptive invalid result，不抛异常、不请求 profile；profile 获取失败 **fail closed**（valid:false，拒绝登录），不得对齐为"失败放行"。非 managed 值只供单 string OAuth 预选，不参与 token/org 强制校验。
 - **managed-only（pluginTrustMessage）**：仅 managed settings 生效，非 managed 源设置无效（防提权）。
 - **forceLoginMethod gap**：上游 `forceLoginMethod` 为 string one of claude.ai/Console/**gateway**，`"gateway"` 与 `forceLoginGatewayUrl` 同源生效；flash zod 为 `z.enum(['claudeai','console'])`（`types.ts:685`），登录流程 `cli/handlers/auth.ts:131-134` 仅二选一。补 `gateway` 需 gateway 认证子系统，保持 partial。
 - **72 条 missing**：记录功能缺口而非对齐，避免"仅 schema 对齐"被误判为完成（主设计 §4.5 完成阻挡条件）。
@@ -75,7 +75,7 @@ status: draft
 
 - `src/utils/settings/types.ts`（4 条 zod schema）
 - `src/utils/auth.ts`（validateForceLoginOrg、单值预选 helper）
-- `src/cli/handlers/auth.ts`、`src/components/ConsoleOAuthFlow.tsx`（OAuth URL 参数接线）
+- `src/cli/handlers/auth.ts`、`src/components/ConsoleOAuthFlow.tsx`、`src/entrypoints/sdk/auth.ts`、`src/cli/print.ts`（CLI/interactive/SDK OAuth URL 参数接线）
 - `src/utils/plugins/marketplaceHelpers.ts`（pluginTrustMessage，managed-only）
 - `src/utils/plugins/mcpbHandler.ts`、`pluginOptionsStorage.ts`（pluginConfigs 来源过滤、user 写入与 secure storage）
 - `src/utils/teleport.tsx`、`teleport/environmentSelection.ts`、`components/RemoteEnvironmentDialog.tsx`（按来源选择、忽略值显示）
@@ -120,3 +120,24 @@ coverage：[upstream-config-b4-integration-managed.yaml](../../architecture/cove
 ## 11. PR #17 终审整改（2026-11-29）
 
 终审发现上述 aligned 记录与真实消费者不符：teleport 与 `/remote-env` 都从 merged settings 读取，repository `ccpool_` 可导向 self-hosted；pluginConfigs 的 MCP/options 都从 merged settings 读取且保存会把其他 repository 插件复制进 user 文件；forceLoginOrgUUID schema 缺 string[]，managed 校验缺任一匹配/空数组 fail closed，OAuth 需只对单 string 预选。按本文决策表完成最小修复，三条保持 aligned 的依据是新增真实行为测试与 pinned 2.1.311 二进制，而非仅改矩阵状态。命令与退出码以本次执行记录及提交说明为准。
+
+
+## 12. PR #17 独立复审整改（2026-11-29）
+
+独立复审的 13 项 Critical/Important 均由真实消费者失败测试复现后修复，三条矩阵保持 aligned，不以改状态替代整改：
+
+1. remote resolver 改为按 `SETTING_SOURCES` 顺序过滤 `getEnabledSettingSources()`；空 sources、仅 project、disabled local/managed 均不会注入或遮挡合法 enabled 值。
+2. pluginConfigs 的 options/mcpServers 同样过滤 enabled 来源；保存与删除不再读写 disabled user settings，也永不改写 project/local。
+3. 当前 HEAD 不存在复审所指旧 SDK 文件，真实 SDK 控制通道位于 `cli/print.ts`；新增 `entrypoints/sdk/auth.ts` 作为其生产 starter，把单 string `orgUUID` 传入 `startOAuthFlow`，数组与 unset 不预选。
+4. `selectFallbackEnvironment` 统一 teleport 与 dialog 的 cloud → 非 bridge → 首项顺序，BYOC 排在 cloud 前也不会显示/连接不一致。
+5. `/remote-env` 显式选择统一写 userSettings，并清除 project/local 的 `remote.defaultEnvironmentId`。这样后续 resolver/真实 teleport POST 使用新选的 `ccpool_new`，而不是旧 `env_old`；repository 只被删除旧 default，不会获得 `ccpool_` 写入能力。2.1.311 native offset 262849087 证实上游写 user、清 local 并对更高优先级值提示；为满足本次“显式选择对后续操作有效”的验收，本实现额外清理 project 旧值。
+6. `getSettingsForSource('policySettings')` 对 remote cache 执行与 merged loader 相同的 `SettingsSchema().safeParse`，非法 remote 不再遮挡合法 MDM；resolver 另有 runtime string guard，非法高优先级值可回退到合法 user。
+7. pluginConfigs 复用 settings 的数组合并 customizer，覆盖 user/flag/managed 的 options 与嵌套 mcpServers 数组 append/dedupe，同时保留高优先级对象字段覆盖。
+8. managed `forceLoginOrgUUID` 在使用 `length/join/includes` 前验证 string 或全 string 数组；42、null、object、混合数组都稳定返回 invalid 且不请求 profile。
+9. headless SDK `claude_authenticate` 通过 `installSDKOAuthTokens` 在持久化前用本次返回的 access token 做 managed 组织校验；错误组织与 profile 失败均不安装凭据、不报告成功。
+10. managed 空字符串、空白字符串及数组内空值均 fail closed；非 managed 空字符串只保留 binary 证实的预选行为，不转化为组织强制。
+11. SDK 控制通道 `startOAuthFlow` 与 CLI/Ink 共用 `getForceLoginOrgPreselection`，单字符串进入两个授权 URL，数组/unset 不预选。
+12. `/remote-env` 检查每次 `updateSettingsForSource` 的结果；后续清理失败会回滚已写入值，写失败不显示成功。
+13. pluginConfigs 恢复 built-in marketplace 的 alias/bare-ID → full-ID 读取顺序，跨来源合并仍遵守 enabled/trusted 过滤和 full-ID 字段优先级。
+
+红绿证据：首轮 8 项整改记录为 teleport **11 pass / 7 fail → 18 pass / 0 fail**、plugin **14 pass / 9 fail → 23 pass / 0 fail**、managed 输入 **11 pass / 6 fail**，SDK starter 初红为模块/接线缺失；后续 5 项在同一真实消费者套件中补充回归；中断代理未留下可核验的逐项 RED 计数，因此不虚构红测数字。最终单文件结果为 forceLoginOrg **22 pass**、plugin **27 pass**、remote **21 pass**、SDK auth **8 pass**，均 0 fail；focused 七文件 **96 pass / 0 fail**，typecheck、matrix batch 4 与 design gate 均通过。所有 OAuth、profile、环境列表与 POST 均为离线 double，未访问真实服务。

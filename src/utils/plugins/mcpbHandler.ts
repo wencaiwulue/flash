@@ -7,6 +7,8 @@ import axios from 'axios'
 import { createHash } from 'crypto'
 import { chmod, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
+import mergeWith from 'lodash-es/mergeWith.js'
+import { BUILTIN_MARKETPLACE_NAME } from '../../plugins/builtinPlugins.js'
 import type { McpServerConfig } from '../../services/mcp/types.js'
 import { logForDebugging } from '../debug.js'
 import { parseAndValidateManifestFromBytes } from '../dxt/helpers.js'
@@ -15,8 +17,10 @@ import { errorMessage, getErrnoCode, isENOENT, toError } from '../errors.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { logError } from '../log.js'
 import { getSecureStorage } from '../secureStorage/index.js'
+import { getEnabledSettingSources } from '../settings/constants.js'
 import {
   getSettingsForSource,
+  settingsMergeCustomizer,
   updateSettingsForSource,
 } from '../settings/settings.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
@@ -126,6 +130,33 @@ function serverSecretsKey(pluginId: string, serverName: string): string {
   return `${pluginId}/${serverName}`
 }
 
+const BUILTIN_PLUGIN_NAME_BY_ALIAS = new Map([
+  ['responsive-mode', 'cc-plugin-responsive-mode'],
+  ['tips', 'cc-plugin-tips'],
+  ['mermaid', 'cc-plugin-mermaid'],
+  ['claude-test', 'cc-plugin-claude-test'],
+  ['agents-md', 'cc-plugin-agents-md'],
+  ['diff', 'cc-plugin-diff'],
+  ['telemetry', 'cc-plugin-telemetry'],
+  ['plugin-authoring', 'cc-plugin-plugin-authoring'],
+  ['sec-default', 'cc-plugin-sec-default'],
+  ['easel', 'cc-plugin-easel'],
+])
+
+/** Pinned 2.1.311: reversed aliases (or bare ID) merge before the full ID. */
+function getPluginConfigLookupIds(pluginId: string): string[] {
+  const suffix = `@${BUILTIN_MARKETPLACE_NAME}`
+  if (!pluginId.endsWith(suffix)) return [pluginId]
+  const bareId = pluginId.slice(0, -suffix.length)
+  if (bareId === '' || bareId.includes('@')) return [pluginId]
+
+  const aliases = [...BUILTIN_PLUGIN_NAME_BY_ALIAS]
+    .filter(([, canonicalName]) => canonicalName === bareId)
+    .map(([alias]) => `${alias}${suffix}`)
+    .reverse()
+  return aliases.length > 0 ? [...aliases, pluginId] : [bareId, pluginId]
+}
+
 /** pluginConfigs accepts user, --settings, and managed values, never repository files. */
 export function getPluginConfigFromAllowedSources(pluginId: string): {
   options: UserConfigValues | undefined
@@ -133,22 +164,32 @@ export function getPluginConfigFromAllowedSources(pluginId: string): {
 } {
   let options: UserConfigValues | undefined
   let mcpServers: Record<string, UserConfigValues> | undefined
+  const enabledSources = new Set(getEnabledSettingSources())
 
   for (const source of [
     'userSettings',
     'flagSettings',
     'policySettings',
   ] as const) {
-    const config = getSettingsForSource(source)?.pluginConfigs?.[pluginId]
-    if (config?.options) {
-      options = { ...options, ...config.options }
-    }
-    if (config?.mcpServers) {
-      mcpServers ??= {}
-      for (const [serverName, values] of Object.entries(config.mcpServers)) {
-        mcpServers[serverName] = {
-          ...mcpServers[serverName],
-          ...values,
+    if (!enabledSources.has(source)) continue
+    const configs = getSettingsForSource(source)?.pluginConfigs
+    for (const lookupId of getPluginConfigLookupIds(pluginId)) {
+      const config = configs?.[lookupId]
+      if (config?.options) {
+        options = mergeWith(
+          options ?? {},
+          config.options,
+          settingsMergeCustomizer,
+        )
+      }
+      if (config?.mcpServers) {
+        mcpServers ??= {}
+        for (const [serverName, values] of Object.entries(config.mcpServers)) {
+          mcpServers[serverName] = mergeWith(
+            mcpServers[serverName] ?? {},
+            values,
+            settingsMergeCustomizer,
+          )
         }
       }
     }
@@ -317,15 +358,21 @@ export function saveMcpServerUserConfig(
     // sensitive keys doesn't scrub them, the disk copy merges back in. Instead:
     // set each sensitive key to explicit `undefined` — mergeWith (with the
     // customizer at settings.ts:349) treats explicit undefined as a delete.
-    const settings = getSettingsForSource('userSettings') ?? {}
-    const existingInSettings =
-      settings.pluginConfigs?.[pluginId]?.mcpServers?.[serverName] ?? {}
+    const userSettingsEnabled =
+      getEnabledSettingSources().includes('userSettings')
+    const settings = userSettingsEnabled
+      ? (getSettingsForSource('userSettings') ?? {})
+      : {}
+    const existingInSettings = userSettingsEnabled
+      ? (settings.pluginConfigs?.[pluginId]?.mcpServers?.[serverName] ?? {})
+      : {}
     const keysToScrubFromSettings = Object.keys(existingInSettings).filter(k =>
       sensitiveKeysInThisSave.has(k),
     )
     if (
-      Object.keys(nonSensitive).length > 0 ||
-      keysToScrubFromSettings.length > 0
+      userSettingsEnabled &&
+      (Object.keys(nonSensitive).length > 0 ||
+        keysToScrubFromSettings.length > 0)
     ) {
       if (!settings.pluginConfigs) {
         settings.pluginConfigs = {}

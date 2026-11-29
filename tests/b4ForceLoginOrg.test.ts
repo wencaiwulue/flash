@@ -14,6 +14,7 @@ import {
   clearOAuthTokenCache,
   validateForceLoginOrg,
 } from '../src/utils/auth.ts'
+import * as authModule from '../src/utils/auth.ts'
 import * as settingsModule from '../src/utils/settings/settings.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 
@@ -23,13 +24,13 @@ const originalEnv = {
   unixSocket: process.env.ANTHROPIC_UNIX_SOCKET,
 }
 
-function mockPolicy(forceLoginOrgUUID?: SettingsJson['forceLoginOrgUUID']) {
+function mockPolicy(forceLoginOrgUUID?: unknown) {
   spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue({})
   spyOn(settingsModule, 'getSettingsForSource').mockImplementation(source =>
     source === 'policySettings'
       ? forceLoginOrgUUID === undefined
         ? null
-        : { forceLoginOrgUUID }
+        : ({ forceLoginOrgUUID } as SettingsJson)
       : null,
   )
 }
@@ -121,6 +122,49 @@ describe('forceLoginOrgUUID managed validation', () => {
     expect(profile).not.toHaveBeenCalled()
   })
 
+  it.each([{ value: '' }, { value: '   ' }, { value: ['org-a', '  '] }])(
+    'fails closed without a profile fetch for blank managed UUID %j',
+    async ({ value }) => {
+      mockPolicy(value)
+      const profile = spyOn(
+        profileModule,
+        'getOauthProfileFromOauthToken',
+      ).mockResolvedValue({ organization: { uuid: 'org-a' } } as never)
+
+      const result = await validateForceLoginOrg()
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.message).toContain('empty or whitespace')
+      }
+      expect(profile).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    { value: 42 },
+    { value: null },
+    { value: {} },
+    { value: ['org-a', 42] },
+    { value: ['org-a', null] },
+    { value: ['org-a', {}] },
+  ])(
+    'fails closed without a profile fetch for malformed managed value %j',
+    async ({ value }) => {
+      mockPolicy(value)
+      const profile = spyOn(
+        profileModule,
+        'getOauthProfileFromOauthToken',
+      ).mockResolvedValue({ organization: { uuid: 'org-a' } } as never)
+
+      const result = await validateForceLoginOrg()
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.message).toContain('must be a string or an array of strings')
+      }
+      expect(profile).not.toHaveBeenCalled()
+    },
+  )
+
   it('does not enforce a non-managed UUID', async () => {
     spyOn(settingsModule, 'getSettings_DEPRECATED').mockReturnValue({
       forceLoginOrgUUID: 'user-org',
@@ -144,6 +188,22 @@ describe('forceLoginOrgUUID managed validation', () => {
       profileModule,
       'getOauthProfileFromOauthToken',
     ).mockResolvedValue({ organization: { uuid: 'different-org' } } as never)
+
+    expect(await validateForceLoginOrg()).toEqual({ valid: true })
+    expect(profile).not.toHaveBeenCalled()
+  })
+
+  it('preserves tokenless startup with a managed organization pin', async () => {
+    mockPolicy('org-a')
+    spyOn(
+      authModule,
+      'checkAndRefreshOAuthTokenIfNeeded',
+    ).mockResolvedValue(undefined)
+    spyOn(authModule, 'getClaudeAIOAuthTokens').mockReturnValue(null)
+    const profile = spyOn(
+      profileModule,
+      'getOauthProfileFromOauthToken',
+    ).mockResolvedValue({ organization: { uuid: 'org-a' } } as never)
 
     expect(await validateForceLoginOrg()).toEqual({ valid: true })
     expect(profile).not.toHaveBeenCalled()
@@ -202,5 +262,10 @@ describe('forceLoginOrgUUID OAuth preselection', () => {
   it('omits preselection when unset', async () => {
     const options = await captureOAuthOptions(undefined)
     expect(options?.orgUUID).toBeUndefined()
+  })
+
+  it('preserves upstream non-managed empty-string preselection without enforcement', async () => {
+    const options = await captureOAuthOptions('')
+    expect(options?.orgUUID).toBe('')
   })
 })

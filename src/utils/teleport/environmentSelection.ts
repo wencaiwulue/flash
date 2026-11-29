@@ -1,4 +1,8 @@
-import { SETTING_SOURCES, type SettingSource } from '../settings/constants.js'
+import {
+  getEnabledSettingSources,
+  SETTING_SOURCES,
+  type SettingSource,
+} from '../settings/constants.js'
 import { getSettingsForSource } from '../settings/settings.js'
 import { type EnvironmentResource, fetchEnvironments } from './environments.js'
 
@@ -16,11 +20,13 @@ export type DefaultEnvironmentResolution = {
 /** Resolve defaults by source, ignoring repository-controlled self-hosted pools. */
 export function resolveDefaultEnvironment(): DefaultEnvironmentResolution {
   let ignoredEnvironment: IgnoredEnvironment | null = null
+  const enabledSources = new Set(getEnabledSettingSources())
 
   for (let i = SETTING_SOURCES.length - 1; i >= 0; i--) {
     const source = SETTING_SOURCES[i]!
+    if (!enabledSources.has(source)) continue
     const id = getSettingsForSource(source)?.remote?.defaultEnvironmentId
-    if (id === undefined) continue
+    if (typeof id !== 'string') continue
 
     const trustedPoolSource =
       source === 'userSettings' ||
@@ -40,6 +46,16 @@ export function resolveDefaultEnvironment(): DefaultEnvironmentResolution {
   }
 
   return { id: undefined, source: undefined, ignoredEnvironment }
+}
+
+export function selectFallbackEnvironment(
+  environments: EnvironmentResource[],
+): EnvironmentResource | undefined {
+  return (
+    environments.find(env => env.kind === 'anthropic_cloud') ??
+    environments.find(env => env.kind !== 'bridge') ??
+    environments[0]
+  )
 }
 
 export type EnvironmentSelectionInfo = {
@@ -74,7 +90,7 @@ export async function getEnvironmentSelectionInfo(): Promise<EnvironmentSelectio
   }
 
   let selectedEnvironment: EnvironmentResource =
-    environments.find(env => env.kind !== 'bridge') ?? environments[0]!
+    selectFallbackEnvironment(environments)!
   let selectedEnvironmentSource: SettingSource | null = null
 
   if (resolution.id) {

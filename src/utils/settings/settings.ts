@@ -345,7 +345,8 @@ function getSettingsForSourceUncached(
   if (source === 'policySettings') {
     const remoteSettings = getRemoteManagedSettingsSyncFromCache()
     if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-      return remoteSettings
+      const parsed = SettingsSchema().safeParse(remoteSettings)
+      if (parsed.success) return parsed.data
     }
 
     const mdmResult = getMdmSettings()

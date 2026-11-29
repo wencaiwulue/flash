@@ -1931,7 +1931,9 @@ export function getForceLoginOrgPreselection(
  * Fails closed: if `forceLoginOrgUUID` is set and we cannot determine the
  * token's org (network error, missing profile data), validation fails.
  */
-export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
+export async function validateForceLoginOrg(
+  accessToken?: string,
+): Promise<OrgValidationResult> {
   // `claude ssh` remote: real auth lives on the local machine and is injected
   // by the proxy. The placeholder token can't be validated against the profile
   // endpoint. The local side already ran this check before establishing the session.
@@ -1945,8 +1947,20 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
 
   const requiredOrgUuid =
     getSettingsForSource('policySettings')?.forceLoginOrgUUID
-  if (!requiredOrgUuid) {
+  if (requiredOrgUuid === undefined) {
     return { valid: true }
+  }
+  if (
+    typeof requiredOrgUuid !== 'string' &&
+    (!Array.isArray(requiredOrgUuid) ||
+      !requiredOrgUuid.every(value => typeof value === 'string'))
+  ) {
+    return {
+      valid: false,
+      message:
+        'forceLoginOrgUUID in managed settings must be a string or an array of strings.\n' +
+        'Contact your administrator.',
+    }
   }
 
   const requiredOrgUuids =
@@ -1960,16 +1974,31 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
         'Contact your administrator.',
     }
   }
+  if (requiredOrgUuids.some(uuid => uuid.trim() === '')) {
+    return {
+      valid: false,
+      message:
+        'forceLoginOrgUUID in managed settings contains an empty or whitespace-only organization UUID.\n' +
+        'No organization can be verified until this is fixed. Contact your administrator.',
+    }
+  }
   const requiredOrgDescription =
     requiredOrgUuids.length === 1
       ? `organization ${requiredOrgUuids[0]}`
       : `one of these organizations: ${requiredOrgUuids.join(', ')}`
 
-  // Ensure the access token is fresh before hitting the profile endpoint.
-  // No-op for env-var tokens (refreshToken is null).
-  await checkAndRefreshOAuthTokenIfNeeded()
+  if (accessToken === undefined) {
+    // Ensure the access token is fresh before hitting the profile endpoint.
+    // No-op for env-var tokens (refreshToken is null).
+    await checkAndRefreshOAuthTokenIfNeeded()
+  }
 
-  const tokens = getClaudeAIOAuthTokens()
+  // A newly acquired SDK token must be checked before it is installed. Existing
+  // callers omit the argument and retain the tokenless-startup behavior.
+  const tokens =
+    accessToken === undefined
+      ? getClaudeAIOAuthTokens()
+      : { accessToken }
   if (!tokens) {
     return { valid: true }
   }
@@ -1977,7 +2006,10 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
   // Always fetch the authoritative org UUID from the profile endpoint.
   // Even keychain-sourced tokens verify server-side: the cached org UUID
   // in ~/.claude.json is user-writable and cannot be trusted.
-  const { source } = getAuthTokenSource()
+  const { source } =
+    accessToken === undefined
+      ? getAuthTokenSource()
+      : { source: undefined }
   const isEnvVarToken =
     source === 'CLAUDE_CODE_OAUTH_TOKEN' ||
     source === 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR'
