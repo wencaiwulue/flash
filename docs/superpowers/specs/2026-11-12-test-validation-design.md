@@ -1295,7 +1295,7 @@ Live 验证边界决策：
 - **离线/mock/live 边界**：
   - **离线测试**（`tests/**`）：
     - 总是运行
-    - 不需要凭据
+    - 不需要真实凭据；GitHub Actions 的 `Test` step 固定注入 `ANTHROPIC_API_KEY=offline-test-placeholder`，只满足 `CI=true` 下的认证来源 guard，不代表 live 凭据
     - 失败 → 退出非零
     - 不应发起网络请求（由各测试自行保证）
   - **Mock 层**：测试内部 mock，本文档不涉及
@@ -1328,6 +1328,9 @@ Live 验证边界决策：
 - `scripts/live-cloud-validation.ts:15-17`：SKIPPED 模式
 - `scripts/live-model-validation.ts:40-47`：互斥检查
 - `tests/buildArtifacts.test.ts:6-32`：典型离线测试
+- `.github/workflows/ci.yml`：`Test` step 的固定离线占位 key；step-local env 不扩散到 live 验证
+
+2026-11-29 CI 增量证据：两个 Ubuntu run 在无凭据时有 10 个失败文件；清除真实 auth 并设置 `CI=true` 可复现，单独加入占位 key 后同一批文件 89 pass / 0 fail / 378 assertions。deepLink 的平台夹具根因由其主责 spec 单独记录；此处不将超时症状误记为模型或网络问题。
 
 ### 架构与资源边界图
 

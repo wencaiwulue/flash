@@ -944,7 +944,7 @@ Windows 注册表与路径：
 |---|---|---|---|
 | 协议格式正确解析 | `src/utils/deepLink/parseDeepLink.ts:35-41` | `tests/deepLink.test.ts`：q/cwd/repo 与 Unicode round-trip | 不执行桌面 URL 调用 |
 | 严格安全验证 | `src/utils/deepLink/parseDeepLink.ts:33-41,50-50,113-159` | `tests/deepLink.test.ts`：scheme/action、相对 cwd、非法 repo、控制字符、5001 字符拒绝 | Windows 8191 后备限制保持设计权衡 |
-| 终端检测分层 | `src/utils/deepLink/terminalPreference.ts:38-54` + `src/utils/deepLink/terminalLauncher.ts:64-121` | `tests/deepLink.test.ts`：Ghostty 存储偏好与纯 argv query/repo/fetch/cwd | 不启动真实终端或其他终端类型 |
+| 终端检测分层 | `src/utils/deepLink/terminalPreference.ts:38-54` + `src/utils/deepLink/terminalLauncher.ts:64-121` | `tests/deepLink.test.ts`：显式固定 darwin，验证 Ghostty 存储偏好与纯 argv query/repo/fetch/cwd | 平台描述符由 afterEach 恢复；不启动真实终端或其他终端类型 |
 | macOS 独立 .app trampoline | `src/utils/deepLink/registerProtocol.ts:72-138` | 未覆盖 macOS trampoline；`tests/deepLink.test.ts` 覆盖 Linux `.desktop` 写入与 current/stale 检查 | 不调用 LaunchServices/xdg-mime，真实 OS artifact 不写用户目录 |
 | 安全 banner 强制显示 | `src/utils/deepLink/banner.ts:43-75` | 未覆盖 banner UI；`readLastFetchTime` 在 handler 中传递 123ms | banner 文案、freshness 显示仍需独立测试 |
 | repo 参数通过 githubRepoPaths 解析 | `src/utils/deepLink/protocolHandler.ts:116-136` | `tests/deepLink.test.ts`：MRU repo hit + lastFetch，invalid URI 不启动 | repo lookup 为边界替身，未覆盖多克隆 MRU |
@@ -962,6 +962,8 @@ Windows 注册表与路径：
 | 证据边界 | OS 命令、repo lookup、lastFetch 为边界替身；真实 parser/handler/launcher/注册逻辑。无真实桌面协议、终端或私有协议验证 | mock 与临时 HOME/XDG |
 
 测试隔离还验证了 `os.homedir()`、Bun 模块 namespace 和 beforeEach 恢复顺序不能用来推断安全性；环境隔离在每个 beforeEach 重新设置。测试期间误写到真实 Applications/XDG 的 artifact 已确认属于测试并删除，最终真实路径无残留。
+
+2026-11-29 CI 增量：Ubuntu 上原 macOS argv 用例因隐式沿用宿主 `process.platform=linux` 而返回 false。用例现显式设置 darwin，并由既有 afterEach 恢复平台描述符；继续执行真实 launcher 的 macOS 分支和 exec 边界 mock，不改变生产平台检测，也不声称执行了真实 macOS 终端。
 
 macOS trampoline、Windows 注册表、banner UI、多克隆 MRU、shell quoting、`.worktreeinclude` 和 `claude://` 桌面双向链接仍未覆盖，保留在 8.2 未覆盖行为清单。回滚只需移除测试、coverage entry、本节和审计台账，保持原 Finding open、spec draft。
 

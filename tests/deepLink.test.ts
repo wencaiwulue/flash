@@ -126,7 +126,8 @@ describe('deep link protocol handling', () => {
 })
 
 describe('terminal launch argv and registration artifacts', () => {
-  test('passes query, repo and fetch metadata as distinct argv entries without a shell', async () => {
+  test('passes macOS query, repo and fetch metadata as distinct argv entries without a shell', async () => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
     const launched = await productionLaunchInTerminal('/tmp/flash-binary', {
       query: 'q; rm -rf /tmp/should-not-run',
       cwd: '/tmp/work dir',

@@ -1060,3 +1060,10 @@
   - 明确 viewerOnly 真实边界
   - 第 7 节测试证据更新为 tests/remoteControl.test.ts
 - **所有门控同步通过**：bun test tests/remoteControl.test.ts（0 fail）、bun run test tests/remoteControl.test.ts（0 fail）、bun run typecheck（0 error）、bun run build（success）、bun scripts/check-design-docs.ts（0 error，仅 draft spec warnings）、git diff --check（clean）。
+
+## Phase B Deep Link CI 整改（2026-11-29 追加）
+
+- **Finding**：B6-deep-link-04；主责 spec：`2026-11-12-deep-link-design.md`；PR：#20。原 Finding 行、历史统计和 spec draft 状态不变。
+- **RED**：GitHub Actions Ubuntu runs `46156776998`、`46156673279` 均在 macOS argv 用例失败，`launched` expected true / received false。测试断言 macOS `open` 参数，却未固定 `process.platform`；Linux 无可用终端时真实 launcher 按契约返回 false。
+- **GREEN**：仅在该用例显式设置 `process.platform = darwin`，沿用既有 afterEach 描述符恢复和 exec 边界 mock；生产 launcher 不变。`CI=true` + 固定离线占位 key 下，原 10 个 CI 失败文件合计 89 pass / 0 fail / 378 assertions，其中 deepLink 保持 6 pass / 26 assertions。
+- **证据边界**：验证的是真实 macOS argv 构造分支，不是 Linux 上启动 macOS 终端；无真实桌面协议、终端或私有服务调用。
