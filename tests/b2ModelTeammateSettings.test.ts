@@ -4,6 +4,13 @@ import { getUserSpecifiedModelSetting } from '../src/utils/model/model.ts'
 import { resolveOverriddenModel } from '../src/utils/model/modelStrings.ts'
 import { setSessionSettingsCache } from '../src/utils/settings/settingsCache.ts'
 import { SettingsSchema } from '../src/utils/settings/types.ts'
+import {
+  captureTeammateModeSnapshot,
+  clearCliTeammateModeOverride,
+  getCliTeammateModeOverride,
+  getTeammateModeFromSnapshot,
+  setCliTeammateModeOverride,
+} from '../src/utils/swarm/backends/teammateModeSnapshot.ts'
 
 // Upstream 2.1.311 "Any file" scope. teammateMode additionally has a documented
 // legacy ~/.claude.json fallback (sourceRules: "also reads a value left in
@@ -46,6 +53,31 @@ describe('getTeammateMode (settings layer + legacy fallback)', () => {
 
   it('schema rejects an invalid teammateMode value', () => {
     expect(() => SettingsSchema().parse({ teammateMode: 'bogus' })).toThrow()
+  })
+})
+
+describe('teammateMode session snapshot', () => {
+  beforeEach(() => {
+    setSettings('teammateMode', undefined)
+    setGlobal('teammateMode', undefined)
+    clearCliTeammateModeOverride('in-process')
+  })
+
+  it('captures the in-process default when nothing sets teammateMode', () => {
+    captureTeammateModeSnapshot()
+    expect(getTeammateModeFromSnapshot()).toBe('in-process')
+  })
+
+  it('preserves CLI precedence and lets an explicit UI choice clear it', () => {
+    setGlobal('teammateMode', 'auto')
+    setCliTeammateModeOverride('tmux')
+    captureTeammateModeSnapshot()
+    expect(getTeammateModeFromSnapshot()).toBe('tmux')
+    expect(getCliTeammateModeOverride()).toBe('tmux')
+
+    clearCliTeammateModeOverride('in-process')
+    expect(getCliTeammateModeOverride()).toBeNull()
+    expect(getTeammateModeFromSnapshot()).toBe('in-process')
   })
 })
 

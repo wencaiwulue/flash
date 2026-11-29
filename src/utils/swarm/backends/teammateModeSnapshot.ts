@@ -81,6 +81,6 @@ export function getTeammateModeFromSnapshot(): TeammateMode {
     )
     captureTeammateModeSnapshot()
   }
-  // Fallback to 'auto' if somehow still null (shouldn't happen, but safe)
-  return initialTeammateMode ?? 'auto'
+  // Fallback to 'in-process' if somehow still null (shouldn't happen, but safe)
+  return initialTeammateMode ?? 'in-process'
 }

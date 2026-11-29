@@ -1050,7 +1050,7 @@ export function Config({
             {
               id: 'teammateMode',
               label,
-              value: globalConfig.teammateMode ?? 'auto',
+              value: globalConfig.teammateMode ?? 'in-process',
               options: ['auto', 'tmux', 'in-process'],
               type: 'enum' as const,
               onChange(mode: string) {

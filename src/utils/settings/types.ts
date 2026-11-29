@@ -866,7 +866,7 @@ export const SettingsSchema = lazySchema(() =>
         .enum(['auto', 'tmux', 'in-process'])
         .optional()
         .describe(
-          'How to spawn teammates. Defaults to "auto". --teammate-mode takes precedence for one session. A value in ~/.claude.json from an older version applies when no settings file sets it.',
+          'How to spawn teammates. Defaults to "in-process". --teammate-mode takes precedence for one session. A value in ~/.claude.json from an older version applies when no settings file sets it.',
         ),
       agent: z
         .string()

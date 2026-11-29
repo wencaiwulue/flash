@@ -8622,9 +8622,11 @@ entries:
     implementation:
       - src/utils/config.ts
       - src/utils/settings/types.ts
+      - src/components/Settings/Config.tsx
       - src/utils/swarm/backends/teammateModeSnapshot.ts
     tests:
       - tests/b2ModelTeammateSettings.test.ts
+      - tests/b2TeammateModeConfig.test.tsx
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
     dimensions:
@@ -8645,8 +8647,8 @@ entries:
         evidence: "--teammate-mode CLI override（captureTeammateModeSnapshot cliTeammateModeOverride 优先）> settings > legacy"
       runtime:
         status: aligned
-        evidence: "teammateModeSnapshot.ts captureTeammateModeSnapshot=getTeammateMode()，CLI 单会话 override 不变；tests/b2ModelTeammateSettings 11 用例（含默认 in-process、settings>legacy、legacy fallback），离线单测"
-    notes: "2.1.311 native schema strings 含 auto/tmux/iterm2/in-process，默认值依冻结文档取 in-process；本任务保持既有 enum 与 CLI override。UI 设置（Config.tsx globalConfig.teammateMode）与 clearCliTeammateModeOverride 写路径仍 GlobalConfig，与读路径 settings 优先存在同源 gap，留待写路径对齐"
+        evidence: "teammateModeSnapshot.ts captureTeammateModeSnapshot=getTeammateMode()，CLI 单会话 override 不变；Config unset UI 与 snapshot 异常 fallback 均为 in-process；tests/b2ModelTeammateSettings 13 用例（含默认、settings>legacy、legacy、snapshot CLI/UI clear），tests/b2TeammateModeConfig 真实 Ink UI 1 用例，离线测试"
+    notes: "2.1.311 native schema strings 含 auto/tmux/iterm2/in-process，默认值依冻结文档取 in-process；本任务保持既有 enum 与 CLI override。UI unset 显示已修为 in-process；Config.tsx 与 clearCliTeammateModeOverride 写路径仍 GlobalConfig，与读路径 settings 优先存在同源 gap，留待写路径对齐"
     exclusion: null
     ownerBatch: 2
   - id: setting:terminalProgressBarEnabled
