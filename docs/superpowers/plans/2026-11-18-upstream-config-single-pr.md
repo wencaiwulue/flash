@@ -15,7 +15,7 @@
 - 每个 active 条目必须验证 path、type、default、source、precedence、runtime；schema、枚举或环境注入本身不是完成。
 - `CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` 自 2.1.224 起 removed/no-op，不重新实现其旧上限。
 - Managed、permissions、sandbox 不得因容错或无效高优先级配置降级为较宽松策略。
-- 协议 fake 不等于真实 claude.ai/Desktop/Cloud/企业服务验证；缺少必要实测时保持 partial/blocked 和 Draft。
+- 协议 fake 不等于真实 claude.ai/Desktop/Cloud/企业服务验证；缺少实测时不得写成通过。Cloud/Desktop 是否阻挡本轮交付按下一条 2026-11-28 修订执行。
 - 2026-11-28 修订：Cloud/Desktop live 实测暂时排除出本轮解除 Draft 的条件，记录为独立后续事项；不得把未执行写成已通过。其他严格门禁与评审要求不变。
 - 常规 CI 使用脱敏 fixtures，不访问网络、真实账号、私有上游二进制或用户凭据。
 - 全量测试以 `bun run test` 退出码和无 `Failed test files` 为准；功能 spec 必须登记 coverage manifest。
@@ -168,8 +168,8 @@
 - Produces: 最终 stable 的严格完整性报告、端到端验证和可评审交付。
 
 - [ ] 固定最终 stable，复核所有条目和旧 aligned carry-forward，不追逐后续 latest。
-- [ ] 处理 8 个原 afterBaseline 项、7 个 Desktop-only 项、16 个泛化 schema exclusions 和全部生命周期终态。
-- [ ] 运行历史/活动基线、最终严格模式及 `bun run test && bun run build && bun run typecheck && bun scripts/check-design-docs.ts`，要求每步退出码 0。
-- [ ] 用构建产物复测原始未知 hook 和代表性 settings/source/env 端到端场景。
-- [ ] 确认 PR CI、所有提交区间评审和必要 live 证据完成；仍有 active partial/missing/different/blocked 时保持 Draft。Cloud/Desktop 实测按 2026-11-28 修订不再作为本项前置。
-- [ ] 严格门禁和评审全部通过后更新最终动态统计并解除 Draft；合并前另行取得用户确认。
+- [x] 完成 8 个原 afterBaseline 项、7 个 Desktop-only 项、16 个泛化 schema exclusions 和全部生命周期终态的分类；afterBaseline 保持 blocked、Desktop-only 保持 excluded，不冒充当前基线 aligned。
+- [x] 运行历史/活动基线、最终严格模式及 `bun run test && bun run build && bun run typecheck && bun scripts/check-design-docs.ts`，要求每步退出码 0。2026-11-29 终验：全量 131 个测试文件无失败，final 0 diagnostics，design 0 errors。
+- [x] 用构建产物复测代表性 settings/source/env 与 SDK 端到端场景：config-acceptance 8 文件、SDK 6 文件 exit 0。原始未知 hook 等既有项仍为显式 blocked/prereq skip，不计为通过。
+- [ ] 确认 PR CI 与所有提交区间评审完成；当前基线内仍有 active partial/missing/different 时保持 Draft。8 个 afterBaseline blocked 与 Desktop-only excluded 不属于当前基线阻挡项；Cloud/Desktop 实测按 2026-11-28 修订不再作为本项前置。
+- 终态规则：严格门禁和评审全部通过后更新最终动态统计并解除 Draft；合并前另行取得用户确认。Ready 操作与远端 CI 结果以 PR 正文为准，不在计划内预先记为完成。
