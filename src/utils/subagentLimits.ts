@@ -11,14 +11,27 @@
 
 import { getAgentContext } from './agentContext.js'
 
+function parsePositiveInteger(
+  value: string | undefined,
+  defaultValue: number,
+): number {
+  if (!value || !/^[0-9]+$/.test(value)) return defaultValue
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultValue
+}
+
 export function getMaxConcurrentSubagents(): number {
-  const raw = Number(process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS)
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 20
+  return parsePositiveInteger(
+    process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS,
+    20,
+  )
 }
 
 export function getMaxSubagentSpawnDepth(): number {
-  const raw = Number(process.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH)
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 3
+  return parsePositiveInteger(
+    process.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH,
+    3,
+  )
 }
 
 let activeCount = 0

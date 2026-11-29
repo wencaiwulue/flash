@@ -40,7 +40,7 @@ B5 条目围绕若干独立功能：model picker 自定义（`ANTHROPIC_DEFAULT_
 本轮对齐的 22 条均为"环境变量/settings → 运行时读取"路径：
 
 - **model picker env** → `src/utils/model/modelOptions.ts`（`getCustomOpusOption`/`getCustomSonnetOption`/haiku 对应函数读 `ANTHROPIC_DEFAULT_*_MODEL[_NAME|_DESCRIPTION]`；`getModelOptions` 读 `ANTHROPIC_CUSTOM_MODEL_OPTION*` 并 push 自定义条目）。
-- **全局/subagent model** → `src/main.tsx:2998`（`ANTHROPIC_MODEL`）、`src/utils/model/agent.ts:43`（`CLAUDE_CODE_SUBAGENT_MODEL`）。
+- **全局/subagent model** → `src/main.tsx:2998`（`ANTHROPIC_MODEL`）、`src/utils/model/agent.ts`（`getAgentModel()`：tool invocation → definition（含 `inherit`）→ `CLAUDE_CODE_SUBAGENT_MODEL` → parent inherit）。
 - **fast mode env** → `src/utils/fastMode.ts`（`isFastModeEnabled`、可用性检查）。
 - **feedback env/setting** → `useMemorySurvey.tsx`、`feedbackAvailability.ts`、`useFeedbackSurvey.tsx:88`。
 - **其他** → `src/services/api/client.ts`（region）、`src/utils/permissions/yoloClassifier.ts`（auto mode classifier model）、`src/utils/model/model.ts`（legacy remap）。
@@ -54,7 +54,7 @@ B5 条目围绕若干独立功能：model picker 自定义（`ANTHROPIC_DEFAULT_
 | model picker | ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL_DESCRIPTION（3） | unset（默认 Custom X model...） | env 覆盖描述 | modelOptions.ts description=DESC ?? 默认 | `modelOptions.ts` |
 | model picker | ANTHROPIC_CUSTOM_MODEL_OPTION（+NAME+DESCRIPTION，3） | unset | env 添加自定义条目（不替换内置 alias） | getModelOptions:481 push 自定义条目；tests/b5 验证 | `modelOptions.ts` |
 | 全局 model | ANTHROPIC_MODEL | unset | options.model 优先于 env | main.tsx:2998 explicitModel=options.model \|\| env | `main.tsx` |
-| subagent | CLAUDE_CODE_SUBAGENT_MODEL | unset | env 优先 | agent.ts:43 return parseUserSpecifiedModel(env) | `agent.ts` |
+| subagent | CLAUDE_CODE_SUBAGENT_MODEL | unset；env=`inherit` 等同 unset | tool invocation > agent definition（显式 `inherit` 继承 parent 并屏蔽 env）> 非空且非精确小写 `inherit` 的 env > 默认 inherit | `getAgentModel()` 复用既有 alias、same-tier parent、Bedrock parent-region 解析；10 个离线单测 | 文档：`inventory.json:13204-13221`；native：`j2`/`C4t`/`Ude` strings（SHA256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）；仓库：既有 `agent.ts` 解析器，无 external-stubs 私有协议契约 |
 | model | CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP | unset（默认 remap） | env=1 禁用 | model.ts 读 env（Bedrock/GCP/Azure 不 remap） | `model.ts` |
 | region | ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION | unset | env 覆盖 Haiku region | client.ts 读 env（Bedrock/Mantle） | `client.ts` |
 | auto mode | CLAUDE_CODE_AUTO_MODE_MODEL | unset | env 设 classifier model | yoloClassifier.ts 读 env | `yoloClassifier.ts` |
@@ -64,7 +64,7 @@ B5 条目围绕若干独立功能：model picker 自定义（`ANTHROPIC_DEFAULT_
 | fast mode | CLAUDE_CODE_DISABLE_FAST_MODE | unset（默认启用） | env=1 禁用 | fastMode.ts:39 isFastModeEnabled()=!isEnvTruthy(env)；tests/b5 验证 | `fastMode.ts` |
 | fast mode | CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS | unset | env=1 检查失败视为可用 | fastMode.ts:128 读 env（仍 honor org disabled） | `fastMode.ts` |
 
-上游证据均为 `inventory.json` 对应条目（excerpt + precedence）。
+上游证据均为 `inventory.json` 对应条目（excerpt + precedence）。SUBAGENT_MODEL 的 native 片段只用于核对调用顺序；冻结文档明确 env=`inherit` 等同 unset。`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` 是改变上述优先级的独立配置，矩阵仍为 **ignored-by-design**，本任务不实现，也不声称 FORCE 已生效。
 
 ## 5. 失败语义与工程取舍
 
@@ -87,11 +87,12 @@ B5 条目围绕若干独立功能：model picker 自定义（`ANTHROPIC_DEFAULT_
 - `src/services/api/client.ts`（region）、`src/utils/permissions/yoloClassifier.ts`（auto mode model）
 - `src/components/FeedbackSurvey/useMemorySurvey.tsx`、`src/commands/feedback/feedbackAvailability.ts`、`src/components/FeedbackSurvey/useFeedbackSurvey.tsx`（feedback）
 - `src/utils/settings/types.ts`（feedbackSurveyRate zod）
-- `tests/b5ModelEnvSettings.test.ts`：4 用例全过
+- `tests/b5ModelEnvSettings.test.ts`：10 用例全过（离线，不访问模型服务）
   - feedbackSurveyRate 接受 number、拒绝 string
   - isFastModeEnabled 随 CLAUDE_CODE_DISABLE_FAST_MODE 切换
   - getModelOptions 添加 ANTHROPIC_CUSTOM_MODEL_OPTION（NAME/DESCRIPTION）
   - NAME/DESCRIPTION 未设时回退默认（label=model ID、description=Custom model (<id>)）
+  - SUBAGENT_MODEL 6 个 precedence 用例：tool > env、definition > env、definition `inherit` > env、env `inherit`=unset、env fallback、全 unset 时继承 parent；测试恢复原 env。
 
 ## 8. 文件覆盖与相关子系统
 
@@ -117,5 +118,5 @@ coverage：[upstream-config-b5-independent-features.yaml](../../architecture/cov
 - 22 条标 aligned（21 env + feedbackSurveyRate）：model picker env（12）、全局/subagent model（2）、legacy remap（1）、region（1）、auto mode model（1）、feedback（2 env + 1 setting）、fast mode（2）。
 - 35 条 missing 分类记录功能缺口（§9），难项跳过。
 - 4 条 excluded 保持。
-- `tests/b5ModelEnvSettings.test.ts` 4 用例全过；`--batch 5` 0 诊断；design-docs 无 error；typecheck 通过。
+- `tests/b5ModelEnvSettings.test.ts` 10 用例全过；PR #17 终审按 TDD 观察到修复前 6 pass / 4 fail（tool/definition/definition inherit 被 env 覆盖、env inherit 未回退 parent），最小修复后 10 pass / 0 fail。`--batch 5` 0 诊断；design-docs 无 error；typecheck 通过。
 - env aligned：2 → 23（+21）；setting aligned：66 → 67（+1）。

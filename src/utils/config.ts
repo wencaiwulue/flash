@@ -524,7 +524,7 @@ export type GlobalConfig = {
   permissionExplainerEnabled?: boolean // Enable Haiku-generated explanations for permission requests (default: true)
 
   // Teammate spawn mode: 'auto' | 'tmux' | 'in-process'
-  teammateMode?: 'auto' | 'tmux' | 'in-process' // How to spawn teammates (default: 'auto')
+  teammateMode?: 'auto' | 'tmux' | 'in-process' // How to spawn teammates (default: 'in-process')
   // Model for new teammates when the tool call doesn't pass one.
   // undefined = hardcoded Opus (backward-compat); null = leader's model; string = model alias/ID.
   teammateDefaultModel?: string | null
@@ -1197,7 +1197,7 @@ export function getEditorMode(): NonNullable<GlobalConfig['editorMode']> {
 /**
  * Effective teammateMode (upstream 2.1.311): the merged settings-file value
  * wins; a legacy `~/.claude.json` value applies only when no settings file sets
- * it (upstream explicitly reads this legacy value); defaults to "auto". The
+ * it (upstream explicitly reads this legacy value); defaults to "in-process". The
  * --teammate-mode CLI override for one session is handled by the caller
  * (captureTeammateModeSnapshot).
  */
@@ -1205,7 +1205,7 @@ export function getTeammateMode(): NonNullable<GlobalConfig['teammateMode']> {
   return (
     (getInitialSettings().teammateMode as GlobalConfig['teammateMode']) ??
     getGlobalConfig().teammateMode ??
-    'auto'
+    'in-process'
   )
 }
 

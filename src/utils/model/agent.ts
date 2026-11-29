@@ -40,10 +40,6 @@ export function getAgentModel(
   toolSpecifiedModel?: ModelAlias,
   permissionMode?: PermissionMode,
 ): string {
-  if (process.env.CLAUDE_CODE_SUBAGENT_MODEL) {
-    return parseUserSpecifiedModel(process.env.CLAUDE_CODE_SUBAGENT_MODEL)
-  }
-
   // Extract Bedrock region prefix from parent model to inherit for subagents.
   // This ensures subagents use the same cross-region inference profile (e.g., "eu.", "us.")
   // as the parent, which is required when IAM permissions only allow specific regions.
@@ -75,7 +71,14 @@ export function getAgentModel(
     return applyParentRegionPrefix(model, toolSpecifiedModel)
   }
 
-  const agentModelWithExp = agentModel ?? getDefaultSubagentModel()
+  // Invocation and agent definition (including explicit inherit) take precedence.
+  // Env is only a fallback; its literal "inherit" value is equivalent to unset.
+  const envModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL
+  const agentModelWithExp =
+    agentModel ??
+    (envModel && envModel !== 'inherit'
+      ? envModel
+      : getDefaultSubagentModel())
 
   if (agentModelWithExp === 'inherit') {
     // Apply runtime model resolution for inherit to get the effective model

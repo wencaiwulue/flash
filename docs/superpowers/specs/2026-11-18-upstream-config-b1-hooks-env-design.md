@@ -53,7 +53,7 @@ strings 只能给出字段名与静态线索，无法确定运行时 payload 的
 ### 3.1 目标
 
 - 6 个 hook 事件：类型/schema + 触发点接线 + 行为测试 + 三层证据，矩阵标 `aligned`。
-- 2 个 active env：真实消费者 + 运行时限额 + 非法值回退，标 `partial`（运行时实测留最终 xxx）。
+- 2 个 active env：真实消费者 + 运行时限额 + 非法值回退，标 `aligned`（仅离线单测，外部运行时实测留最终 xxx）。
 - 既有 27 hook 审计：确认触发点与通用协议一致。
 
 ### 3.2 非目标
@@ -154,11 +154,11 @@ strings 只能给出字段名与静态线索，无法确定运行时 payload 的
 
 | 变量 | 状态 | 决策 | 证据 |
 |------|------|------|------|
-| `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` | active（2.1.217+） | 同时运行 subagent 上限，默认 **20**；结构化 `default` 为 `null`，正文记录默认 20 | inventory.json:11532-11550 |
-| `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` | active（2.1.217+） | subagent 嵌套派生深度上限，默认 **3**；结构化 `default` 为 `null`，正文记录默认 3 | inventory.json:11654-11672 |
+| `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` | active（2.1.217+） | 同时运行 subagent 上限，默认 **20**；仅接受 `/^[0-9]+$/` 且为正、安全的整数，其他值回退 20，不可移除上限 | 冻结文档 inventory.json:11532-11550 明确 plain digits/default 20；native strings 佐证默认 20 |
+| `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` | active（2.1.217+） | subagent 嵌套派生深度上限，默认 **3**；仅接受 `/^[0-9]+$/` 且为正、安全的整数，其他值回退 3，不可移除上限 | 冻结文档 inventory.json:11654-11672 明确 plain digits/default 3；native strings 佐证默认 3 |
 | `CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` | **removed/no-op（2.1.224+）** | **不实现**，矩阵 `removed-excluded` | B0 inventory |
 
-实现：在 subagent 派生路径接入并发上限（默认 20）与深度上限（默认 3），读取 env 覆盖；非法值回退默认。真实消费者 + 限额单测；运行时实测留最终 xxx。
+实现：在 subagent 派生路径接入并发上限（默认 20）与深度上限（默认 3），读取 env 覆盖；共享窄 `parsePositiveInteger()` 先检查纯数字，再检查 positive + `Number.isSafeInteger`。`0`、负数、空/空白、前后空格、指数、小数、hex、显式正号、非数字与超出安全整数均回退默认；合法 `5` 生效，slot acquire/release 语义不变。真实消费者 + 限额单测；外部运行时实测留最终 xxx。
 
 ## 5. 失败语义与工程取舍
 
@@ -172,7 +172,7 @@ strings 只能给出字段名与静态线索，无法确定运行时 payload 的
 ## 6. 现状验收标准
 
 - 6 hooks：类型/schema + 触发点 + 行为测试 + 三层证据齐备，矩阵 `aligned`（spec 登记 `upstream-config-b1-hooks-env`，`currentReview.baseline=2.1.311`）。
-- 2 个 active env：限额实现 + 单测，矩阵 `partial`；`MAX_SUBAGENTS_PER_SESSION` 矩阵 `removed-excluded`。
+- 2 个 active env：限额实现 + 离线单测，矩阵 `aligned`；`MAX_SUBAGENTS_PER_SESSION` 矩阵 `removed-excluded`。
 - 门禁：`bun run typecheck`、`bun run test`、`bun run build`、`checkUpstreamConfigCompatibility --batch 1`、`check-design-docs` 全绿；独立评审 Approved。
 - 真实矩阵 `--batch 1` drift=0，六事件状态由 `missing` 转 `aligned`。
 
@@ -183,6 +183,7 @@ strings 只能给出字段名与静态线索，无法确定运行时 payload 的
 - 官方文档：`/tmp/claude-hooks-reference-2.1.311.md`（SHA256 `a1cc3f82…`）。
 - 二进制 strings：`/tmp/flash-upstream-2.1.311.hQPPEu/native/package/claude`（SHA256 `85d8c087…`，与 B0 evidence.json 一致）。
 - 黑盒实测：`fixtures/upstream-config/2.1.311/probes/b1-{UserPromptExpansion,PostToolBatch,MessageDisplay,DirectoryAdded,PreModelSwitch,PostModelSwitch}.json`。
+- PR #17 subagentLimits 整改的三层证据：冻结官方文档 `inventory.json:11532-11550,11654-11672`；精确 native `/tmp/pr17-b4-upstream/claude-native-2.1.311`（SHA256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）strings 显示默认 20/3，plain-digits 语法以文档为准；仓库沿用 `subagentLimits.ts`、AgentTool acquire/release 与 `agentContext.ts` depth 契约，无 external-stubs 私有协议契约。本项没有新增上游黑盒 runtime probe。
 
 ### 7.2 probe 设施
 
@@ -192,7 +193,7 @@ strings 只能给出字段名与静态线索，无法确定运行时 payload 的
 ### 7.3 行为测试
 
 - 每事件：payload 构造、stdout 决策应用、exit 0/2/其他、timeout、matcher、async（如适用）单测 + 集成测试，对齐 §4 实测语义。
-- env：并发/深度限额与非法值回退单测。
+- env：`tests/subagentLimits.test.ts` 18 用例，覆盖默认 20/3、合法值、concurrent/depth 共同的 12 组非法值、深度拒绝、并发拒绝与 acquire/release/幂等 release；均为离线单测。
 
 ## 8. 文件覆盖与相关子系统
 
@@ -240,7 +241,8 @@ coverage：[upstream-config-b1-hooks-env.yaml](../../architecture/coverage/upstr
 - DirectoryAdded matcher 已接 source（`1a1e865`）；UserPromptExpansion matcher 接 command_name、DirectoryAdded 接 source（getMatchingHooks switch，`1b6393d`）；Pre/PostModelSwitch 的 canonical to_model matcher 已接（本轮）：`canonicalizeModelForMatch`（model.ts，去 [1m] + alias/日期/provider 归一，复用 getCanonicalName/parseUserSpecifiedModel），getMatchingHooks 的 Pre/PostModelSwitch case + filter 双向 canonical（to_model 与 matcher 均归一）。tests/b1CanonicalModelMatch 8 用例 + b1HookTriggers matcher 5 用例（alias/date/[1m]/pipe/非匹配/regex 透传）。
 
 ### 验证
-- typecheck/build/全量 test（exit 0）通过；design-docs 0 errors；headlessHooks/settingsHookCompatibility/settingsManagedHookCompatibility 共 29 pass；subagentLimits 7 pass；b1HookEvents 10 pass；b1HookTriggers 8 pass。
+- typecheck/build/全量 test（exit 0）通过；design-docs 0 errors；headlessHooks/settingsHookCompatibility/settingsManagedHookCompatibility 共 29 pass；b1HookEvents 10 pass；b1HookTriggers 8 pass。
+- PR #17 终审 subagentLimits 按 TDD 扩为 18 用例：修复前 11 pass / 7 fail（前后空格、指数、小数、显式正号、hex、超出安全整数被错误接受），修复后 18 pass / 0 fail；既有 acquire/release 与深度限制用例保持通过。
 
 ### 难项跳过（2026-11-23 路线：先完成 B1-B5，太难记下跳过）
 按用户路线，以下难项记录跳过，不阻塞 B1 收尾：

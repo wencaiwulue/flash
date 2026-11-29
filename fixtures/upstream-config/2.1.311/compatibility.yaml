@@ -8636,7 +8636,7 @@ entries:
         evidence: "z.enum(['auto','tmux','in-process']) = 上游 String"
       default:
         status: aligned
-        evidence: "上游 default=null→auto；getTeammateMode ?? 'auto'"
+        evidence: "inventory.json:6239-6260 excerpt 明确 default=\"in-process\"；getTeammateMode=settings ?? legacy ?? 'in-process'"
       source:
         status: aligned
         evidence: "getTeammateMode()=getInitialSettings() 为主，getGlobalConfig()（~/.claude.json）旧值 fallback（上游 sourceRules 明确读 legacy）"
@@ -8645,8 +8645,8 @@ entries:
         evidence: "--teammate-mode CLI override（captureTeammateModeSnapshot cliTeammateModeOverride 优先）> settings > legacy"
       runtime:
         status: aligned
-        evidence: "teammateModeSnapshot.ts captureTeammateModeSnapshot=getTeammateMode()；tests/b2ModelTeammateSettings 4 用例"
-    notes: "UI 设置（Config.tsx globalConfig.teammateMode）与 clearCliTeammateModeOverride 写路径仍 GlobalConfig，与读路径 settings 优先存在同源 gap，留待写路径对齐"
+        evidence: "teammateModeSnapshot.ts captureTeammateModeSnapshot=getTeammateMode()，CLI 单会话 override 不变；tests/b2ModelTeammateSettings 11 用例（含默认 in-process、settings>legacy、legacy fallback），离线单测"
+    notes: "2.1.311 native schema strings 含 auto/tmux/iterm2/in-process，默认值依冻结文档取 in-process；本任务保持既有 enum 与 CLI override。UI 设置（Config.tsx globalConfig.teammateMode）与 clearCliTeammateModeOverride 写路径仍 GlobalConfig，与读路径 settings 优先存在同源 gap，留待写路径对齐"
     exclusion: null
     ownerBatch: 2
   - id: setting:terminalProgressBarEnabled
@@ -16980,7 +16980,7 @@ entries:
         evidence: "process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS read in subagentLimits.ts"
       type:
         status: aligned
-        evidence: "integer concurrency count; non-numeric/<=0 fall back to default"
+        evidence: "positive safe integer only when /^[0-9]+$/ matches; 0/negative/empty/whitespace/exponent/decimal/hex/signed/unsafe values fall back to 20 (inventory.json:11532-11550)"
       default:
         status: aligned
         evidence: "default 20 (upstream 2.1.311)"
@@ -16992,7 +16992,7 @@ entries:
         evidence: "env override beats built-in default 20"
       runtime:
         status: aligned
-        evidence: "acquireSubagentSlot refuses spawn at cap; released in runAgent finally; 7 tests in subagentLimits.test.ts"
+        evidence: "acquireSubagentSlot refuses spawn at cap; released in runAgent finally；subagentLimits.test.ts 18 用例覆盖默认、合法值、12 组非法值与 acquire/release；离线单测，未做外部 runtime probe"
     notes: ""
     exclusion: null
     ownerBatch: 1
@@ -17179,7 +17179,7 @@ entries:
         evidence: "process.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH read in subagentLimits.ts"
       type:
         status: aligned
-        evidence: "integer nesting depth; non-numeric/<=0 fall back to default"
+        evidence: "positive safe integer only when /^[0-9]+$/ matches; 0/negative/empty/whitespace/exponent/decimal/hex/signed/unsafe values fall back to 3 (inventory.json:11654-11672)"
       default:
         status: aligned
         evidence: "default 3 (upstream 2.1.311)"
@@ -17191,7 +17191,7 @@ entries:
         evidence: "env override beats built-in default 3"
       runtime:
         status: aligned
-        evidence: "depth stamped on agent context at spawn; acquireSubagentSlot rejects depth>cap; 7 tests in subagentLimits.test.ts"
+        evidence: "depth stamped on agent context at spawn; acquireSubagentSlot rejects depth>cap；subagentLimits.test.ts 18 用例覆盖默认、合法值、12 组非法值与深度限制；离线单测，未做外部 runtime probe"
     notes: ""
     exclusion: null
     ownerBatch: 1
@@ -19624,11 +19624,11 @@ entries:
         evidence: "env（process.env）"
       precedence:
         status: aligned
-        evidence: "env 优先（两个来源优先于其他）"
+        evidence: "tool invocation model > agent definition model（显式 inherit 继承 parent 并屏蔽 env）> 非空且非精确小写 inherit 的 env > 默认 inherit；env inherit 等同 unset（inventory.json:13204-13221）"
       runtime:
         status: aligned
-        evidence: "agent.ts:43 if(process.env.CLAUDE_CODE_SUBAGENT_MODEL) return parseUserSpecifiedModel(...)"
-    notes: "subagent/teammate/workflow agent 默认 model"
+        evidence: "getAgentModel() 先处理 tool/definition，再将 env 送入既有 alias、same-tier parent 与 Bedrock parent-region 解析；tests/b5ModelEnvSettings.test.ts 10 用例（6 个 precedence），离线单测"
+    notes: "subagent/teammate/workflow agent 默认 model；native j2/C4t/Ude strings 佐证 invocation→definition→env 顺序。CLAUDE_CODE_SUBAGENT_MODEL_FORCE 是独立 ignored-by-design 条目，本次未实现，不声称 FORCE 已生效"
     exclusion: null
     ownerBatch: 5
 

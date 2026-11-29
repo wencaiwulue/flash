@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach } from 'bun:test'
 import { SettingsSchema } from '../src/utils/settings/types.ts'
 import { isFastModeEnabled } from '../src/utils/fastMode.ts'
 import { getModelOptions } from '../src/utils/model/modelOptions.ts'
+import { getAgentModel } from '../src/utils/model/agent.ts'
 
 const ENVS = [
   'CLAUDE_CODE_DISABLE_FAST_MODE',
@@ -61,5 +62,54 @@ describe('B5 model-picker custom model env', () => {
     const custom = getModelOptions().find(o => o.value === 'my-gateway-model')
     expect(custom?.label).toBe('my-gateway-model')
     expect(custom?.description).toBe('Custom model (my-gateway-model)')
+  })
+})
+
+describe('B5 CLAUDE_CODE_SUBAGENT_MODEL precedence', () => {
+  const originalSubagentModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL
+
+  beforeEach(() => {
+    delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
+  })
+
+  afterEach(() => {
+    if (originalSubagentModel === undefined) {
+      delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
+    } else {
+      process.env.CLAUDE_CODE_SUBAGENT_MODEL = originalSubagentModel
+    }
+  })
+
+  it('prioritizes the tool invocation model over env', () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'env-model'
+    expect(
+      getAgentModel('definition-model', 'claude-sonnet-parent', 'sonnet'),
+    ).toBe('claude-sonnet-parent')
+  })
+
+  it('prioritizes the agent definition model over env', () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'env-model'
+    expect(getAgentModel('definition-model', 'parent-model')).toBe(
+      'definition-model',
+    )
+  })
+
+  it('agent definition inherit inherits the parent and masks env', () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'env-model'
+    expect(getAgentModel('inherit', 'parent-model')).toBe('parent-model')
+  })
+
+  it('treats env inherit the same as unset', () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'inherit'
+    expect(getAgentModel(undefined, 'parent-model')).toBe('parent-model')
+  })
+
+  it('uses env as the fallback when neither invocation nor definition sets a model', () => {
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'env-model'
+    expect(getAgentModel(undefined, 'parent-model')).toBe('env-model')
+  })
+
+  it('inherits the parent when all model sources are unset', () => {
+    expect(getAgentModel(undefined, 'parent-model')).toBe('parent-model')
   })
 })

@@ -25,9 +25,22 @@ describe('subagentLimits', () => {
     expect(getMaxSubagentSpawnDepth()).toBe(1)
   })
 
-  it('falls back to defaults for invalid env values', () => {
-    process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = 'abc'
-    process.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = '-2'
+  it.each([
+    '0',
+    '-2',
+    '',
+    '   ',
+    ' 5',
+    '5 ',
+    '1e3',
+    '2.5',
+    '+5',
+    '0x10',
+    'abc',
+    '9007199254740992',
+  ])('falls back to defaults for invalid env value %j', value => {
+    process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = value
+    process.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = value
     expect(getMaxConcurrentSubagents()).toBe(20)
     expect(getMaxSubagentSpawnDepth()).toBe(3)
   })

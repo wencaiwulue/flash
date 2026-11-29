@@ -8,7 +8,7 @@ import { SettingsSchema } from '../src/utils/settings/types.ts'
 // Upstream 2.1.311 "Any file" scope. teammateMode additionally has a documented
 // legacy ~/.claude.json fallback (sourceRules: "also reads a value left in
 // ~/.claude.json by older versions"), so its helper is settings ?? legacy ??
-// 'auto'. The --teammate-mode CLI override is handled by the caller. modelOverrides
+// 'in-process'. The --teammate-mode CLI override is handled by the caller. modelOverrides
 // is already read from getInitialSettings() (modelStrings.ts); these tests pin
 // that behavior.
 function setSettings(key: string, value: unknown): void {
@@ -28,8 +28,8 @@ describe('getTeammateMode (settings layer + legacy fallback)', () => {
     setGlobal('teammateMode', undefined)
   })
 
-  it('defaults to auto when nothing sets it', () => {
-    expect(getTeammateMode()).toBe('auto')
+  it('defaults to in-process when nothing sets it', () => {
+    expect(getTeammateMode()).toBe('in-process')
   })
 
   it('settings-file value overrides legacy config', () => {
