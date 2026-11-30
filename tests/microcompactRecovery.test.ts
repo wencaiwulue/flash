@@ -1,4 +1,5 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
+import { feature } from 'bun:bundle'
 import { randomUUID } from 'crypto'
 import '../src/tools/FileReadTool/constants.ts'
 
@@ -33,6 +34,19 @@ mock.module('../src/services/vcr.js', () => ({
   ) => f(),
 }))
 
+const cachedMicrocompactCompiled = feature('CACHED_MICROCOMPACT') ? true : false
+
+function testCachedMicrocompact(
+  name: string,
+  fn: () => void | Promise<void>,
+): void {
+  if (cachedMicrocompactCompiled) {
+    test(name, fn)
+  } else {
+    test.skip(`${name} [requires --feature=CACHED_MICROCOMPACT]`, fn)
+  }
+}
+
 beforeEach(() => {
   enabled = true
   supportedModel = 'model-a'
@@ -43,29 +57,32 @@ beforeEach(() => {
   process.env.ANTHROPIC_API_KEY = 'offline-test-key'
 })
 
-test('reads current model and runtime gate on every session call', async () => {
-  const { MicrocompactSession } = await import(
-    '../src/services/compact/microCompact.ts'
-  )
-  const session = new MicrocompactSession('model-a')
-  ;(session as any).cachedModule = await import(
-    '../src/services/compact/cachedMicrocompact.js'
-  )
-  const context = (model: string) => ({
-    options: { mainLoopModel: model },
-  }) as any
+testCachedMicrocompact(
+  'reads current model and runtime gate on every session call',
+  async () => {
+    const { MicrocompactSession } = await import(
+      '../src/services/compact/microCompact.ts'
+    )
+    const session = new MicrocompactSession('model-a')
+    ;(session as any).cachedModule = await import(
+      '../src/services/compact/cachedMicrocompact.js'
+    )
+    const context = (model: string) => ({
+      options: { mainLoopModel: model },
+    }) as any
 
-  enabled = false
-  await session.microcompactMessages([], context('model-a'))
-  expect(getToolResultsToDelete).not.toHaveBeenCalled()
+    enabled = false
+    await session.microcompactMessages([], context('model-a'))
+    expect(getToolResultsToDelete).not.toHaveBeenCalled()
 
-  enabled = true
-  await session.microcompactMessages([], context('model-b'))
-  expect(getToolResultsToDelete).not.toHaveBeenCalled()
+    enabled = true
+    await session.microcompactMessages([], context('model-b'))
+    expect(getToolResultsToDelete).not.toHaveBeenCalled()
 
-  await session.microcompactMessages([], context('model-a'))
-  expect(getToolResultsToDelete).toHaveBeenCalledTimes(1)
-})
+    await session.microcompactMessages([], context('model-a'))
+    expect(getToolResultsToDelete).toHaveBeenCalledTimes(1)
+  },
+)
 
 function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
@@ -109,71 +126,76 @@ function streamingResponse(): Response {
   )
 }
 
-test('API consumes, pins and marks sent on the injected session', async () => {
-  const { MicrocompactSession } = await import(
-    '../src/services/compact/microCompact.ts'
-  )
-  const { queryModelWithStreaming } = await import('../src/services/api/claude.ts')
-  const { getEmptyToolPermissionContext } = await import('../src/Tool.ts')
-  const { asSystemPrompt } = await import('../src/utils/systemPromptType.ts')
-  const session = new MicrocompactSession('model-a')
-  ;(session as any).cachedModule = await import(
-    '../src/services/compact/cachedMicrocompact.js'
-  )
-  const block = {
-    type: 'cache_edits' as const,
-    edits: [{ type: 'delete' as const, cache_reference: 'cache-ref-1' }],
-  }
-  session.cachedState.pendingCacheEdits = block
+testCachedMicrocompact(
+  'API consumes, pins and marks sent on the injected session',
+  async () => {
+    const { MicrocompactSession } = await import(
+      '../src/services/compact/microCompact.ts'
+    )
+    const { queryModelWithStreaming } = await import(
+      '../src/services/api/claude.ts'
+    )
+    const { getEmptyToolPermissionContext } = await import('../src/Tool.ts')
+    const { asSystemPrompt } = await import('../src/utils/systemPromptType.ts')
+    const session = new MicrocompactSession('model-a')
+    ;(session as any).cachedModule = await import(
+      '../src/services/compact/cachedMicrocompact.js'
+    )
+    const block = {
+      type: 'cache_edits' as const,
+      edits: [{ type: 'delete' as const, cache_reference: 'cache-ref-1' }],
+    }
+    session.cachedState.pendingCacheEdits = block
 
-  let requestBody: any
-  const fetchOverride = mock(async (_input: unknown, init?: any) => {
-    requestBody = JSON.parse(init.body)
-    return streamingResponse()
-  })
-  const messages = [
-    {
-      type: 'user' as const,
-      uuid: randomUUID(),
-      parentUuid: null,
-      timestamp: new Date().toISOString(),
-      message: {
-        role: 'user' as const,
-        content: [
-          {
-            type: 'tool_result' as const,
-            tool_use_id: 'tool-1',
-            content: 'old result',
-          },
-        ],
+    let requestBody: any
+    const fetchOverride = mock(async (_input: unknown, init?: any) => {
+      requestBody = JSON.parse(init.body)
+      return streamingResponse()
+    })
+    const messages = [
+      {
+        type: 'user' as const,
+        uuid: randomUUID(),
+        parentUuid: null,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'tool_result' as const,
+              tool_use_id: 'tool-1',
+              content: 'old result',
+            },
+          ],
+        },
       },
-    },
-  ]
+    ]
 
-  for await (const _message of queryModelWithStreaming({
-    messages,
-    systemPrompt: asSystemPrompt([]),
-    thinkingConfig: { type: 'disabled' },
-    tools: [],
-    signal: new AbortController().signal,
-    options: {
-      getToolPermissionContext: async () => getEmptyToolPermissionContext(),
-      model: 'model-a',
-      isNonInteractiveSession: false,
-      querySource: 'repl_main_thread',
-      agents: [],
-      hasAppendSystemPrompt: false,
-      fetchOverride,
-      enablePromptCaching: true,
-      mcpTools: [],
-      microcompactSession: session,
-    } as any,
-  })) {
-    // consume the local SSE response to reach sent-marker bookkeeping
-  }
+    for await (const _message of queryModelWithStreaming({
+      messages,
+      systemPrompt: asSystemPrompt([]),
+      thinkingConfig: { type: 'disabled' },
+      tools: [],
+      signal: new AbortController().signal,
+      options: {
+        getToolPermissionContext: async () => getEmptyToolPermissionContext(),
+        model: 'model-a',
+        isNonInteractiveSession: false,
+        querySource: 'repl_main_thread',
+        agents: [],
+        hasAppendSystemPrompt: false,
+        fetchOverride,
+        enablePromptCaching: true,
+        mcpTools: [],
+        microcompactSession: session,
+      } as any,
+    })) {
+      // consume the local SSE response to reach sent-marker bookkeeping
+    }
 
-  expect(JSON.stringify(requestBody)).toContain('"type":"cache_edits"')
-  expect(session.cachedState.pendingCacheEdits).toBeNull()
-  expect(session.pinnedCacheEdits[0]?.block).toBe(block)
-  expect(markToolsSentToAPI).toHaveBeenCalledWith(session.cachedState)
-})
+    expect(JSON.stringify(requestBody)).toContain('"type":"cache_edits"')
+    expect(session.cachedState.pendingCacheEdits).toBeNull()
+    expect(session.pinnedCacheEdits[0]?.block).toBe(block)
+    expect(markToolsSentToAPI).toHaveBeenCalledWith(session.cachedState)
+  },
+)
