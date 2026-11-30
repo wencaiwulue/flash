@@ -38,7 +38,6 @@ import {
   getTeamMemPath,
   PathTraversalError,
   validateTeamMemKey,
-  validateTeamMemReadPath,
 } from '../../memdir/teamMemPaths.js'
 import { count } from '../../utils/array.js'
 import {
@@ -565,7 +564,7 @@ async function uploadTeamMemory(
  * (not uploaded) and collected in skippedSecrets so the caller can
  * warn the user.
  */
-export async function readLocalTeamMemory(maxEntries: number | null): Promise<{
+async function readLocalTeamMemory(maxEntries: number | null): Promise<{
   entries: Record<string, string>
   skippedSecrets: SkippedSecretFile[]
 }> {
@@ -583,18 +582,7 @@ export async function readLocalTeamMemory(maxEntries: number | null): Promise<{
             await walkDir(fullPath)
           } else if (entry.isFile()) {
             try {
-              let validatedPath: string
-              try {
-                validatedPath = await validateTeamMemReadPath(fullPath)
-              } catch (e) {
-                if (e instanceof PathTraversalError) {
-                  logForDebugging(`team-memory-sync: ${e.message}`, { level: 'warn' })
-                  return
-                }
-                throw e
-              }
-
-              const stats = await stat(validatedPath)
+              const stats = await stat(fullPath)
               if (stats.size > MAX_FILE_SIZE_BYTES) {
                 logForDebugging(
                   `team-memory-sync: skipping oversized file ${entry.name} (${stats.size} > ${MAX_FILE_SIZE_BYTES} bytes)`,
@@ -602,7 +590,7 @@ export async function readLocalTeamMemory(maxEntries: number | null): Promise<{
                 )
                 return
               }
-              const content = await readFile(validatedPath, 'utf8')
+              const content = await readFile(fullPath, 'utf8')
               const relPath = relative(teamDir, fullPath).replaceAll('\\', '/')
 
               // PSR M22174: scan for secrets BEFORE adding to the upload

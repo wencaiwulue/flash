@@ -256,12 +256,11 @@ export function persistPermissionUpdate(update: PermissionUpdate): void {
 
       if (dirsToAdd.length > 0) {
         const updatedDirs = [...existingDirs, ...dirsToAdd]
-        const result = updateSettingsForSource(update.destination, {
+        updateSettingsForSource(update.destination, {
           permissions: {
             additionalDirectories: updatedDirs,
           },
         })
-        if (result.error) throw result.error
       }
       break
     }
