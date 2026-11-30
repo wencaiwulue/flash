@@ -20,7 +20,7 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 - 内存文件层级注入（nested memory）需要去重和缓存
 - 相关记忆需要智能预取，与模型执行并发
 - 权限与隐私控制需要严格：文件路径需要权限检查，图片需要权限 0o600
-- 1 秒全局超时限制，避免阻塞用户交互
+- 1 秒 producer 级等待预算，避免阻塞用户交互并保留 fulfilled sibling
 - MCP 资源引用需要验证和处理
 - 日期变更需要作为附件追加（不修改已缓存前缀）
 
@@ -45,7 +45,7 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 
 ---
 
-### 决策 2.2：1 秒全局超时限制
+### 决策 2.2：1 秒 producer 级等待预算
 
 **实际机制：** `getAttachments()` 创建 `AbortController`，并在 user-input、thread 和 main-thread 三个聚合阶段调用 `settleAttachmentProducers`：每个 producer 独立经过共享 `withTimeout(1000ms)`，再由 `Promise.allSettled` 聚合。单个 producer 超时只排除该项，已 fulfilled 的 sibling 附件保留；快速 queued command 和本地文件不因无关 MCP read 挂起而丢失。
 
@@ -568,7 +568,7 @@ async function maybe<A>(
 - **快速路径**：`CLAUDE_CODE_DISABLE_ATTACHMENTS` 或 `SIMPLE` 环境变量 → 仅返回 queued_command 附件
 
 **附件与缓存状态：**
-- **全局超时**：1000ms 超时 AbortController
+- **外层取消与 producer 超时**：保留 1000ms 外层 `AbortController`，同时每个 producer 由 `withTimeout(1000ms)` 独立限时
 - **模块级状态**：无（每次调用独立）
 - **工具上下文依赖**：`toolUseContext.abortController`、`toolUseContext.readFileState`、`toolUseContext.loadedNestedMemoryPaths`、`toolUseContext.nestedMemoryAttachmentTriggers`
 
@@ -578,16 +578,18 @@ async function maybe<A>(
    └─ 是 → 仅返回 queued_command 附件
    └─ 否 → 继续
 
-2. 创建 AbortController，设置 1000ms 超时
+2. 创建外层 AbortController，设置 1000ms 超时
    └─ setTimeout(1000ms, ac.abort)
-   └─ 所有附件处理共享此 Controller
+   └─ 通过 context 向支持 signal 的附件处理传播取消
+   └─ 每个 producer 另由 settleAttachmentProducers 独立 withTimeout(1000ms)
 
 3. 步骤 1：处理用户输入附件（并行）
    ├─ maybe('at_mentioned_files') → processAtMentionedFiles()
    ├─ maybe('mcp_resources') → processMcpResourceAttachments()
    ├─ maybe('agent_mentions') → processAgentMentions()
    └─ maybe('skill_discovery') → getTurnZeroSkillDiscovery()
-   └─ Promise.all() 等待完成
+   └─ settleAttachmentProducers() 对每个 producer withTimeout 后 allSettled
+   └─ fulfilled 项进入结果；单项 rejected/timed-out 不清空 sibling
    └─ 触发 nestedMemoryAttachmentTriggers
 
 4. 步骤 2：处理线程安全附件（并行）
@@ -613,7 +615,8 @@ async function maybe<A>(
    ├─ maybe('critical_system_reminder') → getCriticalSystemReminderAttachment()
    ├─ maybe('compaction_reminder') → getCompactionReminderAttachment()
    └─ maybe('context_efficiency') → getContextEfficiencyAttachment()
-   └─ Promise.all() 并行执行
+   └─ Promise.all([settleAttachmentProducers(thread), settleAttachmentProducers(main)]) 并行执行
+   └─ 每个 producer 独立限时，allSettled 保留已完成 fulfilled sibling
 
 5. 步骤 3：主线程专有附件（并行，仅 if isMainThread）
    ├─ maybe('ide_selection') → getSelectedLinesFromIDE()
@@ -627,13 +630,15 @@ async function maybe<A>(
    ├─ maybe('budget_usd') → getMaxBudgetUsdAttachment()
    ├─ maybe('output_token_usage') → getOutputTokenUsageAttachment()
    └─ maybe('verify_plan_reminder') → getVerifyPlanReminderAttachment()
-   └─ Promise.all() 并行执行
+   └─ 主线程 producer 列表与 thread 列表一起进入 Promise.all；每批内部由 settleAttachmentProducers 完成 per-producer withTimeout/allSettled
 
-6. 步骤 4：等待所有附件完成，clearTimeout
-   └─ 清除超时定时器
+6. 步骤 4：等待各批次 allSettled，clearTimeout
+   └─ 所有 producer 均已 fulfilled/rejected，包含各自的 timeout rejection
+   └─ 清除外层 AbortController 超时定时器
 
 7. 步骤 5：合并并过滤结果
    └─ [...userAttachmentResults, ...threadAttachmentResults, ...mainThreadAttachmentResults]
+   └─ 仅取 fulfilled value 并 flatten；rejected/timed-out producer 不进入当前轮
    └─ filter(a => a !== undefined && a !== null)
 ```
 
@@ -641,19 +646,19 @@ async function maybe<A>(
 - **错误处理**：每个 maybe() 内部 try/catch，返回 []，不影响其他附件
 - **隐私**：通过 `isFileReadDenied()` 检查文件权限
 - **遥测采样**：5% 采样率记录 `tengu_attachment_compute_duration`
-- **超时处理**：AbortController 1000ms 后放弃剩余附件
+- **超时处理**：外层 AbortController 在 1000ms 后向支持 signal 的处理传播取消；`settleAttachmentProducers` 对每个 producer 独立 `withTimeout` 并以 `allSettled` 聚合。单项超时只排除该项，已 fulfilled sibling 保留；不保证底层 I/O 被真正取消
 
 **设计取舍/备选：**
 | 取舍 | 当前选择 | 代价 | 收益 |
 |-----|---------|-----|-----|
-| 全局超时 vs 每个附件独立超时 | 全局 1000ms 超时 | 某些慢速附件可能缺失 | 用户体验一致，避免阻塞 |
+| 外层取消 + producer 级超时 vs 批次空数组 fallback | 保留外层 1000ms AbortController；每 producer `withTimeout` + `allSettled` | 慢 producer 可能缺失，迟到底层工作仍可能运行 | 单 producer 超时不丢弃 fulfilled sibling，等待有界且不伪造取消 |
 | maybe() 包装器 vs 抛出错误 | maybe() 返回 [] | 失败无声无息 | 单个附件失败不阻塞整体 |
 | 三步并行结构 vs 串行 | 三步并行（用户输入→线程安全→主线程） | 复杂度稍高 | 最大化并行度，减少总耗时 |
 
 **源码/测试证据：**
 - 源码：`src/utils/attachments.ts:748-1012`
-- 关键常量：无（内联 1000ms）
-- 测试：无独立测试，通过集成测试间接验证
+- 关键常量：`ATTACHMENT_PRODUCER_TIMEOUT_MS = 1000`；外层 AbortController 也使用 1000ms
+- 测试：`tests/attachments.test.ts` 独立覆盖 fast file + stalled MCP。RED 命令 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/attachments.test.ts --timeout 6000` 退出 1（7 pass/1 fail，快速 file 被批次 fallback 丢弃）；修复后同命令退出 0（8 pass/0 fail，file 与 queued command 均保留）
 
 ---
 
@@ -1609,7 +1614,7 @@ interface HistoryEntry {
 | 触发条件 | 检测位置 | 消息/异常如何传播 | 是否重试及上限 | 状态与资源清理 | 调用方可见结果 |
 |---------|---------|-----------------|--------------|--------------|--------------|
 | 单个附件类型失败 | `maybe()` 包装器 | 内部捕获，返回 [] | 否（下次重试） | 无 | 用户无感知，仅该附件缺失 |
-| 全局超时（1 秒） | `AbortController.abort()` | 内部捕获，放弃剩余 | 否（下次重试） | 无 | 用户无感知，仅超时附件缺失 |
+| producer 超时（1 秒） | 各 producer 的 `withTimeout`；外层 `AbortController` 另行传播 signal | timeout 成为 rejected settled result，不清空其他 fulfilled 项 | 否（下次重试） | 等待侧 timer 清理；不保证取消底层 I/O | 仅超时 producer 缺失，快速文件/queued command 等 fulfilled sibling 保留 |
 | 文件权限拒绝 | `isFileReadDenied()` | 内部跳过，返回 null | 否 | 无 | 该文件附件缺失 |
 | PDF 太大 | `tryGetPDFReference()` 超过阈值 | 返回引用而非内联 | 否 | 无 | 用户看到 PDF 引用，模型可选择读取 |
 | 图片太大超过 API 限制 | `validateImagesForAPI()` | 抛出 `ImageSizeError` | 否 | 无 | 调用方需处理错误 |
@@ -1624,7 +1629,7 @@ interface HistoryEntry {
 | 取舍 | 当前选择 | 代价 | 收益 |
 |-----|---------|-----|-----|
 | 单个失败 vs 整体失败 | 单个失败不阻塞整体 | 部分上下文可能缺失 | 降级体验优于完全失败 |
-| 1 秒全局超时 vs 无超时 | 1 秒全局超时 | 某些慢速附件可能偶尔缺失 | 避免阻塞用户交互 |
+| producer 级 1 秒超时 + fulfilled 保留 vs 无超时/批次 fallback | 每 producer `withTimeout` 后 `allSettled`，外层 AbortController 保留 | 慢速附件可能缺失；底层迟到工作不保证停止 | 等待有界，且无关慢 producer 不会清空快速 sibling |
 | 双重去重 vs 单一去重 | loadedNestedMemoryPaths + readFileState | 复杂度稍高 | 会话内一致性 + 跨回合去重 |
 | 仅 ENOENT 驱逐 vs 任何错误驱逐 | 仅 ENOENT 驱逐 | 极少见情况下可能错过变更 | 避免原子保存瞬时错误导致频繁驱逐 |
 | 异步预取 vs 同步检索 | 异步预取 | 复杂度增加，生命周期管理 | 利用模型推理空闲时间，零阻塞 |
@@ -1715,7 +1720,7 @@ interface HistoryEntry {
 | 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
 |---|---|---|---|---|---|---|
 | P2 | 附件系统无专门测试覆盖（第 7 节） | 添加核心路径单元测试：maybe() 错误隔离、超时、去重、图片处理、PDF 引用、日期变更 | 低（新增测试） | 测试覆盖主要场景 | M | 已证实 |
-| P2 | 1 秒全局超时可能导致某些有用附件偶尔缺失 | 考虑分层超时：关键附件快速完成，非关键附件可后台续传并在下回合注入 | 中（需要管理状态跨回合） | 慢速附件不超时，在下回合成功注入 | M | 设计推断 |
+| P2 | 1 秒 producer 预算可能导致某些有用附件偶尔缺失 | 考虑分层超时：关键附件快速完成，非关键附件可后台续传并在下回合注入 | 中（需要管理状态跨回合） | 慢速附件不超时，在下回合成功注入 | M | 设计推断 |
 | P1 | 相关记忆预取无可见性，用户不知道是否在运行 | 考虑添加遥测或调试日志，记录预取是否启动、是否完成、是否被消费 | 低（仅新增日志） | 预取行为可观测 | S | 已证实 |
 | P2 | 失败事件可能有多个会话的重试延迟 | 添加失败事件文件过期机制：删除超过 N 天的失败事件文件 | 低（仅删除旧文件） | 旧文件被自动清理 | S | 设计推断 |
 | P2 | 图片路径长度限制（Unix socket 路径限制 ~100 字节） | 考虑使用更短的路径或随机值长度 | 低（仅路径格式） | 路径不超过系统限制 | S | 设计推断 |

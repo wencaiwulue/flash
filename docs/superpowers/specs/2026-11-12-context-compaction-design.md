@@ -1283,22 +1283,23 @@ recoverFromOverflow() 流程（真正 PTL 时）
 
 | 对象/资源 | 所有者 | 创建与初始化 | 共享/隔离 | 持久化 | 重置/失效 | 取消与清理 |
 |---|---|---|---|---|---|---|
-| `collapseStore` | contextCollapse/store.ts 模块级 | 模块加载时初始化：committed=[], staged=[], nextId=0, armed=false, health={totalSpawns:0, totalErrors:0, totalEmptySpawns:0, emptySpawnWarningEmitted:false} | 进程单例全局共享（多会话污染风险） | committed collapses 和 staged snapshot 持久化到 session storage (类型 'marble-origami-commit'/'marble-origami-snapshot') | `resetCollapseStore()` 重置内存状态；`restoreFromEntries(commits, snapshot)` 从持久化重建 | 无（无取消机制，generation 防止过期 spawn 提交） |
-| `generation` (计数器) | contextCollapse/index.ts 模块级 | 模块加载时初始化为 0 | 进程单例全局共享 | 不持久化 | `resetContextCollapse()` 中 increment | generation 检查防止过期 spawn 提交：spawn 前 increment，finally 中对比 currentGeneration === generation，不同则静默丢弃结果 |
-| `activeSpawn` (Promise) | contextCollapse/index.ts 模块级 | `startSpawn()` 时设置为 summarize() Promise，spawn 完成后 undefined | 进程单例全局共享 | 不持久化 | spawn 完成后自动失效；`resetContextCollapse()` 设置为 undefined | 无（无取消机制，仅 await 或不 await） |
-| `cachedMCState` | microcompact.ts 模块级 | 模块加载时初始化：toolOrder=[], toolMessageMap=Map(), deletedRefs=Set(), pinnedEdits=[] | 进程单例全局共享（非主线程禁用） | 不持久化 | `resetMicrocompactState()` 重置为空初始状态 | 无（无取消机制） |
-| `pendingCacheEdits` | microcompact.ts 模块级 | `microcompactMessages()` cached MC 路径中设置 | 进程单例全局共享（单次请求临时状态） | 不持久化 | API 层 `consumePendingCacheEdits()` 后清空；`resetMicrocompactState()` 清空 | 无（无取消机制） |
+| `ContextCollapseSession.state` | 当前 QueryEngine；headless stream 在多次 `ask(...)` 间复用同一 owner | 构造 QueryEngine 时新建或使用注入 session；restore 只在没有注入 owner 时执行 | 每个 engine/stream 隔离；无注入的 legacy API 才委托单一 `getLegacySession()` | commits/staged snapshot 持久化到 session storage；普通 resume 按 session 过滤，fork 以 `sessionId:null` 继承单一源 transcript | `session.reset()` 清 state；cleanup 重置传入 owner；注入 owner 时不得 replay restore | post-compact cleanup 通过 ToolUseContext 定位同一 owner；`ask(...)` 在 finally 回传实际 owner，后续轮次不重建、不倒退 |
+| `ContextCollapseSession.generation` (实例计数器) | 当前 `ContextCollapseSession` | 实例构造时为 0 | 每 owner 隔离，不是进程全局 | 不持久化 | `session.reset()` 对当前实例 increment | `startSpawn()` 捕获实例内 currentGeneration；reset/新 spawn 后旧 generation 不得提交，防止当前 owner 接收过期结果 |
+| `ContextCollapseSession.activeSpawn` (实例 Promise) | 当前 `ContextCollapseSession` | 当前实例 `startSpawn()` 设置，完成后仅当仍是同一 Promise 才清 undefined | 每 owner 隔离；>=95% 时可 await 当前 owner 的 spawn | 不持久化 | 当前实例 reset 时清 undefined | 无底层 summarize 取消保证；以 generation 和 Promise 身份忽略过期完成，不能清其他 session 的 spawn |
+| `MicrocompactSession.cachedState` | 当前 QueryEngine/ToolUseContext；API request builder 显式接收同一 session | 构造 `MicrocompactSession` 时创建 `CachedMicrocompactState`：registeredTools/toolOrder/deletedRefs/pinnedEdits/pendingCacheEdits | 每 owner 隔离；无注入调用方才走 legacy delegate；动态 model/gate 每次调用读取 | 不持久化 | `session.reset()`/time-based MC 清当前 cachedState | producer、consume/pin 和 sent-marker 必须使用同一 owner；注入 owner 的空/null 结果不得 fallback 到 legacy |
+| `MicrocompactSession.cachedState.pendingCacheEdits` | 当前 `MicrocompactSession` | 当前 owner 的 cached MC 路径设置 | 单 owner 的单次请求临时状态 | 不持久化 | API 在同一 owner `consumePendingCacheEdits()` 后清空；reset 清空 | 成功流在同一 owner pin/mark sent；禁止从注入 owner 断链到 module legacy state |
 | `consecutiveFailures` (circuit breaker) | 调用方 (query.ts) tracking 参数 | 每次 autocompact 失败递增，成功重置为 0 | 单次 query 调用隔离（由调用方 tracking 持有） | 不持久化 | autocompact 成功后重置为 0；无时间衰减重置 | 无（无取消机制，circuit breaker 仅静默跳过） |
 | `CompactionResult` (返回值) | compactConversation()/autoCompactIfNeeded() 等 | 压缩成功时创建 | 单次调用隔离 | 不持久化（仅返回给调用方） | 调用方处理后 GC | 无（无取消机制） |
-| `staged collapse` (在途) | collapseStore.staged | `startSpawn()` 完成后添加到 staged | 进程单例全局共享 | 持久化到 session storage (snapshot) | `commitStaged()` 移动到 committed；`resetCollapseStore()` 清空 | 无（无取消机制，generation 过期则不 commit） |
-| `committed collapse` | collapseStore.committed | `commitStaged()` 时创建，添加到 committed | 进程单例全局共享 | 持久化到 session storage (commit entries) | `resetCollapseStore()` 清空 | 无（无取消机制） |
+| `staged collapse` (在途) | 当前 `ContextCollapseSession.state.staged` | 当前 owner 的 `startSpawn()` 完成后添加 | 每 owner 隔离 | 持久化到 session storage (snapshot) | 当前 owner `commitStaged()` 移到 committed；reset 清空 | generation 过期则不在该 owner commit；headless 多轮复用 owner，不重放旧 snapshot |
+| `committed collapse` | 当前 `ContextCollapseSession.state.committed` | 当前 owner `commitStaged()` 创建并添加 | 每 owner 隔离；legacy `/context` projection 读取 legacy owner | 持久化到 session storage (commit entries) | 当前 owner reset 清空 | projection/restore/reset 不得跨 owner；fork 新写入保留 fresh session ID |
 | `signal.aborted` (用户取消) | 调用方传入 | 调用方创建 AbortController，传入 signal | 单次调用隔离 | 不持久化 | 调用方 controller.abort() 设置 | 压缩函数检查 signal.aborted，抛出 APIUserAbortError；不计入 autocompact consecutiveFailures |
 
 生命周期证据：
-- `src/services/contextCollapse/store.ts`: `collapseStore` 模块级初始化，`resetCollapseStore()` 重置
-- `src/services/contextCollapse/index.ts`: `generation` 模块级变量，`resetContextCollapse()` increment，spawn finally 检查
-- `src/services/contextCollapse/persist.ts`: `restoreFromEntries(commits, snapshot)` 从持久化重建
-- `src/services/compact/microcompact.ts`: `cachedMCState` 模块级，`resetMicrocompactState()` 重置，`pendingCacheEdits` 模块级单次请求
+- `src/services/contextCollapse/index.ts`: `ContextCollapseSession` 持有 `state`、实例 `generation` 和实例 `activeSpawn`；`reset()` 只操作当前实例
+- `src/QueryEngine.ts`、`src/cli/print.ts`: restore 注入实际 QueryEngine owner；headless 多轮传递/回传同一 session；fork `sessionId:null` 避免 fresh-session 过滤源 transcript
+- `src/services/contextCollapse/persist.ts`: `restoreStateFromEntries(session.state, commits, snapshot, options)` 重建传入 owner
+- `src/services/compact/microCompact.ts`: `MicrocompactSession` 持有 `cachedState`；每次调用读取当前 model/runtime gate，constructor `_model` 仅兼容
+- `src/query.ts`、`src/services/api/claude.ts`: API consume/pin/sent 显式使用注入 owner，空/null 不 fallback legacy
 - `src/services/compact/autoCompact.ts`: `consecutiveFailures` 由调用方通过 tracking 参数传入，非模块级状态
 - `src/services/compact/reactiveCompact.ts`: 检查 signal.aborted，返回 reason='aborted'
 
@@ -1310,7 +1311,7 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | 压缩API其他错误 | compact.ts streamCompactSummary | 直接抛出 | 若启用tengu_compact_streaming_retry，最多2次 | 无 | 抛出异常；autocompact会记录consecutiveFailure |
 | 用户abort压缩 | compact.ts检查signal.aborted | 抛出APIUserAbortError | 否 | 无 | 异常向上传播；autocompact不计入consecutiveFailure |
 | summarizer返回空摘要 | contextCollapse index.ts startSpawn | 内部记录health.totalEmptySpawns/lastError | 否 | 不commit，丢弃结果 | projectView()不包含该collapse，无可见变化 |
-| context collapse spawn generation过期 | contextCollapse index.ts startSpawn finally检查currentGeneration===generation | 静默丢弃结果 | 否 | 无 | 无可见变化 |
+| context collapse spawn generation过期 | 当前 ContextCollapseSession 实例在 startSpawn finally 检查捕获的 currentGeneration === 实例 generation | 静默丢弃该 owner 的过期结果 | 否 | 当前实例 activeSpawn 按 Promise 身份清理，不影响其他 owner | 无可见变化 |
 | reactive compact media_unstrippable | reactiveCompact.ts检查containsStrippableMedia | 返回outcome.ok=false, reason=media_unstrippable | 否 | 无 | 调用方继续处理withheld错误 |
 | reactive compact too_few_groups | reactiveCompact.ts检查groupMessagesByApiRound(messages).length>=2 | 返回outcome.ok=false, reason=too_few_groups | 否 | 无 | 调用方继续处理withheld错误 |
 | reactive compact exhausted | reactiveCompact.ts捕获compact的PTL错误 | 返回outcome.ok=false, reason=exhausted | 否 | 无 | 调用方继续处理withheld错误 |
@@ -1320,8 +1321,8 @@ recoverFromOverflow() 流程（真正 PTL 时）
 
 | 取舍 | 当前选择 | 代价 | 收益 |
 |---|---|---|---|---|
-| context collapse状态位置 | 模块级全局变量 | 多会话/多agent环境下可能污染；需要generation防过期 | 简单，无需传递状态；恢复时可全局restoreFromEntries() |
-| cached MC状态位置 | 模块级全局变量 | 非主线程调用需禁用；仅主会话有效 | API层无需传递状态 |
+| context collapse状态位置 | QueryEngine 持有的 `ContextCollapseSession`；headless 多轮复用，legacy fallback 委托同一 legacy owner | 必须沿 QueryEngine/ToolUseContext/print stream 传递并在 finally 回传；fork restore 需要显式 null sentinel | restore/reset/projection 操作同一 owner，多会话隔离且不会在后续轮次重放 snapshot |
+| cached MC状态位置 | `MicrocompactSession.cachedState`，API producer/consumer/sent marker 显式注入同一 owner | 需要贯通 QueryEngine/ToolUseContext/query.ts/API options；每次读取当前 model/gate | 消除 legacy 双状态，空/null 不误回退，缓存删除与 sent 标记可追踪到同一会话 |
 | post-compact附件预算限制 | POST_COMPACT_MAX_FILES_TO_RESTORE=5, POST_COMPACT_TOKEN_BUDGET=50,000, POST_COMPACT_MAX_TOKENS_PER_FILE=5,000, POST_COMPACT_MAX_TOKENS_PER_SKILL=5,000, POST_COMPACT_SKILLS_TOKEN_BUDGET=25,000 | 可能丢失一些有用上下文 | 避免压缩后立即再次触发压缩 |
 | autocompact阈值 | effectiveContextWindow - 13,000 (AUTOCOMPACT_BUFFER_TOKENS) | 可能过早压缩，或太接近边界 | 预留buffer给system prompt/tools/user context，避免压缩后立即溢出 |
 | reactive-only模式 | tengu_cobalt_raccoon gate禁用proactive autocompact | 用户可能更早遇到PTL | 减少不必要的压缩延迟，依赖reactive恢复 |
