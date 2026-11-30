@@ -18,6 +18,7 @@ import {
   PathTraversalError as SessionPathTraversalError,
 } from '../src/services/SessionMemory/sessionMemoryUtils.ts'
 import { scanMemoryFiles } from '../src/memdir/memoryScan.ts'
+import { expandPath } from '../src/utils/path.ts'
 
 let testDir: string
 let autoDir: string
@@ -137,6 +138,21 @@ describe('memory realpath execution checks', () => {
     const canonicalTestDir = await realpath(testDir)
     await expect(validator.validateRealPathContainment(join(root, 'new.md')))
       .resolves.toBe(join(canonicalTestDir, 'session-memory', 'new.md'))
+  })
+
+  test('session memory scanner paths match FileReadTool NFC cache keys', async () => {
+    const root = join(testDir, 'session-memory')
+    await mkdir(root)
+    const filePath = join(root, 'café.md')
+    await writeFile(filePath, `---\ntype: project\ndescription: accented\n---\nmemory`)
+
+    const canonicalFilePath = await realpath(filePath)
+    const readFileState = new Map([[expandPath(canonicalFilePath), 'already read']])
+    const headers = await scanMemoryFiles(root, new AbortController().signal)
+
+    expect(headers).toHaveLength(1)
+    expect(headers[0]!.filePath).toBe(expandPath(headers[0]!.filePath))
+    expect(readFileState.has(headers[0]!.filePath)).toBe(true)
   })
 
   test('session memory rejects dangling links and symlink loops', async () => {
