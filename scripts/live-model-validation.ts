@@ -37,24 +37,15 @@ function context(model: string) {
   }
 }
 
-export function validateCredentialSources(
-  env: NodeJS.ProcessEnv,
-): 'api_key' | 'bearer' | null {
-  const hasKey = Boolean(env.ANTHROPIC_API_KEY)
-  const hasToken = Boolean(env.ANTHROPIC_AUTH_TOKEN)
-  if (hasKey && hasToken) {
+async function main() {
+  if (process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_AUTH_TOKEN) {
     throw new Error('ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are mutually exclusive')
   }
-  return hasKey ? 'api_key' : hasToken ? 'bearer' : null
-}
-
-export async function main() {
-  enableConfigs()
-  const source = validateCredentialSources(process.env)
-  if (!source) {
+  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
     console.log('MODEL_LIVE_SKIPPED')
     return
   }
+  enableConfigs()
   const model = getMainLoopModel()
   const toolContext = context(model)
   const workflow = parseWorkflowDefinition({
@@ -109,10 +100,8 @@ export async function main() {
   console.log('REACTIVE_COMPACTION_LIVE_OK')
 }
 
-if (import.meta.main) {
-  try {
-    await main()
-  } finally {
-    await runCleanupFunctions()
-  }
+try {
+  await main()
+} finally {
+  await runCleanupFunctions()
 }
