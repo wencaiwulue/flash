@@ -64,7 +64,7 @@ export async function writeBridgePointer(
   dir: string,
   pointer: BridgePointer,
 ): Promise<void> {
-  const path = getBridgePointerPath(await canonicalizePath(dir))
+  const path = getBridgePointerPath(dir)
   try {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, jsonStringify(pointer), 'utf8')
@@ -198,17 +198,25 @@ export async function readBridgePointerAcrossWorktrees(
  * shut down clean previously.
  */
 export async function clearBridgePointer(dir: string): Promise<void> {
-  const path = getBridgePointerPath(dir)
+  const paths = new Set<string>([getBridgePointerPath(dir)])
   try {
-    await unlink(path)
-    logForDebugging(`[bridge:pointer] cleared ${path}`)
-  } catch (err: unknown) {
-    if (!isENOENT(err)) {
-      logForDebugging(`[bridge:pointer] clear failed: ${err}`, {
-        level: 'warn',
-      })
-    }
+    paths.add(getBridgePointerPath(await canonicalizePath(dir)))
+  } catch {
+    // lexical cleanup below remains available when canonicalization fails
   }
+
+  await Promise.all([...paths].map(async path => {
+    try {
+      await unlink(path)
+      logForDebugging(`[bridge:pointer] cleared ${path}`)
+    } catch (err: unknown) {
+      if (!isENOENT(err)) {
+        logForDebugging(`[bridge:pointer] clear failed: ${err}`, {
+          level: 'warn',
+        })
+      }
+    }
+  }))
 }
 
 function safeJsonParse(raw: string): unknown {

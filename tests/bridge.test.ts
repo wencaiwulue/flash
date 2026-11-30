@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from 'fs/promises'
 import { createServer, type Server } from 'node:http'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { execFileSync } from 'child_process'
 import {
@@ -136,9 +136,34 @@ describe('bridge offline contracts', () => {
     await clearBridgePointer(dir)
   })
 
+  test('lexical pointer writes are directly readable and clear canonical remnants', async () => {
+    const dir = join(tempDir, 'project')
+    await mkdir(dir, { recursive: true })
+    const canonicalDir = await realpath(dir)
+    const lexicalPath = getBridgePointerPath(dir)
+    const canonicalPath = getBridgePointerPath(canonicalDir)
+    const pointer = {
+      sessionId: 'lexical-session',
+      environmentId: 'lexical-env',
+      source: 'standalone' as const,
+    }
+
+    await writeBridgePointer(dir, pointer)
+    expect((await readBridgePointer(dir))?.sessionId).toBe('lexical-session')
+    await expect(stat(lexicalPath)).resolves.toBeTruthy()
+
+    // 模拟短暂 PR #20 版本在 canonical namespace 留下的 pointer。
+    await mkdir(dirname(canonicalPath), { recursive: true })
+    await writeFile(canonicalPath, JSON.stringify(pointer))
+    await clearBridgePointer(dir)
+
+    await expect(stat(lexicalPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(canonicalPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   test('worktree fanout returns the freshest pointer with its owning directory', async () => {
     const main = join(tempDir, 'main')
-    const sibling = join(tempDir, 'sibling')
+    const sibling = join(await realpath(tempDir), 'sibling')
     const run = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' })
     await (await import('fs/promises')).mkdir(main, { recursive: true })
     run(main, ['init'])
@@ -153,7 +178,6 @@ describe('bridge offline contracts', () => {
       source: 'repl',
     })
 
-    const { realpath } = await import('fs/promises')
     const result = await readBridgePointerAcrossWorktrees(main)
     expect(result).not.toBeNull()
     expect(await realpath(result!.dir)).toBe(await realpath(sibling))
