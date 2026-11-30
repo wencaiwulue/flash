@@ -94,6 +94,7 @@ import { validateUuid } from 'src/utils/uuid.js'
 import { fromArray } from 'src/utils/generators.js'
 import { ask } from 'src/QueryEngine.js'
 import type { QueryEngineConfig } from 'src/QueryEngine.js'
+import type { ContextCollapseSession } from 'src/services/contextCollapse/index.js'
 import type { PermissionPromptTool } from 'src/utils/queryHelpers.js'
 import {
   createFileStateCacheWithSizeLimit,
@@ -995,7 +996,7 @@ export async function runHeadless(
   )
 }
 
-function runHeadlessStreaming(
+export function runHeadlessStreaming(
   structuredIO: StructuredIO,
   mcpClients: MCPServerConnection[],
   commands: Command[],
@@ -1160,6 +1161,7 @@ function runHeadlessStreaming(
   // include Assistant, User, Attachment, and Progress messages.
   // TODO: Clean up this code to avoid passing around a mutable array.
   const mutableMessages: Message[] = initialMessages
+  let contextCollapseSession: ContextCollapseSession | undefined
 
   // Seed the readFileState cache from the transcript (content the model saw,
   // with message timestamps) so getChangedFiles can detect external edits.
@@ -2215,6 +2217,10 @@ function runHeadlessStreaming(
                 ),
               agents: currentAgents,
               orphanedPermission: cmd.orphanedPermission,
+              contextCollapseSession,
+              setContextCollapseSession: session => {
+                contextCollapseSession = session
+              },
               contextCollapseRestore,
               setSDKStatus: status => {
                 output.enqueue({
@@ -4922,7 +4928,7 @@ type LoadInitialMessagesResult = {
   contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore']
 }
 
-async function loadInitialMessages(
+export async function loadInitialMessages(
   setAppState: (f: (prev: AppState) => AppState) => void,
   options: {
     continue: boolean | undefined
@@ -4988,6 +4994,12 @@ async function loadInitialMessages(
           }
         }
         contextCollapseRestore = restoreSessionStateFromLog(result, setAppState)
+        if (options.forkSession && contextCollapseRestore) {
+          contextCollapseRestore = {
+            ...contextCollapseRestore,
+            sessionId: undefined,
+          }
+        }
 
         // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
         restoreSessionMetadata(
@@ -5189,6 +5201,12 @@ async function loadInitialMessages(
         }
       }
       contextCollapseRestore = restoreSessionStateFromLog(result, setAppState)
+      if (options.forkSession && contextCollapseRestore) {
+        contextCollapseRestore = {
+          ...contextCollapseRestore,
+          sessionId: undefined,
+        }
+      }
 
       // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
       restoreSessionMetadata(

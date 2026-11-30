@@ -206,6 +206,40 @@ describe('compaction session isolation', () => {
     expect(session.state.lastSpawnTokens).toBe(1234)
   })
 
+  test('reuses a supplied owner without replaying the restore snapshot', () => {
+    const sessionId = randomUUID()
+    const owner = new ContextCollapseSession()
+    owner.state.nextId = 9
+    owner.state.armed = true
+
+    const engine = new QueryEngine(
+      createMinimalQueryEngineConfig({
+        contextCollapseSession: owner,
+        contextCollapseRestore: {
+          sessionId,
+          commits: [
+            {
+              type: 'marble-origami-commit' as const,
+              sessionId,
+              collapseId: '0000000000000006',
+              summaryUuid: randomUUID(),
+              summaryContent:
+                '<collapsed id="0000000000000006">restored</collapsed>',
+              summary: 'restored',
+              firstArchivedUuid: randomUUID(),
+              lastArchivedUuid: randomUUID(),
+            },
+          ],
+        },
+      } as any),
+    )
+
+    expect((engine as any).contextCollapseSession).toBe(owner)
+    expect(owner.state.nextId).toBe(9)
+    expect(owner.state.armed).toBe(true)
+    expect(owner.state.committed).toHaveLength(0)
+  })
+
   test('post-compact cleanup resets the supplied engine owner', () => {
     const engine = new QueryEngine(createMinimalQueryEngineConfig())
     const session = (engine as any)

@@ -167,6 +167,7 @@ export type QueryEngineConfig = {
   setSDKStatus?: (status: SDKStatus) => void
   abortController?: AbortController
   orphanedPermission?: OrphanedPermission
+  contextCollapseSession?: ContextCollapseSession
   contextCollapseRestore?: {
     commits: ContextCollapseCommitEntry[]
     snapshot?: ContextCollapseSnapshotEntry
@@ -224,8 +225,9 @@ export class QueryEngine {
     this.permissionDenials = []
     this.readFileState = config.readFileCache
     this.totalUsage = EMPTY_USAGE
-    this.contextCollapseSession = new ContextCollapseSession()
-    if (config.contextCollapseRestore) {
+    this.contextCollapseSession =
+      config.contextCollapseSession ?? new ContextCollapseSession()
+    if (!config.contextCollapseSession && config.contextCollapseRestore) {
       this.contextCollapseSession.restoreFromEntries(
         config.contextCollapseRestore.commits,
         config.contextCollapseRestore.snapshot,
@@ -1202,6 +1204,10 @@ export class QueryEngine {
     return this.readFileState
   }
 
+  getContextCollapseSession(): ContextCollapseSession {
+    return this.contextCollapseSession
+  }
+
   getSessionId(): string {
     return getSessionId()
   }
@@ -1249,6 +1255,8 @@ export async function* ask({
   agents = [],
   setSDKStatus,
   orphanedPermission,
+  contextCollapseSession,
+  setContextCollapseSession,
   contextCollapseRestore,
 }: {
   commands: Command[]
@@ -1281,6 +1289,8 @@ export async function* ask({
   agents?: AgentDefinition[]
   setSDKStatus?: (status: SDKStatus) => void
   orphanedPermission?: OrphanedPermission
+  contextCollapseSession?: ContextCollapseSession
+  setContextCollapseSession?: (session: ContextCollapseSession) => void
   contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore']
 }): AsyncGenerator<SDKMessage, void, unknown> {
   const engine = new QueryEngine({
@@ -1310,6 +1320,7 @@ export async function* ask({
     setSDKStatus,
     abortController,
     orphanedPermission,
+    contextCollapseSession,
     contextCollapseRestore,
     ...(feature('HISTORY_SNIP')
       ? {
@@ -1328,6 +1339,7 @@ export async function* ask({
       isMeta,
     })
   } finally {
+    setContextCollapseSession?.(engine.getContextCollapseSession())
     setReadFileCache(engine.getReadFileState())
   }
 }

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import { randomUUID } from 'crypto'
+import { toApiView } from '../src/commands/context/apiView.ts'
 import {
   applyCollapsesIfNeeded,
   getStats,
@@ -138,6 +139,28 @@ describe('context-collapse persistence and projection', () => {
     )
 
     expect(getStats().collapsedSpans).toBe(1)
+  })
+
+  test('toApiView projects commits restored into the legacy owner', () => {
+    const original = messages()
+    initContextCollapse()
+    restoreLegacyContextCollapseFromEntries(
+      [
+        {
+          type: 'marble-origami-commit',
+          sessionId: randomUUID(),
+          collapseId: '0000000000000001',
+          summaryUuid: randomUUID(),
+          summaryContent: '<collapsed id="0000000000000001">summary</collapsed>',
+          summary: 'summary',
+          firstArchivedUuid: original[0]!.uuid,
+          lastArchivedUuid: original[1]!.uuid,
+        },
+      ],
+      undefined,
+    )
+
+    expect(toApiView(original)).toHaveLength(5)
   })
 
   test('restores commits and drains a staged snapshot on overflow', async () => {

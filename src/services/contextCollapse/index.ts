@@ -407,6 +407,10 @@ export function subscribe(listener: () => void): () => void {
   return getLegacySession().subscribe(listener)
 }
 
+export function projectLegacyView(messages: Message[]): Message[] {
+  return projectView(messages, getLegacySession().state)
+}
+
 export function applyCollapsesIfNeeded(
   messages: Message[],
   toolUseContext: ToolUseContext,
