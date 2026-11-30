@@ -403,6 +403,56 @@ describe('Auth - AuthCodeListener', () => {
     }
   }, 5000)
 
+  test('rejects a duplicate valid callback without replacing the first pending response', async () => {
+    const listener = new AuthCodeListener()
+    const port = await listener.start()
+    const firstController = new AbortController()
+    let firstResponsePromise: Promise<Response> | undefined
+    let secondResponsePromise: Promise<Response> | undefined
+
+    try {
+      const authorization = listener.waitForAuthorization('expected-state', () => {
+        firstResponsePromise = fetch(
+          `http://localhost:${port}/callback?code=first-code&state=expected-state`,
+          {
+            redirect: 'manual',
+            headers: { connection: 'close' },
+            signal: firstController.signal,
+          },
+        )
+        return Promise.resolve()
+      })
+
+      await expect(authorization).resolves.toBe('first-code')
+      expect(listener.hasPendingResponse()).toBe(true)
+
+      secondResponsePromise = fetch(
+        `http://localhost:${port}/callback?code=second-code&state=expected-state`,
+        {
+          redirect: 'manual',
+          headers: { connection: 'close' },
+          signal: AbortSignal.timeout(1000),
+        },
+      )
+      const secondResponse = await secondResponsePromise
+      expect(secondResponse.status).toBe(409)
+      expect(await secondResponse.text()).toBe('')
+
+      listener.handleSuccessRedirect(['user:inference'])
+      const firstResponse = await firstResponsePromise!
+      expect(firstResponse.status).toBe(302)
+      expect(firstResponse.headers.get('location')).toBe(
+        getOauthConfig().CLAUDEAI_SUCCESS_URL,
+      )
+      expect(listener.hasPendingResponse()).toBe(false)
+      await closeListenerAndWait(listener)
+    } finally {
+      firstController.abort()
+      listener.close()
+      await Promise.allSettled([firstResponsePromise, secondResponsePromise])
+    }
+  }, 5000)
+
   test('accepts a matching state and code then completes a success redirect', async () => {
     const listener = new AuthCodeListener('/custom-oauth-callback')
     const port = await listener.start()
