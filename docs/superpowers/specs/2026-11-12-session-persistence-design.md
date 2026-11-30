@@ -1364,7 +1364,7 @@ Findings：B2-session-persistence-01/02/04。新增并唯一登记 `tests/sessio
 |---|---|---|---|
 | 独占空文件创建 | `Project.ensureFileExists` 先创建 parent，再以 `writeFile(filePath, '', { mode: 0o600, flag: 'wx' })` 初始化；删除预创建 `stat` | 当前 Project/session transcript；`EEXIST` 是唯一忽略项，表示另一写者已创建；权限和其他 I/O 错误全部 rethrow，禁止进入 truncating `w` | `src/utils/sessionStorage.ts`；提交 `c40e841` |
 | append 仍在锁内 | `appendToFile` 保持 `lockfile.lock` 后才 `fsAppendFile`，锁在 `finally` 释放；`wx` 从不用于 transcript append | 同一 transcript 跨进程互斥，不同 session 文件隔离；锁获取/append 非预期错误向调用方传播，不伪造写入成功 | 既有 100-snapshot 双进程测试与新增 worker |
-| 非 ENOENT 数据保护 | 不再用 catch-all 创建覆盖 stat/权限错误；已有 sentinel transcript 在错误注入下不得被清空 | 初始化错误不发生 append；已有 JSONL 内容保持可恢复 | `tests/sessionConcurrency.test.ts`、`tests/fixtures/session-create-worker.ts`（唯一登记 session-persistence） |
+| 非 ENOENT 数据保护 | 不再用 catch-all 创建覆盖 stat/权限错误；直接 `wx` 的 EACCES 必须传播，已有 sentinel transcript 不得被清空或追加 | 初始化错误不发生 append；worker exit 1/stderr EACCES，sentinel 精确保持 `{"uuid":"sentinel-uuid"}\n` 字节不变 | `tests/sessionConcurrency.test.ts`、`tests/fixtures/session-create-worker.ts`；提交 `3d8b4e82` |
 
 ### 11.2 实际 RED → GREEN
 
@@ -1386,3 +1386,17 @@ bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts -
 | `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` | 退出 0，逐文件顺序执行，无 `Failed test files` |
 
 **证据边界**：真实本地 Bun 进程和临时 JSONL；EACCES 为确定性 mock 注入，未测试网络文件系统、远程 SessionStore 或分布式锁。Finding 在合并前保持 in-review，不标 verified。
+
+### 11.3 直接 exclusive-create EACCES 复审（`3d8b4e82`）
+
+新增 `create-error` worker 预写 sentinel，并且只在目标空文件写入确实使用 `flag:'wx'` 时注入 EACCES。旧 stat 用例已更名为 `legacy stat EACCES regression preserves existing transcript data`，明确它只是 legacy regression，不再冒充 fixed-path propagation 证据。
+
+为取得真实 RED，临时恢复 legacy 方法后运行：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts -t "exclusive creation EACCES" --timeout 20000
+```
+
+退出 1，0 pass / 1 fail / 17 filtered out：成功 stat 绕过 exclusive creation，追加 `create-error-uuid` 并改变 sentinel bytes。恢复 reviewed `wx` 实现后，同一命令退出 0，1 pass / 0 fail / 17 filtered out / 3 assertions；worker exit 1、stderr 含 EACCES，sentinel 精确等于 `{"uuid":"sentinel-uuid"}\n`，无 append/truncation。
+
+随后 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts --timeout 25000` 退出 0，18 pass / 0 fail / 63 assertions，100-snapshot 双进程测试仍得到 102 条有效行；typecheck 和 diff check 均退出 0。该 follow-up 只改 worker/tests，没有生产源码变更，也没有声称重新运行完整 suite。

@@ -57,8 +57,8 @@ PR #20 合入 112 个提交、229 个文件后，合并后审计登记了十项�
 | 决策 | 选择 | 证据 |
 |---|---|---|
 | 恢复方式 | revert `9c5f295`，保留审计提交 | PR #21 历史和 `84268f0..10f4354` diff 证明代码已回到 PR 前，仅多出审计文档 |
-| Memory containment | 共享 helper；相等或 `root + sep`；失败关闭；scanner 返回 NFC canonical path | [memory](https://code.claude.com/docs/en/memory.md) 规定跨会话 memory 语义但未规定 symlink 算法；2.1.212 `strings` 未命中新 validator；PR head `realPathContainment.ts:57-82` 已有分隔符边界；`3a8501c`/`ff6b116` 的实现与 NFC cache-key 回归实测 |
-| Session append | 保留跨进程锁，初始化用 `wx`，EEXIST 容忍 | [session-storage](https://code.claude.com/docs/en/agent-sdk/session-storage.md) 要求按批次 append、恢复顺序和同 key 并发序列化；2.1.212 `strings` 的 `appendToFile` 使用 `appendFile(..., mode:384)`；本仓库没有直接 session-lock stub 契约 |
+| Memory containment | 共享 helper；相等或 `root + sep`；失败关闭；containment/scanner/read 保留 native realpath，NFC 仅用于 readFileState suppression/marking key | [memory](https://code.claude.com/docs/en/memory.md) 规定跨会话 memory 语义但未规定 symlink 算法；2.1.212 `strings` 未命中新 validator；PR head `realPathContainment.ts:57-82` 已有分隔符边界；`3a8501c` 共享修复与 `1f3e268` 跨平台修正；Linux overlayfs RED headers `[]`→最终 18 pass/0 fail |
+| Session append | 保留跨进程锁，初始化用 `wx`，仅 EEXIST 容忍；直接 wx EACCES 传播且 sentinel 字节不变 | [session-storage](https://code.claude.com/docs/en/agent-sdk/session-storage.md) 要求按批次 append、恢复顺序和同 key 并发序列化；2.1.212 `strings` 的 `appendToFile` 使用 `appendFile(..., mode:384)`；本仓库没有直接 session-lock stub 契约；`3d8b4e82` direct-wx RED/GREEN 与 18-pass concurrency |
 | Context restore | 恢复数据注入 QueryEngine owner，cleanup 重置同一 owner；headless 多轮复用 owner，fork 用 `sessionId:null` 继承源 transcript | [context-window](https://code.claude.com/docs/en/context-window.md) 和 session-storage 的 post-compaction chain 规定摘要/恢复语义；旧二进制未命中新 class；PR head `persist.ts:56-102` 已提供目标 state 恢复函数；`a9a0846` 的真实 constructor fork RED/GREEN 明确三态 sentinel |
 | Microcompact owner | API producer/consumer 使用同一 session；当前 model/gate 每次读取；默认 profile 显式 skip，启用 profile 必须执行 | [prompt-caching](https://code.claude.com/docs/en/prompt-caching.md) 提供缓存前缀语义；旧二进制未命中新 session 符号；PR head `claude.ts:1528-1529,2832` 仍消费 legacy 状态，是直接断链证据；`de107a0` 记录 profile-aware 默认/启用实测 |
 | OAuth listener | 幂等注册的持久 request listener；`authorizationSettled` 后重复 callback 返回 ended 409，保留首个 pending response | [authentication](https://code.claude.com/docs/en/authentication.md) 规定浏览器授权、重定向/手工 code 和完成提示，不规定 listener 基数；旧二进制未得到 listener 片段；PR head `auth-code-listener.ts:125-175` 与 `3d3682c` localhost 终态回归是仓库契约证据 |
@@ -91,8 +91,8 @@ main 10f4354
 ### 4.2 关键流程与失败路径
 
 1. **恢复流程**：revert 撤回提交后，先运行新增测试确认十项缺陷可复现；只有记录 RED 后才修改实现。
-2. **Memory**：lexical 检查→deepest-existing realpath→root realpath→相等/分隔符包含。任何无法验证、逃逸、dangling 或 ELOOP 都拒绝；首次 missing root 保留合法创建路径。
-3. **Session**：加锁遇到文件缺失→`wx` 创建→EEXIST 接受竞争结果→重新加锁→append。权限和其他 I/O 错误直接传播；不得进入 truncating `w`。
+2. **Memory**：lexical 检查→deepest-existing realpath→root realpath→相等/分隔符包含。任何无法验证、逃逸、dangling 或 ELOOP 都拒绝；首次 missing root 保留合法创建路径。containment/scanner/read 不改写 native I/O path；只有 relevant-memory suppression lookup 与 survivor readFileState marking 使用 `expandPath` 的 NFC 兼容 key。
+3. **Session**：加锁遇到文件缺失→`wx` 创建→EEXIST 接受竞争结果→重新加锁→append。权限和其他 I/O 错误直接传播；direct-wx EACCES 必须到达调用方且 sentinel 字节不变，不得进入 truncating `w` 或成功 append。
 4. **Context restore**：从 transcript 提取 commits/snapshot→按 sessionId 过滤→恢复 owner state→首次 query 投影。headless 每个 `ask(...)` 在 `finally` 回传实际 engine owner，后续 prompt 复用而不重放 restore；fork 仅以 `sessionId:null` 取消源 transcript 过滤，新写入仍使用 fresh session。compact 时取消/失效 active spawn 并清空当前 owner 的 commit/staged/nextId 契约状态；legacy `/context` 投影也读取同一 legacy owner。
 5. **Microcompact**：当前 model/gate→共享 pipeline 写 session state→API 从同一 session consume/pin→成功后写同一 sent marker。禁止注入 session 后又回退到 module global。
 6. **OAuth**：无关请求仅 404；合法 callback 进入已有 state/code 校验；成功或终态 reject 设置 `authorizationSettled`，之后重复 callback 返回 ended 409 且不替换 pending response；server error 关闭并 reject。
@@ -104,8 +104,8 @@ main 10f4354
 
 | 对象/资源 | 创建与初始化 | 主责 owner | 共享/隔离 | 恢复/重置 | 失败路径 | 清理与验证 |
 |---|---|---|---|---|---|---|
-| Memory path | 首次扫描/写入前验证 | memory | 每个 root 独立 | root 缺失允许合法创建 | 逃逸、dangling、ELOOP fail closed | 文件/目录 symlink 测试 |
-| Transcript 文件 | `wx` + 0600 | session-persistence | 同 key 跨进程串行，不同 key 隔离 | append 错误保留旧内容 | EEXIST 正常，其他错误抛出 | 双进程和错误注入测试 |
+| Memory path | 首次扫描/写入前验证，native realpath 用于实际 I/O | memory | 每个 root 独立；readFileState key 在 suppression/marking 时 NFC 兼容 | root 缺失允许合法创建 | 逃逸、dangling、ELOOP fail closed；不得把 NFC path 当 native I/O | 文件/目录 symlink + macOS/Linux native NFD read 与 cache-key 测试 |
+| Transcript 文件 | `wx` + 0600 | session-persistence | 同 key 跨进程串行，不同 key 隔离 | append 错误保留旧内容 | EEXIST 正常，direct-wx EACCES 等其他错误抛出且 sentinel 字节不变 | 双进程、legacy stat 与 direct-wx 错误注入测试 |
 | ContextCollapseState | QueryEngine 首次查询前；headless 多轮注入并回传同一 owner | 当前 QueryEngine/headless stream | 不与其他 engine 共享 | commits/snapshot/nextId 恢复，compact 重置；fork 以 null 取消过滤 | 目标不匹配不得写 legacy global；owner 注入时禁止重放 restore | resume/reset、多轮对象身份、双 fork 真实 constructor 测试 |
 | MicrocompactState | session 创建时为空 | 当前 QueryEngine | API 与 producer 共享同一实例 | time-based MC/compact 按 owner reset | 注入后禁止 legacy fallback | 实际请求 cache_edits 测试 |
 | OAuth listener | 本地端口监听后幂等注册一个持久 handler | AuthCodeListener | 每次登录独立 | `authorizationSettled` 后不再 settle，重复 callback 409 | 无关请求 404，错误 state/server error reject | 前置请求、重复终态与 pending response 测试 |
@@ -132,8 +132,8 @@ main 10f4354
 
 | Finding | RED 场景 | GREEN 不变量 |
 |---|---|---|
-| B3-memory-07 | sibling-prefix 文件/目录 symlink 被接受；NFD scanner path 未命中 NFC FileReadTool cache key | 逃逸拒绝；内部链接和首次创建可用；containment 成功后返回值 NFC 规范化 |
-| B2-session-persistence-05 | A 创建并 append 后，B 的旧 ENOENT 分支截断 | 任意创建交错后双方 JSONL 均保留；非 ENOENT 不写 |
+| B3-memory-07 | sibling-prefix 文件/目录 symlink 被接受；NFD scanner path 未命中 NFC FileReadTool cache key；I/O path 强制 NFC 在 Linux 返回空 headers | 逃逸拒绝；内部链接和首次创建可用；native realpath 可读；仅 suppression/marking 用 `expandPath`；Linux overlayfs 最终两文件 18 pass/0 fail |
+| B2-session-persistence-05 | A 创建并 append 后，B 的旧 ENOENT 分支截断；legacy 方法绕过 direct-wx EACCES 并追加改写 sentinel | 任意创建交错后双方 JSONL 均保留；direct-wx EACCES 传播、worker exit 1、sentinel 字节不变；完整 concurrency 18 pass/0 fail |
 | B1-context-compaction-04 | resume 后 active session 为空，reset 只清 global；第二轮重放 restore；fork 的 undefined 被 constructor 回填 fresh ID | commit/staged/nextId 恢复且 session 过滤正确；reset 清当前 owner；多轮复用同一对象；fork `null` 继承源 commits/snapshot 且写 fresh session |
 | B3-auth-04 | favicon/probe 后合法 callback 无处理；重复合法 callback 替换 pending response 导致首请求悬挂 | 合法 callback 成功，错误 state 拒绝，终态一次；重复 callback ended 409 且首个 302 可完成 |
 | B1-context-compaction-05 | API 请求无 cache_edits，sent marker 写错状态；默认 profile 无法执行 compile-time gated 测试 | consume/pin/sent 全在同一 session；默认 profile 两项显式 `test.skip` 并标注 feature，`--feature=CACHED_MICROCOMPACT` 下两项真实执行，legacy 默认调用不受影响 |

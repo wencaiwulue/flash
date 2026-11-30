@@ -1566,7 +1566,7 @@ buildSessionMemoryUpdatePrompt()
 |---|---|---|---|
 | 共用 canonical containment | `MemoryPathValidator` 删除私有 walker/error，执行层委托 `validateRealPathContainmentSync(candidatePath, memoryDir)`，并 re-export 共享 `PathTraversalError` | validator 实例持有 `memoryDir`；共享 helper 无全局状态。lexical 与 canonical 判断都只接受“相等”或 `root + sep` 后代，sibling-prefix 不算包含 | `src/memdir/realPathContainment.ts`、`src/services/SessionMemory/sessionMemoryUtils.ts`；提交 `3a8501c` |
 | symlink 失败关闭 | 文件和目录 symlink 均在扫描/读取前解析；逃逸、dangling link 和 ELOOP 抛出共享错误，不返回权限允许或扫描结果 | 内部链接返回 canonical target；不能把 symlink 解析异常当作空记忆 | `tests/memoryPathValidation.test.ts` 的 sibling-prefix、内部链接、dangling、loop 用例 |
-| missing-root 与 NFC | root 尚不存在时从最深已存在祖先验证并允许首次合法创建；containment 成功后仅对返回 canonical path 做 `.normalize('NFC')` | 不改变 containment 本身、`sanitizePathKey` 或公共签名；NFC 保证 scanner path 与 FileReadTool `readFileState` key 一致 | 提交 `ff6b116`；NFD `café.md` scanner/cache-key 回归 |
+| missing-root、原生 I/O 与 NFC cache keys | root 尚不存在时从最深已存在祖先验证并允许首次合法创建；containment/scanner/read 始终使用真实可读 native realpath，不做 NFC 改写 | `getRelevantMemoryAttachments` 与 `filterDuplicateMemoryAttachments` 仅在 readFileState suppression lookup 和 survivor marking 时使用 `expandPath(m.path)`；`alreadySurfaced` 仍用 native scanner path | 提交 `1f3e268`；`ff6b116` 的 I/O-path NFC 方案由跨平台 RED 否决并替换 |
 
 ### 10.2 实际 RED → GREEN
 
@@ -1578,7 +1578,7 @@ bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts
 
 退出 1，6 pass / 2 fail：file/directory sibling-prefix escape 被接受，missing-root/internal-link 用例也失败。dangling/loop 用例在基线已通过，因此没有被冒充为 RED。共享修复后的 NFC 复审再运行同一 focused 命令，退出 1，8 pass / 1 fail；实际 NFD scanner path 未命中 NFC cache key。
 
-最终 GREEN：
+早期 macOS GREEN（`ff6b116`，后续被跨平台复审修正）：
 
 ```bash
 bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts tests/memory.test.ts tests/memoryPaths.test.ts --timeout 20000
@@ -1586,6 +1586,22 @@ bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/contextCompaction.test.ts --
 bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck
 ```
 
-三条命令均退出 0；逐文件结果分别为 9 + 12 + 13 pass、context 9 pass，typecheck 无诊断。完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 在父提交 `3a8501c` 退出 0且无 `Failed test files`；NFC follow-up 只重跑上述 focused/adjacent/typecheck/diff 检查，未声称再次运行全套。
+三条命令均退出 0；逐文件结果分别为 9 + 12 + 13 pass、context 9 pass，typecheck 无诊断。完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 在父提交 `3a8501c` 退出 0且无 `Failed test files`；早期 NFC follow-up 只重跑上述 focused/adjacent/typecheck/diff 检查，未声称再次运行全套。
 
-**证据边界**：真实临时目录和 macOS 文件系统行为，offline；未做远程记忆同步、Windows 路径或私有协议 live。Finding 在合并前保持 in-review，不标 verified。
+### 10.3 跨平台复审：native I/O path + 规范化 cache key（`1f3e268`）
+
+Linux 暴露早期方案的实质错误：对 NFD 文件名将 scanner realpath 改为 NFC 后，该字符串可能指向另一个不存在的路径，`scanMemoryFiles` 因而返回 `[]`。当前实现不再规范化任何实际 I/O path；只在 readFileState 的 suppression/marking 边界用 `expandPath` 统一 key。
+
+修复前运行 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts tests/attachments.test.ts --timeout 20000`，退出 1，两个文件各 8 pass / 1 fail：scanner 返回 NFC 而非 native NFD realpath；已填 NFC cache key 时 relevant memory 仍未被 `filterDuplicateMemoryAttachments` 去重。
+
+macOS 当前 GREEN 命令 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts tests/memory.test.ts tests/memoryPaths.test.ts tests/attachments.test.ts --timeout 20000` 退出 0，逐文件 9 + 12 + 13 + 9 pass、0 fail；context adjacent 9 pass，typecheck 和 diff check 均退出 0。测试直接读取 scanner 返回的 native path 并验证原始内容，同时证明已读 suppression 和新 survivor 的 normalized marking/再次 suppression。
+
+实际 Linux 验证在 disposable `linux/arm64` Docker overlayfs、Bun 1.3.14 中执行，无 skip、无 platform conditional。仅在容器内恢复旧 `.normalize('NFC')` return 后，`bun test tests/memoryPathValidation.test.ts --timeout 20000` 为 8 pass / 1 fail，scanner headers 实际 `[]`。恢复 native realpath 后，最终干净复跑：
+
+```bash
+docker run --rm --platform linux/arm64 -w /home/bun/app --entrypoint /usr/local/bin/bun flash-linux-nfd-verify:tmp test tests/memoryPathValidation.test.ts tests/attachments.test.ts --timeout 20000
+```
+
+退出 0，18 pass / 0 fail / 48 assertions。memory reviewer 已批准该实现；这不等于 spec 获用户批准，spec 仍为 draft。完整 suite 未在此 follow-up 重跑。
+
+**证据边界**：macOS 临时目录与真实 Linux overlayfs container offline；未做远程记忆同步、Windows 路径或私有协议 live。Finding 在合并前保持 in-review，不标 verified。
