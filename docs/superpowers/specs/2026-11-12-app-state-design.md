@@ -3,7 +3,7 @@ id: app-state
 batch: 4
 title: App State 应用状态、订阅与生命周期设计
 date: 2026-11-12
-status: approved
+status: draft
 ---
 
 # App State 应用状态、订阅与生命周期设计
@@ -618,7 +618,7 @@ Object.is(prev, new) → false → 组件重新渲染
 | 本机上游二进制 | `strings $(command -v claude)` 命中 `useSyncExternalStore`、`onChangeAppState`、Provider 嵌套错误和 `clearApiKeyHelperCache` | 只证明符号存在，不证明渲染次数或控制通道 live |
 | 本仓库 | 既有 store 测试 + 新 React/onChange 测试，共 7 个新测试、28 个断言 | 全部离线，不是浏览器、桌面、真实凭据或 CCR live |
 
-本轮无生产代码变更。回滚只需删除两个测试文件、coverage entries 和本节证据；spec 保持原 approved 状态，B4-app-state-01/02 原 Finding 保持 open。
+本轮无生产代码变更。回滚只需删除两个测试文件、coverage entries 和本节证据；spec 当前为 draft，B4-app-state-01/02 原 Finding 保持 open。
 
 ## 8. 文件覆盖与相关子系统
 

@@ -1579,7 +1579,7 @@ bun run build
 
 # 设计文档检查
 bun run scripts/check-design-docs.ts
-# ✅ 0 项 UNCOVERED_FILE 警告，62 项 DRAFT_SPEC 警告（当前 70 - 已批准 8）
+# 历史输出：0 项 UNCOVERED_FILE，62 项 DRAFT_SPEC（当时 70 - 自我批准 8；现已全部恢复 draft）
 
 # git diff 验证
 git diff src/utils/swarm/teamHelpers.ts tests/teamFileAtomicWrite.test.ts docs/architecture/coverage/agent-swarms.yaml
@@ -1647,7 +1647,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
 
 ## Phase B Workflow Runner/Kill 测试整改（2026-11-19 追加）
 
-- **Findings**：B5-workflow-01/06；主责 spec：`2026-11-12-workflow-design.md`。原 Finding 行和历史统计保持 open，spec 既有 approved 状态不变。
+- **Findings**：B5-workflow-01/06；主责 spec：`2026-11-12-workflow-design.md`。原 Finding 行和历史统计保持 open；当时的自我批准已撤销，spec 当前为 draft。
 - **实现**：新增并唯一登记 `tests/workflowRunner.test.ts`，6 个测试、23 个断言。覆盖 custom/general-purpose agent 选择、参数透传、最后一条 assistant 的完整多 block 文本、外部 abort 传播与 listener 清理、agent error，以及 killed 后 runner 迟到 resolve/reject 不改写步骤状态或 results。
 - **场景校准**：初版误将同一 assistant 的多个 text block 断言为只取最后 block，并误中止内部 controller 而非外部 signal；这两处不是生产缺陷 RED。按 `runner.ts` 实际契约修正测试，未改生产代码。
 - **证据边界**：真实 WorkflowExecution/AbortController，离线替换 runAgent/getTools 边界；没有真实模型、后台进程或私有上游协议验证。官方公开文档不定义此 Workflow DSL；只读 `/opt/homebrew/bin/claude` strings 仅作 `agent:custom`/`transcriptSubdir` 边界佐证，未声称私有 runner/executor 兼容。

@@ -1464,7 +1464,7 @@
 
 既有 `appStateStore.test.ts` 继续证明 FIFO 嵌套更新和 unsubscribe，不重复实施。auth/settings/managedEnv/sessionState 只替换外部边界，无真实凭据、浏览器、桌面或 CCR live。无生产代码变更。
 
-**原 Finding 状态**：B4-app-state-01/02 保持 open；spec 保持原 approved 状态，第 7.3/7.4 节记录实际证据、三层边界和回滚。
+**原 Finding 状态**：B4-app-state-01/02 保持 open；当时的自我批准已撤销，spec 当前为 draft，第 7.3/7.4 节记录实际证据、三层边界和回滚。
 
 ---
 

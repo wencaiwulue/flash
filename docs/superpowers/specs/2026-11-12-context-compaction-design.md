@@ -3,7 +3,7 @@ id: context-compaction
 batch: 1
 title: Context Compaction 历史压缩与溢出恢复设计
 date: 2026-11-12
-status: approved
+status: draft
 ---
 
 # Context Compaction 历史压缩与溢出恢复设计
@@ -1429,4 +1429,39 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | P2 | post-compact附件选择策略简单（最近读取），未考虑相关性；src/services/compact/compact.ts:1422-1471 | 使用最近摘要中的file path/skill name来优先恢复相关附件 | 中：需解析摘要内容，可能不稳定 | 测试优先恢复摘要中提到的文件/技能的会话 | M | 设计推断 |
 | P2 | compact失败错误信息不友好，尤其是PTL重试耗尽；src/services/compact/compact.ts:293-295 | 提供更具体的错误，说明尝试了什么、为什么失败、用户可做什么（如手动更早压缩） | 低：仅修改错误消息 | 验证错误消息包含足够上下文 | S | 已证实（当前消息简单） |
 | P3 | 7种压缩机制的决策日志对用户不透明，调试困难；各模块分散记录 | 提供统一的压缩决策追踪，可选地暴露给SDK/UI | 低：仅新增追踪逻辑，默认关闭 | 验证启用决策追踪时，有足够详细的日志 | S | 设计推断 |
+
+## 10. PR #20 恢复整改实录：B1-context-compaction-04/05/06（2026-11-30）
+
+### 10.1 实际决策、owner 与失败路径
+
+| 决策 | 实际契约 | owner / 失败路径 | 证据 |
+|---|---|---|---|
+| Collapse restore/reset 同 owner | `QueryEngine` 构造后恢复自己的 `ContextCollapseSession`；auto/manual/reactive cleanup 传播 `ToolUseContext` 并重置传入 owner，缺省才走 legacy | 恢复 commits/staged/nextId/session filtering；不得恢复进空 per-engine owner 而 stats/reset 操作另一 global | `src/QueryEngine.ts`、`postCompactCleanup.ts`；提交 `d397cae` |
+| Legacy API view 同 owner | `/context` 两个只读 projection caller 使用 `projectLegacyView`，restore/stats/projection 都委托 `getLegacySession()` | 禁止 projection 回退旧 `collapseStore`；legacy REPL 行为保持 | 提交 `22bdcb7`；`toApiView` restored-commit 回归 |
+| Headless 多轮复用 | `ask(...)` 接收可选 owner/setter，`finally`（含异常）回传 engine owner；`runHeadlessStreaming` 保存并复用同一对象 | 注入 owner 时不得 replay restore snapshot；后续 prompt 不得重建 owner、倒退 nextId/armed | `tests/contextCollapsePrintRestore.test.ts` 两 prompt 对象身份测试 |
+| Fork 三态 sentinel | `contextCollapseRestore.sessionId?: string \| null`：`null` 表示单一源 transcript 不过滤，`undefined` 表示当前 session 默认过滤，string 表示显式过滤 | fork 只把 restore filter 设为 `null`；bootstrap/write session 仍是 fresh ID。禁止用 `undefined`，否则 constructor `?? getSessionId()` 又过滤掉源 commit/snapshot | 提交 `a9a0846`；continue/resume 两分支真实 QueryEngine constructor 测试 |
+| Microcompact 同 owner + 动态 gate | 每次 `microcompactMessages` 读取当前 `mainLoopModel`、runtime enabled 和 model support；API consume/pin/sent 显式使用注入 `MicrocompactSession`，空/null 结果也不回退 legacy | constructor model 参数仅为兼容，不再是 active state；producer/consumer/sent marker 不得跨 owner；无注入调用方才使用 legacy delegate | 提交 `c939bb3`；本地 SSE outgoing `cache_edits` 回归 |
+| Profile-aware 测试 | 默认 compile-time profile 下两项显式 `test.skip([requires --feature=CACHED_MICROCOMPACT])`；feature-enabled profile 执行原断言 | 不把 compile-out 当成行为通过，不修改生产 gate 或默认 `EXTERNAL_FEATURES` | 提交 `de107a0` |
+
+### 10.2 实际 RED → GREEN
+
+Collapse 初始 RED 使用 bare Bun 得到 11 pass / 3 fail：restore 后 engine committed list 为空、supplied owner 未 reset、legacy owner API 缺失。bare Bun 不启用 `CONTEXT_COLLAPSE`，所以最终 GREEN 使用仓库 runner，而不是削弱 gate。后续真实 RED 包括：legacy projection 返回 6 而非 5 messages；两 prompt 测试 0 pass / 3 fail（第二轮 owner/nextId 倒退）；fork 经真实 constructor 测试 1 pass / 2 fail（`undefined` 被回填 fresh session filter）。
+
+最终 collapse GREEN：
+
+```bash
+bun run --cwd /tmp/flash-restore-pr20.bMLYuP test tests/compactionSessionIsolation.test.ts tests/contextCollapse.test.ts tests/contextCollapsePrintRestore.test.ts --timeout 25000
+```
+
+退出 0，7 + 9 + 3 = 19 pass。扩展 context/recovery/reactive/ctxViz 命令退出 0，7 + 9 + 3 + 9 + 10 + 5 + 4 = 47 pass；`bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` 退出 0。Task 1 全部 review 修复后的完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 退出 0且无 `Failed test files`；最后 fork sentinel follow-up 重跑 19-pass focused/typecheck/diff，未另称再次运行全套。
+
+Microcompact 生产 RED：
+
+```bash
+bun --feature=CACHED_MICROCOMPACT test /tmp/flash-restore-pr20.bMLYuP/tests/microcompactRecovery.test.ts --timeout 20000
+```
+
+退出 1，0 pass / 2 fail：runtime-off/model-b 仍走旧路径，真实本地 SSE request body 缺少 `cache_edits`。修复后同一命令退出 0，2 pass / 7 assertions；focused session/context 组合 34 pass / 0 fail。Profile follow-up 实测：默认 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test tests/microcompactRecovery.test.ts --timeout=20000` 退出 0、0 pass / 2 skip / 0 fail；`bun run --cwd /tmp/flash-restore-pr20.bMLYuP test tests/microcompactRecovery.test.ts --feature=CACHED_MICROCOMPACT --timeout=20000` 退出 0、2 pass / 0 fail。默认完整 suite 在 follow-up 退出 0；feature-enabled 完整 suite 在 `c939bb3` 退出 0。
+
+**证据边界**：本地 owner/print/constructor 测试和 offline `fetchOverride` + 本地 SSE/VCR pass-through；未调用真实模型、真实 prompt-overflow、fallback 或远程 API live。Finding 在合并前保持 in-review，不标 verified。
 

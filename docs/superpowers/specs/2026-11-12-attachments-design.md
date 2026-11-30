@@ -47,7 +47,7 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 
 ### 决策 2.2：1 秒全局超时限制
 
-**实际机制：** `getAttachments()` 创建 `AbortController`，同时在 user-input、thread 和 main-thread 三个聚合阶段分别使用 `Promise.allSettled + Promise.race(1000ms)`。超时后只返回已 fulfilled 的附件，不再等待忽略 abort 的传输 Promise；快速 queued command 等附件不因单个 MCP read 挂起而丢失。
+**实际机制：** `getAttachments()` 创建 `AbortController`，并在 user-input、thread 和 main-thread 三个聚合阶段调用 `settleAttachmentProducers`：每个 producer 独立经过共享 `withTimeout(1000ms)`，再由 `Promise.allSettled` 聚合。单个 producer 超时只排除该项，已 fulfilled 的 sibling 附件保留；快速 queued command 和本地文件不因无关 MCP read 挂起而丢失。
 
 **为什么采用：**
 - 避免慢速附件阻塞主交互流程（用户可察觉延迟）
@@ -56,11 +56,12 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 
 **备选方案及不采用原因：**
 - 无超时，等待所有附件完成：用户体验差
-- 每个附件类型独立超时：复杂度高
+- 整批 `Promise.all` 无超时：一个挂起 producer 会永久阻塞
+- 批次级 `Promise.race(allSettled, timeout([]))`：会丢弃同批已 fulfilled 项（B2-attachments-04），不得恢复
 
 **代价：** 某些慢速附件（如大目录列表）可能偶尔缺失
 
-**证据：** `src/utils/attachments.ts` 的三段 `allSettled + race` 聚合；`tests/attachments.test.ts` 用永不 resolve 的 MCP `readResource` 证明调用在预算内返回 queued command。官方 [MCP](https://code.claude.com/docs/en/mcp.md) 的 tool timeout/idle timeout 不是附件 1 秒契约；本机 `/opt/homebrew/bin/claude` `strings` 仍只有 `setTimeout(...,1000)`，不能据此证明挂起传输会被等待侧释放。回滚不得恢复仅 `Promise.all` 的无限等待；spec 保持 draft。
+**证据：** `src/utils/attachments.ts` 的 `settleAttachmentProducers` 与共享 `withTimeout`；`tests/attachments.test.ts` 用永不 resolve 的 MCP `readResource` 证明快速文件和 queued command 都保留。官方 [MCP](https://code.claude.com/docs/en/mcp.md) 的 tool timeout/idle timeout 不是附件 1 秒契约；本机 `/opt/homebrew/bin/claude` `strings` 仍只有 `setTimeout(...,1000)`，不能据此证明挂起传输会被等待侧释放。回滚不得恢复批次空数组 fallback 或仅 `Promise.all` 的无限等待；spec 保持 draft。
 
 ---
 
@@ -1652,7 +1653,7 @@ interface HistoryEntry {
 | 设计陈述 | 源码证据 | 测试场景与不变量 | 证据边界 |
 |---------|---------|----------------|---------|
 | 单个附件类型失败不阻塞整体 | `src/utils/attachments.ts: maybe() 函数` | 无专门测试 | 仅检查代码实现 |
-| 1 秒全局超时限制 | `src/utils/attachments.ts: AbortController + setTimeout(1000)` | `tests/attachments.test.ts`：挂起 MCP read 不阻塞快速附件；三段 allSettled/race | 本地 fake transport，未执行真实 MCP 服务 |
+| 1 秒 producer 级超时与 fulfilled 保留 | `src/utils/attachments.ts: settleAttachmentProducers + withTimeout + allSettled` | `tests/attachments.test.ts`：挂起 MCP 不清空快速文件/queued command；8 pass focused | 本地 fake transport，未执行真实 MCP，不声称底层取消 |
 | 双重缓存去重（nested memory） | `src/utils/attachments.ts: memoryFilesToAttachments() 检查` | 无专门测试 | 仅检查代码实现 |
 | 仅 ENOENT 从 readFileState 驱逐 | `src/utils/attachments.ts: getChangedFiles() 错误处理` | 无专门测试 | 仅检查代码实现 |
 | 相关记忆异步预取 | `src/utils/attachments.ts: startRelevantMemoryPrefetch()、MemoryPrefetch 类型` | 无专门测试 | 仅检查代码实现 |
@@ -1720,3 +1721,29 @@ interface HistoryEntry {
 | P2 | 图片路径长度限制（Unix socket 路径限制 ~100 字节） | 考虑使用更短的路径或随机值长度 | 低（仅路径格式） | 路径不超过系统限制 | S | 设计推断 |
 | P3 | 当前仅支持 Linux glibc 远程目标 | 考虑扩展到 musl libc（Alpine）或 BSD/macOS 远程目标 | 中（需要新增目标支持和测试） | 可以在 Alpine Linux 或 macOS 远程上运行 | L | 设计推断 |
 | P3 | 单次 scp 传输大文件在弱网下可能慢或失败 | 考虑使用 rsync 或分块传输与校验 | 中（需要额外依赖或更复杂部署） | 大文件在弱网下可以可靠部署 | M | 设计推断 |
+
+## 10. PR #20 恢复整改实录：B2-attachments-04（2026-11-30）
+
+### 10.1 实际决策、owner 与失败路径
+
+`getAttachments()` 仍是聚合 owner，但 1000ms deadline 下放到每个 producer。私有 `settleAttachmentProducers<T>` 对每个 producer 独立执行共享 `withTimeout`，再用 `Promise.allSettled` 聚合；user、thread、main-thread 三处共用该 helper，thread/main 仍由外层 `Promise.all` 并行。
+
+| 场景 | 必须行为 | 禁止行为 |
+|---|---|---|
+| 快文件与永不 settle 的 MCP producer 同批 | 快文件 fulfilled 结果保留，慢 producer 到时成为 rejected/排除项 | 批次级 timeout 返回 `[]`，清空 sibling fulfilled 结果 |
+| 多个 producer 混合完成/失败/超时 | flatten 已完成 fulfilled attachments，保持原有返回类型和顺序契约 | 因单个 rejection/timeout 丢弃整批 |
+| producer 超时后仍运行 | 当前调用停止等待并返回；`withTimeout` settle 后清理/unref 等待侧 timer | 声称已 abort/cancel 底层 MCP I/O，或让迟到结果进入当前轮 |
+
+公共 `getAttachments` 签名、外层 `abortController` 和 `clearTimeout(timeoutId)` 保持不变；本修复不是底层取消机制。实现见 `src/utils/attachments.ts`，提交 `4dc792e`。
+
+### 10.2 实际 RED → GREEN
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/attachments.test.ts --timeout 6000
+```
+
+生产代码未改时退出 1，7 pass / 1 fail；约 1005.66ms 后结果只有 `queued_command`，预期快速临时文件的 `type:'file'` 被批次空数组 fallback 丢弃。修复后同一命令退出 0，8 pass / 0 fail / 15 assertions，快文件和 queued command 均保留。
+
+Adjacent 命令 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/shell-tools.test.ts tests/tool-framework.test.ts --timeout 10000` 退出 0，61 + 30 pass。`bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` 退出 0；完整 `bun run test` 在该任务提交前执行一次，退出 0且无 `Failed test files`。
+
+**证据边界**：真实临时文件 + 永不 settle 的内存 MCP stub，未连接真实 MCP；只证明等待预算和部分结果保留，不证明 stalled producer 被终止。Finding 在合并前保持 in-review，不标 verified。

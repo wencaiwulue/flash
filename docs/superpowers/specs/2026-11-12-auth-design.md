@@ -3,7 +3,7 @@ id: auth
 batch: 3
 title: Auth OAuth 与安全凭据存储设计
 date: 2026-11-12
-status: approved
+status: draft
 ---
 
 # Auth OAuth 与安全凭据存储设计
@@ -814,7 +814,7 @@ type AuthTokenSource =
 
 **新增 B3-auth-03**：连续调用 `waitForAuthorization()` 时，旧实现用 `on('request')`/`on('error')` 累加 handler。真实 RED 在第二次错误回调中触发 `ERR_HTTP_HEADERS_SENT`；改为 `once` 后，缺 code 与 state mismatch 能分别返回一次 400，成功 redirect 与 close 也通过。该 Finding 属于本轮增量，不计入原始 234 条。
 
-**回滚**：测试与文档可随 coverage 一并回退。生产回滚需恢复 `startLocalListener` 的两行注册方式，但这会重新引入 B3-auth-03，不能描述为无风险回滚；执行前必须保留失败复现并评估重复 wait 调用方。spec 保持原 approved 状态，B3-auth-01/02 原 Finding 保持 open。
+**回滚**：测试与文档可随 coverage 一并回退。生产回滚需恢复 `startLocalListener` 的两行注册方式，但这会重新引入 B3-auth-03，不能描述为无风险回滚；执行前必须保留失败复现并评估重复 wait 调用方。spec 当前为 draft，B3-auth-01/02 原 Finding 保持 open。
 
 ## 附录 A：跨进程 Keychain 缓存失效机制
 
@@ -851,8 +851,8 @@ type AuthTokenSource =
 
 #### A.3.3 降级策略
 当版本标记出现以下情况时，系统安全降级：
-- 标记文件不存在 → 仅依赖 TTL
-- 标记文件内容无效 JSON → 仅依赖 TTL
+- 标记文件不存在 → sync/async 凭据读取前以完整临时文件 + hard link 初始化；初始化失败返回 `cacheVersion:null` 并继续真实 Keychain/stale/null fallback
+- 标记文件内容无效 JSON → 按缺失 marker 尝试安全初始化；失败时不信任旧 TTL 版本
 - 版本匹配但 TTL 过期 → 读取真实 Keychain
 
 降级时不影响 stale-while-error 行为（读取失败时仍返回旧缓存）。
@@ -922,3 +922,38 @@ type AuthTokenSource =
 | P2 | 当前没有 Windows 原生安全存储实现（只用 plaintext） | 实现 Windows Credential Locker / DPAPI 存储 | 低（只影响 Windows，现有 fallback 仍可用） | Windows 上 credentials 安全存储，无 plaintext 警告 | M | 设计推断 |
 | P3 | apiKeyHelper SWR 逻辑较复杂（epoch、in-flight、cache），但测试覆盖少 | 增加单元测试覆盖各种竞态场景（如请求进行中时 epoch 变更、缓存过期时的并发请求等） | 低（只加测试） | 测试覆盖所有 SWR 分支 | M | 设计推断 |
 | P3 | Keychain 预取仅在 macOS 上实现，Linux 无预取 | 为 Linux 也实现类似的启动时并行预取（secret-tool 可能也慢） | 低（只优化 Linux 启动时间） | Linux 上启动时也并行读取安全存储 | S | 设计推断 |
+
+## 10. PR #20 恢复整改实录：B3-auth-04/05（2026-11-30）
+
+### 10.1 实际决策、owner 与失败路径
+
+| 决策 | 实际契约 | owner / 失败路径 | 证据 |
+|---|---|---|---|
+| OAuth 持久 listener | `startLocalListener` 先 `removeAllListeners('request')`，再注册一个持久 `on('request')`；`error` 仍为 `once` | `AuthCodeListener` 拥有本地 HTTP 状态；无关 path 404 不消费授权，repeated attempt 不累加 handler | 提交 `f7750cd`；favicon→valid callback 本地回归 |
+| OAuth 明确终态 | 每次 `waitForAuthorization` 重置 `authorizationSettled`；成功 resolve 和终态 reject 都置位；settled 后重复合法 callback 返回 ended 409 | 不替换首个 `pendingResponse`，首个成功 redirect 仍可 302；活动 attempt missing-code/wrong-state 保持 400，server error 关闭并 reject | 提交 `3d3682c`；duplicate-callback 409/302 回归 |
+| 完整临时文件 + hard-link marker | `ensureKeychainCacheVersion` 先读 existing；缺失时以 PID+UUID 唯一临时文件 `wx`/0600 完整写 JSON，再 `linkSync(temp, marker)` 原子发布 | hard link 不覆盖既有 marker；`EEXIST` 后重读 winner 的完整版本；`finally` 总是尝试 unlink 临时文件。`touchKeychainCacheVersion` 的 temp+rename 更新不变 | 用户批准决策；提交 `7bfe8c3` |
+| Marker 失败安全与 TTL | mkdir/write/link 其他错误返回 `null`；sync/async storage 继续原有 Keychain 成功、stale-while-error、null fallback | `cacheReadResult` 仅当 expected version 与写缓存前磁盘 marker 一致才保留版本，否则 `cacheVersion:null`，防止 stale TTL；prefetch 不主动建 marker | `macOsKeychainHelpers.ts`、`macOsKeychainStorage.ts`；六条 mkdir/fallback 用例 |
+
+### 10.2 实际 RED → GREEN
+
+OAuth 初始 RED 与最终 GREEN 均运行 `bun test tests/auth.test.ts --timeout 6000`（cwd 为恢复 worktree）。修复前 favicon 消费 `once('request')`，用例 5000ms timeout；持久 listener 初次恢复又暴露 repeated-wait handler 累积，因此补上幂等注册。重复 callback 回归在同一命令取得 40 pass / 1 fail：callback B timeout 且替换 A 的 pending response。最终同一命令退出 0，41 pass / 0 fail / 94 assertions，覆盖 404→valid callback、重复 409 和首个 302。
+
+Keychain 升级 RED：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/macOsKeychainStorage.test.ts --timeout 10000
+```
+
+初次缺失 marker 用例退出 1，1 pass / 1 fail，第二次 read 仍调用 mocked `security`（期望 1、实际 2）。hard-link 复审前，六个 sync/async Keychain-success/stale/null mkdir-failure 用例取得 2 pass / 6 fail；mkdir EEXIST 在 mocked security 之前逃逸，证明 fallback 被绕过。
+
+最终 GREEN：
+
+| 命令 | 实际结果 |
+|---|---|
+| `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/macOsKeychainStorage.test.ts tests/macOsKeychainHelpers.test.ts tests/macOsKeychainCrossProcess.test.ts --timeout 20000` | 退出 0；8 + 6 + 11 = 25 pass / 0 fail；含确定性双进程 barrier、完整 JSON、同一 UUID、无临时残留 |
+| `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/auth.test.ts tests/authRemote.test.ts --timeout 10000` | 退出 0；41 + 5 pass / 0 fail |
+| `bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` | 退出 0，无诊断 |
+
+完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 在 Keychain 初版 `e0f38f7` 退出 0；hard-link follow-up 只重跑上表 focused/typecheck/diff，不声称该 follow-up 独自再次运行全套。OAuth Task 1 当时全套因尚未整合的 microcompact 两例失败，未记为全绿；后续整合结果由各后续任务的全套记录单独证明。
+
+**证据边界**：OAuth 仅 localhost；Keychain 仅隔离临时 `CLAUDE_CONFIG_DIR`、mock security 和独立 Bun 进程，未访问真实用户 Keychain、浏览器、OAuth provider 或远程服务。Finding 在合并前保持 in-review，不标 verified。

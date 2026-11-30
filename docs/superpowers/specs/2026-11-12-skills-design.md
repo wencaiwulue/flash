@@ -3,7 +3,7 @@ id: skills
 batch: 3
 title: Skills 技能发现、加载与执行设计
 date: 2026-11-12
-status: approved
+status: draft
 ---
 
 # Skills 技能发现、加载与执行设计
@@ -76,7 +76,7 @@ policySettings (企业) > userSettings (用户) > projectSettings (项目，从c
 | 发现深度限制 | 只在cwd以下发现，cwd本身启动时已加载 | 避免重复加载，控制范围 | 全目录树扫描: 慢，可能发现不需要的技能 | 需要检查路径前缀 | loadSkillsDir.ts 876-878 |
 | gitignored目录跳过 | 发现后检查isPathGitIgnored，是则跳过 | 避免加载node_modules等依赖中的技能 | 不检查: 可能加载意外的技能 | 需要git check-ignore调用 | loadSkillsDir.ts 892-897 |
 | 目录按深度排序 | 返回结果按深度排序，深目录在前 | 更近目录的技能优先覆盖 | 不排序: 覆盖顺序不确定 | 需要排序开销 | loadSkillsDir.ts 912-915 |
-| 动态发现目录不监听 | 动态发现的目录不会被chokidar监听，变更不会自动重载 | 简化实现，避免动态管理多个watcher | 也监听这些目录: 需要管理watcher生命周期 | 动态发现目录的技能变更不会自动生效 | skillChangeDetector.ts 86-142 |
+| 动态发现目录由动态事件回调监听 | `onDynamicSkillsLoaded` 在 empty-static-path return 前注册；回调执行 cache invalidation、通知和 `watchNewDynamicDirs()` | 空 watcher 不阻断动态加载；按需扩展 watcher | 在 return 后注册：无静态目录时通知完全缺失 | 需要管理 watcher 生命周期 | skillChangeDetector.ts 86-154；B3-skills-07 |
 
 ### 2.3 条件激活设计
 
@@ -1482,3 +1482,29 @@ skillChangeDetector.dispose()
 3. 运行构建：`bun run build`
 4. 手动测试核心技能场景
 5. 验证缓存命中率恢复
+
+## PR #20 恢复整改实录：B3-skills-07（2026-11-30）
+
+### 实际决策、owner 与失败路径
+
+`skillChangeDetector.initialize()` 是 watcher 与 dynamic callback 的唯一注册 owner。实际实现将既有 `onDynamicSkillsLoaded` 注册块移动到 `initialized = true` 之后、`getWatchablePaths()` 之前，因此空静态 watch-path 的 early return 不再跳过动态事件订阅。
+
+| 场景 | 实际契约 | 失败/清理边界 |
+|---|---|---|
+| 无 static watch paths，动态 skill 首次加载 | callback 清 command memoization caches、发出 `skillsChanged`、调用 `watchNewDynamicDirs()`；subscriber 收到 `changed` | 不创建空 watcher；return 是 watcher no-op，不是动态通知 disabled |
+| 有 static watch paths | 保持既有 Chokidar watcher、事件和动态目录监听顺序 | 不新增第二份 callback 注册，不扩大 watcher 机制 |
+| unsubscribe/dispose | 测试退订并 dispose，恢复 cwd/HOME/CLAUDE_CONFIG_DIR 和 additional-directory 状态 | 临时目录递归删除；不遗留全局测试状态 |
+
+实现只移动既有注册块，见 `src/utils/skills/skillChangeDetector.ts`，提交 `377103d`。
+
+### 实际 RED → GREEN
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/skillsLifecycle.test.ts --timeout 10000
+```
+
+生产代码未改时退出 1，25 pass / 1 fail；新用例 `expect(events).toEqual(['changed'])` 实际为 `[]`，直接证明 empty-static-path return 阻断注册。修复后同一命令退出 0，26 pass / 0 fail / 69 assertions。
+
+Adjacent 命令 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/commandsFramework.test.ts tests/plugins.integration.test.ts --timeout 15000` 退出 0，分别为 7 pass / 30 assertions 和 10 pass / 21 assertions。`bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` 退出 0；完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 退出 0，无 `Failed test files`，保留三个既有 skip。
+
+**证据边界**：本地生产事件链、临时目录与 offline suites；未做远程 skill live。Finding 在合并前保持 in-review，不标 verified。

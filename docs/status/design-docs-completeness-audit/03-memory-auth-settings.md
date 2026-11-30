@@ -222,7 +222,7 @@ strings 证据边界（需补充，但本次审计重点在源码验证）。
 - `OAuthService.startOAuthFlow()`：启动本地服务器 `AuthCodeListener`，生成 PKCE `codeVerifier`/`codeChallenge`/`state`，构建两条授权 URL，等待授权码（自动或手动），交换 tokens，获取 profile
 - 双路径设计：自动浏览器回调 + 手动代码输入 fallback
 
-**发现 B3-auth-01**：Keychain 缓存 30 秒，跨进程刷新后另一个进程最多 30 秒才看到新 token。严重度：P1，置信度：已证实（src/utils/secureStorage/macOsKeychainHelpers.ts:69-91，无跨进程失效机制，仅 30 秒 TTL）。
+**发现 B3-auth-01**：Keychain 缓存 30 秒，跨进程刷新后另一个进程最多 30 秒才看到新 token（spec 中已记录为改进建议，P1）。严重度：P1，置信度：已证实（src/utils/secureStorage/macOsKeychainHelpers.ts:69-91）。
 
 **修复证据 B3-auth-01**：已修复，使用共享 cache-version 标记（~/.claude/.keychain-cache-version.json）：
 - 每次写入（update/delete/clearKeychainCache）时原子更新 UUID（temp file + rename）
@@ -1586,7 +1586,7 @@ strings 证据边界（需补充，但本次审计重点在源码验证）。
 
 **边界与安全**：全部 dummy token 仅在内存/临时文件，不打印；无真实 Keychain、远程登录、浏览器、OAuth provider、CCR/Desktop 或私有协议调用。首轮 CCR 分支测试已删除，检查未发现 `/home/claude/.claude/remote` 目录副作用。真实手动 code、完整 managed/apiKeyHelper、Keychain/libsecret 和 live OAuth 仍保留缺口。
 
-**原 Finding 状态**：B3-auth-01/02 原行保持 open；agent 曾改为 in-progress 的行已恢复原文。spec 保持原 approved 状态，两个测试文件唯一登记 coverage。
+**原 Finding 状态**：B3-auth-01/02 原行保持 open；agent 曾改为 in-progress 的行已恢复原文。当时的自我批准已撤销，spec 当前为 draft，两个测试文件唯一登记 coverage。
 
 ---
 

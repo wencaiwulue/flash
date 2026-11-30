@@ -3,7 +3,7 @@ id: session-persistence
 batch: 2
 title: Session Persistence 会话记录、恢复与文件历史设计
 date: 2026-11-12
-status: approved
+status: draft
 ---
 
 # Session Persistence 会话记录、恢复与文件历史设计
@@ -1352,6 +1352,37 @@ Findings：B2-session-persistence-01/02/04。新增并唯一登记 `tests/sessio
 
 ### 10.3 回滚与剩余边界
 
-回滚只需删除新增测试、移除 coverage entry，并还原本文与审计台账的新增证据；无生产行为变更。spec 保持原 approved 状态，原 Finding 保持 open。
+回滚只需删除新增测试、移除 coverage entry，并还原本文与审计台账的新增证据；无生产行为变更。spec 当前为 draft，原 Finding 保持 open。
 
 剩余边界见第 7.2 节，重点是 >1GB 性能、更多崩溃时序、多 boundary/损坏 metadata 组合、定期 metadata reAppend 和远程 SessionStore；不得把本轮本地文件测试提升为这些场景的 live 验收。
+
+## 11. PR #20 恢复整改实录：B2-session-persistence-05（2026-11-30）
+
+### 11.1 实际决策、owner 与失败路径
+
+| 决策 | 实际契约 | owner / 失败路径 | 证据 |
+|---|---|---|---|
+| 独占空文件创建 | `Project.ensureFileExists` 先创建 parent，再以 `writeFile(filePath, '', { mode: 0o600, flag: 'wx' })` 初始化；删除预创建 `stat` | 当前 Project/session transcript；`EEXIST` 是唯一忽略项，表示另一写者已创建；权限和其他 I/O 错误全部 rethrow，禁止进入 truncating `w` | `src/utils/sessionStorage.ts`；提交 `c40e841` |
+| append 仍在锁内 | `appendToFile` 保持 `lockfile.lock` 后才 `fsAppendFile`，锁在 `finally` 释放；`wx` 从不用于 transcript append | 同一 transcript 跨进程互斥，不同 session 文件隔离；锁获取/append 非预期错误向调用方传播，不伪造写入成功 | 既有 100-snapshot 双进程测试与新增 worker |
+| 非 ENOENT 数据保护 | 不再用 catch-all 创建覆盖 stat/权限错误；已有 sentinel transcript 在错误注入下不得被清空 | 初始化错误不发生 append；已有 JSONL 内容保持可恢复 | `tests/sessionConcurrency.test.ts`、`tests/fixtures/session-create-worker.ts`（唯一登记 session-persistence） |
+
+### 11.2 实际 RED → GREEN
+
+生产代码未改时执行：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts -t "preserves writer data|stat EACCES" --timeout 20000
+```
+
+退出 1，0 pass / 2 fail / 15 filtered out。delayed-create 场景只剩 `delayed-uuid`，丢失 `writer-uuid`；stat EACCES 场景只剩新 entry，丢失 `sentinel-uuid`。fixture 的递归 mock、错误 projectDir 和未退出问题均先修正，未把这些 setup 失败计为产品 RED。
+
+修复后同一命令退出 0，2 pass / 0 fail。随后：
+
+| 命令 | 实际结果 |
+|---|---|
+| `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts --timeout 25000` | 退出 0；17 pass / 0 fail，含真实双进程 100-snapshot 写入 |
+| `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionPersistenceRecovery.test.ts tests/queryCore.integration.test.ts --timeout 25000` | 退出 0；10 + 2 pass，0 fail |
+| `bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` | 退出 0，无诊断 |
+| `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` | 退出 0，逐文件顺序执行，无 `Failed test files` |
+
+**证据边界**：真实本地 Bun 进程和临时 JSONL；EACCES 为确定性 mock 注入，未测试网络文件系统、远程 SessionStore 或分布式锁。Finding 在合并前保持 in-review，不标 verified。

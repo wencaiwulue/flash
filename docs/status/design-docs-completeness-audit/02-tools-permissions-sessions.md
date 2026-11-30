@@ -1271,6 +1271,6 @@ bun -e 'const file = "docs/status/design-docs-completeness-audit/02-tools-permis
 
 **证据边界**：三层证据记录在 spec 第 10.2 节。官方文档支持进程重启后 resume 的公开语义；本机 strings 只证明相关符号存在；当前仓库测试证明上述本地行为。未验证 >1GB 性能、更多崩溃时序、多 boundary/损坏 metadata 组合、定期 reAppend 或远程 live。
 
-**spec 更新**：保持原 approved 状态；第 7/10 节记录真实测试与剩余边界，并更正“大文件会追加 tombstone”的错误描述为“逐字节不变、原记录保留”。
+**spec 更新**：当时的自我批准已撤销，spec 当前为 draft；第 7/10 节记录真实测试与剩余边界，并更正“大文件会追加 tombstone”的错误描述为“逐字节不变、原记录保留”。
 
 **原 Finding 状态**：B2-session-persistence-01/02/04 保持 open，不修改历史统计。

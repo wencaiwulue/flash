@@ -19,7 +19,7 @@
 - 不把 mock、离线检查、strings 或测试文件存在写成 live 通过；私有协议不得声称兼容。
 - 测试使用 `bun run test`，以总退出码和无 `Failed test files` 为准；类型使用 `bun run typecheck`，构建使用 `bun run build`。
 - 每个任务先写失败测试并确认失败原因，再写最小实现；不得通过删除测试、降低断言或扩大 smoke skip 来通过。
-- 每个提交以 `Co-Authored-By: Kimi <noreply@moonshot.cn>` 结尾。
+- 每个提交以 `Co-Authored-By: Claude <noreply@anthropic.com>` 结尾。
 - 回滚以阶段为单位：若阶段引入回归，先执行 `git revert --no-edit HEAD` 回退该阶段最后一个提交；若该阶段有多个提交，按 PR 中记录的逆序逐个 revert，不重写 main 历史。
 
 ## 实施理由与步骤依据
@@ -220,7 +220,7 @@ bun run test
 bun run typecheck
 bun run build
 git add src/utils/secureStorage tests/macOsKeychainHelpers.test.ts docs/superpowers/specs/2026-11-12-auth-design.md docs/status/design-docs-completeness-audit/README.md
-git commit -m "Fix cross-process Keychain cache invalidation" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Fix cross-process Keychain cache invalidation" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ---
@@ -326,7 +326,7 @@ bun run test
 bun run typecheck
 bun run build
 git add scripts/live-model-validation.ts tests/liveModelValidation.test.ts docs/superpowers/specs/2026-11-12-test-validation-design.md docs/status/design-docs-completeness-audit/README.md
-git commit -m "Fix live validation credential initialization" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Fix live validation credential initialization" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ---
@@ -391,7 +391,7 @@ bun run test
 bun run typecheck
 bun run build
 git add src/skills tests/skillsLifecycle.test.ts docs/superpowers/specs/2026-11-12-skills-design.md docs/status/design-docs-completeness-audit/README.md
-git commit -m "Complete skill lifecycle management" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Complete skill lifecycle management" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ---
@@ -459,7 +459,7 @@ bun run test
 bun run typecheck
 bun run build
 git add src/tools/WorkflowTool/executor.ts src/state/store.ts tests/workflow.test.ts tests/appStateStore.test.ts docs/superpowers/specs/2026-11-12-workflow-design.md docs/superpowers/specs/2026-11-12-app-state-design.md docs/status/design-docs-completeness-audit/README.md
-git commit -m "Fix workflow retry and app state notification semantics" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Fix workflow retry and app state notification semantics" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ---
@@ -532,7 +532,7 @@ bun run test
 bun run typecheck
 bun run build
 git add src/services/contextCollapse src/services/compact/microCompact.ts src/services/SessionMemory src/services/extractMemories src/memdir tests/contextCollapse.test.ts tests/sessionMemory.test.ts tests/memoryPaths.test.ts docs/superpowers/specs/2026-11-12-context-compaction-design.md docs/superpowers/specs/2026-11-12-memory-design.md docs/status/design-docs-completeness-audit/README.md
-git commit -m "Isolate context and memory session state" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Isolate context and memory session state" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ---
@@ -592,7 +592,7 @@ bun run test
 bun run typecheck
 bun run build
 git add src/utils/sessionStorage.ts src/utils/sessionStoragePortable.ts tests/sessionConcurrency.test.ts tests/protocolContracts.test.ts docs/superpowers/specs/2026-11-12-session-persistence-design.md docs/external-stubs/contracts/open-chrome.md docs/status/design-docs-completeness-audit/README.md
-git commit -m "Complete session and protocol concurrency contracts" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Complete session and protocol concurrency contracts" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ---
@@ -685,7 +685,7 @@ Expected: 全部退出 0；coverage 无遗漏；所有 spec 仍具有三视图�
 
 ```bash
 git add docs/superpowers/specs docs/architecture docs/status/design-docs-completeness-audit/README.md
-git commit -m "Approve remediated subsystem specifications" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
+git commit -m "Approve remediated subsystem specifications" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
 ```
 
 ## 最终完成定义

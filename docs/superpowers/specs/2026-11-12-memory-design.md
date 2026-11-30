@@ -3,7 +3,7 @@ id: memory
 batch: 3
 title: Memory 记忆加载、提取与同步设计
 date: 2026-11-12
-status: approved
+status: draft
 ---
 
 # Memory 记忆加载、提取与同步设计
@@ -120,7 +120,7 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 - **三层证据**：官方 [How Claude remembers your project](https://code.claude.com/docs/en/memory.md) 只约束记忆语义，不公开本校验实现；本机 `/opt/homebrew/bin/claude` `strings` 未提供可据此推断 auto/team realpath 契约的符号；本仓库源码与 `direct-connect` 无关，不借用私有协议证据。
 - **RED/GREEN**：旧实现对照在真实 symlink 上得到 `teamEscapeAccepted:true`、`autoEscapeAccepted:true`（退出 1）；统一调用方后，`bun test tests/memoryPathValidation.test.ts tests/memoryPaths.test.ts tests/memory.test.ts tests/sessionMemory.test.ts --timeout 60000` 退出 0（55 pass）。
 - **失败与回滚**：校验失败不得读取或返回权限允许；回滚不得恢复 lexical-only 分类，若撤销共享实现，必须同步保留所有现有调用方的 realpath 检查并重跑对抗测试。
-- **相关发现整改**：B3-memory-01、B3-memory-03、B3-memory-06；spec 状态虽为 approved，此行为变更仍需列入下一批用户复审。
+- **相关发现整改**：B3-memory-01、B3-memory-03、B3-memory-06；spec 当前为 draft，此行为变更仍需用户复审。
 
 ### 删除文件后的cursor/索引失效与重复注入
 
@@ -1557,3 +1557,35 @@ buildSessionMemoryUpdatePrompt()
 | P2 | team memory 冲突时仅本地覆盖服务器，无合并提示 | 冲突时先提示用户，说明哪些文件有冲突，让用户选择拉取/覆盖/合并 | 中（需要 UI 交互） | 冲突时用户收到明确提示，可选择操作 | M | 设计推断 |
 | P2 | autoDream 仅整理 auto 记忆，不整理 team 记忆 | 扩展 autoDream 支持团队记忆整理（注意锁/并发） | 中（需要协调团队记忆同步和 autoDream） | 测试 autoDream 整理团队记忆，且与团队记忆同步不冲突 | L | 设计推断 |
 | P2 | Session Memory 仅用于压缩，未集成到记忆系统 | 将 Session Memory 与 auto/team 记忆集成，如可从中提取持久记忆 | 中（需要定义边界和流程） | 测试 Session Memory 内容被提取到 auto 记忆 | M | 设计推断 |
+
+## 10. PR #20 恢复整改实录：B3-memory-07（2026-11-30）
+
+### 10.1 实际决策、owner 与失败路径
+
+| 决策 | 实际契约 | owner / 失败路径 | 证据 |
+|---|---|---|---|
+| 共用 canonical containment | `MemoryPathValidator` 删除私有 walker/error，执行层委托 `validateRealPathContainmentSync(candidatePath, memoryDir)`，并 re-export 共享 `PathTraversalError` | validator 实例持有 `memoryDir`；共享 helper 无全局状态。lexical 与 canonical 判断都只接受“相等”或 `root + sep` 后代，sibling-prefix 不算包含 | `src/memdir/realPathContainment.ts`、`src/services/SessionMemory/sessionMemoryUtils.ts`；提交 `3a8501c` |
+| symlink 失败关闭 | 文件和目录 symlink 均在扫描/读取前解析；逃逸、dangling link 和 ELOOP 抛出共享错误，不返回权限允许或扫描结果 | 内部链接返回 canonical target；不能把 symlink 解析异常当作空记忆 | `tests/memoryPathValidation.test.ts` 的 sibling-prefix、内部链接、dangling、loop 用例 |
+| missing-root 与 NFC | root 尚不存在时从最深已存在祖先验证并允许首次合法创建；containment 成功后仅对返回 canonical path 做 `.normalize('NFC')` | 不改变 containment 本身、`sanitizePathKey` 或公共签名；NFC 保证 scanner path 与 FileReadTool `readFileState` key 一致 | 提交 `ff6b116`；NFD `café.md` scanner/cache-key 回归 |
+
+### 10.2 实际 RED → GREEN
+
+恢复基线先执行 `bun test /tmp/flash-restore-pr20.bMLYuP/tests/memoryPathValidation.test.ts --timeout 15000`，既有测试 5 pass / 0 fail。加入新回归且生产代码未改时：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts --timeout 15000
+```
+
+退出 1，6 pass / 2 fail：file/directory sibling-prefix escape 被接受，missing-root/internal-link 用例也失败。dangling/loop 用例在基线已通过，因此没有被冒充为 RED。共享修复后的 NFC 复审再运行同一 focused 命令，退出 1，8 pass / 1 fail；实际 NFD scanner path 未命中 NFC cache key。
+
+最终 GREEN：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts tests/memory.test.ts tests/memoryPaths.test.ts --timeout 20000
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/contextCompaction.test.ts --timeout 20000
+bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck
+```
+
+三条命令均退出 0；逐文件结果分别为 9 + 12 + 13 pass、context 9 pass，typecheck 无诊断。完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 在父提交 `3a8501c` 退出 0且无 `Failed test files`；NFC follow-up 只重跑上述 focused/adjacent/typecheck/diff 检查，未声称再次运行全套。
+
+**证据边界**：真实临时目录和 macOS 文件系统行为，offline；未做远程记忆同步、Windows 路径或私有协议 live。Finding 在合并前保持 in-review，不标 verified。

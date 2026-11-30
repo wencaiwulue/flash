@@ -4,7 +4,7 @@
 
 **Goal:** 修复 `B3-auth-04` 的 OAuth request listener 回归和 `B3-auth-05` 的缺失 cache-version marker 升级回归。
 
-**Architecture:** OAuth 使用持久 request listener，授权状态机负责一次性终态。Keychain 在 helper 模块集中实现 marker 读取和 `wx` 初始化，sync/async 读取共享版本一致性写缓存函数；不改变真实 Keychain 条目或凭据格式。
+**Architecture:** OAuth 使用幂等注册的持久 request listener，`authorizationSettled` 明确授权终态并拒绝重复 callback。Keychain 在 helper 模块集中实现 marker 读取；缺失 marker 先完整写入进程唯一临时文件，再以 atomic hard link 发布，sync/async 读取共享版本一致性写缓存函数；不改变真实 Keychain 条目或凭据格式。
 
 **Tech Stack:** Bun test、TypeScript、Node HTTP、`crypto.randomUUID`、Node `fs`、现有 Keychain helper/storage。
 
@@ -78,13 +78,14 @@ Expected: 新测试超时或合法 callback 无法完成；favicon 已消费 `on
 
 ```ts
 private startLocalListener(onReady: () => Promise<void>): void {
+  this.localServer.removeAllListeners('request')
   this.localServer.on('request', this.handleRedirect.bind(this))
   this.localServer.once('error', this.handleError.bind(this))
   void onReady()
 }
 ```
 
-不改变 `validateAndRespond` 的 code/state 校验和 `resolve/reject` 的一次性赋值清理。
+不改变 `validateAndRespond` 的 code/state 校验和 `resolve/reject` 的一次性赋值清理。实际整改还明确 `authorizationSettled`：每次 `waitForAuthorization` 开始重置，成功 resolve 和终态 reject 都置位；已终态的重复合法 callback 返回 ended 409，且不得替换首个 `pendingResponse`。无关路径仍先返回 404，活动 attempt 的 missing-code/wrong-state 仍返回 400；server `error` 保持 `once`。
 
 - [ ] **Step 4: 验证 GREEN**
 
@@ -194,9 +195,9 @@ bun test tests/macOsKeychainStorage.test.ts --timeout 10000
 
 Expected: 新测试 FAIL，`securityRead` 被调用两次且 cacheVersion 仍为 null；不是因 mock 未命中而调用真实 `security`。若 mock 未命中，先修正 mock 路径并确认没有真实 Keychain 访问。
 
-- [ ] **Step 3: 在 helper 中集中实现 marker 读取和独占初始化**
+- [ ] **Step 3: 在 helper 中集中实现 marker 读取和完整临时文件 + atomic hard-link 发布**
 
-将 fs import 扩展为 `mkdirSync, readFileSync, renameSync, writeFileSync`，path import 加入 `dirname`，并添加：
+将 fs import 扩展为 `linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync`，path import 加入 `dirname`，并添加：
 
 ```ts
 export function readKeychainCacheVersion(): string | null {
@@ -215,22 +216,32 @@ export function ensureKeychainCacheVersion(): string | null {
   if (existing) return existing
 
   const marker = getKeychainCacheVersionPath()
-  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
-  const version = randomUUID()
+  const temporary = `${marker}.tmp-${process.pid}-${randomUUID()}`
   try {
-    writeFileSync(marker, JSON.stringify({ version }), {
+    mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
+    const version = randomUUID()
+    writeFileSync(temporary, JSON.stringify({ version }), {
       mode: 0o600,
       flag: 'wx',
     })
+    linkSync(temporary, marker)
     return version
   } catch (error) {
     if ((error as { code?: string }).code === 'EEXIST') {
       return readKeychainCacheVersion()
     }
     return null
+  } finally {
+    try {
+      unlinkSync(temporary)
+    } catch {
+      // The temporary file may not have been created or may already be gone.
+    }
   }
 }
 ```
+
+用户批准的发布顺序是：先以 `wx`、`0600` 完整写入每个进程唯一的临时文件，再 `linkSync(temporary, marker)`。hard link 不覆盖既有 marker，竞争失败者以 `EEXIST` 重读已完整发布的版本；不得改成直接写 marker 后再 rename，因为 rename 会覆盖竞争胜者的版本。mkdir、临时写入或链接的其他错误均返回 `null`，让 storage 继续 Keychain/stale/null fallback；`finally` 总是尝试清理临时文件。
 
 `isKeychainCacheVersionCurrent` 改为：
 
