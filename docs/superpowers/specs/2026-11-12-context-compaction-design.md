@@ -33,7 +33,7 @@ Progress消息存在于mutableMessages中用于UI，但不在transcript链中持
 ### 约束条件
 - 7种压缩机制有明确的优先级：microcompact → snip → context collapse → autocompact → reactive compact → session memory compact → manual compact
 - feature gates分多个层级：build-time (`feature()`)、runtime (`getFeatureValue()`)、环境变量 (`CLAUDE_*`)、用户配置
-- context collapse使用模块级全局状态（`collapseStore`），在forked agents中需避免污染主状态
+- context collapse 使用 QueryEngine 持有的 `ContextCollapseSession`；forked/headless 会话必须复用自己的 owner，不能读写其他会话状态
 - 压缩API调用本身也可能触发`prompt too long`，需要重试策略
 
 ### 会话级状态所有权（当前实现）
@@ -92,7 +92,7 @@ Forked agent（如context collapse的marble_origami、extract memories等）若�
 | 决策 | 实际机制 | 为什么采用 | 备选方案及不采用原因 | 代价 | 证据 |
 |---|---|---|---|---|---|
 | 7种压缩机制分层，而非单一方案 | microcompact清理工具结果 → context collapse后台渐变 → autocompact完整摘要 → reactive compact错误恢复 | 不同场景适用不同策略：microcompact零延迟、context collapse低干扰、autocompact最彻底 | 单一完整压缩：延迟太高，频繁打断用户；单一裁剪：丢失太多上下文 | 实现复杂度高，状态管理分散 | src/services/compact/ 下7个模块；src/services/contextCollapse/ 下4个模块 |
-| context collapse使用非阻塞spawn + staging + 溢出commit | token>90%时后台spawn summarizer；完成后staged；仅当真正溢出时才commit并project | 避免在正常对话路径上插入延迟；staged状态不影响当前投影；仅在紧急时才真正变更历史 | 阻塞式summarize：用户可见延迟高；立即commit：用户可能注意到历史突然变化 | 状态机复杂：spawned/staged/committed多状态；generation计数器防过期；**模块级全局状态有跨会话污染风险**（见下文） | src/services/contextCollapse/index.ts:228-317 (applyCollapsesIfNeeded), 187-226 (commitStaged) |
+| context collapse使用非阻塞spawn + staging + 溢出commit | token>90%时后台spawn summarizer；完成后staged；仅当真正溢出时才commit并project | 避免在正常对话路径上插入延迟；staged状态不影响当前投影；仅在紧急时才真正变更历史 | 阻塞式summarize：用户可见延迟高；立即commit：用户可能注意到历史突然变化 | 状态机复杂：spawned/staged/committed多状态；每实例generation防过期；QueryEngine/headless 必须传递并复用 owner | src/services/contextCollapse/index.ts:228-317 (applyCollapsesIfNeeded), 187-226 (commitStaged) |
 | reactive compact使用strip-images + PTL重试循环 | 先strip images/documents替换为[image]/[document]；若仍PTL，truncate最旧API-round groups | 图片/doc占用大量token，通常压缩摘要不需要；PTL重试是最后逃生门 | 直接压缩：图片可能导致压缩本身PTL | 有损：图片/doc永久丢失；压缩仍可能失败（MAX_PTL_RETRIES=3次） | src/services/compact/compact.ts:145-209 (stripImagesFromMessages), 243-291 (truncateHeadForPTLRetry), 457-498 (PTL重试循环) |
 | compact boundary后数组裁剪+GC | QueryEngine收到compact boundary时，裁剪mutableMessages和局部messages数组，仅保留边界后的内容 | 避免压缩后历史仍在内存中累积，防止长期运行会话OOM | 保留完整历史：内存无限增长，长会话变慢 | 需要正确维护preserved segment的parent UUID链；重放时需从session storage重建 | src/QueryEngine.ts (compact boundary处理分支，见query-core spec) |
 | autocompact circuit breaker防止死循环 | consecutiveFailures计数，达到MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES(=3)时停止尝试 | 避免在上下文 irrecoverably over limit时，每轮都尝试注定失败的压缩 | 无限制重试：浪费API调用，延迟每轮对话 | 用户可能不知道为什么autocompact停止工作；需手动触发 | src/services/compact/autoCompact.ts:260-265 (circuit breaker), 341-349 (failure计数) |
@@ -104,7 +104,7 @@ Forked agent（如context collapse的marble_origami、extract memories等）若�
 ### 目标
 
 #### 状态与生命周期
-- **模块级状态**: `collapseStore` (context collapse)、`cachedMCState` (cached microcompact)、`dependencies` (可注入测试)
+- **会话级状态**: QueryEngine 持有 `ContextCollapseSession.state` 和 `MicrocompactSession.cachedState`；`dependencies` 可注入测试，legacy delegate 仅服务未注入的直接调用
 - **持久化**: context collapse commits和staged snapshot写入session storage；恢复时用`restoreFromEntries()`重建
 - **重置**: `resetContextCollapse()`、`resetMicrocompactState()`用于测试和清理
 
@@ -361,10 +361,11 @@ const COMPACTABLE_TOOLS = new Set([
 - 两条路径优先级：time-based → cached
 
 **状态与持久化**
-- 模块级状态（仅ant-build）：
-  - cachedMCState：CachedMCState（工具注册、已删除、pinned edits）
-  - pendingCacheEdits：单次请求临时状态，消费后清空
-- 状态重置：time-based触发后resetMicrocompactState()
+- 会话级状态（QueryEngine/ToolUseContext 主路径）：
+  - `MicrocompactSession.cachedState`：registeredTools/toolOrder/deletedRefs/pinnedEdits/pendingCacheEdits
+  - `pendingCacheEdits`：当前 owner 的单次请求临时状态，由同一 owner 消费后清空
+  - 未注入的直接调用才通过兼容导出委托 legacy session
+- 状态重置：time-based触发后重置当前 `MicrocompactSession.cachedState`
 - 无持久化（依赖sessionStorage存储完整历史）
 
 **触发/压缩/恢复流程**
@@ -377,16 +378,16 @@ const COMPACTABLE_TOOLS = new Set([
    - notifyCacheDeletion()
 2. **Cached路径（fallback）**
    - 检查feature(CACHED_MICROCOMPACT)、配置enabled、模型支持、主thread
-   - collectCompactableToolIds + registerToolResult/registerToolMessage
-   - getToolResultsToDelete：根据triggerThreshold和keepRecent决定
-   - createCacheEditsBlock、设置pendingCacheEdits
+   - 在当前 MicrocompactSession.cachedState 上 collectCompactableToolIds + registerToolResult/registerToolMessage
+   - getToolResultsToDelete：根据triggerThreshold和keepRecent决定；每次调用读取当前 model/runtime gate
+   - createCacheEditsBlock、设置当前 owner 的 pendingCacheEdits
    - log tengu_cached_microcompact
    - suppressCompactWarning()
    - notifyCacheDeletion()
    - 返回原始消息（cache edits由API层应用）
 3. **API层消费**：
-   - consumePendingCacheEdits()获取并附加到请求
-   - markToolsSentToAPIState()标记已发送
+   - 从注入的同一 MicrocompactSession consumePendingCacheEdits()获取并附加到请求；空/null 不 fallback legacy
+   - 在同一 owner pin/markToolsSentToAPI 标记已发送
 
 **取消与失败**
 - 无取消机制（同步操作）
@@ -396,7 +397,7 @@ const COMPACTABLE_TOOLS = new Set([
 **设计取舍与备选**
 - 取：两条路径分离 → time-based适合长gap，cached适合短间隔
 - 取：time-based直接修改消息 + reset缓存 → 代价是缓存失效
-- 舍：cached仅主thread可用 → 避免forked agent污染全局状态
+- 舍：cached仅主thread可用 → forked agent使用独立上下文且不进入主线程 cached MC；主线程状态由 MicrocompactSession 隔离
 - 备选：统一cache edits路径 → 当前time-based仍用content-clear
 
 **源码证据**
@@ -535,10 +536,15 @@ export type ContextCollapseDependencies = {
   recordSnapshot(snapshot: {...}): Promise<void>
 }
 
-// 状态（模块级全局）
-let generation: number
-let activeSpawn: Promise<void> | undefined
-const collapseStore: {
+// QueryEngine/headless stream 持有的会话实例
+class ContextCollapseSession {
+  readonly state: ContextCollapseState
+  private generation = 0
+  private activeSpawn: Promise<void> | undefined
+}
+
+// 每个 ContextCollapseSession.state 独立持有
+type ContextCollapseState = {
   committed: Array<{
     collapseId: string
     summaryUuid: string
@@ -576,12 +582,12 @@ const collapseStore: {
 - recoverFromOverflow输出：{messages: projected, committed: number}
 
 **状态与持久化**
-- 模块级全局状态：collapseStore、generation、activeSpawn
+- 会话级状态：每个 `ContextCollapseSession` 持有独立 `state`、`generation`、`activeSpawn`；headless 多轮复用同一实例
 - 持久化到sessionStorage：
   - ContextCollapseCommitEntry（每个commit）
   - ContextCollapseSnapshotEntry（staged状态快照）
-- 恢复：restoreFromEntries(commits, snapshot)
-- generation计数器防止过期spawn提交
+- 恢复：向实际 owner `restoreFromEntries(commits, snapshot, options)`；普通 resume 按 session 过滤，fork 用 `sessionId:null` 继承源 transcript
+- 实例 generation 防止当前 owner 接收过期 spawn 结果；注入 owner 时不重放 restore snapshot
 
 **触发/压缩/恢复流程**
 1. **applyCollapsesIfNeeded主流程**（每轮query开始调用）
@@ -605,7 +611,7 @@ const collapseStore: {
    - 否则：commitStaged()
      - 生成collapseId（数字递增，pad16位）
      - 创建summary message（meta user，<collapsed id="...">...</collapsed>）
-     - 存入collapseStore.committed
+     - 存入当前 ContextCollapseSession.state.committed
      - recordCommit持久化
      - persistSnapshot持久化staged状态
    - finally：设置armed=false、lastSpawnTokens、persistSnapshot、notifyListeners
@@ -618,18 +624,18 @@ const collapseStore: {
    - 替换为summaryMessage
 
 **取消与失败**
-- Reset：resetContextCollapse() → generation++，丢弃所有pending结果
+- Reset：当前 `ContextCollapseSession.reset()` → 当前实例 generation++，丢弃该 owner 的pending结果，不影响其他会话
 - Empty summary：记录health.totalEmptySpawns，不commit
 - Generation过期：静默丢弃spawn结果
 - Persistence失败：记录health.totalErrors/lastError，内存状态仍有效
 - Summarize失败：记录error，不commit
 
 **设计取舍与备选**
-- 取：模块级全局状态 → 简单，无需传递；代价：多会话不安全
-- 取：generation防过期 → 避免reset后旧spawn提交
+- 取：QueryEngine 持有 ContextCollapseSession，headless stream 在 `ask(...)` finally 回传并复用 → 多会话隔离且多轮不倒退；代价是必须贯通 owner 注入/恢复/reset
+- 取：实例 generation防过期 → 避免当前 owner reset 后旧spawn提交
 - 取：staged + commit分离 → 非阻塞，用户可控何时真正应用
 - 取：90% spawn / 95% await → 低干扰 + 紧急保护
-- 备选：状态由QueryEngine拥有 → 改进建议见第9章
+- 备选：恢复使用全局 singleton → 已由 QueryEngine/legacy 明确分 owner 的设计否决，避免 restore/reset/projection 断链
 - 备选：threshold可配置 → 当前硬编码
 
 **源码证据**
@@ -637,7 +643,7 @@ const collapseStore: {
 - src/services/contextCollapse/index.ts:228-282 (startSpawn)
 - src/services/contextCollapse/index.ts:187-226 (commitStaged)
 - src/services/contextCollapse/operations.ts:11-61 (projectView/selectCollapseSpan)
-- src/services/contextCollapse/store.ts:36-90 (collapseStore)
+- src/services/contextCollapse/store.ts:36-90 (ContextCollapseState)
 - src/services/contextCollapse/persist.ts:12-44 (restoreFromEntries)
 - tests/contextCollapse.test.ts:38-194 (完整测试)
 
@@ -805,12 +811,12 @@ autoCompactEnabled（全局配置）
 |---|---|---|---|---|
 | `compact.ts` | 无（纯函数+注入依赖） | `compactConversation()`/`partialCompactConversation()`、`stripImagesFromMessages()`、`truncateHeadForPTLRetry()`、附件重建 | 触发决策、历史管理、持久化 | 输入messages，返回`CompactionResult`；调用`runForkedAgent()`或直接`queryModelWithStreaming()` |
 | `autoCompact.ts` | `dependencies`（可注入）、阈值配置 | `shouldAutoCompact()`、`autoCompactIfNeeded()`、阈值计算、circuit breaker | 实际压缩执行、PTL恢复 | 调用`compactConversation()`或`trySessionMemoryCompaction()`；返回`wasCompacted`标志 |
-| `microCompact.ts` | `cachedMCState`（模块级）、`pendingCacheEdits`（模块级） | `microcompactMessages()`、cached MC路径、time-based MC路径、`consumePendingCacheEdits()`、`resetMicrocompactState()` | 完整对话摘要、溢出恢复 | 返回`MicrocompactResult`（可能包含pending cache edits供API层使用） |
+| `microCompact.ts` | 每个 `MicrocompactSession` 的 `cachedState`（含 pendingCacheEdits）；legacy delegate 仅兼容直接调用 | `microcompactMessages()`、cached MC路径、time-based MC路径、owner consume/pin/sent/reset | 完整对话摘要、溢出恢复 | 返回`MicrocompactResult`；API request builder 显式使用同一 owner，动态读取当前 model/gate |
 | `reactiveCompact.ts` | `dependencies`（可注入） | `isWithheldPromptTooLong()`、`isWithheldMediaSizeError()`、`tryReactiveCompact()`、`reactiveCompactOnPromptTooLong()` | 预防式压缩、token阈值管理 | 调用`compactConversation()`；与query.ts的withheld错误分支集成 |
-| `contextCollapse/index.ts` | `dependencies`（可注入）、`generation`（模块级）、`activeSpawn`（模块级） | `applyCollapsesIfNeeded()`、`recoverFromOverflow()`、`initContextCollapse()`、`resetContextCollapse()`、`isContextCollapseEnabled()`、后台spawn、staging、commit | 完整历史压缩、工具清理、PTL恢复 | 调用`summarize()`依赖（默认用`runForkedAgent()`）；返回projected messages |
-| `contextCollapse/store.ts` | `collapseStore`（模块级全局） | `getCollapseStats()`、`resetCollapseStore()`、`subscribeToCollapses()`、`notifyCollapseListeners()` | 投影、span选择、持久化 | 被index.ts和operations.ts导入使用 |
-| `contextCollapse/operations.ts` | 无（纯函数） | `projectView()`、`selectCollapseSpan()`、`findMessageSpan()` | 状态管理、持久化、summarization | 输入messages + collapseStore，返回projected messages/span |
-| `contextCollapse/persist.ts` | 无 | `restoreFromEntries()` | summarization、投影、状态管理 | 从session storage entries重建collapseStore |
+| `contextCollapse/index.ts` | 每个 `ContextCollapseSession` 的 dependencies、实例 generation、实例 activeSpawn | `applyCollapsesIfNeeded()`、`recoverFromOverflow()`、`restoreFromEntries()`、reset、后台spawn、staging、commit | 完整历史压缩、工具清理、PTL恢复 | QueryEngine/headless 持有并复用 owner；legacy API 委托同一 legacy session；返回projected messages |
+| `contextCollapse/store.ts` | `ContextCollapseState` 实例，由所属 ContextCollapseSession 持有 | committed/staged/nextId/armed/health、stats/reset/subscribe/notify | 跨会话状态共享、投影、span选择、持久化 | index.ts和operations.ts显式接收同一 session.state |
+| `contextCollapse/operations.ts` | 无（纯函数） | `projectView()`、`selectCollapseSpan()`、`findMessageSpan()` | 状态管理、持久化、summarization | 输入messages + 目标 ContextCollapseState，返回projected messages/span |
+| `contextCollapse/persist.ts` | 无 | `restoreStateFromEntries()` | summarization、投影、状态管理 | 从session storage entries重建调用方传入的 session.state；支持普通 session 过滤和 fork 不过滤恢复 |
 
 ### 4.3 主控制流
 
@@ -876,7 +882,7 @@ applyCollapsesIfNeeded(messages, toolUseContext, querySource)
   │   ├─ 否则commitStaged()
   │   │   ├─ 生成collapseId（数字递增，pad到16位）
   │   │   ├─ 创建summary message（meta user message，内容<collapsed id="...">...</collapsed>）
-  │   │   ├─ 存入collapseStore.committed
+  │   │   ├─ 存入当前 ContextCollapseSession.state.committed
   │   │   ├─ 从staged中移除
   │   │   ├─ 调用recordCommit()持久化
   │   │   └─ persistSnapshot()
@@ -941,25 +947,25 @@ microcompactMessages(messages, toolUseContext, querySource)
   ├─ 若time-based未触发，尝试cached MC
   │   ├─ 检查feature('CACHED_MICROCOMPACT')、配置enabled、模型支持、主thread source
   │   ├─ collectCompactableToolIds()
-  │   ├─ registerToolResult()/registerToolMessage()到cachedMCState
+  │   ├─ registerToolResult()/registerToolMessage()到当前 MicrocompactSession.cachedState
   │   ├─ getToolResultsToDelete()（根据triggerThreshold和keepRecent）
   │   ├─ 若有要删除：
   │   │   ├─ createCacheEditsBlock()
-  │   │   ├─ 设置pendingCacheEdits（供API层使用）
+  │   │   ├─ 设置当前 owner 的 pendingCacheEdits（供同一 API owner 使用）
   │   │   ├─ log tengu_cached_microcompact
   │   │   ├─ suppressCompactWarning()
   │   │   └─ notifyCacheDeletion()
   │   └─ 返回原messages（cache edits在API层应用）
   └─ 否则返回原messages
   ↓
-API层: consumePendingCacheEdits()获取cache edits并附加到请求
+API层: 从注入的同一 MicrocompactSession consumePendingCacheEdits()获取cache edits并附加到请求；空/null 不 fallback legacy
 ```
 
 ### 4.4 数据结构与持久化
 
-#### Context Collapse Store
+#### Context Collapse State（每个 ContextCollapseSession 独立持有）
 ```typescript
-const collapseStore = {
+class ContextCollapseState {
   committed: Array<{
     collapseId: string // 16位数字字符串，如"0000000000000001"
     summaryUuid: string
@@ -1016,28 +1022,29 @@ type ContextCollapseSnapshotEntry = {
   lastSpawnTokens: number
 }
 
-// restoreFromEntries(commits, snapshot)重建状态
+// restoreStateFromEntries(session.state, commits, snapshot, options)重建目标 owner 状态
 ```
 
-#### Cached Microcompact State
+#### Cached Microcompact State（每个 MicrocompactSession 独立持有）
 ```typescript
-interface CachedMCState {
-  toolOrder: string[] // tool_use ID按注册顺序
-  toolMessageMap: Map<number, string[]> // message index → tool IDs
-  deletedRefs: Set<string>
-  pinnedEdits: Array<{ userMessageIndex: number; block: CacheEditsBlock }>
+class CachedMicrocompactState {
+  readonly registeredTools = new Set<string>()
+  readonly toolOrder: string[] = []
+  readonly deletedRefs = new Set<string>()
+  readonly pinnedEdits: Array<{ userMessageIndex: number; block: CacheEditsBlock }> = []
+  pendingCacheEdits: CacheEditsBlock | null = null
 }
 
 interface CacheEditsBlock {
   type: 'cache_edits'
-  cache_edits: Array<{
-    type: 'tool_result_delete'
-    tool_use_id: string
+  edits: Array<{
+    type: 'delete'
+    cache_reference: string
   }>
 }
 
-// pendingCacheEdits: 单次请求的临时状态，消费后清空
-// pinnedEdits: 跨请求持久化，用于cache hits时重发
+// pendingCacheEdits: 当前 owner 的单次请求临时状态，由同一 owner 消费后清空
+// pinnedEdits: 当前 owner 跨请求保留，用于cache hits时重发；不跨会话共享
 ```
 
 #### Compaction Result
@@ -1122,10 +1129,10 @@ interface CompactMetadata {
 
 ────────────────────────────────────────────────────────────────────────────
 
-模块级状态持有者（非传入状态）：
-├─ contextCollapse/store.ts: collapseStore (模块级全局，包含 committed/staged/health/...)
-├─ contextCollapse/index.ts: generation (模块级计数器), activeSpawn (模块级 Promise)
-├─ microcompact.ts: cachedMCState (模块级), pendingCacheEdits (模块级单次请求)
+会话级状态持有者与传递：
+├─ QueryEngine/headless stream: ContextCollapseSession（state 包含 committed/staged/health/...，generation/activeSpawn 为实例字段）
+├─ QueryEngine/ToolUseContext: MicrocompactSession.cachedState（含当前 owner 的 pendingCacheEdits）
+├─ API request builder: 显式接收同一 MicrocompactSession，consume/pin/sent 不 fallback legacy
 └─ autoCompact.ts: 无模块级状态（consecutiveFailures 由调用方通过 tracking 传入）
 
 ────────────────────────────────────────────────────────────────────────────
@@ -1139,9 +1146,9 @@ interface CompactMetadata {
 ```
 
 边界说明：
-- **contextCollapse 状态是模块级全局**：多会话/多 agent 环境下可能污染，需 generation 防过期
-- **cached MC 仅主线程可用**：非主线程调用被禁用，避免污染
-- **pendingCacheEdits 是单次请求临时状态**：API 层消费后清空
+- **contextCollapse 状态由 QueryEngine/headless owner 持有**：不同会话不共享；实例 generation 防当前 owner 的过期 spawn，fork 恢复用 null sentinel 但新写入保持 fresh session
+- **cached MC 仅主线程可用**：非主线程调用被禁用；主线程 producer/API 使用同一 MicrocompactSession，constructor model 不再是 active state
+- **pendingCacheEdits 是当前 owner 的单次请求临时状态**：API 层在同一 owner 消费后清空，空/null 不 fallback legacy
 - **压缩不修改原始消息数组的所有权**：仅修改内容或返回新数组
 - **compact boundary 由 QueryEngine 处理数组裁剪**：compaction 模块仅生成 boundary marker
 
@@ -1388,11 +1395,11 @@ recoverFromOverflow() 流程（真正 PTL 时）
 ### 证据边界
 - 所有测试均使用mock依赖（summarize/recordCommit/recordSnapshot/compact等），无真实API调用
 - 无长会话压力测试
-- **无并发/多agent测试**：模块级全局状态（collapseStore、cachedMCState）在多会话环境下的污染风险未验证
+- 已有 `compactionSessionIsolation.test.ts` 覆盖 per-engine owner 隔离、restore/reset 和注入 owner 不复用旧状态；`contextCollapsePrintRestore.test.ts` 覆盖多轮复用及双 fork 真实 constructor 路径。未做真实模型并发/多 agent live
 - 无持久化损坏恢复测试
-- 无端到端query.ts集成测试（仅单元测试）
+- 无真实模型 API 端到端测试；microcompactRecovery 只通过本地 SSE/fetchOverride 验证同一 API owner 和动态 model/gate
 - **阈值硬编码**：90%/95% context collapse阈值、13,000 autocompact buffer均为硬编码，无配置选项（设计注意，非文档缺失）
-- **多会话状态风险**：collapseStore和cachedMCState为模块级全局，若多个会话同时使用可能互相污染（代码整改项，需重构到QueryEngine/SessionContext）
+- **剩余多会话边界**：生产 owner 已改为 ContextCollapseSession/MicrocompactSession；仍需保持 legacy delegate 仅在未注入时使用，不能以兼容路径重新引入跨会话共享
 
 ## 8. 文件覆盖与相关子系统
 
@@ -1421,8 +1428,8 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
 |---|---|---|---|---|---|---|
 | P1 | STATUS 记录正常 `startSpawn` 未先写入 `collapseStore.staged`、默认 summarizer 重复提供 archive、reset-during-persistence 缺少回归；第 4/7 章已有对应状态边界 | 关闭正常执行的 staged 生命周期，去除重复 archive 输入，并定义持久化期间 reset 的完成条件 | 高：影响 prompt-too-long 恢复、摘要内容和跨会话状态 | 覆盖同次运行 overflow、恢复后 overflow、reset 与持久化交错；每类运行必须恰好使用一份 archive，且不能提交 reset 前状态 | M | 待运行验证 |
-| P1 | context collapse使用模块级全局状态，多会话/多agent环境下不安全；src/services/contextCollapse/index.ts的generation防过期机制脆弱 | 将collapseStore改为由QueryEngine或SessionContext拥有，而非模块级全局 | 中-高：需修改所有使用点；恢复路径需传递状态 | 编写多会话并发测试验证状态隔离 | M | 已证实（代码结构明显） |
-| P1 | microcompact使用模块级全局cachedMCState，非主线程被禁用；src/services/compact/microCompact.ts:257-296检查isMainThreadSource | 将cachedMCState绑定到QueryEngine或会话上下文 | 中：需修改API层消费pendingCacheEdits的方式 | 编写子agent调用microcompact不污染主状态的测试 | M | 已证实（代码结构明显） |
+| P1（原始建议已实施） | 原始设计使用进程全局 collapse 状态；当前已由 QueryEngine 的 ContextCollapseSession 持有，generation/activeSpawn 均为实例字段 | 保持 restore/reset/projection/headless 多轮使用同一 owner；fork 保留 `sessionId:null` sentinel，不回退 singleton | 中-高：owner 传递遗漏会重新造成状态断链 | `compactionSessionIsolation.test.ts` 与 `contextCollapsePrintRestore.test.ts` 已覆盖 owner 隔离、多轮和 fork；真实模型 live 另行验收 | M | 本地回归已执行 |
+| P1（原始建议已实施） | 原始设计使用进程全局 cached MC 状态；当前由 MicrocompactSession.cachedState 持有，API 显式使用同一 owner | 保持 consume/pin/sent 同 owner、空/null 不 fallback legacy、每次读取当前 model/gate | 中：API 或 query 漏传 owner 会重新断链 | `microcompactRecovery.test.ts` 在 feature-enabled profile 验证本地 SSE/cache_edits 和动态 gate；默认 profile 明示 skip | M | 本地回归已执行 |
 | P1 | autocompact circuit breaker仅在连续失败时触发，无reset机制除了成功；src/services/compact/autoCompact.ts:260-265, 341-349 | 增加时间衰减：若最后一次失败很久以前，允许重试；或在用户手动压缩成功后重置 | 低：仅修改计数逻辑 | 测试circuit breaker在时间窗口后或手动压缩后重置 | S | 已证实（代码逻辑） |
 | P1 | reactive compact仅strip images，不尝试其他渐进式策略（如先strip tool results、先snip等）；src/services/compact/reactiveCompact.ts:157-170 | 构建渐进式恢复阶梯：先strip media → 再strip旧tool results → 再snip → 最后full compact | 中：需协调多种策略，避免无限循环 | 测试不同PTL场景下各策略依次尝试 | M | 已证实（当前代码路径简单） |
 | P1 | time-based MC直接修改message content为静态字符串，与cached MC路径不一致；src/services/compact/microCompact.ts:479-496 | time-based MC也使用cache_edits API（若模型支持），或保持统一content-clear但不reset cachedMCState | 低-中：需区分是否仍有有效缓存 | 测试time-based MC在长gap后执行，但缓存仍有效时的行为 | S | 已证实（代码差异明显） |
