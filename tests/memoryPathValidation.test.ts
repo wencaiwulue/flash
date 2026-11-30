@@ -13,6 +13,11 @@ import {
   validateAutoMemReadPath,
 } from '../src/memdir/paths.ts'
 import { readLocalTeamMemory } from '../src/services/teamMemorySync/index.ts'
+import {
+  MemoryPathValidator,
+  PathTraversalError as SessionPathTraversalError,
+} from '../src/services/SessionMemory/sessionMemoryUtils.ts'
+import { scanMemoryFiles } from '../src/memdir/memoryScan.ts'
 
 let testDir: string
 let autoDir: string
@@ -91,6 +96,61 @@ describe('memory realpath execution checks', () => {
     await rm(autoDir, { recursive: true, force: true })
     expect(isAutoMemPath(join(autoDir, 'new.md'))).toBe(true)
     expect(isTeamMemPath(join(teamDir, 'new.md'))).toBe(true)
+  })
+
+  test('session memory rejects file and directory sibling-prefix escapes', async () => {
+    const root = join(testDir, 'session-memory')
+    const sibling = join(testDir, 'session-memory-private')
+    await mkdir(root)
+    await mkdir(sibling)
+    await writeFile(join(sibling, 'secret.md'), `---\ntype: project\ndescription: outside\n---\nsecret`)
+
+    const fileLink = join(root, 'file-leak.md')
+    const directoryLink = join(root, 'directory-leak')
+    await symlink(join(sibling, 'secret.md'), fileLink)
+    await symlink(sibling, directoryLink, 'dir')
+
+    const validator = new MemoryPathValidator(root)
+    await expect(validator.validateRealPathContainment(fileLink)).rejects.toBeInstanceOf(
+      SessionPathTraversalError,
+    )
+    await expect(
+      validator.validateRealPathContainment(join(directoryLink, 'secret.md')),
+    ).rejects.toBeInstanceOf(SessionPathTraversalError)
+
+    const headers = await scanMemoryFiles(root, new AbortController().signal)
+    expect(headers.map(header => header.filename)).not.toContain('file-leak.md')
+    expect(headers.some(header => header.filePath.startsWith(sibling))).toBe(false)
+  })
+
+  test('session memory preserves internal links and missing-root creation', async () => {
+    const root = join(testDir, 'session-memory')
+    await mkdir(root)
+    await writeFile(join(root, 'target.md'), 'target')
+    await symlink(join(root, 'target.md'), join(root, 'internal.md'))
+
+    const validator = new MemoryPathValidator(root)
+    await expect(validator.validateRealPathContainment(join(root, 'internal.md')))
+      .resolves.toBe(await realpath(join(root, 'target.md')))
+
+    await rm(root, { recursive: true, force: true })
+    const canonicalTestDir = await realpath(testDir)
+    await expect(validator.validateRealPathContainment(join(root, 'new.md')))
+      .resolves.toBe(join(canonicalTestDir, 'session-memory', 'new.md'))
+  })
+
+  test('session memory rejects dangling links and symlink loops', async () => {
+    const root = join(testDir, 'session-memory')
+    await mkdir(root)
+    await symlink(join(root, 'missing.md'), join(root, 'dangling.md'))
+    await symlink('loop-b.md', join(root, 'loop-a.md'))
+    await symlink('loop-a.md', join(root, 'loop-b.md'))
+    const validator = new MemoryPathValidator(root)
+
+    await expect(validator.validateRealPathContainment(join(root, 'dangling.md')))
+      .rejects.toBeInstanceOf(SessionPathTraversalError)
+    await expect(validator.validateRealPathContainment(join(root, 'loop-a.md')))
+      .rejects.toBeInstanceOf(SessionPathTraversalError)
   })
 })
 

@@ -4,13 +4,19 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
-import { dirname, join } from 'path'
+import { dirname, join, resolve, sep } from 'path'
 import { homedir } from 'os'
 import { isFsInaccessible } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { getSessionMemoryPath } from '../../utils/permissions/filesystem.js'
 import { sleep } from '../../utils/sleep.js'
 import { logEvent } from '../analytics/index.js'
+import {
+  PathTraversalError,
+  validateRealPathContainmentSync,
+} from '../../memdir/realPathContainment.js'
+
+export { PathTraversalError } from '../../memdir/realPathContainment.js'
 
 const EXTRACTION_WAIT_TIMEOUT_MS = 15000
 const EXTRACTION_STALE_THRESHOLD_MS = 60000 // 1 minute
@@ -214,16 +220,6 @@ export class SessionMemoryCursorManager {
 // ============================================================================
 
 /**
- * Error thrown when path validation detects a traversal attempt.
- */
-export class PathTraversalError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'PathTraversalError'
-  }
-}
-
-/**
  * Validates memory paths for containment and safety.
  * Separates fast-path checks from execution-layer realpath validation.
  */
@@ -233,7 +229,7 @@ export class MemoryPathValidator {
 
   constructor(memoryDir?: string) {
     this.memoryDir = memoryDir ?? dirname(getSessionMemoryPath())
-    this.normalizedMemoryDir = join(this.memoryDir, '') // Ensure trailing separator
+    this.normalizedMemoryDir = resolve(this.memoryDir)
   }
 
   /**
@@ -242,8 +238,9 @@ export class MemoryPathValidator {
    * Can have false negatives (rejects safe paths), but no false positives.
    */
   isPlausiblyWithinMemoryDir(candidatePath: string): boolean {
-    const normalized = join(candidatePath, '') // Ensure consistent separators
-    return normalized.startsWith(this.normalizedMemoryDir)
+    const normalized = resolve(candidatePath)
+    return normalized === this.normalizedMemoryDir ||
+      normalized.startsWith(this.normalizedMemoryDir + sep)
   }
 
   /**
@@ -256,101 +253,10 @@ export class MemoryPathValidator {
    * @throws PathTraversalError if the path escapes the memory directory
    */
   async validateRealPathContainment(candidatePath: string): Promise<string> {
-    const fs = getFsImplementation()
-
-    // First pass: fast-path check without filesystem
-    const resolved = join(candidatePath, '')
-    if (!resolved.startsWith(this.normalizedMemoryDir)) {
-      throw new PathTraversalError(
-        `Path escapes memory directory: ${candidatePath}`,
-      )
+    if (!this.isPlausiblyWithinMemoryDir(candidatePath)) {
+      throw new PathTraversalError(`Path escapes memory directory: ${candidatePath}`)
     }
-
-    // Second pass: resolve symlinks on the deepest existing ancestor
-    const realPath = await this.realpathDeepestExisting(resolved, fs)
-
-    // Verify real path containment
-    const realMemoryDir = await this.getRealMemoryDir(fs)
-    if (!realPath.startsWith(realMemoryDir)) {
-      throw new PathTraversalError(
-        `Real path escapes memory directory: ${candidatePath} -> ${realPath}`,
-      )
-    }
-
-    return realPath
-  }
-
-  /**
-   * Gets the real path of the memory directory, resolving symlinks.
-   */
-  private async getRealMemoryDir(fs: any): Promise<string> {
-    try {
-      return fs.realpathSync(this.memoryDir)
-    } catch {
-      // If memory dir doesn't exist yet, containment is trivially true
-      // (no symlinks to escape through)
-      return this.normalizedMemoryDir
-    }
-  }
-
-  /**
-   * Resolve symlinks for the deepest existing ancestor of a path.
-   * The target file may not exist yet (we may be about to create it), so we
-   * walk up the directory tree until realpath succeeds, then rejoin the
-   * non-existing tail onto the resolved ancestor.
-   */
-  private async realpathDeepestExisting(absolutePath: string, fs: any): Promise<string> {
-    const tail: string[] = []
-    let current = absolutePath
-
-    // Walk up until realpath succeeds or we hit root
-    for (
-      let parent = dirname(current);
-      current !== parent;
-      parent = dirname(current)
-    ) {
-      try {
-        const realCurrent = fs.realpathSync(current)
-        // Rejoin the non-existing tail in reverse order (deepest popped first)
-        return tail.length === 0
-          ? realCurrent
-          : join(realCurrent, ...tail.reverse())
-      } catch (error: any) {
-        const code = error?.code
-        if (code === 'ENOENT') {
-          // Could be truly non-existent (safe to walk up) OR a dangling symlink
-          // whose target doesn't exist. Check if it's a symlink.
-          try {
-            const stats = fs.lstatSync(current)
-            if (stats.isSymbolicLink()) {
-              throw new PathTraversalError(
-                `Dangling symlink detected: ${current}`,
-              )
-            }
-          } catch (lstatError: any) {
-            if (lstatError instanceof PathTraversalError) {
-              throw lstatError
-            }
-            // lstat also failed - truly non-existent, safe to walk up
-          }
-        } else if (code === 'ELOOP') {
-          throw new PathTraversalError(
-            `Symlink loop detected in path: ${current}`,
-          )
-        } else if (code && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG') {
-          throw new PathTraversalError(
-            `Cannot verify path containment (${code}): ${current}`,
-          )
-        }
-
-        // Pop the last segment and try the parent
-        tail.push(current.slice(parent.length + 1))
-        current = parent
-      }
-    }
-
-    // Reached filesystem root without finding an existing ancestor
-    return absolutePath
+    return validateRealPathContainmentSync(candidatePath, this.memoryDir)
   }
 
   /**
