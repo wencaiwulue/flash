@@ -144,15 +144,17 @@ describe('memory realpath execution checks', () => {
     const root = join(testDir, 'session-memory')
     await mkdir(root)
     const filePath = join(root, 'café.md')
-    await writeFile(filePath, `---\ntype: project\ndescription: accented\n---\nmemory`)
+    const content = `---\ntype: project\ndescription: accented\n---\nmemory`
+    await writeFile(filePath, content)
 
     const canonicalFilePath = await realpath(filePath)
     const readFileState = new Map([[expandPath(canonicalFilePath), 'already read']])
     const headers = await scanMemoryFiles(root, new AbortController().signal)
 
     expect(headers).toHaveLength(1)
-    expect(headers[0]!.filePath).toBe(expandPath(headers[0]!.filePath))
-    expect(readFileState.has(headers[0]!.filePath)).toBe(true)
+    expect(headers[0]!.filePath).toBe(canonicalFilePath)
+    expect(await readFile(headers[0]!.filePath, 'utf8')).toBe(content)
+    expect(readFileState.has(expandPath(headers[0]!.filePath))).toBe(true)
   })
 
   test('session memory rejects dangling links and symlink loops', async () => {

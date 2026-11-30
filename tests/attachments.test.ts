@@ -6,15 +6,18 @@ import {
   createAttachmentMessage,
   extractAtMentionedFiles,
   extractMcpResourceMentions,
+  filterDuplicateMemoryAttachments,
   getAttachments,
   getDateChangeAttachments,
   memoryFilesToAttachments,
   tryGetPDFReference,
+  type Attachment,
 } from '../src/utils/attachments.ts'
 import type { ToolUseContext } from '../src/Tool.ts'
 import { createFileStateCacheWithSizeLimit } from '../src/utils/fileStateCache.ts'
 import { getEmptyToolPermissionContext } from '../src/Tool.ts'
 import { randomUUID } from 'crypto'
+import { expandPath } from '../src/utils/path.ts'
 
 let tempDir: string
 
@@ -174,6 +177,28 @@ describe('attachments behavior', () => {
 
     expect(first).toHaveLength(1)
     expect(second).toHaveLength(0)
+  })
+
+  test('deduplicates relevant memories using FileReadTool normalized keys', () => {
+    const nativePath = join(tempDir, 'café.md')
+    const attachments: Attachment[] = [{
+      type: 'relevant_memories',
+      memories: [{ path: nativePath, content: 'memory', mtimeMs: 1 }],
+    }]
+    const alreadyRead = createFileStateCacheWithSizeLimit(100)
+    alreadyRead.set(expandPath(nativePath), {
+      content: 'memory',
+      timestamp: 1,
+      offset: 1,
+      limit: undefined,
+    })
+
+    expect(filterDuplicateMemoryAttachments(attachments, alreadyRead)).toEqual([])
+
+    const survivors = createFileStateCacheWithSizeLimit(100)
+    expect(filterDuplicateMemoryAttachments(attachments, survivors)).toHaveLength(1)
+    expect(survivors.has(expandPath(nativePath))).toBe(true)
+    expect(filterDuplicateMemoryAttachments(attachments, survivors)).toEqual([])
   })
 
   test('returns lightweight PDF references for large documents', async () => {

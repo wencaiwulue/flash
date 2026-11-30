@@ -2260,7 +2260,7 @@ async function getRelevantMemoryAttachments(
   // path the selector filtered in a different dir).
   const selected = allResults
     .flat()
-    .filter(m => !readFileState.has(m.path) && !alreadySurfaced.has(m.path))
+    .filter(m => !readFileState.has(expandPath(m.path)) && !alreadySurfaced.has(m.path))
     .slice(0, 5)
 
   const memories = await readMemoriesForSurfacing(selected, signal)
@@ -2555,10 +2555,10 @@ export function filterDuplicateMemoryAttachments(
     .map(attachment => {
       if (attachment.type !== 'relevant_memories') return attachment
       const filtered = attachment.memories.filter(
-        m => !readFileState.has(m.path),
+        m => !readFileState.has(expandPath(m.path)),
       )
       for (const m of filtered) {
-        readFileState.set(m.path, {
+        readFileState.set(expandPath(m.path), {
           content: m.content,
           timestamp: m.mtimeMs,
           offset: undefined,

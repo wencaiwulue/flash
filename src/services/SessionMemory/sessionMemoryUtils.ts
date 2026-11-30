@@ -256,7 +256,7 @@ export class MemoryPathValidator {
     if (!this.isPlausiblyWithinMemoryDir(candidatePath)) {
       throw new PathTraversalError(`Path escapes memory directory: ${candidatePath}`)
     }
-    return validateRealPathContainmentSync(candidatePath, this.memoryDir).normalize('NFC')
+    return validateRealPathContainmentSync(candidatePath, this.memoryDir)
   }
 
   /**
