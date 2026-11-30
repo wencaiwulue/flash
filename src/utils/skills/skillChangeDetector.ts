@@ -89,6 +89,21 @@ export async function initialize(): Promise<void> {
   if (initialized || disposed) return
   initialized = true
 
+  // Register callback for when dynamic skills are loaded (watch new dirs too)
+  if (!dynamicSkillsCallbackRegistered) {
+    dynamicSkillsCallbackRegistered = true
+    onDynamicSkillsLoaded(() => {
+      // Clear memoization caches so new skills are picked up
+      // Note: we use clearCommandMemoizationCaches (not clearCommandsCache)
+      // because clearCommandsCache would call clearSkillCaches which
+      // wipes out the dynamic skills we just loaded
+      clearCommandMemoizationCaches()
+      // Notify listeners that skills changed
+      skillsChanged.emit()
+      // Also watch any newly discovered directories
+      watchNewDynamicDirs()
+    })
+  }
 
   const paths = await getWatchablePaths()
   if (paths.length === 0) return
@@ -130,22 +145,6 @@ export async function initialize(): Promise<void> {
     handleDirectoryDeletion(dirPath)
     unwatchDir(dirPath)
   })
-
-  // Register callback for when dynamic skills are loaded (watch new dirs too)
-  if (!dynamicSkillsCallbackRegistered) {
-    dynamicSkillsCallbackRegistered = true
-    onDynamicSkillsLoaded(() => {
-      // Clear memoization caches so new skills are picked up
-      // Note: we use clearCommandMemoizationCaches (not clearCommandsCache)
-      // because clearCommandsCache would call clearSkillCaches which
-      // wipes out the dynamic skills we just loaded
-      clearCommandMemoizationCaches()
-      // Notify listeners that skills changed
-      skillsChanged.emit()
-      // Also watch any newly discovered directories
-      watchNewDynamicDirs()
-    })
-  }
 
   // Register cleanup to properly dispose of the file watcher during graceful shutdown
   unregisterCleanup = registerCleanup(async () => {

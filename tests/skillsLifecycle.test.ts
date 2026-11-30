@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'bun:test'
+import { randomUUID } from 'crypto'
 import { mkdir, writeFile, rm, realpath, utimes, stat } from 'fs/promises'
 import { join, dirname } from 'path'
 import { tmpdir } from 'os'
@@ -9,7 +10,7 @@ import { addSkillDirectories, getDynamicSkills, activateConditionalSkillsForPath
 import { skillChangeDetector } from '../src/utils/skills/skillChangeDetector'
 import { loadRemoteSkill, releaseCachedSkill, pruneCache, clearActivePathsForTesting, getActivePathsCount, isPathActive } from '../src/services/skillSearch/remoteSkillLoader'
 import { SkillHubClient, type SkillHubResolveResult } from '../src/services/skillSearch/skillhubClient'
-import { getAdditionalDirectoriesForClaudeMd } from '../src/bootstrap/state'
+import { getAdditionalDirectoriesForClaudeMd, setAdditionalDirectoriesForClaudeMd } from '../src/bootstrap/state'
 
 // Test utilities
 function createTestSkill(name: string, paths?: string[]) {
@@ -154,6 +155,47 @@ describe('skillsLifecycle', () => {
       await skillChangeDetector.resetForTesting()
       await skillChangeDetector.resetForTesting()
       expect(true).toBe(true) // No throw is the test
+    })
+  })
+
+  describe('skillChangeDetector dynamic loading without static paths', () => {
+    it('notifies subscribers and keeps dynamic loading active', async () => {
+      const isolated = join(tmpdir(), `flash-skills-${randomUUID()}`)
+      await mkdir(isolated, { recursive: true })
+
+      const oldCwd = process.cwd()
+      const oldHome = process.env.HOME
+      const oldConfig = process.env.CLAUDE_CONFIG_DIR
+      const oldAdditionalDirectories = getAdditionalDirectoriesForClaudeMd()
+      const events: string[] = []
+
+      try {
+        process.chdir(isolated)
+        process.env.HOME = isolated
+        process.env.CLAUDE_CONFIG_DIR = join(isolated, '.claude')
+        setAdditionalDirectoriesForClaudeMd([])
+        await skillChangeDetector.resetForTesting()
+        const unsubscribe = skillChangeDetector.subscribe(() => {
+          events.push('changed')
+        })
+
+        try {
+          await skillChangeDetector.initialize()
+          emitSkillsLoaded()
+          expect(events).toEqual(['changed'])
+        } finally {
+          unsubscribe()
+          await skillChangeDetector.dispose()
+        }
+      } finally {
+        process.chdir(oldCwd)
+        if (oldHome === undefined) delete process.env.HOME
+        else process.env.HOME = oldHome
+        if (oldConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+        else process.env.CLAUDE_CONFIG_DIR = oldConfig
+        setAdditionalDirectoriesForClaudeMd(oldAdditionalDirectories)
+        await rm(isolated, { recursive: true, force: true })
+      }
     })
   })
 
