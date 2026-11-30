@@ -22,6 +22,7 @@ import { getDefaultAppState } from '../src/state/AppStateStore.ts'
 import type { SessionId } from '../src/types/ids.ts'
 import type { ContextCollapseCommitEntry } from '../src/types/logs.ts'
 import { createUserMessage } from '../src/utils/messages.ts'
+import { createFileStateCacheWithSizeLimit } from '../src/utils/fileStateCache.ts'
 
 const actualRecovery = await import('../src/utils/conversationRecovery.ts')
 const actualQueryEngine = await import('../src/QueryEngine.ts')
@@ -116,7 +117,21 @@ function sourceResult(sourceSessionId: string) {
     sessionId: sourceSessionId,
     fullPath: join(tempDir, `${sourceSessionId}.jsonl`),
     contextCollapseCommits: [commit(sourceSessionId)],
-    contextCollapseSnapshot: undefined,
+    contextCollapseSnapshot: {
+      type: 'marble-origami-snapshot',
+      sessionId: sourceSessionId,
+      staged: [
+        {
+          startUuid: randomUUID(),
+          endUuid: randomUUID(),
+          summary: 'staged source summary',
+          risk: 0.8,
+          stagedAt: 1,
+        },
+      ],
+      armed: true,
+      lastSpawnTokens: 1234,
+    },
     turnInterruptionState: { kind: 'none' },
     mode: 'normal',
   }
@@ -146,17 +161,32 @@ async function assertForkInheritedSource(kind: 'continue' | 'resume') {
   )
 
   expect(getSessionId()).toBe(freshSessionId)
-  expect(loaded.contextCollapseRestore?.sessionId).toBeUndefined()
-  const owner = new ContextCollapseSession()
-  owner.restoreFromEntries(
-    loaded.contextCollapseRestore.commits,
-    loaded.contextCollapseRestore.snapshot,
-    { sessionId: loaded.contextCollapseRestore.sessionId },
-  )
+  const engine = new actualQueryEngine.QueryEngine({
+    cwd: projectDir,
+    userSpecifiedModel: 'offline-test-model',
+    tools: [],
+    commands: [],
+    mcpClients: [],
+    agents: [],
+    canUseTool: async () => ({ behavior: 'allow' }),
+    getAppState: () => getDefaultAppState(),
+    setAppState: () => {},
+    initialMessages: loaded.messages,
+    readFileCache: createFileStateCacheWithSizeLimit(),
+    contextCollapseRestore: loaded.contextCollapseRestore,
+  } as any)
+  const owner = engine.getContextCollapseSession()
   expect(owner.state.committed.map(entry => entry.collapseId)).toEqual([
     '0000000000000006',
   ])
   expect(owner.state.nextId).toBe(7)
+  expect(owner.state.staged.map(stage => stage.summary)).toEqual([
+    'staged source summary',
+  ])
+  expect(owner.state.armed).toBe(true)
+  expect(owner.state.lastSpawnTokens).toBe(1234)
+  expect(getSessionId()).toBe(freshSessionId)
+  expect(loaded.contextCollapseRestore?.sessionId).toBeNull()
 }
 
 beforeAll(async () => {

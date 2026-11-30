@@ -171,7 +171,7 @@ export type QueryEngineConfig = {
   contextCollapseRestore?: {
     commits: ContextCollapseCommitEntry[]
     snapshot?: ContextCollapseSnapshotEntry
-    sessionId?: string
+    sessionId?: string | null
   }
   /**
    * Snip-boundary handler: receives each yielded system message plus the
@@ -228,12 +228,14 @@ export class QueryEngine {
     this.contextCollapseSession =
       config.contextCollapseSession ?? new ContextCollapseSession()
     if (!config.contextCollapseSession && config.contextCollapseRestore) {
+      const restore = config.contextCollapseRestore
+      const sessionId = restore.sessionId
       this.contextCollapseSession.restoreFromEntries(
-        config.contextCollapseRestore.commits,
-        config.contextCollapseRestore.snapshot,
-        {
-          sessionId: config.contextCollapseRestore.sessionId ?? getSessionId(),
-        },
+        restore.commits,
+        restore.snapshot,
+        sessionId === null
+          ? undefined
+          : { sessionId: sessionId ?? getSessionId() },
       )
     }
     this.microcompactSession = new MicrocompactSession(config.userSpecifiedModel)

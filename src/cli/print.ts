@@ -4997,7 +4997,7 @@ export async function loadInitialMessages(
         if (options.forkSession && contextCollapseRestore) {
           contextCollapseRestore = {
             ...contextCollapseRestore,
-            sessionId: undefined,
+            sessionId: null,
           }
         }
 
@@ -5204,7 +5204,7 @@ export async function loadInitialMessages(
       if (options.forkSession && contextCollapseRestore) {
         contextCollapseRestore = {
           ...contextCollapseRestore,
-          sessionId: undefined,
+          sessionId: null,
         }
       }
 
