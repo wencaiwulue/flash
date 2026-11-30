@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtemp, realpath, rm, writeFile, unlink, readFile } from 'fs/promises';
+import { mkdtemp, realpath, rm, writeFile, unlink, readFile, readdir } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawn, BunSpawn } from 'bun';
@@ -67,6 +67,43 @@ async function run() {
         '{{PROJECT_ROOT}}/src/utils/secureStorage/macOsKeychainHelpers'
       )
       console.log('MARKER_INIT:', ensureKeychainCacheVersion() ?? '')
+    } else if (action === 'initMarkerBarrier') {
+      const fs = (await import('fs')).default;
+      const { syncBuiltinESMExports } = await import('module');
+      const { join } = await import('path');
+      const marker = join(process.env.CLAUDE_CONFIG_DIR!, '.keychain-cache-version.json');
+      const originalReadFileSync = fs.readFileSync;
+      let interceptInitialRead = true;
+      fs.readFileSync = (path, ...args) => {
+        if (!interceptInitialRead || path !== marker) {
+          return originalReadFileSync(path, ...args);
+        }
+        interceptInitialRead = false;
+        let initialReadError;
+        try {
+          originalReadFileSync(path, ...args);
+        } catch (error) {
+          initialReadError = error;
+        }
+        if (!initialReadError) {
+          throw new Error('expected the initial marker read to be missing');
+        }
+        fs.writeFileSync(marker + '.' + arg1 + '.ready', '');
+        const other = arg1 === '1' ? '2' : '1';
+        const deadline = Date.now() + 5000;
+        while (!fs.existsSync(marker + '.' + other + '.ready')) {
+          if (Date.now() > deadline) {
+            throw new Error('timed out waiting for the other initial marker read');
+          }
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+        throw initialReadError;
+      };
+      syncBuiltinESMExports();
+      const { ensureKeychainCacheVersion } = await import(
+        '{{PROJECT_ROOT}}/src/utils/secureStorage/macOsKeychainHelpers'
+      );
+      console.log('MARKER_INIT:', ensureKeychainCacheVersion() ?? '');
     }
   } catch (error) {
     console.error('ERROR:', String(error));
@@ -235,11 +272,11 @@ describe('macOS Keychain Cross-Process Behavior', () => {
     expect(isKeychainCacheVersionCurrent(null)).toBe(false);
   });
 
-  test('cross-process: missing marker initialization converges', async () => {
+  test('cross-process: concurrent missing reads converge on one complete marker', async () => {
     await unlink(getKeychainCacheVersionPath()).catch(() => {})
     const results = await Promise.all([
-      spawnBunHelper('initMarker'),
-      spawnBunHelper('initMarker'),
+      spawnBunHelper('initMarkerBarrier', '1'),
+      spawnBunHelper('initMarkerBarrier', '2'),
     ])
     expect(results.every(result => result.success)).toBe(true)
     const versions = results.map(result =>
@@ -248,6 +285,12 @@ describe('macOS Keychain Cross-Process Behavior', () => {
     expect(versions[0]).toBeTruthy()
     expect(versions[1]).toBe(versions[0])
     expect(isKeychainCacheVersionCurrent(versions[0]!)).toBe(true)
+
+    const marker = JSON.parse(await readFile(getKeychainCacheVersionPath(), 'utf8'))
+    expect(marker.version).toBe(versions[0])
+    expect(marker.version.length).toBeGreaterThan(0)
+    const files = await readdir(tempDir)
+    expect(files.filter(file => file.includes('.keychain-cache-version.json.tmp-'))).toEqual([])
   })
 
   test('cross-process: clearKeychainCache updates marker, another sees it', async () => {

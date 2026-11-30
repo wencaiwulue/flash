@@ -17,7 +17,14 @@
 import { randomUUID } from 'crypto'
 import { createHash } from 'crypto'
 import { userInfo } from 'os'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import {
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs'
 import { dirname, join } from 'path'
 import { getOauthConfig } from 'src/constants/oauth.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
@@ -107,19 +114,27 @@ export function ensureKeychainCacheVersion(): string | null {
   if (existing) return existing
 
   const marker = getKeychainCacheVersionPath()
-  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
-  const version = randomUUID()
+  const temporary = `${marker}.tmp-${process.pid}-${randomUUID()}`
   try {
-    writeFileSync(marker, JSON.stringify({ version }), {
+    mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
+    const version = randomUUID()
+    writeFileSync(temporary, JSON.stringify({ version }), {
       mode: 0o600,
       flag: 'wx',
     })
+    linkSync(temporary, marker)
     return version
   } catch (error) {
     if ((error as { code?: string }).code === 'EEXIST') {
       return readKeychainCacheVersion()
     }
     return null
+  } finally {
+    try {
+      unlinkSync(temporary)
+    } catch {
+      // The temporary file may not have been created or may already be gone.
+    }
   }
 }
 

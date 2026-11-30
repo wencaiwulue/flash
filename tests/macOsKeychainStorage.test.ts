@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm } from 'fs/promises'
-import { readFileSync } from 'fs'
+import { readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
@@ -16,6 +16,19 @@ const securityRead = mock(() => {
 })
 mock.module('../src/utils/execFileNoThrowPortable.js', () => ({
   execSyncWithDefaults_DEPRECATED: securityRead,
+}))
+
+let duringSecurityReadAsync: () => void = () => {}
+const securityReadAsync = mock(async () => {
+  duringSecurityReadAsync()
+  return {
+    stdout: JSON.stringify({ claudeAiOauth: { accessToken: 'offline-token' } }),
+    stderr: '',
+    code: 0,
+  }
+})
+mock.module('../src/utils/execFileNoThrow.js', () => ({
+  execFileNoThrow: securityReadAsync,
 }))
 
 async function loadStorage() {
@@ -34,7 +47,15 @@ beforeEach(async () => {
   keychainCacheState.readInFlight = null
   securityRead.mockClear()
   duringSecurityRead = () => {}
+  securityReadAsync.mockClear()
+  duringSecurityReadAsync = () => {}
 })
+
+function useFileAsConfigDir() {
+  const configFile = join(tempDir, 'config-file')
+  writeFileSync(configFile, 'not a directory', { mode: 0o600 })
+  process.env.CLAUDE_CONFIG_DIR = join(configFile, 'child')
+}
 
 afterEach(async () => {
   if (oldConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
@@ -58,4 +79,91 @@ test('a version change during the security read prevents a stale TTL cache', asy
 
   expect(macOsKeychainStorage.read()?.claudeAiOauth?.accessToken).toBe('offline-token')
   expect(keychainCacheState.cache.cacheVersion).toBeNull()
+})
+
+test('sync read returns Keychain data when marker initialization fails', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+
+  expect(macOsKeychainStorage.read()?.claudeAiOauth?.accessToken).toBe('offline-token')
+  expect(securityRead).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache.cacheVersion).toBeNull()
+})
+
+test('sync read serves stale data when marker initialization and security fail', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+  keychainCacheState.cache = {
+    data: { claudeAiOauth: { accessToken: 'stale-token' } },
+    cachedAt: 0,
+    cacheVersion: null,
+  }
+  duringSecurityRead = () => {
+    throw new Error('security unavailable')
+  }
+
+  expect(macOsKeychainStorage.read()?.claudeAiOauth?.accessToken).toBe('stale-token')
+  expect(securityRead).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache.cachedAt).toBeGreaterThan(0)
+  expect(keychainCacheState.cache.cacheVersion).toBeNull()
+})
+
+test('sync read returns null when marker initialization and security fail', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+  duringSecurityRead = () => {
+    throw new Error('security unavailable')
+  }
+
+  expect(macOsKeychainStorage.read()).toBeNull()
+  expect(securityRead).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache.cachedAt).toBeGreaterThan(0)
+  expect(keychainCacheState.cache.cacheVersion).toBeNull()
+})
+
+test('async read returns Keychain data when marker initialization fails', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+
+  await expect(macOsKeychainStorage.readAsync()).resolves.toMatchObject({
+    claudeAiOauth: { accessToken: 'offline-token' },
+  })
+  expect(securityReadAsync).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache.cacheVersion).toBeNull()
+  expect(keychainCacheState.readInFlight).toBeNull()
+})
+
+test('async read serves stale data when marker initialization and security fail', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+  keychainCacheState.cache = {
+    data: { claudeAiOauth: { accessToken: 'stale-token' } },
+    cachedAt: 0,
+    cacheVersion: null,
+  }
+  duringSecurityReadAsync = () => {
+    throw new Error('security unavailable')
+  }
+
+  await expect(macOsKeychainStorage.readAsync()).resolves.toMatchObject({
+    claudeAiOauth: { accessToken: 'stale-token' },
+  })
+  expect(securityReadAsync).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache.cachedAt).toBeGreaterThan(0)
+  expect(keychainCacheState.cache.cacheVersion).toBeNull()
+  expect(keychainCacheState.readInFlight).toBeNull()
+})
+
+test('async read returns null when marker initialization and security fail', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+  duringSecurityReadAsync = () => {
+    throw new Error('security unavailable')
+  }
+
+  await expect(macOsKeychainStorage.readAsync()).resolves.toBeNull()
+  expect(securityReadAsync).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache.cachedAt).toBeGreaterThan(0)
+  expect(keychainCacheState.cache.cacheVersion).toBeNull()
+  expect(keychainCacheState.readInFlight).toBeNull()
 })
