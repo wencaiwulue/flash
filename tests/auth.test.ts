@@ -371,6 +371,38 @@ describe('Auth - AuthCodeListener', () => {
     await closeListenerAndWait(listener)
   })
 
+  test('keeps listening after an unrelated favicon request', async () => {
+    const listener = new AuthCodeListener()
+    const port = await listener.start()
+    let responsePromise: Promise<Response> | undefined
+
+    try {
+      const authorization = listener.waitForAuthorization('expected-state', () => {
+        return (async () => {
+          const probe = await fetch(`http://localhost:${port}/favicon.ico`, {
+            headers: { connection: 'close' },
+          })
+          expect(probe.status).toBe(404)
+
+          responsePromise = fetch(
+            `http://localhost:${port}/callback?code=offline-code&state=expected-state`,
+            { redirect: 'manual', headers: { connection: 'close' } },
+          )
+          await responsePromise
+        })()
+      })
+
+      await expect(authorization).resolves.toBe('offline-code')
+      expect(listener.hasPendingResponse()).toBe(true)
+      listener.handleSuccessRedirect(['user:inference'])
+      const response = await responsePromise!
+      expect(response.status).toBe(302)
+      await closeListenerAndWait(listener)
+    } finally {
+      listener.close()
+    }
+  }, 5000)
+
   test('accepts a matching state and code then completes a success redirect', async () => {
     const listener = new AuthCodeListener('/custom-oauth-callback')
     const port = await listener.start()

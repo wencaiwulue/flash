@@ -124,7 +124,9 @@ export class AuthCodeListener {
 
   private startLocalListener(onReady: () => Promise<void>): void {
     // Server is already created and listening, just set up handlers
-    this.localServer.once('request', this.handleRedirect.bind(this))
+    // Keep one persistent handler across repeated authorization attempts.
+    this.localServer.removeAllListeners('request')
+    this.localServer.on('request', this.handleRedirect.bind(this))
     this.localServer.once('error', this.handleError.bind(this))
 
     // Server is already listening, so we can call onReady immediately
