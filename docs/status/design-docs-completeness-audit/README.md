@@ -385,3 +385,12 @@ Design docs: 0 errors, 73 warnings
 | cross-subsystem | ✅ 已完成 | 横向契约审查，9 项发现 |
 
 **总体状态**：✅ **审计完成** - 所有 69 个子系统已覆盖（含新增 webbrowser-bundled-support），发现已登记，无 P0 问题，2 项 P1 问题待修复。完整报告请参考各 batch 文件及 [cross-subsystem.md](cross-subsystem.md)。注：总计 234 项有效发现，另有 1 项误报（B1-cli-startup-01）已标记 rejected。
+
+---
+
+## PR #20 合并后增量审计
+
+- 报告：[pr-20-post-merge-audit.md](pr-20-post-merge-audit.md)
+- 范围：`84268f0` → `daba14c`，合并提交 `273a310`。
+- 新增 10 项 correctness 发现，均为 `open`，均由 PR #20 引入；不纳入上述 234 项历史统计。
+- 原始 Finding、rejected 记录和历史统计保持不变；后续整改仅追加台账与验证证据。
