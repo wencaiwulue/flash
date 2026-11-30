@@ -220,6 +220,7 @@ import {
   consumePendingCacheEdits,
   getPinnedCacheEdits,
   markToolsSentToAPIState,
+  type MicrocompactSession,
   pinCacheEdits,
 } from '../compact/microCompact.js'
 import { getInitializationStatus } from '../lsp/manager.js'
@@ -691,6 +692,7 @@ export type Options = {
   mcpTools: Tools
   hasPendingMcpServers?: boolean
   queryTracking?: QueryChainTracking
+  microcompactSession?: MicrocompactSession
   agentId?: AgentId // Only set for subagents
   outputFormat?: BetaJSONOutputFormat
   fastMode?: boolean
@@ -1525,8 +1527,17 @@ async function* queryModel(
   // Consume pending cache edits ONCE before paramsFromContext is defined.
   // paramsFromContext is called multiple times (logging, retries), so consuming
   // inside it would cause the first call to steal edits from subsequent calls.
-  const consumedCacheEdits = cachedMCEnabled ? consumePendingCacheEdits() : null
-  const consumedPinnedEdits = cachedMCEnabled ? getPinnedCacheEdits() : []
+  const owner = options.microcompactSession
+  const consumedCacheEdits = cachedMCEnabled
+    ? owner
+      ? owner.consumePendingCacheEdits()
+      : consumePendingCacheEdits()
+    : null
+  const consumedPinnedEdits = cachedMCEnabled
+    ? owner
+      ? owner.pinnedCacheEdits
+      : getPinnedCacheEdits()
+    : []
 
   // Capture the betas sent in the last API request, including the ones that
   // were dynamically added, so we can log and send it to telemetry.
@@ -1703,6 +1714,7 @@ async function* queryModel(
         consumedCacheEdits,
         consumedPinnedEdits,
         options.skipCacheWrite,
+        options.microcompactSession,
       ),
       system,
       tools: allTools,
@@ -2829,7 +2841,11 @@ async function* queryModel(
 
   // Mark all registered tools as sent to API so they become eligible for deletion
   if (feature('CACHED_MICROCOMPACT') && cachedMCEnabled) {
-    markToolsSentToAPIState()
+    if (options.microcompactSession) {
+      options.microcompactSession.markToolsSentToAPI()
+    } else {
+      markToolsSentToAPIState()
+    }
   }
 
   // Track the last requestId for the main conversation chain so shutdown
@@ -3074,6 +3090,7 @@ export function addCacheBreakpoints(
   newCacheEdits?: CachedMCEditsBlock | null,
   pinnedEdits?: CachedMCPinnedEdits[],
   skipCacheWrite = false,
+  cacheOwner?: MicrocompactSession,
 ): MessageParam[] {
   logEvent('tengu_api_cache_breakpoints', {
     totalMessageCount: messages.length,
@@ -3156,7 +3173,8 @@ export function addCacheBreakpoints(
           }
           insertBlockAfterToolResults(msg.content, dedupedNewEdits)
           // Pin so this block is re-sent at the same position in future calls
-          pinCacheEdits(i, newCacheEdits)
+          if (cacheOwner) cacheOwner.pinCacheEdits(i, newCacheEdits)
+          else pinCacheEdits(i, newCacheEdits)
 
           logForDebugging(
             `Added cache_edits block with ${dedupedNewEdits.edits.length} deletion(s) to message[${i}]: ${dedupedNewEdits.edits.map(e => e.cache_reference).join(', ')}`,

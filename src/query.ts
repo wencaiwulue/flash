@@ -720,6 +720,7 @@ async function* queryLoop(
               effortValue: appState.effortValue,
               advisorModel: appState.advisorModel,
               skipCacheWrite,
+              microcompactSession: toolUseContext.microcompactSession,
               agentId: toolUseContext.agentId,
               addNotification: toolUseContext.addNotification,
               ...(params.taskBudget && {

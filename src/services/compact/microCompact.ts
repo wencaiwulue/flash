@@ -102,12 +102,10 @@ export class CachedMicrocompactState {
  */
 export class MicrocompactSession {
   readonly cachedState: CachedMicrocompactState
-  private readonly model: string
   private cachedModule: typeof import('./cachedMicrocompact.js') | undefined
 
-  constructor(model?: string) {
+  constructor(_model?: string) {
     this.cachedState = new CachedMicrocompactState()
-    this.model = model ?? getMainLoopModel()
   }
 
   get pendingCacheEdits(): CacheEditsBlock | null {
@@ -158,11 +156,16 @@ export class MicrocompactSession {
     // Only run cached MC for the main thread to prevent forked agents
     // (session_memory, prompt_suggestion, etc.) from registering their
     // tool_results in global cachedMCState
-    if (
-      feature('CACHED_MICROCOMPACT') &&
-      isMainThreadSource(querySource)
-    ) {
-      return await this.cachedMicrocompactPath(messages, querySource)
+    if (feature('CACHED_MICROCOMPACT') && isMainThreadSource(querySource)) {
+      const mod = await this.getCachedModule()
+      const model = toolUseContext?.options.mainLoopModel ?? getMainLoopModel()
+      if (
+        !mod.isCachedMicrocompactEnabled() ||
+        !mod.isModelSupportedForCacheEditing(model)
+      ) {
+        return { messages }
+      }
+      return this.cachedMicrocompactPath(messages, querySource)
     }
 
     // No compaction for contexts without cached MC (external builds,
@@ -186,11 +189,6 @@ export class MicrocompactSession {
     const mod = await this.getCachedModule()
     const state = this.cachedState
     const config = mod.getCachedMCConfig()
-
-    // Skip if model isn't supported
-    if (!mod.isModelSupportedForCacheEditing(this.model)) {
-      return { messages }
-    }
 
     const compactableToolIds = new Set(collectCompactableToolIds(messages))
     // Second pass: register tool results grouped by user message
@@ -451,182 +449,45 @@ function maybeTimeBasedMicrocompact(
 // DEPRECATED: Use MicrocompactSession class instead
 // ============================================================================
 
-let cachedMCModule: typeof import('./cachedMicrocompact.js') | null =
-  feature('CACHED_MICROCOMPACT') ? require('./cachedMicrocompact.js') : null
-let cachedMCState: import('./cachedMicrocompact.js').CachedMCState | null =
-  null
-let pendingCacheEdits: CacheEditsBlock | null = null
-
 // Singleton legacy session for backward compatibility
 let legacySession: MicrocompactSession | undefined
 
 function getLegacySession(): MicrocompactSession {
-  if (!legacySession) {
-    legacySession = new MicrocompactSession()
-  }
+  legacySession ??= new MicrocompactSession()
   return legacySession
 }
 
-async function getCachedMCModule(): Promise<
-  typeof import('./cachedMicrocompact.js')
-> {
-  if (!feature('CACHED_MICROCOMPACT')) {
-    throw new Error('Cached microcompact is not available in this build')
-  }
-  if (!cachedMCModule) {
-    cachedMCModule = require('./cachedMicrocompact.js')
-  }
-  return cachedMCModule as typeof import('./cachedMicrocompact.js')
-}
-
-function ensureCachedMCState(): import('./cachedMicrocompact.js').CachedMCState {
-  if (!cachedMCState && cachedMCModule) {
-    cachedMCState = cachedMCModule.createCachedMCState()
-  }
-  if (!cachedMCState) {
-    throw new Error(
-      'cachedMCState not initialized — getCachedMCModule() must be called first',
-    )
-  }
-  return cachedMCState
-}
-
 export function consumePendingCacheEdits(): CacheEditsBlock | null {
-  const edits = pendingCacheEdits
-  pendingCacheEdits = null
-  return edits
+  return getLegacySession().consumePendingCacheEdits()
 }
 
 export function getPinnedCacheEdits(): PinnedCacheEdits[] {
-  if (!cachedMCState) {
-    return []
-  }
-  return (cachedMCState as any).pinnedEdits ?? []
+  return getLegacySession().pinnedCacheEdits
 }
 
 export function pinCacheEdits(
   userMessageIndex: number,
   block: CacheEditsBlock,
 ): void {
-  if (cachedMCState) {
-    (cachedMCState as any).pinnedEdits?.push({ userMessageIndex, block })
-  }
+  getLegacySession().pinCacheEdits(userMessageIndex, block)
 }
 
 export function markToolsSentToAPIState(): void {
-  if (cachedMCState && cachedMCModule) {
-    cachedMCModule.markToolsSentToAPI(cachedMCState)
-  }
+  getLegacySession().markToolsSentToAPI()
 }
 
 export function resetMicrocompactState(): void {
-  if (cachedMCState && cachedMCModule) {
-    cachedMCModule.resetCachedMCState(cachedMCState)
-  }
-  pendingCacheEdits = null
+  getLegacySession().reset()
 }
 
-export async function microcompactMessages(
+export function microcompactMessages(
   messages: Message[],
   toolUseContext?: ToolUseContext,
   querySource?: QuerySource,
 ): Promise<MicrocompactResult> {
-  // This uses the old module-level state logic for backward compatibility
-  clearCompactWarningSuppression()
-
-  const timeBasedResult = maybeTimeBasedMicrocompact(messages, querySource)
-  if (timeBasedResult) {
-    resetMicrocompactState()
-    return timeBasedResult
-  }
-
-  if (
-    feature('CACHED_MICROCOMPACT') &&
-    isMainThreadSource(querySource)
-  ) {
-    const mod = await getCachedMCModule()
-    const model = toolUseContext?.options.mainLoopModel ?? getMainLoopModel()
-    if (
-      mod.isCachedMicrocompactEnabled() &&
-      mod.isModelSupportedForCacheEditing(model)
-    ) {
-      const state = ensureCachedMCState()
-      const config = mod.getCachedMCConfig()
-
-      const compactableToolIds = new Set(collectCompactableToolIds(messages))
-      for (const message of messages) {
-        if (
-          message.type === 'user' &&
-          Array.isArray(message.message.content)
-        ) {
-          const groupIds: string[] = []
-          for (const block of message.message.content) {
-            if (
-              block.type === 'tool_result' &&
-              compactableToolIds.has(block.tool_use_id) &&
-              !state.registeredTools.has(block.tool_use_id)
-            ) {
-              mod.registerToolResult(state, block.tool_use_id)
-              groupIds.push(block.tool_use_id)
-            }
-          }
-          mod.registerToolMessage(state, groupIds)
-        }
-      }
-
-      const toolsToDelete = mod.getToolResultsToDelete(state)
-      if (toolsToDelete.length > 0) {
-        const cacheEdits = mod.createCacheEditsBlock(state, toolsToDelete)
-        if (cacheEdits) {
-          pendingCacheEdits = cacheEdits
-        }
-
-        logForDebugging(
-          `Cached MC deleting ${toolsToDelete.length} tool(s): ${toolsToDelete.join(', ')}`,
-        )
-
-        logEvent('tengu_cached_microcompact', {
-          toolsDeleted: toolsToDelete.length,
-          deletedToolIds: toolsToDelete.join(
-            ',',
-          ) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          activeToolCount: state.toolOrder.length - state.deletedRefs.size,
-          triggerType:
-            'auto' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          threshold: config.triggerThreshold,
-          keepRecent: config.keepRecent,
-        })
-
-        suppressCompactWarning()
-
-        if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
-          notifyCacheDeletion(querySource ?? 'repl_main_thread')
-        }
-
-        const lastAsst = messages.findLast(m => m.type === 'assistant')
-        const baseline =
-          lastAsst?.type === 'assistant'
-            ? ((
-                lastAsst.message.usage as unknown as Record<
-                  string,
-                  number | undefined
-                >
-              )?.cache_deleted_input_tokens ?? 0)
-            : 0
-
-        return {
-          messages,
-          compactionInfo: {
-            pendingCacheEdits: {
-              trigger: 'auto',
-              deletedToolIds: toolsToDelete,
-              baselineCacheDeletedTokens: baseline,
-            },
-          },
-        }
-      }
-    }
-  }
-
-  return { messages }
+  return getLegacySession().microcompactMessages(
+    messages,
+    toolUseContext,
+    querySource,
+  )
 }

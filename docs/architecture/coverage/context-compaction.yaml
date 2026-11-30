@@ -67,3 +67,4 @@ groups:
       - tests/reactiveCompact.test.ts
       - tests/compactionSessionIsolation.test.ts
       - tests/contextCompaction.test.ts
+      - tests/microcompactRecovery.test.ts
