@@ -62,6 +62,11 @@ async function run() {
       } catch {
         console.log('CACHE_CLEARED_MARKER:');
       }
+    } else if (action === 'initMarker') {
+      const { ensureKeychainCacheVersion } = await import(
+        '{{PROJECT_ROOT}}/src/utils/secureStorage/macOsKeychainHelpers'
+      )
+      console.log('MARKER_INIT:', ensureKeychainCacheVersion() ?? '')
     }
   } catch (error) {
     console.error('ERROR:', String(error));
@@ -229,6 +234,21 @@ describe('macOS Keychain Cross-Process Behavior', () => {
     touchKeychainCacheVersion();
     expect(isKeychainCacheVersionCurrent(null)).toBe(false);
   });
+
+  test('cross-process: missing marker initialization converges', async () => {
+    await unlink(getKeychainCacheVersionPath()).catch(() => {})
+    const results = await Promise.all([
+      spawnBunHelper('initMarker'),
+      spawnBunHelper('initMarker'),
+    ])
+    expect(results.every(result => result.success)).toBe(true)
+    const versions = results.map(result =>
+      result.stdout.match(/MARKER_INIT:\s*([a-z0-9-]+)/)?.[1],
+    )
+    expect(versions[0]).toBeTruthy()
+    expect(versions[1]).toBe(versions[0])
+    expect(isKeychainCacheVersionCurrent(versions[0]!)).toBe(true)
+  })
 
   test('cross-process: clearKeychainCache updates marker, another sees it', async () => {
     // First process writes marker and stores cache with version

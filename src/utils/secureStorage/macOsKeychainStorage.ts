@@ -6,16 +6,15 @@ import { jsonParse, jsonStringify } from '../slowOperations.js'
 import {
   CREDENTIALS_SERVICE_SUFFIX,
   clearKeychainCache,
-  getKeychainCacheVersionPath,
+  ensureKeychainCacheVersion,
   getMacOsKeychainStorageServiceName,
   getUsername,
   isKeychainCacheVersionCurrent,
   KEYCHAIN_CACHE_TTL_MS,
   keychainCacheState,
-  touchKeychainCacheVersion,
+  readKeychainCacheVersion,
 } from './macOsKeychainHelpers.js'
 import type { SecureStorage, SecureStorageData } from './types.js'
-import { readFileSync } from 'fs'
 
 // `security -i` reads stdin with a 4096-byte fgets() buffer (BUFSIZ on darwin).
 // A command line longer than this is truncated mid-argument: the first 4096
@@ -26,6 +25,18 @@ import { readFileSync } from 'fs'
 // Headroom of 64B below the limit guards against edge-case line-terminator
 // accounting differences.
 const SECURITY_STDIN_LINE_LIMIT = 4096 - 64
+
+function cacheReadResult(
+  data: SecureStorageData | null,
+  cachedAt: number,
+  expectedVersion: string | null,
+): void {
+  const cacheVersion =
+    expectedVersion !== null && expectedVersion === readKeychainCacheVersion()
+      ? expectedVersion
+      : null
+  keychainCacheState.cache = { data, cachedAt, cacheVersion }
+}
 
 export const macOsKeychainStorage = {
   name: 'keychain',
@@ -40,14 +51,7 @@ export const macOsKeychainStorage = {
       return prev.data
     }
 
-    // Get current version before reading from keychain
-    let currentVersion: string | null = null
-    try {
-      const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-      currentVersion = marker.version
-    } catch {
-      // If no version marker yet, we'll create one when storing the cache
-    }
+    const currentVersion = ensureKeychainCacheVersion()
 
     try {
       const storageServiceName = getMacOsKeychainStorageServiceName(
@@ -59,7 +63,7 @@ export const macOsKeychainStorage = {
       )
       if (result) {
         const data = jsonParse(result)
-        keychainCacheState.cache = { data, cachedAt: Date.now(), cacheVersion: currentVersion }
+        cacheReadResult(data, Date.now(), currentVersion)
         return data
       }
     } catch (_e) {
@@ -76,10 +80,10 @@ export const macOsKeychainStorage = {
       logForDebugging('[keychain] read failed; serving stale cache', {
         level: 'warn',
       })
-      keychainCacheState.cache = { data: prev.data, cachedAt: Date.now(), cacheVersion: currentVersion }
+      cacheReadResult(prev.data, Date.now(), currentVersion)
       return prev.data
     }
-    keychainCacheState.cache = { data: null, cachedAt: Date.now(), cacheVersion: currentVersion }
+    cacheReadResult(null, Date.now(), currentVersion)
     return null
   },
   async readAsync(): Promise<SecureStorageData | null> {
@@ -96,14 +100,7 @@ export const macOsKeychainStorage = {
       return keychainCacheState.readInFlight
     }
 
-    // Get current version before reading from keychain
-    let currentVersion: string | null = null
-    try {
-      const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-      currentVersion = marker.version
-    } catch {
-      // If no version marker yet, we'll create one when storing the cache
-    }
+    const currentVersion = ensureKeychainCacheVersion()
 
     const gen = keychainCacheState.generation
     const promise = doReadAsync().then(data => {
@@ -117,7 +114,7 @@ export const macOsKeychainStorage = {
           })
         }
         const next = data ?? prev.data
-        keychainCacheState.cache = { data: next, cachedAt: Date.now(), cacheVersion: currentVersion }
+        cacheReadResult(next, Date.now(), currentVersion)
         keychainCacheState.readInFlight = null
         return next
       }
@@ -181,21 +178,7 @@ export const macOsKeychainStorage = {
         return { success: false }
       }
 
-      // Get the new version after clearKeychainCache() touched it
-      let currentVersion: string | null = null
-      try {
-        const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-        currentVersion = marker.version
-      } catch {
-        // Fall back to touching again if needed
-        touchKeychainCacheVersion()
-        try {
-          const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-          currentVersion = marker.version
-        } catch {
-          // If we still can't read it, proceed without version
-        }
-      }
+      const currentVersion = readKeychainCacheVersion()
 
       // Update cache with new data on success
       keychainCacheState.cache = { data, cachedAt: Date.now(), cacheVersion: currentVersion }

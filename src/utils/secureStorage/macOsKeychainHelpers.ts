@@ -17,8 +17,8 @@
 import { randomUUID } from 'crypto'
 import { createHash } from 'crypto'
 import { userInfo } from 'os'
-import { readFileSync, renameSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
 import { getOauthConfig } from 'src/constants/oauth.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
 import type { SecureStorageData } from './types.js'
@@ -91,6 +91,38 @@ export function getKeychainCacheVersionPath(): string {
   return join(getClaudeConfigHomeDir(), '.keychain-cache-version.json')
 }
 
+export function readKeychainCacheVersion(): string | null {
+  try {
+    const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
+    return typeof marker.version === 'string' && marker.version.length > 0
+      ? marker.version
+      : null
+  } catch {
+    return null
+  }
+}
+
+export function ensureKeychainCacheVersion(): string | null {
+  const existing = readKeychainCacheVersion()
+  if (existing) return existing
+
+  const marker = getKeychainCacheVersionPath()
+  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
+  const version = randomUUID()
+  try {
+    writeFileSync(marker, JSON.stringify({ version }), {
+      mode: 0o600,
+      flag: 'wx',
+    })
+    return version
+  } catch (error) {
+    if ((error as { code?: string }).code === 'EEXIST') {
+      return readKeychainCacheVersion()
+    }
+    return null
+  }
+}
+
 export function touchKeychainCacheVersion(): void {
   const marker = getKeychainCacheVersionPath()
   const temporary = `${marker}.tmp-${process.pid}`
@@ -99,25 +131,13 @@ export function touchKeychainCacheVersion(): void {
 }
 
 export function isKeychainCacheVersionCurrent(cachedVersion: string | null): boolean {
-  if (!cachedVersion) return false
-  try {
-    const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-    return marker.version === cachedVersion
-  } catch {
-    return false
-  }
+  return cachedVersion !== null && readKeychainCacheVersion() === cachedVersion
 }
 
 export function clearKeychainCache(): void {
   // Touch the version marker first to signal any other processes that cache is invalid
   touchKeychainCacheVersion()
-  let currentVersion: string | null = null
-  try {
-    const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-    currentVersion = marker.version
-  } catch {
-    // If we can't read the version we just wrote, proceed without it
-  }
+  const currentVersion = readKeychainCacheVersion()
   keychainCacheState.cache = { data: null, cachedAt: 0, cacheVersion: currentVersion }
   keychainCacheState.generation++
   keychainCacheState.readInFlight = null
@@ -140,13 +160,9 @@ export function primeKeychainCacheFromPrefetch(stdout: string | null): void {
       return
     }
   }
-  // Get current version marker for priming
-  let cacheVersion: string | null = null
-  try {
-    const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
-    cacheVersion = marker.version
-  } catch {
-    // If no version marker exists yet, that's fine - we'll check on next read
+  keychainCacheState.cache = {
+    data,
+    cachedAt: Date.now(),
+    cacheVersion: readKeychainCacheVersion(),
   }
-  keychainCacheState.cache = { data, cachedAt: Date.now(), cacheVersion }
 }
