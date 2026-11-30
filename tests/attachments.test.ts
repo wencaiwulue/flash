@@ -122,6 +122,49 @@ describe('attachments behavior', () => {
     }))
   }, 5000)
 
+  test('preserves a fast file when an unrelated MCP producer stalls', async () => {
+    const fastPath = join(tempDir, 'fast.txt')
+    await writeFile(fastPath, 'fast attachment content')
+    const never = new Promise(() => {})
+    const client = {
+      name: 'slow-server',
+      type: 'connected',
+      client: { readResource: () => never },
+    }
+    const contextWithSlowMcp = context({
+      options: {
+        commands: [],
+        debug: false,
+        mainLoopModel: 'offline-test-model',
+        tools: [],
+        verbose: false,
+        thinkingConfig: { type: 'disabled' },
+        mcpClients: [client],
+        mcpResources: {
+          'slow-server': [{ uri: 'slow://resource', name: 'Slow resource' }],
+        },
+        isNonInteractiveSession: true,
+        agentDefinitions: { activeAgents: [], allAgents: [] },
+      },
+    })
+
+    const result = await getAttachments(
+      `@${fastPath} @slow-server:slow://resource`,
+      contextWithSlowMcp,
+      null,
+      queued(),
+    )
+
+    expect(result).toContainEqual(expect.objectContaining({
+      type: 'file',
+      filename: fastPath,
+    }))
+    expect(result).toContainEqual(expect.objectContaining({
+      type: 'queued_command',
+      prompt: 'queued-safe-result',
+    }))
+  }, 5000)
+
   test('deduplicates nested memory paths across calls', () => {
     const shared = context()
     const memory = [{ path: join(tempDir, 'CLAUDE.md'), content: '# Project', type: 'Project' }]

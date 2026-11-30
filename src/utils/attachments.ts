@@ -115,6 +115,7 @@ import {
   createChildAbortController,
 } from './abortController.js'
 import { isAbortError } from './errors.js'
+import { withTimeout } from './sleep.js'
 import {
   getFileModificationTimeAsync,
   isFileWithinReadSizeLimit,
@@ -745,6 +746,20 @@ export type TeamContextAttachment = {
   taskListPath: string
 }
 
+const ATTACHMENT_PRODUCER_TIMEOUT_MS = 1000
+
+function settleAttachmentProducers<T>(
+  producers: Promise<T>[],
+): Promise<PromiseSettledResult<T>[]> {
+  return Promise.allSettled(
+    producers.map(producer => withTimeout(
+      producer,
+      ATTACHMENT_PRODUCER_TIMEOUT_MS,
+      'Attachment producer timed out',
+    )),
+  )
+}
+
 /**
  * This is janky
  * TODO: Generate attachments when we create messages
@@ -825,10 +840,7 @@ export async function getAttachments(
 
   // Process user input attachments first (includes @mentioned files)
   // This ensures files are added to nestedMemoryAttachmentTriggers before nested_memory processes them
-  const userAttachmentResults = await Promise.race([
-    Promise.allSettled(userInputAttachments),
-    new Promise<never[]>(resolve => setTimeout(() => resolve([]), 1000)),
-  ])
+  const userAttachmentResults = await settleAttachmentProducers(userInputAttachments)
 
   // Thread-safe attachments available in sub-agents
   // NOTE: These must be created AFTER userInputAttachments completes to ensure
@@ -999,19 +1011,11 @@ export async function getAttachments(
     : []
 
   // Process thread and main thread attachments in parallel (no dependencies between them)
-  // Bound the whole main-thread batch. Aborting the context alone does not stop
-  // a transport promise that never settles, so return only producers that have
-  // already fulfilled when the one-second budget expires.
+  // Bound each producer independently so slow work does not discard fulfilled peers.
   const [threadAttachmentResults, mainThreadAttachmentResults] =
     await Promise.all([
-      Promise.race([
-        Promise.allSettled(allThreadAttachments),
-        new Promise<never[]>(resolve => setTimeout(() => resolve([]), 1000)),
-      ]),
-      Promise.race([
-        Promise.allSettled(mainThreadAttachments),
-        new Promise<never[]>(resolve => setTimeout(() => resolve([]), 1000)),
-      ]),
+      settleAttachmentProducers(allThreadAttachments),
+      settleAttachmentProducers(mainThreadAttachments),
     ])
 
   clearTimeout(timeoutId)
