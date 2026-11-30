@@ -18,7 +18,7 @@ process.env.CLAUDE_CONFIG_DIR = join(testTempDir, 'config')
 process.env.TEST_ENABLE_SESSION_PERSISTENCE = '1'
 process.env.NODE_ENV = 'test'
 
-if (role === 'stat-error') {
+if (role === 'stat-error' || role === 'create-error') {
   await mkdir(dirname(transcriptPath), { recursive: true })
   await writeFile(transcriptPath, JSON.stringify({ uuid: 'sentinel-uuid' }) + '\n')
 }
@@ -41,6 +41,18 @@ mock.module('fs/promises', () => ({
     data: Parameters<typeof realWriteFile>[1],
     options: Parameters<typeof realWriteFile>[2],
   ) => {
+    if (
+      role === 'create-error' &&
+      String(path) === transcriptPath &&
+      data === '' &&
+      typeof options === 'object' &&
+      options !== null &&
+      options.flag === 'wx'
+    ) {
+      const error = new Error('simulated exclusive create EACCES') as NodeJS.ErrnoException
+      error.code = 'EACCES'
+      throw error
+    }
     if (
       role === 'delayed' && String(path) === transcriptPath && data === ''
     ) {

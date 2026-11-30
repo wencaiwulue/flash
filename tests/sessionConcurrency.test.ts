@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { randomUUID } from 'crypto'
-import { mkdtemp, rm, writeFile, readFile, mkdir, utimes } from 'fs/promises'
+import { mkdtemp, rm, writeFile, readFile, mkdir, utimes, realpath } from 'fs/promises'
 import { join, resolve, dirname } from 'path'
 import { tmpdir } from 'os'
 import {
@@ -19,7 +19,7 @@ import {
   getTranscriptPath,
 } from '../src/utils/sessionStorage.ts'
 import { switchSession, resetStateForTests } from '../src/bootstrap/state.ts'
-import { canonicalizePath, getProjectDir } from '../src/utils/sessionStoragePortable.ts'
+import { canonicalizePath, getProjectDir, sanitizePath } from '../src/utils/sessionStoragePortable.ts'
 import * as lockfile from '../src/utils/lockfile.ts'
 
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
@@ -59,11 +59,19 @@ afterAll(async () => {
   await rm(tempDir, { recursive: true, force: true })
 })
 
-async function runCreateWorker(
-  role: 'writer' | 'delayed' | 'stat-error',
+type CreateWorkerRole = 'writer' | 'delayed' | 'stat-error' | 'create-error'
+
+type CreateWorkerResult = {
+  exitCode: number
+  stdout: string
+  stderr: string
+}
+
+async function spawnCreateWorker(
+  role: CreateWorkerRole,
   testTempDir: string,
   sessionId: string,
-): Promise<string> {
+): Promise<CreateWorkerResult> {
   const worker = Bun.spawn({
     cmd: [process.execPath, resolve(__dirname, 'fixtures', 'session-create-worker.ts')],
     cwd: projectRoot,
@@ -84,6 +92,19 @@ async function runCreateWorker(
     new Response(worker.stderr).text(),
   ])
   clearTimeout(timeout)
+  return { exitCode, stdout, stderr }
+}
+
+async function runCreateWorker(
+  role: CreateWorkerRole,
+  testTempDir: string,
+  sessionId: string,
+): Promise<string> {
+  const { exitCode, stdout, stderr } = await spawnCreateWorker(
+    role,
+    testTempDir,
+    sessionId,
+  )
   expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' })
   const encoded = stdout.match(/TRANSCRIPT_CONTENT:([A-Za-z0-9+/=]+)/)?.[1]
   expect(encoded).toBeTruthy()
@@ -107,12 +128,38 @@ describe('Session Concurrency Contracts', () => {
     }
   }, 15000)
 
-  test('does not truncate an existing transcript after stat EACCES', async () => {
+  test('legacy stat EACCES regression preserves existing transcript data', async () => {
     const testTempDir = await mkdtemp(join(tmpdir(), 'session-stat-error-'))
     try {
       const content = await runCreateWorker('stat-error', testTempDir, randomUUID())
       expect(content).toContain('sentinel-uuid')
       expect(content).toContain('stat-error-uuid')
+    } finally {
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('propagates exclusive creation EACCES without modifying the transcript', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-create-error-'))
+    try {
+      const sessionId = randomUUID()
+      const { exitCode, stderr } = await spawnCreateWorker(
+        'create-error',
+        testTempDir,
+        sessionId,
+      )
+      const canonicalProjectCwd = await realpath(join(testTempDir, 'project'))
+      const transcriptPath = join(
+        testTempDir,
+        'config',
+        'projects',
+        sanitizePath(canonicalProjectCwd),
+        `${sessionId}.jsonl`,
+      )
+      const content = await readFile(transcriptPath, 'utf8')
+      expect(content).toBe(JSON.stringify({ uuid: 'sentinel-uuid' }) + '\n')
+      expect(exitCode).toBe(1)
+      expect(stderr).toContain('EACCES')
     } finally {
       await rm(testTempDir, { recursive: true, force: true })
     }
