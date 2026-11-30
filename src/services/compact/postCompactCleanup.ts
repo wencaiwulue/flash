@@ -6,6 +6,7 @@ import { clearSpeculativeChecks } from '../../tools/BashTool/bashPermissions.js'
 import { clearClassifierApprovals } from '../../utils/classifierApprovals.js'
 import { resetGetMemoryFilesCache } from '../../utils/claudemd.js'
 import { clearSessionMessagesCache } from '../../utils/sessionStorage.js'
+import type { ToolUseContext } from '../../Tool.js'
 import { clearBetaTracingState } from '../../utils/telemetry/betaSessionTracing.js'
 import { resetMicrocompactState } from './microCompact.js'
 
@@ -28,7 +29,10 @@ import { resetMicrocompactState } from './microCompact.js'
  * pass querySource — undefined is only safe for callers that are
  * genuinely main-thread-only (/compact, /clear).
  */
-export function runPostCompactCleanup(querySource?: QuerySource): void {
+export function runPostCompactCleanup(
+  querySource?: QuerySource,
+  toolUseContext?: ToolUseContext,
+): void {
   // Subagents (agent:*) run in the same process and share module-level
   // state with the main thread. Only reset main-thread module-level state
   // (context-collapse, memory file cache) for main-thread compacts.
@@ -38,9 +42,15 @@ export function runPostCompactCleanup(querySource?: QuerySource): void {
     querySource.startsWith('repl_main_thread') ||
     querySource === 'sdk'
 
-  resetMicrocompactState()
-  if (feature('CONTEXT_COLLAPSE')) {
-    if (isMainThreadCompact) {
+  if (toolUseContext?.microcompactSession) {
+    toolUseContext.microcompactSession.reset()
+  } else {
+    resetMicrocompactState()
+  }
+  if (feature('CONTEXT_COLLAPSE') && isMainThreadCompact) {
+    if (toolUseContext?.contextCollapseSession) {
+      toolUseContext.contextCollapseSession.reset()
+    } else {
       /* eslint-disable @typescript-eslint/no-require-imports */
       ;(
         require('../contextCollapse/index.js') as typeof import('../contextCollapse/index.js')

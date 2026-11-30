@@ -7,13 +7,10 @@ import {
   isWithheldPromptTooLong,
   recoverFromOverflow,
   resetContextCollapse,
+  restoreLegacyContextCollapseFromEntries,
   subscribe,
 } from '../src/services/contextCollapse/index.ts'
-import {
-  projectView,
-  selectCollapseSpan,
-} from '../src/services/contextCollapse/operations.ts'
-import { restoreFromEntries } from '../src/services/contextCollapse/persist.ts'
+import { selectCollapseSpan } from '../src/services/contextCollapse/operations.ts'
 import type { ToolUseContext } from '../src/Tool.ts'
 import type { AssistantMessage, Message } from '../src/types/message.ts'
 import { createAssistantMessage, createUserMessage } from '../src/utils/messages.ts'
@@ -120,12 +117,35 @@ describe('context-collapse execution', () => {
 })
 
 describe('context-collapse persistence and projection', () => {
+  test('legacy restore and stats use the same session owner', () => {
+    const sessionId = randomUUID()
+    const summaryUuid = randomUUID()
+    initContextCollapse()
+    restoreLegacyContextCollapseFromEntries(
+      [
+        {
+          type: 'marble-origami-commit',
+          sessionId,
+          collapseId: '0000000000000006',
+          summaryUuid,
+          summaryContent: '<collapsed id="0000000000000006">summary</collapsed>',
+          summary: 'summary',
+          firstArchivedUuid: randomUUID(),
+          lastArchivedUuid: randomUUID(),
+        },
+      ],
+      undefined,
+    )
+
+    expect(getStats().collapsedSpans).toBe(1)
+  })
+
   test('restores commits and drains a staged snapshot on overflow', async () => {
     const original = messages()
     const [first, second, third, fourth] = original
     const recordCommit = mock(async () => {})
     initContextCollapse({ recordCommit })
-    restoreFromEntries(
+    restoreLegacyContextCollapseFromEntries(
       [
         {
           type: 'marble-origami-commit',
@@ -155,8 +175,8 @@ describe('context-collapse persistence and projection', () => {
       },
     )
 
-    const restored = projectView(original)
-    expect(restored).toHaveLength(5)
+    const restored = await applyCollapsesIfNeeded(original, context, 'compact')
+    expect(restored.messages).toHaveLength(5)
     expect(getStats().collapsedSpans).toBe(1)
     expect(getStats().stagedSpans).toBe(1)
     const recovered = recoverFromOverflow(original, 'sdk')
@@ -166,7 +186,12 @@ describe('context-collapse persistence and projection', () => {
     expect(getStats().stagedSpans).toBe(0)
     expect(recordCommit).toHaveBeenCalledTimes(1)
     await sleep(0)
-    expect(projectView(recovered.messages)).toHaveLength(4)
+    const projected = await applyCollapsesIfNeeded(
+      recovered.messages,
+      context,
+      'compact',
+    )
+    expect(projected.messages).toHaveLength(4)
   })
 
   test('does not split a tool use from its result at the span boundary', () => {

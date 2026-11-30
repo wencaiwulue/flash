@@ -146,4 +146,83 @@ describe('compaction session isolation', () => {
     expect(session1.cachedState.toolOrder).toEqual(['tool-1'])
     expect(session2.cachedState.toolOrder).toEqual([])
   })
+
+  test('restores commits, staged snapshot and nextId into the engine owner', () => {
+    const sessionId = randomUUID()
+    const otherSessionId = randomUUID()
+    const summaryUuid = randomUUID()
+    const commits = [
+      {
+        type: 'marble-origami-commit' as const,
+        sessionId,
+        collapseId: '0000000000000006',
+        summaryUuid,
+        summaryContent: '<collapsed id="0000000000000006">summary</collapsed>',
+        summary: 'summary',
+        firstArchivedUuid: randomUUID(),
+        lastArchivedUuid: randomUUID(),
+      },
+      {
+        type: 'marble-origami-commit' as const,
+        sessionId: otherSessionId,
+        collapseId: '0000000000000009',
+        summaryUuid: randomUUID(),
+        summaryContent: '<collapsed id="0000000000000009">other</collapsed>',
+        summary: 'other',
+        firstArchivedUuid: randomUUID(),
+        lastArchivedUuid: randomUUID(),
+      },
+    ]
+    const snapshot = {
+      type: 'marble-origami-snapshot' as const,
+      sessionId,
+      staged: [
+        {
+          startUuid: randomUUID(),
+          endUuid: randomUUID(),
+          summary: 'staged summary',
+          risk: 0.8,
+          stagedAt: Date.now(),
+        },
+      ],
+      armed: true,
+      lastSpawnTokens: 1234,
+    }
+
+    const engine = new QueryEngine(
+      createMinimalQueryEngineConfig({
+        contextCollapseRestore: { commits, snapshot, sessionId },
+      } as any),
+    )
+    const session = (engine as any)
+      .contextCollapseSession as ContextCollapseSession
+
+    expect(session.state.committed.map(commit => commit.collapseId)).toEqual([
+      '0000000000000006',
+    ])
+    expect(session.state.staged).toHaveLength(1)
+    expect(session.state.nextId).toBe(7)
+    expect(session.state.armed).toBe(true)
+    expect(session.state.lastSpawnTokens).toBe(1234)
+  })
+
+  test('post-compact cleanup resets the supplied engine owner', () => {
+    const engine = new QueryEngine(createMinimalQueryEngineConfig())
+    const session = (engine as any)
+      .contextCollapseSession as ContextCollapseSession
+    session.state.nextId = 9
+    session.state.armed = true
+    ;(session as any).activeSpawn = Promise.resolve()
+
+    const { runPostCompactCleanup } = require(
+      '../src/services/compact/postCompactCleanup.ts'
+    )
+    runPostCompactCleanup('sdk', {
+      contextCollapseSession: session,
+    })
+
+    expect(session.state.nextId).toBe(1)
+    expect(session.state.armed).toBe(false)
+    expect((session as any).activeSpawn).toBeUndefined()
+  })
 })

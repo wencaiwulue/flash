@@ -42,6 +42,10 @@ import { type Tools, type ToolUseContext, toolMatchesName } from './Tool.js'
 import type { AgentDefinition } from './tools/AgentTool/loadAgentsDir.js'
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import type { Message } from './types/message.js'
+import type {
+  ContextCollapseCommitEntry,
+  ContextCollapseSnapshotEntry,
+} from './types/logs.js'
 import type { OrphanedPermission } from './types/textInputTypes.js'
 import { createAbortController } from './utils/abortController.js'
 import type { AttributionState } from './utils/commitAttribution.js'
@@ -163,6 +167,11 @@ export type QueryEngineConfig = {
   setSDKStatus?: (status: SDKStatus) => void
   abortController?: AbortController
   orphanedPermission?: OrphanedPermission
+  contextCollapseRestore?: {
+    commits: ContextCollapseCommitEntry[]
+    snapshot?: ContextCollapseSnapshotEntry
+    sessionId?: string
+  }
   /**
    * Snip-boundary handler: receives each yielded system message plus the
    * current mutableMessages store. Returns undefined if the message is not a
@@ -216,6 +225,15 @@ export class QueryEngine {
     this.readFileState = config.readFileCache
     this.totalUsage = EMPTY_USAGE
     this.contextCollapseSession = new ContextCollapseSession()
+    if (config.contextCollapseRestore) {
+      this.contextCollapseSession.restoreFromEntries(
+        config.contextCollapseRestore.commits,
+        config.contextCollapseRestore.snapshot,
+        {
+          sessionId: config.contextCollapseRestore.sessionId ?? getSessionId(),
+        },
+      )
+    }
     this.microcompactSession = new MicrocompactSession(config.userSpecifiedModel)
   }
 
@@ -1231,6 +1249,7 @@ export async function* ask({
   agents = [],
   setSDKStatus,
   orphanedPermission,
+  contextCollapseRestore,
 }: {
   commands: Command[]
   prompt: string | Array<ContentBlockParam>
@@ -1262,6 +1281,7 @@ export async function* ask({
   agents?: AgentDefinition[]
   setSDKStatus?: (status: SDKStatus) => void
   orphanedPermission?: OrphanedPermission
+  contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore']
 }): AsyncGenerator<SDKMessage, void, unknown> {
   const engine = new QueryEngine({
     cwd,
@@ -1290,6 +1310,7 @@ export async function* ask({
     setSDKStatus,
     abortController,
     orphanedPermission,
+    contextCollapseRestore,
     ...(feature('HISTORY_SNIP')
       ? {
           snipReplay: (yielded: Message, store: Message[]) => {

@@ -93,6 +93,7 @@ import { parsePluginIdentifier } from 'src/utils/plugins/pluginIdentifier.js'
 import { validateUuid } from 'src/utils/uuid.js'
 import { fromArray } from 'src/utils/generators.js'
 import { ask } from 'src/QueryEngine.js'
+import type { QueryEngineConfig } from 'src/QueryEngine.js'
 import type { PermissionPromptTool } from 'src/utils/queryHelpers.js'
 import {
   createFileStateCacheWithSizeLimit,
@@ -702,6 +703,7 @@ export async function runHeadless(
     messages: initialMessages,
     turnInterruptionState,
     agentSetting: resumedAgentSetting,
+    contextCollapseRestore,
   } = await loadInitialMessages(setAppState, {
     continue: options.continue,
     teleport: options.teleport,
@@ -893,6 +895,7 @@ export async function runHeadless(
     agents,
     options,
     turnInterruptionState,
+    contextCollapseRestore,
   )) {
     if (transformToStreamlined) {
       // Streamlined mode: transform messages and stream immediately
@@ -1025,6 +1028,7 @@ function runHeadlessStreaming(
     workload?: string | undefined
   },
   turnInterruptionState?: TurnInterruptionState,
+  contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore'],
 ): AsyncIterable<StdoutMessage> {
   let running = false
   let runPhase:
@@ -2211,6 +2215,7 @@ function runHeadlessStreaming(
                 ),
               agents: currentAgents,
               orphanedPermission: cmd.orphanedPermission,
+              contextCollapseRestore,
               setSDKStatus: status => {
                 output.enqueue({
                   type: 'system',
@@ -4914,6 +4919,7 @@ type LoadInitialMessagesResult = {
   messages: Message[]
   turnInterruptionState?: TurnInterruptionState
   agentSetting?: string
+  contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore']
 }
 
 async function loadInitialMessages(
@@ -4929,6 +4935,7 @@ async function loadInitialMessages(
     restoredWorkerState: Promise<SessionExternalMetadata | null>
   },
 ): Promise<LoadInitialMessagesResult> {
+  let contextCollapseRestore: QueryEngineConfig['contextCollapseRestore']
   const persistSession = !isSessionPersistenceDisabled()
   // Handle continue in print mode
   if (options.continue) {
@@ -4980,7 +4987,7 @@ async function loadInitialMessages(
             }
           }
         }
-        restoreSessionStateFromLog(result, setAppState)
+        contextCollapseRestore = restoreSessionStateFromLog(result, setAppState)
 
         // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
         restoreSessionMetadata(
@@ -5002,6 +5009,7 @@ async function loadInitialMessages(
           messages: result.messages,
           turnInterruptionState: result.turnInterruptionState,
           agentSetting: result.agentSetting,
+          contextCollapseRestore,
         }
       }
     } catch (error) {
@@ -5180,7 +5188,7 @@ async function loadInitialMessages(
           await resetSessionFilePointer()
         }
       }
-      restoreSessionStateFromLog(result, setAppState)
+      contextCollapseRestore = restoreSessionStateFromLog(result, setAppState)
 
       // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
       restoreSessionMetadata(
@@ -5200,6 +5208,7 @@ async function loadInitialMessages(
         messages: result.messages,
         turnInterruptionState: result.turnInterruptionState,
         agentSetting: result.agentSetting,
+        contextCollapseRestore,
       }
     } catch (error) {
       logError(error)

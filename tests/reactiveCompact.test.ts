@@ -143,16 +143,17 @@ describe('tryReactiveCompact', () => {
       preCompact: preCompact as never,
       onSuccess,
     })
+    const params = cacheParams()
     const result = await tryReactiveCompact({
       hasAttempted: false,
       querySource: 'sdk',
       aborted: false,
       messages: conversation(),
-      cacheSafeParams: cacheParams(),
+      cacheSafeParams: params,
     })
     expect(result?.userDisplayMessage).toBe('pre\npost')
     expect(compact.mock.calls[0]?.[4]).toBe('from hook')
-    expect(onSuccess).toHaveBeenCalledWith('sdk')
+    expect(onSuccess).toHaveBeenCalledWith('sdk', params.toolUseContext)
 
     expect(
       await tryReactiveCompact({

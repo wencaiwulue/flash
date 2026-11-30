@@ -61,7 +61,7 @@ export const call: LocalCommandCall = async (args, context) => {
       )
       if (sessionMemoryResult) {
         getUserContext.cache.clear?.()
-        runPostCompactCleanup()
+        runPostCompactCleanup(undefined, context)
         // Reset cache read baseline so the post-compact drop isn't flagged
         // as a break. compactConversation does this internally; SM-compact doesn't.
         if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
@@ -115,7 +115,7 @@ export const call: LocalCommandCall = async (args, context) => {
     suppressCompactWarning()
 
     getUserContext.cache.clear?.()
-    runPostCompactCleanup()
+    runPostCompactCleanup(undefined, context)
 
     return {
       type: 'compact',
@@ -198,7 +198,7 @@ async function compactViaReactive(
     // resetMicrocompactState — processSlashCommand calls that for all
     // type:'compact' results.
     setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup()
+    runPostCompactCleanup(undefined, context)
     suppressCompactWarning()
     getUserContext.cache.clear?.()
 
