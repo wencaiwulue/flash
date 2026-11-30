@@ -634,12 +634,13 @@ class Project {
   }
 
   private async ensureFileExists(filePath: string): Promise<void> {
+    await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
     try {
-      await stat(filePath)
-    } catch {
-      // File doesn't exist - create it
-      await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-      await writeFile(filePath, '', { mode: 0o600 })
+      await writeFile(filePath, '', { mode: 0o600, flag: 'wx' })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error
+      }
     }
   }
 

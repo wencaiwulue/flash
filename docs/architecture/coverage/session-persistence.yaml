@@ -68,3 +68,4 @@ groups:
       - tests/sessionConcurrency.test.ts
       - tests/sessionPersistenceRecovery.test.ts
       - tests/fixtures/concurrent-worker.ts
+      - tests/fixtures/session-create-worker.ts

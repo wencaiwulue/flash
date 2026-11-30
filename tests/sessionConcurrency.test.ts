@@ -59,7 +59,65 @@ afterAll(async () => {
   await rm(tempDir, { recursive: true, force: true })
 })
 
+async function runCreateWorker(
+  role: 'writer' | 'delayed' | 'stat-error',
+  testTempDir: string,
+  sessionId: string,
+): Promise<string> {
+  const worker = Bun.spawn({
+    cmd: [process.execPath, resolve(__dirname, 'fixtures', 'session-create-worker.ts')],
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      WORKER_ROLE: role,
+      TEST_TEMP_DIR: testTempDir,
+      SHARED_SESSION_ID: sessionId,
+      TEST_PROJECT_ROOT: projectRoot,
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const timeout = setTimeout(() => worker.kill(), 10_000)
+  const [exitCode, stdout, stderr] = await Promise.all([
+    worker.exited,
+    new Response(worker.stdout).text(),
+    new Response(worker.stderr).text(),
+  ])
+  clearTimeout(timeout)
+  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' })
+  const encoded = stdout.match(/TRANSCRIPT_CONTENT:([A-Za-z0-9+/=]+)/)?.[1]
+  expect(encoded).toBeTruthy()
+  return Buffer.from(encoded!, 'base64').toString('utf8')
+}
+
 describe('Session Concurrency Contracts', () => {
+  test('preserves writer data when delayed file creation resumes', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-create-race-'))
+    try {
+      const sessionId = randomUUID()
+      const [writer, delayed] = await Promise.all([
+        runCreateWorker('writer', testTempDir, sessionId),
+        runCreateWorker('delayed', testTempDir, sessionId),
+      ])
+      expect(writer).toContain('writer-uuid')
+      expect(delayed).toContain('writer-uuid')
+      expect(delayed).toContain('delayed-uuid')
+    } finally {
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('does not truncate an existing transcript after stat EACCES', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-stat-error-'))
+    try {
+      const content = await runCreateWorker('stat-error', testTempDir, randomUUID())
+      expect(content).toContain('sentinel-uuid')
+      expect(content).toContain('stat-error-uuid')
+    } finally {
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
   test('proper-lockfile module is available', async () => {
     expect(lockfile.lock).toBeInstanceOf(Function)
     expect(lockfile.unlock).toBeInstanceOf(Function)
