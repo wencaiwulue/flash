@@ -144,13 +144,13 @@ function analyzeRectangles(
   const usedBottoms = new Set<Border>()
   const boxes: Box[] = []
   const diagnostics: TextDiagramDiagnostic[] = []
-  for (const top of tops) {
+  for (const top of [...tops].sort((a, b) => b.index - a.index || b.left - a.left)) {
     const available = bottoms.filter(bottom => bottom.index > top.index && !usedBottoms.has(bottom))
-    let bottom = available.find(candidate => candidate.left === top.left && candidate.right === top.right)
-    if (!bottom) {
-      const oneCornerAligned = available.filter(candidate => candidate.left === top.left || candidate.right === top.right)
-      bottom = oneCornerAligned.sort((a, b) => a.index - b.index)[0]
-    }
+    const aligned = available.filter(candidate => candidate.left === top.left || candidate.right === top.right)
+    const nearestIndex = aligned.length > 0 ? Math.min(...aligned.map(candidate => candidate.index)) : -1
+    const nearest = aligned.filter(candidate => candidate.index === nearestIndex)
+    const bottom = nearest.find(candidate => candidate.left === top.left && candidate.right === top.right)
+      ?? nearest[0]
     if (!bottom) {
       diagnostics.push({
         path, line: top.line.number, code: 'UNCLOSED_BOX',
@@ -160,6 +160,11 @@ function analyzeRectangles(
       continue
     }
     usedBottoms.add(bottom)
+    const interior = lines.slice(top.index + 1, bottom.index)
+    const hasSideEvidence = interior.some(line =>
+      LEFT_SIDE.has(line.cells.get(top.left) ?? '')
+      || RIGHT_SIDE.has(line.cells.get(top.right) ?? ''))
+    if (interior.length > 0 && !hasSideEvidence) continue
     boxes.push({ top, bottom })
     if (bottom.left !== top.left || bottom.right !== top.right) {
       diagnostics.push({
@@ -181,7 +186,7 @@ function analyzeRectangles(
       if (RIGHT_SIDE.has(line.cells.get(top.right) ?? '')) continue
       const actualRight = [...line.cells.entries()]
         .filter(([column, segment]) => column > top.left && RIGHT_SIDE.has(segment))
-        .sort((a, b) => b[0] - a[0])[0]?.[0]
+        .sort((a, b) => Math.abs(a[0] - top.right) - Math.abs(b[0] - top.right) || a[0] - b[0])[0]?.[0]
       diagnostics.push(actualRight === undefined ? {
         path, line: line.number, code: 'BOX_SIDE_MISMATCH',
         message: 'right box side is missing', expectedColumn: top.right,
@@ -256,6 +261,11 @@ function checkTreePrefixes(
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]
     if (!line.text.trim() || boxes.some(box => box.top.index <= index && index <= box.bottom.index)) {
+      openAncestors = []
+      active = false
+      continue
+    }
+    if (connectorColumns(line).length === 1) {
       openAncestors = []
       active = false
       continue

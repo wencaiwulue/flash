@@ -100,6 +100,35 @@ test('does not interpret Markdown tables as boxes', () => {
   expect(checkTextDiagram('table.md', source)).toEqual([])
 })
 
+test('pairs a malformed box with its nearest bottom instead of stealing a later exact bottom', () => {
+  const source = [
+    '┌────┐',
+    '│ a  │',
+    '└───┘',
+    '',
+    '┌────┐',
+    '│ b  │',
+    '└────┘',
+  ].join('\n')
+  const diagnostics = checkTextDiagram('nearest.md', `\`\`\`text\n${source}\n\`\`\`\n`)
+  expect(diagnostics).toEqual([
+    expect.objectContaining({ line: 4, code: 'BOX_WIDTH_MISMATCH' }),
+  ])
+})
+
+test('attributes a shifted nested right border to the nearest vertical bar', () => {
+  const source = [
+    '┌────┐',
+    '│ ok│   │',
+    '└────┘',
+  ].join('\n')
+  expect(checkTextDiagram('nested.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({
+      code: 'BOX_ROW_WIDTH', expectedColumn: 5, actualColumn: 4,
+    }),
+  ])
+})
+
 test('checks unique vertical connectors between box borders', () => {
   const valid = [
     '┌───┐', '│ a │', '└─┬─┘', '  │', '┌─▼─┐', '│ b │', '└───┘',
@@ -136,4 +165,26 @@ test('skips ambiguous multi-connectors and tree text owned by boxes', () => {
     '▼ ▼',
   ].join('\n')
   expect(checkTextDiagram('ambiguous.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
+test('resets tree state when the main flow continues after a closed tree', () => {
+  const source = [
+    'root',
+    '├─ a',
+    '└─ b',
+    '    │',
+    '    ▼',
+    'next',
+  ].join('\n')
+  expect(checkTextDiagram('flow.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
+test('accepts a fan-out bordered by corners but without vertical box sides', () => {
+  const source = [
+    '          ┌───────┼────────┐',
+    '          ▼       ▼        ▼',
+    '        SPEC     PLAN    INDEX + JSON',
+    '          └───────┼────────┘',
+  ].join('\n')
+  expect(checkTextDiagram('fanout.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
