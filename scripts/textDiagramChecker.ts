@@ -257,14 +257,9 @@ function analyzeRectangles(
   const tops = lines.flatMap((line, index) => findBorders(line, index, '┌', '┐'))
   const bottoms = lines.flatMap((line, index) => findBorders(line, index, '└', '┘'))
     .filter(bottom => !isMergeBottom(bottom) || tops.some(top => top.index < bottom.index
-      && top.left === bottom.left && top.right === bottom.right))
+      && top.left === bottom.left))
   const fanoutTops = new Set(tops.filter(top => isFanoutTop(top, lines)))
   const usedBottoms = new Set<Border>()
-  for (const top of fanoutTops) {
-    const bottom = bottoms.find(candidate => candidate.index > top.index
-      && candidate.left === top.left && candidate.right === top.right)
-    if (bottom) usedBottoms.add(bottom)
-  }
   const boxes: Box[] = []
   const diagnostics: TextDiagramDiagnostic[] = []
   for (const top of [...tops].filter(top => !fanoutTops.has(top))

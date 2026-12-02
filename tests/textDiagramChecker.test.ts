@@ -247,6 +247,10 @@ test('keeps staggered side-by-side boxes with their own bottoms', () => {
 test('keeps a matching outer bottom that contains a connector junction', () => {
   const source = ['┌────┐', '│ a  │', '└──┼─┘'].join('\n')
   expect(checkTextDiagram('junction.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+  const wider = ['┌────┐', '│ a  │', '└──┼──┘'].join('\n')
+  expect(checkTextDiagram('junction.md', `\`\`\`text\n${wider}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'BOX_WIDTH_MISMATCH' }),
+  ])
 })
 
 test('does not start a tree group in the middle of a vertical flow', () => {
@@ -277,6 +281,17 @@ test('reports the left corner when it is the differing bottom corner', () => {
       code: 'BOX_WIDTH_MISMATCH', side: 'left', expectedColumn: 2, actualColumn: 0,
     }),
   ])
+})
+
+test('does not reserve a later real box bottom for an open fan-out', () => {
+  const source = [
+    '┌──┴─┐',
+    '│    │',
+    '┌────┐',
+    '│ x  │',
+    '└────┘',
+  ].join('\n')
+  expect(checkTextDiagram('fanout-reservation.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
 
 test('does not assign a horizontal junction as a movable parent side', () => {
