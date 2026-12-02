@@ -233,3 +233,13 @@ test('does not treat horizontal flow branches or Unicode down arrows as trees', 
   ].join('\n')
   expect(checkTextDiagram('flow-branches.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
+
+test('keeps staggered side-by-side boxes with their own bottoms', () => {
+  const source = [
+    '                      ▼              ┌─────────────────┐',
+    '             ┌─────────────────┐     │ 返回结果        │',
+    '             │ 设置状态为killed│     └─────────────────┘',
+    '             └─────────────────┘',
+  ].join('\n')
+  expect(checkTextDiagram('staggered.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})

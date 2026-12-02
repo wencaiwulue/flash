@@ -243,6 +243,11 @@ function isFanoutTop(top: Border, lines: DisplayLine[]): boolean {
   return hasSplit && connectorColumns(lines[top.index + 1] ?? { number: 0, text: '', cells: new Map(), width: 0 }).length > 1
 }
 
+function isMergeBottom(bottom: Border): boolean {
+  return [...bottom.line.cells.entries()].some(([column, segment]) =>
+    column > bottom.left && column < bottom.right && (segment === '┴' || segment === '┼'))
+}
+
 function analyzeRectangles(
   block: FencedBlock,
   path: string,
@@ -250,6 +255,7 @@ function analyzeRectangles(
 ): RectangleAnalysis {
   const tops = lines.flatMap((line, index) => findBorders(line, index, '┌', '┐'))
   const bottoms = lines.flatMap((line, index) => findBorders(line, index, '└', '┘'))
+    .filter(bottom => !isMergeBottom(bottom))
   const fanoutTops = new Set(tops.filter(top => isFanoutTop(top, lines)))
   const usedBottoms = new Set<Border>()
   for (const top of fanoutTops) {
@@ -262,8 +268,10 @@ function analyzeRectangles(
   for (const top of [...tops].filter(top => !fanoutTops.has(top))
     .sort((a, b) => b.index - a.index || b.left - a.left)) {
     const available = bottoms.filter(bottom => bottom.index > top.index && !usedBottoms.has(bottom))
-    const nearestIndex = available.length > 0 ? Math.min(...available.map(candidate => candidate.index)) : -1
-    const nearest = available.filter(candidate => candidate.index === nearestIndex)
+    const aligned = available.filter(candidate => candidate.left === top.left || candidate.right === top.right)
+    const candidates = aligned.length > 0 ? aligned : available
+    const nearestIndex = candidates.length > 0 ? Math.min(...candidates.map(candidate => candidate.index)) : -1
+    const nearest = candidates.filter(candidate => candidate.index === nearestIndex)
     const bottom = nearest.find(candidate => candidate.left === top.left && candidate.right === top.right)
       ?? nearest.sort((a, b) =>
         Math.abs(a.left - top.left) + Math.abs(a.right - top.right)
