@@ -386,7 +386,8 @@ function checkTreePrefixes(
     const prefix = entries.filter(([column]) => column < prefixEnd)
     const validPrefix = prefix.every(([, segment]) => segment === ' ' || segment === '│')
     const verticals = prefix.filter(([, segment]) => segment === '│').map(([column]) => column)
-    if (!validPrefix || (!branch && (!active || verticals.length === 0))) {
+    if ((branch && !active && verticals.length > 0)
+      || !validPrefix || (!branch && !active)) {
       openAncestors = []
       active = false
       continue

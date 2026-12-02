@@ -249,6 +249,14 @@ test('keeps a matching outer bottom that contains a connector junction', () => {
   expect(checkTextDiagram('junction.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
 
+test('does not start a tree group in the middle of a vertical flow', () => {
+  const source = [
+    '│  ├─ flow branch',
+    '│  │  continuation without a tree root',
+  ].join('\n')
+  expect(checkTextDiagram('no-root.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
 test('reports the left corner when it is the differing bottom corner', () => {
   const source = ['  ┌───┐', '  │ a │', '└───┘'].join('\n')
   expect(checkTextDiagram('left-corner.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
