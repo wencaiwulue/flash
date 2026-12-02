@@ -831,116 +831,116 @@ highlightMatch(text, query)
 ### 4.4 架构与资源边界图
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        Public API Layer (Entry Points)                     │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  applyMarkdown(content, theme, highlight) → string               │  │
-│  │  truncateToWidth(text, width, options) → string                 │  │
-│  │  truncatePathMiddle(path, width) → string                     │  │
-│  │  highlightMatch(text, query) → React.ReactNode               │  │
-│  │  stripDisplayTags(text) → string                             │  │
-│  │  stripDisplayTagsAllowEmpty(text) → string                  │  │
-│  │  stripIdeContextTags(text) → string                         │  │
-│  │  createHyperlink(url, content, options) → string            │  │
-│  │  getCliHighlightPromise() → Promise<CliHighlight|null>         │  │
-│  │  getLanguageName(filePath) → string|undefined                │  │
-│  │  generateHeatmap(dailyActivity, options) → string          │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                        Public API Layer (Entry Points)                            │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  applyMarkdown(content, theme, highlight) → string                    │        │
+│  │  truncateToWidth(text, width, options) → string                       │        │
+│  │  truncatePathMiddle(path, width) → string                             │        │
+│  │  highlightMatch(text, query) → React.ReactNode                        │        │
+│  │  stripDisplayTags(text) → string                                      │        │
+│  │  stripDisplayTagsAllowEmpty(text) → string                            │        │
+│  │  stripIdeContextTags(text) → string                                   │        │
+│  │  createHyperlink(url, content, options) → string                      │        │
+│  │  getCliHighlightPromise() → Promise<CliHighlight|null>                │        │
+│  │  getLanguageName(filePath) → string|undefined                         │        │
+│  │  generateHeatmap(dailyActivity, options) → string                     │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+└───────────────────────────────────────────────────────────────────────────────────┘
                                      │
                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        Core Formatting Modules                             │
-│  ┌─────────────────────────┐  ┌─────────────────────────┐  ┌────────────────┐  │
-│  │ markdown.ts          │  │ truncate.ts          │  │ displayTags.ts │  │
-│  │  • configureMarked() │  │  • truncateToWidth() │  │  • XML_TAG_BLOCK_PATTERN │ │
-│  │  • applyMarkdown()   │  │  • truncatePathMiddle() │ │  • stripDisplayTags() │  │
-│  │  • formatToken()     │  │  • truncateStartToWidth() │ │  • stripIdeContextTags() │  │
-│  │  • padAligned()      │  │  • truncateToWidthNoEllipsis() │ │  • IDE_CONTEXT_TAGS_PATTERN │  │
-│  │  • linkifyIssueReferences() │ │  • stripPromptXMLTags() │  │
-│  │  • ISSUE_REF_PATTERN │  │                     │  │                     │  │
-│  └─────────────────────────┘  └─────────────────────────┘  └────────────────┘  │
-│  ┌─────────────────────────┐  ┌─────────────────────────┐  ┌────────────────┐  │
-│  │ hyperlink.ts         │  │ cliHighlight.ts      │  │ highlightMatch.tsx │  │
-│  │  • OSC8_START       │  │  • cliHighlightPromise (cached) │ │  • highlightMatch() │  │
-│  │  • OSC8_END         │  │  • loadCliHighlight() │  │  • <Text inverse> │  │
-│  │  • supportsHyperlinks() │ │  • getLanguageName() │  │                     │  │
-│  │  • createHyperlink() │  │                     │  │                     │  │
-│  └─────────────────────────┘  └─────────────────────────┘  └────────────────┘  │
-│  ┌─────────────────────────┐  ┌─────────────────────────┐                        │
-│  │ heatmap.ts           │  │ logoV2Utils.ts      │                        │
-│  │  • generateHeatmap() │  │  • getLayoutMode()   │                        │
-│  │  • calculatePercentiles() │ │  • calculateLayoutDimensions() │  │
-│  │  • getIntensity()    │  │  • calculateOptimalLeftWidth() │  │
-│  │  • getHeatmapChar()  │  │  • formatWelcomeMessage() │  │
-│  │  • claudeOrange      │  │  • truncatePath()      │                        │
-│  │                     │  │  • getRecentActivity() │                        │
-│  └─────────────────────────┘  └─────────────────────────┘                        │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                        Core Formatting Modules                                                    │
+│  ┌────────────────────────────┐  ┌───────────────────────────────┐  ┌────────────────────────────┐│
+│  │ markdown.ts                │  │ truncate.ts                   │  │ displayTags.ts             ││
+│  │  • configureMarked()       │  │  • truncateToWidth()          │  │  • XML_TAG_BLOCK_PATTERN   ││
+│  │  • applyMarkdown()         │  │  • truncatePathMiddle()       │  │  • stripDisplayTags()      ││
+│  │  • formatToken()           │  │  • truncateStartToWidth()     │  │  • stripIdeContextTags()   ││
+│  │  • padAligned()            │  │  • truncateToWidthNoEllipsis()│  │  • IDE_CONTEXT_TAGS_PATTERN││
+│  │  • linkifyIssueReferences()│  │  • stripPromptXMLTags()       │  │                            ││
+│  │  • ISSUE_REF_PATTERN       │  │                               │  │                            ││
+│  └────────────────────────────┘  └───────────────────────────────┘  └────────────────────────────┘│
+│  ┌─────────────────────────┐  ┌────────────────────────────────┐  ┌────────────────────┐          │
+│  │ hyperlink.ts            │  │ cliHighlight.ts                │  │ highlightMatch.tsx │          │
+│  │  • OSC8_START           │  │  • cliHighlightPromise (cached)│  │  • highlightMatch()│          │
+│  │  • OSC8_END             │  │  • loadCliHighlight()          │  │  • <Text inverse>  │          │
+│  │  • supportsHyperlinks() │  │  • getLanguageName()           │  │                    │          │
+│  │  • createHyperlink()    │  │                                │  │                    │          │
+│  └─────────────────────────┘  └────────────────────────────────┘  └────────────────────┘          │
+│  ┌──────────────────────────┐  ┌───────────────────────────────┐                                  │
+│  │ heatmap.ts               │  │ logoV2Utils.ts                │                                  │
+│  │  • generateHeatmap()     │  │  • getLayoutMode()            │                                  │
+│  │  • calculatePercentiles()│  │  • calculateLayoutDimensions()│                                  │
+│  │  • getIntensity()        │  │  • calculateOptimalLeftWidth()│                                  │
+│  │  • getHeatmapChar()      │  │  • formatWelcomeMessage()     │                                  │
+│  │  • claudeOrange          │  │  • truncatePath()             │                                  │
+│  │                          │  │  • getRecentActivity()        │                                  │
+│  └──────────────────────────┘  └───────────────────────────────┘                                  │
+└───────────────────────────────────────────────────────────────────────────────────────────────────┘
                                      │
                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                   Ink Platform Utilities (Shared Dependencies)              │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  stringWidth (from ink/stringWidth.ts)                          │ │
-│  │  • Bun.stringWidth (preferred, with ambiguousIsNarrow: true)      │  │
-│  │  • stringWidthJavaScript fallback (GraphemeSegmenter + emojiRegex) │ │
-│  │  • isZeroWidth() predicate (control chars, combining marks, etc.) │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  sliceAnsi (from utils/sliceAnsi.ts)                             │ │
-│  │  • @alcalzone/ansi-tokenizer for tokenizing ANSI/OSC 8 sequences │ │
-│  │  • tracks active ANSI state, reconstructs at slice start        │ │
-│  │  • properly handles zero-width characters (combining marks)      │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  supports-hyperlinks (from ink/supports-hyperlinks.ts)           │ │
-│  │  • checks stdout.isTTY, TERM_PROGRAM (ghostty/kitty/alacritty/...) │ │
-│  │  • checks LC_TERMINAL (tmux), TERM (xterm-kitty)                 │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  marked (external library, configured in markdown.ts)              │ │
-│  │  • marked.use({ tokenizer: { del: () => undefined } }) (disable strikethrough) │ │
-│  │  • marked.lexer() for tokenizing markdown without full render        │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  cli-highlight + highlight.js (lazy loaded)                     │ │
-│  │  • dynamically imported on first use, not at startup                │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  chalk (for coloring hyperlinks)                                  │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  React (only for highlightMatch.tsx JSX output)                  │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                   Ink Platform Utilities (Shared Dependencies)                    │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  stringWidth (from ink/stringWidth.ts)                                │        │
+│  │  • Bun.stringWidth (preferred, with ambiguousIsNarrow: true)          │        │
+│  │  • stringWidthJavaScript fallback (GraphemeSegmenter + emojiRegex)    │        │
+│  │  • isZeroWidth() predicate (control chars, combining marks, etc.)     │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  sliceAnsi (from utils/sliceAnsi.ts)                                  │        │
+│  │  • @alcalzone/ansi-tokenizer for tokenizing ANSI/OSC 8 sequences      │        │
+│  │  • tracks active ANSI state, reconstructs at slice start              │        │
+│  │  • properly handles zero-width characters (combining marks)           │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  supports-hyperlinks (from ink/supports-hyperlinks.ts)                │        │
+│  │  • checks stdout.isTTY, TERM_PROGRAM (ghostty/kitty/alacritty/...)    │        │
+│  │  • checks LC_TERMINAL (tmux), TERM (xterm-kitty)                      │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────────────┐│
+│  │  marked (external library, configured in markdown.ts)                         ││
+│  │  • marked.use({ tokenizer: { del: () => undefined } }) (disable strikethrough)││
+│  │  • marked.lexer() for tokenizing markdown without full render                 ││
+│  └───────────────────────────────────────────────────────────────────────────────┘│
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  cli-highlight + highlight.js (lazy loaded)                           │        │
+│  │  • dynamically imported on first use, not at startup                  │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  chalk (for coloring hyperlinks)                                      │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  React (only for highlightMatch.tsx JSX output)                       │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+└───────────────────────────────────────────────────────────────────────────────────┘
                                      │
                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                   Cached State & Global Constants                          │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  Global Caches (Module-level)                                       │ │
-│  │  • cliHighlightPromise: Promise<CliHighlight|null> (shared singleton) │ │
-│  │  • cachedActivity: LogOption[] (logoV2Utils)                       │ │
-│  │  • cachePromise: Promise<LogOption[]>|null (logoV2Utils)           │ │
-│  │  • markedConfigured: boolean (tracks configureMarked() already called) │ │
-│  │  • StylePool/CharPool/HyperlinkPool are from ink.tsx (not here)    │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  Constants (Module-level, immutable)                               │ │
-│  │  • XML_TAG_BLOCK_PATTERN: RegExp (matches <lower-case-tag>...</lower-case-tag>) │ │
-│  │  • IDE_CONTEXT_TAGS_PATTERN: RegExp (matches <ide_opened_file>, <ide_selection>) │ │
-│  │  • ISSUE_REF_PATTERN: RegExp (matches owner/repo#123)             │ │
-│  │  • OSC8_START: '\x1b]8;;'                                          │ │
-│  │  • OSC8_END: '\x07' (BEL, more compatible than ST '\x1b\\')        │ │
-│  │  • claudeOrange: '#da7756' (heatmap color)                        │ │
-│  │  • PASTE_THRESHOLD: 10000 (from repl-input spec, shared const)      │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │  Filesystem Paths (Read-only references)                         │ │
-│  │  • ~/.claude/ (reference to config directory, not used here)      │ │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│                   Cached State & Global Constants                                   │
+│  ┌─────────────────────────────────────────────────────────────────────────────────┐│
+│  │  Global Caches (Module-level)                                                   ││
+│  │  • cliHighlightPromise: Promise<CliHighlight|null> (shared singleton)           ││
+│  │  • cachedActivity: LogOption[] (logoV2Utils)                                    ││
+│  │  • cachePromise: Promise<LogOption[]>|null (logoV2Utils)                        ││
+│  │  • markedConfigured: boolean (tracks configureMarked() already called)          ││
+│  │  • StylePool/CharPool/HyperlinkPool are from ink.tsx (not here)                 ││
+│  └─────────────────────────────────────────────────────────────────────────────────┘│
+│  ┌─────────────────────────────────────────────────────────────────────────────────┐│
+│  │  Constants (Module-level, immutable)                                            ││
+│  │  • XML_TAG_BLOCK_PATTERN: RegExp (matches <lower-case-tag>...</lower-case-tag>) ││
+│  │  • IDE_CONTEXT_TAGS_PATTERN: RegExp (matches <ide_opened_file>, <ide_selection>)││
+│  │  • ISSUE_REF_PATTERN: RegExp (matches owner/repo#123)                           ││
+│  │  • OSC8_START: '\x1b]8;;'                                                       ││
+│  │  • OSC8_END: '\x07' (BEL, more compatible than ST '\x1b\\')                     ││
+│  │  • claudeOrange: '#da7756' (heatmap color)                                      ││
+│  │  • PASTE_THRESHOLD: 10000 (from repl-input spec, shared const)                  ││
+│  └─────────────────────────────────────────────────────────────────────────────────┘│
+│  ┌───────────────────────────────────────────────────────────────────────┐          │
+│  │  Filesystem Paths (Read-only references)                              │          │
+│  │  • ~/.claude/ (reference to config directory, not used here)          │          │
+│  └───────────────────────────────────────────────────────────────────────┘          │
+└─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/utils/markdown.ts` (markdown核心), `src/utils/truncate.ts` (截断), `src/utils/displayTags.ts` (标签剥离), `src/utils/hyperlink.ts` (超链接), `src/utils/cliHighlight.ts` (代码高亮), `src/utils/highlightMatch.tsx` (搜索高亮), `src/utils/heatmap.ts` (热图), `src/utils/logoV2Utils.ts` (Logo布局)
