@@ -20,6 +20,7 @@
     "build": "bun scripts/build.ts && bun run build:types",
     "build:binary": "bun scripts/build-binary.ts",
     "build:types": "tsc --emitDeclarationOnly --noEmit false --outDir dist/types",
+    "check:diagrams": "bun scripts/check-text-diagrams.ts",
     "generate:sdk-types": "bun scripts/generate-sdk-types.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun scripts/test.ts",
