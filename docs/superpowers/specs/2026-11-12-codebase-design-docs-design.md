@@ -365,13 +365,13 @@ bun scripts/check-design-docs.ts [--require-approved]
                          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │              scripts/check-design-docs.ts (主入口)                  │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │  loadManifest() ──► 解析 manifest.yaml                        │  │
-│  │  loadCoverage() ──► 解析 coverage.yaml                       │  │
-│  │  listRepositoryFiles() ──► git ls-files                      │  │
-│  │  checkOwnership() ──► 所有权计算与验证                      │  │
-│  │  checkSpecDocument() ──► spec 文档验证                      │  │
-│  └──────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────┐   │
+│  │  loadManifest() ──► 解析 manifest.yaml                       │   │
+│  │  loadCoverage() ──► 解析 coverage.yaml                       │   │
+│  │  listRepositoryFiles() ──► git ls-files                      │   │
+│  │  checkOwnership() ──► 所有权计算与验证                       │   │
+│  │  checkSpecDocument() ──► spec 文档验证                       │   │
+│  └──────────────────────────────────────────────────────────────┘   │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
@@ -385,13 +385,13 @@ bun scripts/check-design-docs.ts [--require-approved]
          │                  ▼
          │         ┌───────────────────────┐
          │         │  node_modules/zod     │
-         │         │   (schema 验证)      │
+         │         │   (schema 验证)       │
          │         └───────────────────────┘
          │
          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│              输出：Diagnostic (errors/warnings)                    │
-│              退出码：0=通过, 1=校验失败, 2=异常                  │
+│              输出：Diagnostic (errors/warnings)                     │
+│              退出码：0=通过, 1=校验失败, 2=异常                     │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -417,9 +417,9 @@ bun scripts/check-design-docs.ts [--require-approved]
 
        │
        ▼
-┌─────────────────────┐
-│  listRepositoryFiles() │
-└────────┬────────────┘
+┌───────────────────────┐
+│  listRepositoryFiles()│
+└────────┬──────────────┘
          ├─► 成功：获取 git ls-files
          │
          └─► 失败：git 命令失败
@@ -453,10 +453,10 @@ bun scripts/check-design-docs.ts [--require-approved]
 
        │
        ▼
-┌───────────────────────────────┐
-│  输出结果（stderr/stdout）  │
-│  退出码：0=无 error, 1=有 error  │
-└───────────────────────────────┘
+┌────────────────────────────────┐
+│  输出结果（stderr/stdout）     │
+│  退出码：0=无 error, 1=有 error│
+└────────────────────────────────┘
 ```
 
 **关键失败分支**：

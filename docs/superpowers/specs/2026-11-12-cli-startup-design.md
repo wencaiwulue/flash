@@ -2263,82 +2263,82 @@ type CleanupFunction = () => void | Promise<void>
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                         进程入口点                                     │
-│                    node cli.js (process.argv)                         │
+│                         进程入口点                                      │
+│                    node cli.js (process.argv)                           │
 └──────────────────────────────────┬──────────────────────────────────────┘
                                    │
                                    ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  src/entrypoints/cli.tsx (单一入口)                                   │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │  顶部副作用：设置 COREPACK_ENABLE_AUTO_PIN=0，应用环境变量     │ │
-│  │  (仅环境准备，无 I/O)                                            │ │
-│  ├───────────────────────────────────────────────────────────────────┤ │
-│  │  快速路径判断（优先级从高到低）：                               │ │
-│  │  --internal-prepare-commit-msg-attribution → --version → ...   │ │
-│  │  (匹配则直接处理/动态 import 并 exit，不加载 main.tsx)        │ │
-│  └───────────────────────────────────────────────────────────────────┘ │
-└────────────────────┬──────────────────────────────────────────────────────┘
+│  src/entrypoints/cli.tsx (单一入口)                                     │
+│  ┌───────────────────────────────────────────────────────────────────┐  │
+│  │  顶部副作用：设置 COREPACK_ENABLE_AUTO_PIN=0，应用环境变量        │  │
+│  │  (仅环境准备，无 I/O)                                             │  │
+│  ├───────────────────────────────────────────────────────────────────┤  │
+│  │  快速路径判断（优先级从高到低）：                                 │  │
+│  │  --internal-prepare-commit-msg-attribution → --version → ...      │  │
+│  │  (匹配则直接处理/动态 import 并 exit，不加载 main.tsx)            │  │
+│  └───────────────────────────────────────────────────────────────────┘  │
+└────────────────────┬────────────────────────────────────────────────────┘
                      │  快速路径
                      │  不匹配
                      ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  startCapturingEarlyInput() 启动早期输入捕获                       │
-│  profileCheckpoint() 记录 checkpoint                                 │
-│  动态 import('../main.js') (首次加载 heavy 模块)                  │
-└────────────────────┬──────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│  startCapturingEarlyInput() 启动早期输入捕获                                          │
+│  profileCheckpoint() 记录 checkpoint                                                  │
+│  动态 import('../main.js') (首次加载 heavy 模块)                                      │
+└────────────────────┬──────────────────────────────────────────────────────────────────┘
+                     │
+                     ▼
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│  src/main.tsx (主运行逻辑)                                                           │
+│  ┌────────────────────────────────────────────────────────────────────┐              │
+│  │  顶部预取启动（并行）：startMdmRawRead() + startKeychainPrefetch() │              │
+│  ├─────────────────────────────────────────────────────────────────── ┤              │
+│  │  main() → 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1                  │              │
+│  │  → 设置 graceful shutdown 监听 → 处理深度链接 → 判断交互式/非交互式│              │
+│  │  → setIsInteractive() + setClientType()                            │              │
+│  ├─────────────────────────────────────────────────────────────────── ┤              │
+│  │  run() → 创建 commander program → 定义命令 → program.parseAsync()  │              │
+│  │  → preAction hook 触发                                             │              │
+│  └────────────────────────────────────────────────────────────────────┘              │
+└────────────────────┬─────────────────────────────────────────────────────────────────┘
+                     │
+                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│  preAction hook                                                                       │
+│  ┌───────────────────────────────────────────────────────────────────────────────────┐│
+│  │  await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])││
+│  │  → await init() (memoized，仅执行一次)                                            ││
+│  └───────────────────────────────────────────────────────────────────────────────────┘│
+└────────────────────┬──────────────────────────────────────────────────────────────────┘
                      │
                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  src/main.tsx (主运行逻辑)                                           │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │  顶部预取启动（并行）：startMdmRawRead() + startKeychainPrefetch() │ │
-│  ├───────────────────────────────────────────────────────────────────┤ │
-│  │  main() → 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1               │ │
-│  │  → 设置 graceful shutdown 监听 → 处理深度链接 → 判断交互式/非交互式 │ │
-│  │  → setIsInteractive() + setClientType()                       │ │
-│  ├───────────────────────────────────────────────────────────────────┤ │
-│  │  run() → 创建 commander program → 定义命令 → program.parseAsync() │ │
-│  │  → preAction hook 触发                                           │ │
-│  └───────────────────────────────────────────────────────────────────┘ │
-└────────────────────┬──────────────────────────────────────────────────────┘
+│  src/entrypoints/init.ts (初始化序列)                                   │
+│  ┌───────────────────────────────────────────────────────────────────┐  │
+│  │  1. enableConfigs() (配置系统启用)                                │  │
+│  │  2. applySafeConfigEnvironmentVariables() (安全 env)              │  │
+│  │  3. setupGracefulShutdown() (优雅关闭监听)                        │  │
+│  │  4. 并行 fire-and-forget：1P 日志 + OAuth + JetBrains + GitHub    │  │
+│  │  5. configureGlobalMTLS() → configureGlobalAgents()               │  │
+│  │  6. preconnectAnthropicApi() (fire-and-forget)                    │  │
+│  │  7. 其他步骤：Windows shell、cleanup 注册、scratchpad             │  │
+│  └───────────────────────────────────────────────────────────────────┘  │
+└────────────────────┬────────────────────────────────────────────────────┘
                      │
                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  preAction hook                                                      │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │  await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()]) │ │
-│  │  → await init() (memoized，仅执行一次)                            │ │
-│  └───────────────────────────────────────────────────────────────────┘ │
-└────────────────────┬──────────────────────────────────────────────────────┘
+│  回到 preAction → runMigrations() → initSinks()                         │
+└────────────────────┬────────────────────────────────────────────────────┘
                      │
                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  src/entrypoints/init.ts (初始化序列)                                │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │  1. enableConfigs() (配置系统启用)                               │ │
-│  │  2. applySafeConfigEnvironmentVariables() (安全 env)             │ │
-│  │  3. setupGracefulShutdown() (优雅关闭监听)                       │ │
-│  │  4. 并行 fire-and-forget：1P 日志 + OAuth + JetBrains + GitHub   │ │
-│  │  5. configureGlobalMTLS() → configureGlobalAgents()              │ │
-│  │  6. preconnectAnthropicApi() (fire-and-forget)                   │ │
-│  │  7. 其他步骤：Windows shell、cleanup 注册、scratchpad           │ │
-│  └───────────────────────────────────────────────────────────────────┘ │
-└────────────────────┬──────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  回到 preAction → runMigrations() → initSinks()                    │
-└────────────────────┬──────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  action handler (默认 interactive REPL 路径)                         │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │  → await setup() (src/setup.ts)                                  │ │
-│  │  → startDeferredPrefetches() (REPL 渲染后启动，不 await)         │ │
-│  │  → await launchRepl() (Ink UI 渲染)                              │ │
-│  └───────────────────────────────────────────────────────────────────┘ │
+│  action handler (默认 interactive REPL 路径)                            │
+│  ┌───────────────────────────────────────────────────────────────────┐  │
+│  │  → await setup() (src/setup.ts)                                   │  │
+│  │  → startDeferredPrefetches() (REPL 渲染后启动，不 await)          │  │
+│  │  → await launchRepl() (Ink UI 渲染)                               │  │
+│  └───────────────────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
@@ -2364,10 +2364,10 @@ type CleanupFunction = () => void | Promise<void>
 
 ```text
 完整 CLI 启动流程（交互式 REPL 路径）
-┌─────────────────────────────────────────────────────────────────────┐
-│  node cli.js → cli.tsx 模块加载 → 顶部环境变量设置                │
-│  → void main() 调用                                               │
-└──────────────────────────────────┬──────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│  node cli.js → cli.tsx 模块加载 → 顶部环境变量设置                               │
+│  → void main() 调用                                                              │
+└──────────────────────────────────┬───────────────────────────────────────────────┘
                                    │
                                    ├─ 快速路径匹配（见 4.8 节）
                                    │   ├─ 匹配 --version → 直接输出，return exit ✅
@@ -2376,66 +2376,66 @@ type CleanupFunction = () => void | Promise<void>
                                    │   └─ 快速路径中动态 import 失败 → 抛出异常，Node 默认打印堆栈 ❌
                                    │
                                    ▼ 不匹配
-┌─────────────────────────────────────────────────────────────────────┐
-│  --bare 检查 → 匹配则设置 CLAUDE_CODE_SIMPLE=1                       │
-│  startCapturingEarlyInput() 启动早期输入捕获                        │
-│  profileCheckpoint('cli_before_main_import')                        │
-│  动态 import('../main.js') → profileCheckpoint('cli_after_main_import') │
-│  (动态 import 失败 → 抛出异常 ❌)                                  │
-└──────────────────────────────────┬──────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────┐
+│  --bare 检查 → 匹配则设置 CLAUDE_CODE_SIMPLE=1                         │
+│  startCapturingEarlyInput() 启动早期输入捕获                           │
+│  profileCheckpoint('cli_before_main_import')                           │
+│  动态 import('../main.js') → profileCheckpoint('cli_after_main_import')│
+│  (动态 import 失败 → 抛出异常 ❌)                                      │
+└──────────────────────────────────┬─────────────────────────────────────┘
                                    │
                                    ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  main.tsx 模块加载 → 顶部预取启动：startMdmRawRead() + startKeychainPrefetch() │
-│  main() 开始 → 设置 process.env.NoDefaultCurrentDirectoryInExePath=1 │
-│  → initializeWarningHandler() → process.on('exit', ...) + SIGINT/SIGTERM 监听 │
-│  → 处理深度链接 → 处理 --assistant → 处理 ssh 命令 → 判断 isNonInteractiveSession() │
-│  → 非交互式则 stopCapturingEarlyInput() → setIsInteractive() + setClientType() │
-│  → eagerLoadSettings() → profileCheckpoint('main_before_run') → 调用 run() │
-└──────────────────────────────────┬──────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────┐
+│  main.tsx 模块加载 → 顶部预取启动：startMdmRawRead() + startKeychainPrefetch()     │
+│  main() 开始 → 设置 process.env.NoDefaultCurrentDirectoryInExePath=1               │
+│  → initializeWarningHandler() → process.on('exit', ...) + SIGINT/SIGTERM 监听      │
+│  → 处理深度链接 → 处理 --assistant → 处理 ssh 命令 → 判断 isNonInteractiveSession()│
+│  → 非交互式则 stopCapturingEarlyInput() → setIsInteractive() + setClientType()     │
+│  → eagerLoadSettings() → profileCheckpoint('main_before_run') → 调用 run()         │
+└──────────────────────────────────┬─────────────────────────────────────────────────┘
                                    │
                                    ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  run() → 创建 commander program → 配置 help → 定义命令 → program.parseAsync() │
-│  → preAction hook 触发：                                            │
-│    ├─ profileCheckpoint('preAction_start')                        │
-│    ├─ await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()]) │
-│    │  (预取失败 → 抛出异常 ❌)                                    │
-│    ├─ await init() (memoized，仅执行一次)                          │
-│    │  └─ init() 内部见 4.7 节                                      │
-│    │     ├─ ConfigParseError → 捕获 → non-interactive: gracefulShutdownSync(1) ❌ │
-│    │     │                              interactive: 显示 InvalidConfigDialog ✅ │
-│    │     └─ 其他错误 → 重新抛出 ❌                                 │
-│    ├─ profileCheckpoint('preAction_after_init')                   │
-│    ├─ initSinks() → profileCheckpoint('preAction_after_sinks')    │
-│    ├─ 处理 --plugin-dir → setInlinePlugins() + clearPluginCache() │
-│    ├─ runMigrations() → profileCheckpoint('preAction_after_migrations') │
-│    └─ void loadRemoteManagedSettings() + void loadPolicyLimits() (后台) │
-└──────────────────────────────────┬──────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│  run() → 创建 commander program → 配置 help → 定义命令 → program.parseAsync()          │
+│  → preAction hook 触发：                                                               │
+│    ├─ profileCheckpoint('preAction_start')                                             │
+│    ├─ await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])│
+│    │  (预取失败 → 抛出异常 ❌)                                                         │
+│    ├─ await init() (memoized，仅执行一次)                                              │
+│    │  └─ init() 内部见 4.7 节                                                          │
+│    │     ├─ ConfigParseError → 捕获 → non-interactive: gracefulShutdownSync(1) ❌      │
+│    │     │                              interactive: 显示 InvalidConfigDialog ✅       │
+│    │     └─ 其他错误 → 重新抛出 ❌                                                     │
+│    ├─ profileCheckpoint('preAction_after_init')                                        │
+│    ├─ initSinks() → profileCheckpoint('preAction_after_sinks')                         │
+│    ├─ 处理 --plugin-dir → setInlinePlugins() + clearPluginCache()                      │
+│    ├─ runMigrations() → profileCheckpoint('preAction_after_migrations')                │
+│    └─ void loadRemoteManagedSettings() + void loadPolicyLimits() (后台)                │
+└──────────────────────────────────┬─────────────────────────────────────────────────────┘
                                    │
                                    ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  action handler (默认 interactive REPL)：                          │
-│  ├─ 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1 (重复)                │
-│  ├─ 处理 --assistant → kairosEnabled, stash assistantTeamContext  │
-│  ├─ 提取各种 options                                              │
-│  ├─ await setup() (见 4.7 节)                                    │
-│  │  ├─ 检查 Node.js 版本 >= 18 → 不满足则 process.exit(1) ❌    │
-│  │  ├─ 检查 --dangerously-skip-permissions → root/sudo 且非 sandbox → exit(1) ❌ │
-│  │  ├─ ... (其他 setup 步骤)                                      │
-│  │  └─ process.env.NODE_ENV === 'test' → 提前 return ✅          │
-│  ├─ startDeferredPrefetches() (不 await，后台启动)                 │
-│  ├─ await launchRepl() → profileCheckpoint('cli_after_main_complete') │
-│  └─ REPL 渲染前出错 → 抛出异常，已 register 的 cleanup 执行 ❌  │
-└──────────────────────────────────┬──────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│  action handler (默认 interactive REPL)：                                       │
+│  ├─ 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1 (重复)                              │
+│  ├─ 处理 --assistant → kairosEnabled, stash assistantTeamContext                │
+│  ├─ 提取各种 options                                                            │
+│  ├─ await setup() (见 4.7 节)                                                   │
+│  │  ├─ 检查 Node.js 版本 >= 18 → 不满足则 process.exit(1) ❌                    │
+│  │  ├─ 检查 --dangerously-skip-permissions → root/sudo 且非 sandbox → exit(1) ❌│
+│  │  ├─ ... (其他 setup 步骤)                                                    │
+│  │  └─ process.env.NODE_ENV === 'test' → 提前 return ✅                         │
+│  ├─ startDeferredPrefetches() (不 await，后台启动)                              │
+│  ├─ await launchRepl() → profileCheckpoint('cli_after_main_complete')           │
+│  └─ REPL 渲染前出错 → 抛出异常，已 register 的 cleanup 执行 ❌                  │
+└──────────────────────────────────┬──────────────────────────────────────────────┘
                                    │
                                    ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  用户使用 REPL → 正常对话 → 退出（SIGINT/SIGTERM/正常 exit）        │
-│  → gracefulShutdown() 触发 → 清理终端模式 → printResumeHint() (如果适用) │
-│  → await runCleanupFunctions() (注册逆序) → executeSessionEndHooks() │
-│  → profileReport() → flush analytics → forceExit() ✅               │
-└─────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│  用户使用 REPL → 正常对话 → 退出（SIGINT/SIGTERM/正常 exit）            │
+│  → gracefulShutdown() 触发 → 清理终端模式 → printResumeHint() (如果适用)│
+│  → await runCleanupFunctions() (注册逆序) → executeSessionEndHooks()    │
+│  → profileReport() → flush analytics → forceExit() ✅                   │
+└─────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 

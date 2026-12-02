@@ -1063,44 +1063,44 @@ interface CompactMetadata {
 ### 4.6 架构与资源边界图
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        调用方 (query.ts)                                │
-│  ┌─────────────────────────────────────────────────────────────────────┐ │
-│  │  1. query() 前：microcompactMessages() (可选)                     │ │
-│  │  2. query() 中：applyCollapsesIfNeeded() (每轮开始)               │ │
-│  │  3. query() 中：autoCompactIfNeeded() (每轮结束)                 │ │
-│  │  4. withheld 时：tryReactiveCompact() / reactiveCompactOnPromptTooLong() │ │
-│  │  5. 用户触发：compactConversation() / partialCompactConversation() │ │
-│  └─────────────────────────────────────────────────────────────────────┘ │
-└────────────────────────────┬──────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────────────┐
+│                        调用方 (query.ts)                                                      │
+│  ┌─────────────────────────────────────────────────────────────────────────┐                  │
+│  │  1. query() 前：microcompactMessages() (可选)                           │                  │
+│  │  2. query() 中：applyCollapsesIfNeeded() (每轮开始)                     │                  │
+│  │  3. query() 中：autoCompactIfNeeded() (每轮结束)                        │                  │
+│  │  4. withheld 时：tryReactiveCompact() / reactiveCompactOnPromptTooLong()│                  │
+│  │  5. 用户触发：compactConversation() / partialCompactConversation()      │                  │
+│  └─────────────────────────────────────────────────────────────────────────┘                  │
+└────────────────────────────┬──────────────────────────────────────────────────────────────────┘
                              │
          ┌───────────────────┼───────────────────┐
          ▼                   ▼                   ▼
 ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
-│ microcompact.ts  │ │ contextCollapse/ │ │  compact.ts     │
-│  (工具清理)      │ │  index.ts (后台) │ │  (完整压缩)     │
+│ microcompact.ts  │ │ contextCollapse/ │ │  compact.ts      │
+│  (工具清理)      │ │  index.ts (后台) │ │  (完整压缩)      │
 └────────┬─────────┘ └────────┬─────────┘ └────────┬─────────┘
          │                   │                   │
          └───────────────────┼───────────────────┘
                              │
          ┌───────────────────┼───────────────────┐
          ▼                   ▼                   ▼
-┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
-│ autoCompact.ts   │ │ reactiveCompact.ts│ │  (其他模块)     │
-└──────────────────┘ └──────────────────┘ └──────────────────┘
+┌──────────────────┐ ┌───────────────────┐ ┌──────────────────┐
+│ autoCompact.ts   │ │ reactiveCompact.ts│ │  (其他模块)      │
+└──────────────────┘ └───────────────────┘ └──────────────────┘
                              │
                              ▼
                     ┌──────────────────┐
-                    │  Claude API     │
-                    │  (生成摘要)     │
+                    │  Claude API      │
+                    │  (生成摘要)      │
                     └──────────────────┘
                              │
                              ▼
-                    ┌──────────────────┐
-                    │  sessionStorage │
-                    │  (持久化 collapse/ │
+                    ┌───────────────────┐
+                    │  sessionStorage   │
+                    │  (持久化 collapse/│
                     │   snapshot)       │
-                    └──────────────────┘
+                    └───────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 
@@ -1134,120 +1134,120 @@ interface CompactMetadata {
 
 ────────────────────────────────────────────────────────────────────────────
 microcompactMessages() 流程（每轮 query 前调用）
-┌─────────────────────────────────────────────────────────────────────┐
-│  检查是否已执行过 → 是则跳过 ✅                                   │
-│  → clearCompactWarningSuppression()                                  │
-│  → 先尝试 time-based MC：evaluateTimeBasedTrigger()                │
-│     ├─ gap 超过阈值 → collectCompactableToolIds() → 保留最近 N 个 │
-│     │  → 直接修改其余 message.content 为 "[Old tool result content cleared]" │
-│     │  → log tengu_time_based_microcompact → resetMicrocompactState() (缓存失效) │
-│     │  → notifyCacheDeletion() → 返回 {messages} ✅               │
-│     └─ gap 未超过阈值 → 继续尝试 cached MC                        │
-│  → cached MC：检查 feature(CACHED_MICROCOMPACT) && 配置 enabled && 模型支持 && 主 thread │
-│     ├─ 是 → collectCompactableToolIds() → registerToolResult/registerToolMessage │
-│     │  → getToolResultsToDelete() → 创建 pendingCacheEdits → log tengu_cached_microcompact │
-│     │  → suppressCompactWarning() → notifyCacheDeletion() → 返回 {messages, compactionInfo} ✅ │
-│     └─ 否 → 返回 {messages} 未压缩 ✅                              │
-└─────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────────────┐
+│  检查是否已执行过 → 是则跳过 ✅                                                               │
+│  → clearCompactWarningSuppression()                                                           │
+│  → 先尝试 time-based MC：evaluateTimeBasedTrigger()                                           │
+│     ├─ gap 超过阈值 → collectCompactableToolIds() → 保留最近 N 个                             │
+│     │  → 直接修改其余 message.content 为 "[Old tool result content cleared]"                  │
+│     │  → log tengu_time_based_microcompact → resetMicrocompactState() (缓存失效)              │
+│     │  → notifyCacheDeletion() → 返回 {messages} ✅                                           │
+│     └─ gap 未超过阈值 → 继续尝试 cached MC                                                    │
+│  → cached MC：检查 feature(CACHED_MICROCOMPACT) && 配置 enabled && 模型支持 && 主 thread      │
+│     ├─ 是 → collectCompactableToolIds() → registerToolResult/registerToolMessage              │
+│     │  → getToolResultsToDelete() → 创建 pendingCacheEdits → log tengu_cached_microcompact    │
+│     │  → suppressCompactWarning() → notifyCacheDeletion() → 返回 {messages, compactionInfo} ✅│
+│     └─ 否 → 返回 {messages} 未压缩 ✅                                                         │
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 applyCollapsesIfNeeded() 流程（每轮 query 开始调用）
-┌─────────────────────────────────────────────────────────────────────┐
-│  检查 isContextCollapseEnabled() && querySource 不在禁用列表（marble_origami/compact/...） │
-│  → 否 → 直接返回 {messages} ✅                                    │
-│  → 是 → projectView(messages) 应用已 committed collapses          │
-│  → 计算 token ratio = tokens / effectiveContextWindow              │
-│  → 决策分支：                                                         │
-│     ├─ ratio < 0.9 → 返回 {messages} ✅                            │
-│     ├─ ratio >= 0.9 但 lastSpawnTokens 后增长 < 5k → 返回 {messages} ✅ │
-│     ├─ ratio >= 0.95 且有 activeSpawn → await activeSpawn → projectView() 返回 ✅ │
-│     ├─ ratio >= 0.9 且无 activeSpawn → selectCollapseSpan() → startSpawn() │
-│     │  └─ ratio >= 0.95 → await spawn → projectView() 返回 ✅      │
-│     │  └─ ratio < 0.95 → 立即返回 projectView(messages) ✅        │
-│     └─ (其他情况) → 返回 projectView(messages) ✅                  │
-│                                                                      │
-│  startSpawn() 内部：                                                 │
-│  ├─ increment generation → set armed=true                          │
-│  ├─ 异步调用 summarize() (默认 runForkedAgent(marble_origami))   │
-│  ├─ finally 中检查 currentGeneration === generation → 不同则静默丢弃结果 ❌ │
-│  ├─ summary 为空 → 记录 health.totalEmptySpawns/lastError → 不 commit → 丢弃结果 ❌ │
-│  └─ summary 有效 → commitStaged() → recordCommit() 持久化 → persistSnapshot() → notify listeners ✅ │
-└─────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  检查 isContextCollapseEnabled() && querySource 不在禁用列表（marble_origami/compact/...）         │
+│  → 否 → 直接返回 {messages} ✅                                                                     │
+│  → 是 → projectView(messages) 应用已 committed collapses                                           │
+│  → 计算 token ratio = tokens / effectiveContextWindow                                              │
+│  → 决策分支：                                                                                      │
+│     ├─ ratio < 0.9 → 返回 {messages} ✅                                                            │
+│     ├─ ratio >= 0.9 但 lastSpawnTokens 后增长 < 5k → 返回 {messages} ✅                            │
+│     ├─ ratio >= 0.95 且有 activeSpawn → await activeSpawn → projectView() 返回 ✅                  │
+│     ├─ ratio >= 0.9 且无 activeSpawn → selectCollapseSpan() → startSpawn()                         │
+│     │  └─ ratio >= 0.95 → await spawn → projectView() 返回 ✅                                      │
+│     │  └─ ratio < 0.95 → 立即返回 projectView(messages) ✅                                         │
+│     └─ (其他情况) → 返回 projectView(messages) ✅                                                  │
+│                                                                                                    │
+│  startSpawn() 内部：                                                                               │
+│  ├─ increment generation → set armed=true                                                          │
+│  ├─ 异步调用 summarize() (默认 runForkedAgent(marble_origami))                                     │
+│  ├─ finally 中检查 currentGeneration === generation → 不同则静默丢弃结果 ❌                        │
+│  ├─ summary 为空 → 记录 health.totalEmptySpawns/lastError → 不 commit → 丢弃结果 ❌                │
+│  └─ summary 有效 → commitStaged() → recordCommit() 持久化 → persistSnapshot() → notify listeners ✅│
+└────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 autoCompactIfNeeded() 流程（每轮 query 结束调用）
-┌─────────────────────────────────────────────────────────────────────┐
-│  shouldAutoCompact() 判断：                                          │
-│  ├─ 检查 DISABLE_COMPACT/DISABLE_AUTO_COMPACT → 是则返回 false ❌  │
-│  ├─ 检查 querySource 过滤（session_memory/compact/marble_origami）→ 是则返回 false ❌ │
-│  ├─ 检查 tengu_cobalt_raccoon (reactive-only) → 是则返回 false ❌  │
-│  ├─ 检查 context collapse 启用 → 是则返回 false ❌                 │
-│  ├─ 计算 token count - snipTokensFreed                             │
-│  └─ 对比阈值（effectiveContextWindow - AUTOCOMPACT_BUFFER_TOKENS） → 返回 boolean │
-│                                                                      │
-│  → shouldAutoCompact() 返回 false → 返回 {wasCompacted: false} ✅  │
-│  → 否则：                                                           │
-│     ├─ 检查 circuit breaker（consecutiveFailures >= 3）→ 是则静默跳过，返回 {wasCompacted: false} ❌ │
-│     ├─ 先尝试 session memory compact（实验性）→ 成功则直接返回 ✅ │
-│     ├─ 调用 compactConversation(..., isAutoCompact=true, ...)     │
-│     ├─ 成功 → reset consecutiveFailures=0 → 执行 post-compact cleanup ✅ │
-│     └─ 失败 → increment consecutiveFailures → 仅记录 log → 返回 {wasCompacted: false} ❌ │
-└─────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  shouldAutoCompact() 判断：                                                                         │
+│  ├─ 检查 DISABLE_COMPACT/DISABLE_AUTO_COMPACT → 是则返回 false ❌                                   │
+│  ├─ 检查 querySource 过滤（session_memory/compact/marble_origami）→ 是则返回 false ❌               │
+│  ├─ 检查 tengu_cobalt_raccoon (reactive-only) → 是则返回 false ❌                                   │
+│  ├─ 检查 context collapse 启用 → 是则返回 false ❌                                                  │
+│  ├─ 计算 token count - snipTokensFreed                                                              │
+│  └─ 对比阈值（effectiveContextWindow - AUTOCOMPACT_BUFFER_TOKENS） → 返回 boolean                   │
+│                                                                                                     │
+│  → shouldAutoCompact() 返回 false → 返回 {wasCompacted: false} ✅                                   │
+│  → 否则：                                                                                           │
+│     ├─ 检查 circuit breaker（consecutiveFailures >= 3）→ 是则静默跳过，返回 {wasCompacted: false} ❌│
+│     ├─ 先尝试 session memory compact（实验性）→ 成功则直接返回 ✅                                   │
+│     ├─ 调用 compactConversation(..., isAutoCompact=true, ...)                                       │
+│     ├─ 成功 → reset consecutiveFailures=0 → 执行 post-compact cleanup ✅                            │
+│     └─ 失败 → increment consecutiveFailures → 仅记录 log → 返回 {wasCompacted: false} ❌            │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 tryReactiveCompact() / reactiveCompactOnPromptTooLong() 流程（withheld PTL 时）
-┌─────────────────────────────────────────────────────────────────────┐
-│  tryReactiveCompact(attempt):                                        │
-│  ├─ 检查 attempt.hasAttempted → 是则返回 null ❌                    │
-│  ├─ 检查 attempt.aborted → 是则返回 null ❌                        │
-│  ├─ 检查 querySource 过滤 → 是则返回 null ❌                        │
-│  ├─ 执行 preCompact hooks → dependencies.onSuccess() 注册 (成功后调用) │
-│  ├─ 调用 reactiveCompactOnPromptTooLong()                         │
-│  ├─ 成功 → dependencies.onSuccess() 调用 → setLastSummarizedMessageId() → runPostCompactCleanup() → suppressCompactWarning() ✅ │
-│  ├─ 合并 hook userDisplayMessage → 返回 outcome ✅                  │
-│  └─ 失败 → 返回 outcome (reason 见下) ❌                            │
-│                                                                      │
-│  reactiveCompactOnPromptTooLong(messages, ...):                     │
-│  ├─ 检查 signal.aborted → 是则返回 {ok: false, reason: 'aborted'} ❌ │
-│  ├─ 检查 groupMessagesByApiRound(messages).length >= 2 → 否则返回 {ok: false, reason: 'too_few_groups'} ❌ │
-│  ├─ media size error → 检查 containsStrippableMedia() → 否则返回 {ok: false, reason: 'media_unstrippable'} ❌ │
-│  ├─ stripImagesFromMessages() (user 消息中的 image 替换为 "[image]") │
-│  ├─ 调用 compactConversation(..., skipPreCompactHooks=true)        │
-│  ├─ 捕获 PTL 错误 → 返回 {ok: false, reason: 'exhausted'} ❌         │
-│  ├─ 捕获其他错误 → 返回 {ok: false, reason: 'error'} ❌              │
-│  └─ 成功 → 返回 {ok: true, result} ✅                              │
-└─────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  tryReactiveCompact(attempt):                                                                                                  │
+│  ├─ 检查 attempt.hasAttempted → 是则返回 null ❌                                                                               │
+│  ├─ 检查 attempt.aborted → 是则返回 null ❌                                                                                    │
+│  ├─ 检查 querySource 过滤 → 是则返回 null ❌                                                                                   │
+│  ├─ 执行 preCompact hooks → dependencies.onSuccess() 注册 (成功后调用)                                                         │
+│  ├─ 调用 reactiveCompactOnPromptTooLong()                                                                                      │
+│  ├─ 成功 → dependencies.onSuccess() 调用 → setLastSummarizedMessageId() → runPostCompactCleanup() → suppressCompactWarning() ✅│
+│  ├─ 合并 hook userDisplayMessage → 返回 outcome ✅                                                                             │
+│  └─ 失败 → 返回 outcome (reason 见下) ❌                                                                                       │
+│                                                                                                                                │
+│  reactiveCompactOnPromptTooLong(messages, ...):                                                                                │
+│  ├─ 检查 signal.aborted → 是则返回 {ok: false, reason: 'aborted'} ❌                                                           │
+│  ├─ 检查 groupMessagesByApiRound(messages).length >= 2 → 否则返回 {ok: false, reason: 'too_few_groups'} ❌                     │
+│  ├─ media size error → 检查 containsStrippableMedia() → 否则返回 {ok: false, reason: 'media_unstrippable'} ❌                  │
+│  ├─ stripImagesFromMessages() (user 消息中的 image 替换为 "[image]")                                                           │
+│  ├─ 调用 compactConversation(..., skipPreCompactHooks=true)                                                                    │
+│  ├─ 捕获 PTL 错误 → 返回 {ok: false, reason: 'exhausted'} ❌                                                                   │
+│  ├─ 捕获其他错误 → 返回 {ok: false, reason: 'error'} ❌                                                                        │
+│  └─ 成功 → 返回 {ok: true, result} ✅                                                                                          │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 compactConversation() 内部核心流程
-┌─────────────────────────────────────────────────────────────────────┐
-│  (非 skipPreCompactHooks 时) 执行 preCompact hooks                │
-│  → stripImagesFromMessages() / stripReinjectedAttachments()        │
-│  → streamCompactSummary(): 优先尝试 cached prefix 共享 (runForkedAgent) → 失败则 fallback 到直接 streaming │
-│  └─ PTL 时 truncateHeadForPTLRetry() → 最多 3 次 (MAX_PTL_RETRIES) │
-│  → 清空 readFileState / loadedNestedMemoryPaths                    │
-│  → 并行重建附件：最近文件、plan、invoked skills、工具 delta、agent 状态（受预算限制） │
-│  → 执行 sessionStart hooks                                         │
-│  → 标记 post-compaction (notifyCompaction/markPostCompaction)     │
-│  → 写入 KAIROS transcript segment (如果启用)                        │
-│  → 执行 postCompact hooks                                          │
-│  → 返回 CompactionResult ✅                                        │
-│                                                                      │
-│  失败路径：                                                         │
-│  ├─ 用户 abort → 检查 signal.aborted → 抛出 APIUserAbortError ❌   │
-│  ├─ 压缩 API PTL → truncateHeadForPTLRetry() → 最多 3 次 → 超过则抛出 ERROR_MESSAGE_PROMPT_TOO_LONG ❌ │
-│  ├─ 压缩 API 其他错误 → 直接抛出 → 若启用 tengu_compact_streaming_retry 则最多 2 次 ❌ │
-│  └─ (其他错误) → 直接抛出 ❌                                        │
-└─────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  (非 skipPreCompactHooks 时) 执行 preCompact hooks                                                        │
+│  → stripImagesFromMessages() / stripReinjectedAttachments()                                               │
+│  → streamCompactSummary(): 优先尝试 cached prefix 共享 (runForkedAgent) → 失败则 fallback 到直接 streaming│
+│  └─ PTL 时 truncateHeadForPTLRetry() → 最多 3 次 (MAX_PTL_RETRIES)                                        │
+│  → 清空 readFileState / loadedNestedMemoryPaths                                                           │
+│  → 并行重建附件：最近文件、plan、invoked skills、工具 delta、agent 状态（受预算限制）                     │
+│  → 执行 sessionStart hooks                                                                                │
+│  → 标记 post-compaction (notifyCompaction/markPostCompaction)                                             │
+│  → 写入 KAIROS transcript segment (如果启用)                                                              │
+│  → 执行 postCompact hooks                                                                                 │
+│  → 返回 CompactionResult ✅                                                                               │
+│                                                                                                           │
+│  失败路径：                                                                                               │
+│  ├─ 用户 abort → 检查 signal.aborted → 抛出 APIUserAbortError ❌                                          │
+│  ├─ 压缩 API PTL → truncateHeadForPTLRetry() → 最多 3 次 → 超过则抛出 ERROR_MESSAGE_PROMPT_TOO_LONG ❌    │
+│  ├─ 压缩 API 其他错误 → 直接抛出 → 若启用 tengu_compact_streaming_retry 则最多 2 次 ❌                    │
+│  └─ (其他错误) → 直接抛出 ❌                                                                              │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 recoverFromOverflow() 流程（真正 PTL 时）
-┌─────────────────────────────────────────────────────────────────────┐
-│  检查 isContextCollapseEnabled() && querySource 不在禁用列表        │
-│  → 否 → 返回 {messages, committed: 0} ✅                            │
-│  → 是 → 对所有 staged collapse 执行 commitStaged() (同步内存状态，异步持久化) │
-│  → 返回 {messages: projectView(messages), committed: N} ✅          │
-└─────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  检查 isContextCollapseEnabled() && querySource 不在禁用列表                 │
+│  → 否 → 返回 {messages, committed: 0} ✅                                     │
+│  → 是 → 对所有 staged collapse 执行 commitStaged() (同步内存状态，异步持久化)│
+│  → 返回 {messages: projectView(messages), committed: N} ✅                   │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 禁用路径总结：

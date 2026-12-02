@@ -762,16 +762,16 @@ getMessagesForPromptSlashCommand()
                                         │
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                     processUserInput Module (Entry)                          │
+│                     processUserInput Module (Entry)                           │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
 │  │ parseSlashCommand(input) → ParsedSlashCommand                           │  │
 │  │ • Splits command name and args                                          │  │
 │  │ • Detects (MCP) suffix for MCP commands                                 │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
-│                                        │                                        │
+│                                        │                                      │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
 │  │ looksLikeCommand(commandName) → boolean                                 │  │
-│  │ • Distinguishes commands from file paths                               │  │
+│  │ • Distinguishes commands from file paths                                │  │
 │  │ • Checks for valid command characters (a-z, 0-9, :, -, _)               │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
@@ -781,39 +781,39 @@ getMessagesForPromptSlashCommand()
 │                        Commands Aggregation (getCommands)                     │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
 │  │ Load Order (Highest → Lowest Priority)                                  │  │
-│  │ 1. Bundled Skills (getBundledSkills)                                   │  │
-│  │ 2. Builtin Plugin Skills (getBuiltinPluginSkillCommands)               │  │
-│  │ 3. Skill Directory (getSkillDirCommands(cwd))                          │  │
-│  │ 4. Workflow Commands (WORKFLOW_SCRIPTS)                                │  │
-│  │ 5. Plugin Commands (getPluginCommands)                                 │  │
-│  │ 6. Plugin Skills                                                       │  │
-│  │ 7. Dynamic Skills (getDynamicSkills) → Inserted at position 6.5       │  │
-│  │ 8. Builtin Commands (COMMANDS())                                       │  │
+│  │ 1. Bundled Skills (getBundledSkills)                                    │  │
+│  │ 2. Builtin Plugin Skills (getBuiltinPluginSkillCommands)                │  │
+│  │ 3. Skill Directory (getSkillDirCommands(cwd))                           │  │
+│  │ 4. Workflow Commands (WORKFLOW_SCRIPTS)                                 │  │
+│  │ 5. Plugin Commands (getPluginCommands)                                  │  │
+│  │ 6. Plugin Skills                                                        │  │
+│  │ 7. Dynamic Skills (getDynamicSkills) → Inserted at position 6.5         │  │
+│  │ 8. Builtin Commands (COMMANDS())                                        │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ Memoization: lodash-es/memoize caches results per cwd                  │  │
+│  │ Memoization: lodash-es/memoize caches results per cwd                   │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
                                         │
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│              Command Execution (processSlashCommand)                         │
+│              Command Execution (processSlashCommand)                          │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ Type Dispatch via Discriminated Union                                  │  │
-│  │ • type: 'prompt'  → getMessagesForPromptSlashCommand()                 │  │
-│  │   ├─ context: 'inline' → Expand to current conversation               │  │
-│  │   └─ context: 'fork'   → executeForkedSlashCommand()                  │  │
-│  │ • type: 'local'   → load() + call()                                   │  │
-│  │ • type: 'local-jsx' → load() + call() + onDone callback                │  │
+│  │ Type Dispatch via Discriminated Union                                   │  │
+│  │ • type: 'prompt'  → getMessagesForPromptSlashCommand()                  │  │
+│  │   ├─ context: 'inline' → Expand to current conversation                 │  │
+│  │   └─ context: 'fork'   → executeForkedSlashCommand()                    │  │
+│  │ • type: 'local'   → load() + call()                                     │  │
+│  │ • type: 'local-jsx' → load() + call() + onDone callback                 │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ Remote Control Security Layer                                          │  │
-│  │ • REMOTE_SAFE_COMMANDS: Pre-initialization whitelist                   │  │
-│  │ • BRIDGE_SAFE_COMMANDS: Bridge mode whitelist                         │  │
-│  │ • isBridgeSafeCommand(): Checks command type and whitelist             │  │
-│  │   ├─ Prompt commands: All allowed                                      │  │
-│  │   ├─ Local commands: Only whitelisted                                  │  │
-│  │   └─ Local-JSX commands: Blocked entirely                              │  │
+│  │ Remote Control Security Layer                                           │  │
+│  │ • REMOTE_SAFE_COMMANDS: Pre-initialization whitelist                    │  │
+│  │ • BRIDGE_SAFE_COMMANDS: Bridge mode whitelist                           │  │
+│  │ • isBridgeSafeCommand(): Checks command type and whitelist              │  │
+│  │   ├─ Prompt commands: All allowed                                       │  │
+│  │   ├─ Local commands: Only whitelisted                                   │  │
+│  │   └─ Local-JSX commands: Blocked entirely                               │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
