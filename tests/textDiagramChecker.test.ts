@@ -48,3 +48,54 @@ test('ignores non-text fences even when they contain malformed diagrams', () => 
   const source = '```ts\nconst broken = `\n┌──┐\n│ 中文│\n└──┘\n`\n```\n'
   expect(checkTextDiagram('fixture.md', source)).toEqual([])
 })
+
+test('accepts ASCII, CJK, nested, and side-by-side boxes', () => {
+  const source = [
+    '┌──────┐',
+    '│ 中文 │',
+    '└──────┘',
+    '',
+    '┌──────────┐',
+    '│ ┌────┐   │',
+    '│ │ ok │   │',
+    '│ └────┘   │',
+    '└──────────┘',
+    '',
+    '┌───┐ ┌───┐',
+    '│ a │ │ b │',
+    '└───┘ └───┘',
+  ].join('\n')
+  expect(checkTextDiagram('valid.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
+test('reports a CJK row whose right border is at the wrong display cell', () => {
+  const source = '```text\n┌──────┐\n│ 中文│\n└──────┘\n```\n'
+  expect(checkTextDiagram('cjk.md', source)).toEqual([
+    expect.objectContaining({
+      line: 3,
+      code: 'BOX_ROW_WIDTH',
+      expectedColumn: 7,
+      actualColumn: 6,
+    }),
+  ])
+})
+
+test('distinguishes bottom width mismatch, missing side, and an unclosed box', () => {
+  const mismatch = '```text\n┌────┐\n│ ok │\n└───┘\n```\n'
+  expect(checkTextDiagram('width.md', mismatch)).toEqual([
+    expect.objectContaining({ line: 4, code: 'BOX_WIDTH_MISMATCH' }),
+  ])
+  const missingRight = '```text\n┌────┐\n│ ok  \n└────┘\n```\n'
+  expect(checkTextDiagram('side.md', missingRight)).toEqual([
+    expect.objectContaining({ line: 3, code: 'BOX_SIDE_MISMATCH' }),
+  ])
+  const unclosed = '```text\n┌────┐\n│ ok │\n```\n'
+  expect(checkTextDiagram('open.md', unclosed)).toEqual([
+    expect.objectContaining({ line: 2, code: 'UNCLOSED_BOX' }),
+  ])
+})
+
+test('does not interpret Markdown tables as boxes', () => {
+  const source = '```text\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```\n'
+  expect(checkTextDiagram('table.md', source)).toEqual([])
+})
