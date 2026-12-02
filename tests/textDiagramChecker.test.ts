@@ -99,3 +99,41 @@ test('does not interpret Markdown tables as boxes', () => {
   const source = '```text\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```\n'
   expect(checkTextDiagram('table.md', source)).toEqual([])
 })
+
+test('checks unique vertical connectors between box borders', () => {
+  const valid = [
+    '┌───┐', '│ a │', '└─┬─┘', '  │', '┌─▼─┐', '│ b │', '└───┘',
+  ].join('\n')
+  const invalid = valid.replace('\n  │\n', '\n │\n')
+  expect(checkTextDiagram('connector.md', `\`\`\`text\n${valid}\n\`\`\`\n`)).toEqual([])
+  expect(checkTextDiagram('connector.md', `\`\`\`text\n${invalid}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'CONNECTOR_COLUMN_MISMATCH', line: 5 }),
+  ])
+})
+
+test('checks open ancestor guides in explicit tree prefixes', () => {
+  const valid = [
+    'root', '├─ a', '│  ├─ a1', '│  └─ a2', '└─ b', '   ├─ b1',
+  ].join('\n')
+  const invalid = valid.replace('│  └─ a2', '   └─ a2')
+  expect(checkTextDiagram('tree.md', `\`\`\`text\n${valid}\n\`\`\`\n`)).toEqual([])
+  expect(checkTextDiagram('tree.md', `\`\`\`text\n${invalid}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'TREE_INDENT_MISMATCH' }),
+  ])
+  const missingContinuationGuide = valid.replace('│  ├─ a1', '│  ├─ a1\n   continuation')
+  expect(checkTextDiagram('tree.md', `\`\`\`text\n${missingContinuationGuide}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'TREE_INDENT_MISMATCH' }),
+  ])
+})
+
+test('skips ambiguous multi-connectors and tree text owned by boxes', () => {
+  const source = [
+    '┌──────────┐',
+    '│ ├─ root  │',
+    '│ │  child │',
+    '└──────────┘',
+    '│ │',
+    '▼ ▼',
+  ].join('\n')
+  expect(checkTextDiagram('ambiguous.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})

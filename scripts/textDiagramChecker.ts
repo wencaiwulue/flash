@@ -195,6 +195,103 @@ function analyzeRectangles(
   return { boxes, diagnostics }
 }
 
+function connectorColumns(line: DisplayLine): number[] {
+  const entries = [...line.cells.entries()]
+    .filter(([, segment]) => segment !== ' ')
+  if (entries.length === 0 || entries.some(([, segment]) => !'│▼▲'.includes(segment))) return []
+  return entries.map(([column]) => column)
+}
+
+function borderPoints(border: Border, characters: Set<string>): number[] {
+  return [...border.line.cells.entries()]
+    .filter(([column, segment]) => column > border.left && column < border.right && characters.has(segment))
+    .map(([column]) => column)
+}
+
+function checkConnectors(
+  path: string,
+  lines: DisplayLine[],
+  boxes: Box[],
+): TextDiagramDiagnostic[] {
+  const diagnostics: TextDiagramDiagnostic[] = []
+  const junctions = new Set(['┬', '┴', '┼'])
+  const arrows = new Set(['┬', '┴', '┼', '▼', '▲'])
+  for (let index = 0; index < lines.length; index++) {
+    if (boxes.some(box => box.top.index < index && index < box.bottom.index)) continue
+    const columns = connectorColumns(lines[index])
+    if (columns.length !== 1) continue
+    const actualColumn = columns[0]
+    const above = boxes.filter(box => box.bottom.index === index - 1)
+    const below = boxes.filter(box => box.top.index === index + 1)
+    const candidates: number[] = []
+    if (above.length === 1) candidates.push(...borderPoints(above[0].bottom, junctions))
+    if (below.length === 1) candidates.push(...borderPoints(below[0].top, arrows))
+    const uniqueCandidates = [...new Set(candidates)]
+    if (uniqueCandidates.length !== 1 || uniqueCandidates[0] === actualColumn) continue
+    diagnostics.push({
+      path, line: lines[index].number, code: 'CONNECTOR_COLUMN_MISMATCH',
+      message: 'vertical connector does not meet its unique border point',
+      expectedColumn: uniqueCandidates[0], actualColumn,
+    })
+  }
+  return diagnostics
+}
+
+function firstDifference(expected: number[], actual: number[]): { expected?: number; actual?: number } {
+  const length = Math.max(expected.length, actual.length)
+  for (let index = 0; index < length; index++) {
+    if (expected[index] !== actual[index]) return { expected: expected[index], actual: actual[index] }
+  }
+  return {}
+}
+
+function checkTreePrefixes(
+  path: string,
+  lines: DisplayLine[],
+  boxes: Box[],
+): TextDiagramDiagnostic[] {
+  const diagnostics: TextDiagramDiagnostic[] = []
+  let openAncestors: number[] = []
+  let active = false
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]
+    if (!line.text.trim() || boxes.some(box => box.top.index <= index && index <= box.bottom.index)) {
+      openAncestors = []
+      active = false
+      continue
+    }
+    const entries = [...line.cells.entries()].sort((a, b) => a[0] - b[0])
+    const branch = entries.find(([column, segment]) =>
+      (segment === '├' || segment === '└') && line.cells.get(column + 1) === '─')
+    const leadingPrefixEnd = entries.find(([, segment]) => segment !== ' ' && segment !== '│')?.[0] ?? line.width
+    const prefixEnd = branch?.[0] ?? leadingPrefixEnd
+    const prefix = entries.filter(([column]) => column < prefixEnd)
+    const validPrefix = prefix.every(([, segment]) => segment === ' ' || segment === '│')
+    const verticals = prefix.filter(([, segment]) => segment === '│').map(([column]) => column)
+    if (!validPrefix || (!branch && (!active || verticals.length === 0))) {
+      openAncestors = []
+      active = false
+      continue
+    }
+    const expected = openAncestors.filter(column => column < prefixEnd)
+    if (expected.join(',') !== verticals.join(',')) {
+      const difference = firstDifference(expected, verticals)
+      diagnostics.push({
+        path, line: line.number, code: 'TREE_INDENT_MISMATCH',
+        message: 'tree guides do not match open ancestors',
+        expectedColumn: difference.expected, actualColumn: difference.actual,
+      })
+    }
+    if (branch) {
+      const [column, segment] = branch
+      openAncestors = openAncestors.filter(ancestor => ancestor < column)
+      if (segment === '├') openAncestors.push(column)
+      active = true
+    }
+  }
+  return diagnostics
+}
+
 export function checkTextDiagram(path: string, content: string): TextDiagramDiagnostic[] {
   const diagnostics: TextDiagramDiagnostic[] = []
   for (const block of extractFencedBlocks(content)) {
@@ -207,7 +304,10 @@ export function checkTextDiagram(path: string, content: string): TextDiagramDiag
         message: 'tab in text diagram; use spaces',
       })
     }
-    diagnostics.push(...analyzeRectangles(block, path, lines).diagnostics)
+    const rectangles = analyzeRectangles(block, path, lines)
+    diagnostics.push(...rectangles.diagnostics)
+    diagnostics.push(...checkConnectors(path, lines, rectangles.boxes))
+    diagnostics.push(...checkTreePrefixes(path, lines, rectangles.boxes))
   }
   return diagnostics
 }
