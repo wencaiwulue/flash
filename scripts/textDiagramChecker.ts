@@ -134,6 +134,115 @@ function findBorders(
   return borders
 }
 
+interface ExpectedBoundary {
+  box: Box
+  side: 'left' | 'right'
+  column: number
+}
+
+interface BoundaryGroup {
+  column: number
+  boundaries: ExpectedBoundary[]
+}
+
+const SIDE_CHARACTERS = new Set([...LEFT_SIDE, ...RIGHT_SIDE])
+const SKIPPED_BOUNDARY_COST = 10_000
+
+function alignBoundaryGroups(groups: BoundaryGroup[], actual: number[]): Array<number | undefined> {
+  const rows = groups.length + 1
+  const columns = actual.length + 1
+  const costs = Array.from({ length: rows }, () => Array<number>(columns).fill(Number.POSITIVE_INFINITY))
+  costs[0][0] = 0
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < columns; j++) {
+      const cost = costs[i][j]
+      if (!Number.isFinite(cost)) continue
+      if (i < groups.length && j < actual.length) {
+        const candidate = cost + Math.abs(groups[i].column - actual[j])
+        costs[i + 1][j + 1] = Math.min(costs[i + 1][j + 1], candidate)
+      }
+      if (i < groups.length) {
+        costs[i + 1][j] = Math.min(costs[i + 1][j], cost + SKIPPED_BOUNDARY_COST)
+      }
+      if (j < actual.length) {
+        costs[i][j + 1] = Math.min(costs[i][j + 1], cost + SKIPPED_BOUNDARY_COST)
+      }
+    }
+  }
+  const assigned = Array<number | undefined>(groups.length)
+  let i = groups.length
+  let j = actual.length
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0
+      && costs[i][j] === costs[i - 1][j - 1] + Math.abs(groups[i - 1].column - actual[j - 1])) {
+      assigned[i - 1] = actual[j - 1]
+      i--
+      j--
+    } else if (i > 0 && costs[i][j] === costs[i - 1][j] + SKIPPED_BOUNDARY_COST) {
+      i--
+    } else {
+      j--
+    }
+  }
+  return assigned
+}
+
+function checkBoxInteriors(
+  path: string,
+  lines: DisplayLine[],
+  boxes: Box[],
+): TextDiagramDiagnostic[] {
+  const diagnostics: TextDiagramDiagnostic[] = []
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]
+    if (line.text.includes('\t')) continue
+    const active = boxes.filter(box => box.top.index < index && index < box.bottom.index)
+    if (active.length === 0) continue
+    const byColumn = new Map<number, ExpectedBoundary[]>()
+    for (const box of active) {
+      for (const side of ['left', 'right'] as const) {
+        const column = side === 'left' ? box.top.left : box.top.right
+        const boundaries = byColumn.get(column) ?? []
+        boundaries.push({ box, side, column })
+        byColumn.set(column, boundaries)
+      }
+    }
+    const groups = [...byColumn.entries()]
+      .map(([column, boundaries]) => ({ column, boundaries }))
+      .sort((a, b) => a.column - b.column)
+    const actual = [...line.cells.entries()]
+      .filter(([, segment]) => SIDE_CHARACTERS.has(segment))
+      .map(([column]) => column)
+      .sort((a, b) => a - b)
+    const assigned = alignBoundaryGroups(groups, actual)
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const group = groups[groupIndex]
+      const actualColumn = assigned[groupIndex]
+      for (const boundary of group.boundaries) {
+        if (actualColumn === group.column) continue
+        const right = boundary.side === 'right'
+        diagnostics.push({
+          path,
+          line: line.number,
+          code: actualColumn !== undefined && right ? 'BOX_ROW_WIDTH' : 'BOX_SIDE_MISMATCH',
+          message: actualColumn === undefined
+            ? `${boundary.side} box side is missing`
+            : `${boundary.side} box side is at the wrong display cell`,
+          expectedColumn: group.column,
+          actualColumn,
+        })
+      }
+    }
+  }
+  return diagnostics
+}
+
+function isFanoutTop(top: Border, lines: DisplayLine[]): boolean {
+  const hasSplit = [...top.line.cells.entries()].some(([column, segment]) =>
+    column > top.left && column < top.right && (segment === '┴' || segment === '┼'))
+  return hasSplit && connectorColumns(lines[top.index + 1] ?? { number: 0, text: '', cells: new Map(), width: 0 }).length > 1
+}
+
 function analyzeRectangles(
   block: FencedBlock,
   path: string,
@@ -141,16 +250,24 @@ function analyzeRectangles(
 ): RectangleAnalysis {
   const tops = lines.flatMap((line, index) => findBorders(line, index, '┌', '┐'))
   const bottoms = lines.flatMap((line, index) => findBorders(line, index, '└', '┘'))
+  const fanoutTops = new Set(tops.filter(top => isFanoutTop(top, lines)))
   const usedBottoms = new Set<Border>()
+  for (const top of fanoutTops) {
+    const bottom = bottoms.find(candidate => candidate.index > top.index
+      && candidate.left === top.left && candidate.right === top.right)
+    if (bottom) usedBottoms.add(bottom)
+  }
   const boxes: Box[] = []
   const diagnostics: TextDiagramDiagnostic[] = []
-  for (const top of [...tops].sort((a, b) => b.index - a.index || b.left - a.left)) {
+  for (const top of [...tops].filter(top => !fanoutTops.has(top))
+    .sort((a, b) => b.index - a.index || b.left - a.left)) {
     const available = bottoms.filter(bottom => bottom.index > top.index && !usedBottoms.has(bottom))
-    const aligned = available.filter(candidate => candidate.left === top.left || candidate.right === top.right)
-    const nearestIndex = aligned.length > 0 ? Math.min(...aligned.map(candidate => candidate.index)) : -1
-    const nearest = aligned.filter(candidate => candidate.index === nearestIndex)
+    const nearestIndex = available.length > 0 ? Math.min(...available.map(candidate => candidate.index)) : -1
+    const nearest = available.filter(candidate => candidate.index === nearestIndex)
     const bottom = nearest.find(candidate => candidate.left === top.left && candidate.right === top.right)
-      ?? nearest[0]
+      ?? nearest.sort((a, b) =>
+        Math.abs(a.left - top.left) + Math.abs(a.right - top.right)
+        - Math.abs(b.left - top.left) - Math.abs(b.right - top.right))[0]
     if (!bottom) {
       diagnostics.push({
         path, line: top.line.number, code: 'UNCLOSED_BOX',
@@ -162,8 +279,7 @@ function analyzeRectangles(
     usedBottoms.add(bottom)
     const interior = lines.slice(top.index + 1, bottom.index)
     const hasSideEvidence = interior.some(line =>
-      LEFT_SIDE.has(line.cells.get(top.left) ?? '')
-      || RIGHT_SIDE.has(line.cells.get(top.right) ?? ''))
+      [...line.cells.values()].some(segment => SIDE_CHARACTERS.has(segment)))
     if (interior.length > 0 && !hasSideEvidence) continue
     boxes.push({ top, bottom })
     if (bottom.left !== top.left || bottom.right !== top.right) {
@@ -173,37 +289,15 @@ function analyzeRectangles(
         expectedColumn: top.right, actualColumn: bottom.right,
       })
     }
-    for (let index = top.index + 1; index < bottom.index; index++) {
-      const line = lines[index]
-      if (line.text.includes('\t')) continue
-      if (!LEFT_SIDE.has(line.cells.get(top.left) ?? '')) {
-        diagnostics.push({
-          path, line: line.number, code: 'BOX_SIDE_MISMATCH',
-          message: 'left box side is missing or shifted',
-          expectedColumn: top.left, actualColumn: line.cells.get(top.left) ? top.left : undefined,
-        })
-      }
-      if (RIGHT_SIDE.has(line.cells.get(top.right) ?? '')) continue
-      const actualRight = [...line.cells.entries()]
-        .filter(([column, segment]) => column > top.left && RIGHT_SIDE.has(segment))
-        .sort((a, b) => Math.abs(a[0] - top.right) - Math.abs(b[0] - top.right) || a[0] - b[0])[0]?.[0]
-      diagnostics.push(actualRight === undefined ? {
-        path, line: line.number, code: 'BOX_SIDE_MISMATCH',
-        message: 'right box side is missing', expectedColumn: top.right,
-      } : {
-        path, line: line.number, code: 'BOX_ROW_WIDTH',
-        message: 'right box side is at the wrong display cell',
-        expectedColumn: top.right, actualColumn: actualRight,
-      })
-    }
   }
+  diagnostics.push(...checkBoxInteriors(path, lines, boxes))
   return { boxes, diagnostics }
 }
 
 function connectorColumns(line: DisplayLine): number[] {
   const entries = [...line.cells.entries()]
     .filter(([, segment]) => segment !== ' ')
-  if (entries.length === 0 || entries.some(([, segment]) => !'│▼▲'.includes(segment))) return []
+  if (entries.length === 0 || entries.some(([, segment]) => !'│▼▲↓↑'.includes(segment))) return []
   return entries.map(([column]) => column)
 }
 
@@ -272,7 +366,8 @@ function checkTreePrefixes(
     }
     const entries = [...line.cells.entries()].sort((a, b) => a[0] - b[0])
     const branch = entries.find(([column, segment]) =>
-      (segment === '├' || segment === '└') && line.cells.get(column + 1) === '─')
+      (segment === '├' || segment === '└') && line.cells.get(column + 1) === '─'
+      && line.cells.get(column + 2) !== '─')
     const leadingPrefixEnd = entries.find(([, segment]) => segment !== ' ' && segment !== '│')?.[0] ?? line.width
     const prefixEnd = branch?.[0] ?? leadingPrefixEnd
     const prefix = entries.filter(([column]) => column < prefixEnd)

@@ -129,6 +129,22 @@ test('attributes a shifted nested right border to the nearest vertical bar', () 
   ])
 })
 
+test('assigns nested right borders monotonically instead of letting a parent reuse a child bar', () => {
+  const source = [
+    '┌────┐',
+    '│ ┌─┐│',
+    '│ │ x│  │',
+    '│ └─┘│',
+    '└────┘',
+  ].join('\n')
+  const diagnostics = checkTextDiagram('nested-owner.md', `\`\`\`text\n${source}\n\`\`\`\n`)
+  expect(diagnostics).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: 'BOX_ROW_WIDTH', expectedColumn: 4, actualColumn: 5 }),
+    expect.objectContaining({ code: 'BOX_ROW_WIDTH', expectedColumn: 5, actualColumn: 8 }),
+  ]))
+  expect(diagnostics).toHaveLength(2)
+})
+
 test('checks unique vertical connectors between box borders', () => {
   const valid = [
     '┌───┐', '│ a │', '└─┬─┘', '  │', '┌─▼─┐', '│ b │', '└───┘',
@@ -187,4 +203,33 @@ test('accepts a fan-out bordered by corners but without vertical box sides', () 
     '          └───────┼────────┘',
   ].join('\n')
   expect(checkTextDiagram('fanout.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+  const openFanout = [
+    '          ┌───────┴────────┐',
+    '          ▼                ▼',
+    '        SPEC               PLAN',
+  ].join('\n')
+  expect(checkTextDiagram('fanout.md', `\`\`\`text\n${openFanout}\n\`\`\`\n`)).toEqual([])
+})
+
+test('pairs a real box whose bottom corners are both shifted', () => {
+  const source = [
+    '┌───┐',
+    '│ a │',
+    '  └───┘',
+  ].join('\n')
+  expect(checkTextDiagram('shifted.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ line: 4, code: 'BOX_WIDTH_MISMATCH' }),
+  ])
+})
+
+test('does not treat horizontal flow branches or Unicode down arrows as trees', () => {
+  const source = [
+    '              │ 启用                    │ 禁用',
+    '              │                         └───────────┐',
+    '              ▼                                     ▼',
+    '   ┌────┴────┐',
+    '   ↓         ↓',
+    ' dist/main.js  dist/sdk.mjs',
+  ].join('\n')
+  expect(checkTextDiagram('flow-branches.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
