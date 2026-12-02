@@ -119,6 +119,7 @@ type MutationWorkerRole =
   | 'locked-writer'
   | 'lock-holder'
   | 'in-process-reentrancy'
+  | 'in-process-tombstone-reentrancy'
 
 function spawnMutationWorker(
   role: MutationWorkerRole,
@@ -1039,6 +1040,42 @@ describe('Session transcript mutation locking', () => {
       const content = await readFile(transcriptPath, 'utf8')
       expect(content).toContain('async-uuid')
       expect(content).toContain('reentrant-title')
+    } finally {
+      worker.kill()
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('defers sync metadata until an in-process tombstone finishes its positional rewrite', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-tombstone-reentrant-'))
+    const sessionId = randomUUID()
+    const transcriptPath = join(testTempDir, `${sessionId}.jsonl`)
+    await writeFile(
+      transcriptPath,
+      [
+        JSON.stringify({ type: 'user', uuid: 'prefix-uuid' }),
+        JSON.stringify({ type: 'user', uuid: 'target-uuid' }),
+        JSON.stringify({ type: 'user', uuid: 'survivor-uuid' }),
+        '',
+      ].join('\n'),
+    )
+    const worker = spawnMutationWorker(
+      'in-process-tombstone-reentrancy',
+      testTempDir,
+      sessionId,
+      transcriptPath,
+    )
+
+    try {
+      await waitForMutationWorker(worker)
+      const entries = (await readFile(transcriptPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line))
+      expect(entries.some(entry => entry.uuid === 'target-uuid')).toBe(false)
+      expect(entries.some(entry => entry.uuid === 'survivor-uuid')).toBe(true)
+      expect(entries.at(-1)?.customTitle).toBe('deferred-title')
     } finally {
       worker.kill()
       await rm(testTempDir, { recursive: true, force: true })

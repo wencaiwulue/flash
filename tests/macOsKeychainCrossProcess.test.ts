@@ -104,6 +104,48 @@ async function run() {
         '{{PROJECT_ROOT}}/src/utils/secureStorage/macOsKeychainHelpers'
       );
       console.log('MARKER_INIT:', ensureKeychainCacheVersion() ?? '');
+    } else if (action === 'repairMarkerTouchBarrier') {
+      const fs = await import('fs');
+      const { mock } = await import('bun:test');
+      const { join } = await import('path');
+      const marker = join(process.env.CLAUDE_CONFIG_DIR!, '.keychain-cache-version.json');
+      const originalReadFileSync = fs.readFileSync;
+      let markerReads = 0;
+      mock.module('fs', () => ({
+        ...fs,
+        readFileSync: (path, ...args) => {
+          const result = originalReadFileSync(path, ...args);
+          if (path === marker) {
+            markerReads++;
+            if (markerReads === 2) {
+              // The repair has now observed corruption but has not renamed yet.
+              fs.writeFileSync(marker + '.repair-ready', '');
+              const deadline = Date.now() + 5000;
+              while (!fs.existsSync(marker + '.touch-done')) {
+                if (Date.now() > deadline) {
+                  throw new Error('timed out waiting for marker touch');
+                }
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+              }
+            }
+          }
+          return result;
+        },
+      }));
+      const { ensureKeychainCacheVersion } = await import(
+        '{{PROJECT_ROOT}}/src/utils/secureStorage/macOsKeychainHelpers?repair-barrier'
+      );
+      const repaired = ensureKeychainCacheVersion();
+      console.log('MARKER_INIT:', repaired ?? '');
+    } else if (action === 'touchMarkerObserve') {
+      const fs = (await import('fs')).default;
+      touchKeychainCacheVersion();
+      let observed = 'corrupt';
+      try {
+        observed = JSON.parse(fs.readFileSync(getKeychainCacheVersionPath(), 'utf8')).version;
+      } catch {}
+      console.log('TOUCH_OBSERVED:', observed);
+      fs.writeFileSync(getKeychainCacheVersionPath() + '.touch-done', '');
     }
   } catch (error) {
     console.error('ERROR:', String(error));
@@ -313,6 +355,44 @@ describe('macOS Keychain Cross-Process Behavior', () => {
     const files = await readdir(tempDir)
     expect(files.filter(file => file.includes('.keychain-cache-version.json.tmp-'))).toEqual([])
   })
+
+  test('cross-process: corrupt-marker repair cannot overwrite a successful touch', async () => {
+    await writeFile(getKeychainCacheVersionPath(), 'not-json', { mode: 0o600 })
+    const repairPromise = spawnBunHelper('repairMarkerTouchBarrier')
+    const readyPath = getKeychainCacheVersionPath() + '.repair-ready'
+    const deadline = Date.now() + 5000
+    while (!require('fs').existsSync(readyPath)) {
+      if (Date.now() > deadline) {
+        const result = await repairPromise
+        throw new Error(`repair did not reach its re-read barrier: ${JSON.stringify(result)}`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    const touchPromise = spawnBunHelper('touchMarkerObserve')
+    const [repair, touch] = await Promise.all([repairPromise, touchPromise])
+
+    expect({ repair: repair.success, touch: touch.success }).toEqual({
+      repair: true,
+      touch: true,
+    })
+    const repairedVersion = repair.stdout.match(/MARKER_INIT:\s*([a-z0-9-]+)/)?.[1]
+    const touchedVersion = touch.stdout.match(/TOUCH_OBSERVED:\s*([^\s]+)/)?.[1]
+    const finalVersion = JSON.parse(
+      await readFile(getKeychainCacheVersionPath(), 'utf8'),
+    ).version
+    expect(repairedVersion).toBeTruthy()
+    expect(touchedVersion).toBeTruthy()
+
+    if (touchedVersion === 'corrupt') {
+      // The touch could not lock while repair held the marker lock. Repair
+      // completes from its locked re-read; no newer invalidation was published.
+      expect(finalVersion).toBe(repairedVersion)
+    } else {
+      // If touch published a newer version, a stale repair must not overwrite it.
+      expect(finalVersion).toBe(touchedVersion)
+    }
+    expect(isKeychainCacheVersionCurrent(finalVersion)).toBe(true)
+  }, 15000)
 
   test('cross-process: clearKeychainCache updates marker, another sees it', async () => {
     // First process writes marker and stores cache with version

@@ -186,4 +186,63 @@ if (role === 'in-process-reentrancy') {
   process.exit(0)
 }
 
+if (role === 'in-process-tombstone-reentrancy') {
+  const realFs = await import('fs/promises')
+  const realOpen = realFs.open
+  let notifyTruncated!: () => void
+  let continueRewrite!: () => void
+  const truncated = new Promise<void>(resolve => {
+    notifyTruncated = resolve
+  })
+  const rewriteMayContinue = new Promise<void>(resolve => {
+    continueRewrite = resolve
+  })
+
+  mock.module('fs/promises', () => ({
+    ...realFs,
+    open: async (
+      path: Parameters<typeof realOpen>[0],
+      flags: Parameters<typeof realOpen>[1],
+      ...rest: unknown[]
+    ) => {
+      const fh = await realOpen(path, flags, ...(rest as []))
+      if (String(path) === transcriptPath && flags === 'r+') {
+        const originalTruncate = fh.truncate.bind(fh)
+        fh.truncate = async (len: number) => {
+          await originalTruncate(len)
+          // Pause after truncation but before removeMessageByUuid writes the
+          // surviving suffix back to its new position.
+          notifyTruncated()
+          await rewriteMayContinue
+        }
+      }
+      return fh
+    },
+  }))
+
+  const { switchSession } = await import(
+    join(projectRoot, 'src/bootstrap/state.ts')
+  )
+  const {
+    flushSessionStorage,
+    removeTranscriptMessage,
+    saveCustomTitle,
+    setSessionFileForTesting,
+  } = await import(join(projectRoot, 'src/utils/sessionStorage.ts'))
+
+  switchSession(sessionId as never, dirname(transcriptPath))
+  setSessionFileForTesting(transcriptPath)
+  const pendingRemoval = removeTranscriptMessage('target-uuid' as never)
+  await truncated
+  await saveCustomTitle(sessionId as never, 'deferred-title', transcriptPath)
+  const contentBeforeRewrite = await readFile(transcriptPath, 'utf8')
+  if (contentBeforeRewrite.includes('deferred-title')) {
+    throw new Error('sync metadata executed inside the tombstone RMW window')
+  }
+  continueRewrite()
+  await pendingRemoval
+  await flushSessionStorage()
+  process.exit(0)
+}
+
 throw new Error(`Unknown session mutation worker role: ${role}`)

@@ -105,6 +105,8 @@ export async function pruneCache(cacheRoot: string): Promise<void> {
     let freedBytes = 0
     for (const entry of cacheEntries) {
       if (now - entry.mtimeMs > CACHE_TTL_MS) {
+        // A cache hit can acquire a lease after enumeration but before rm.
+        if ((cachedActivePaths.get(entry.path) ?? 0) > 0) continue
         try {
           await rm(entry.path, { recursive: true, force: true })
           removed++
@@ -173,6 +175,7 @@ async function load(
   const metadataPath = join(destination, '.skillhub.json')
 
   // Try cache first
+  let cacheError: unknown
   try {
     const [content, metadata] = await Promise.all([
       readFile(manifestPath, 'utf8'),
@@ -194,7 +197,8 @@ async function load(
       totalBytes: metadata.totalBytes,
       fetchMethod: 'skillhub-cache',
     }
-  } catch {
+  } catch (error) {
+    cacheError = error
     // Cache miss or incomplete extraction.
   }
 
@@ -238,6 +242,12 @@ async function load(
       JSON.stringify({ fileCount: files.length, totalBytes }),
       { mode: 0o600 },
     )
+    if ((cachedActivePaths.get(destination) ?? 0) > 0) {
+      // A failed cache read does not invalidate another caller's live lease.
+      // Preserve the directory and retry the refresh after that lease releases.
+      logForDebugging(`[skills] Skipping refresh of leased cache path: ${destination}`)
+      throw cacheError
+    }
     await rm(destination, { recursive: true, force: true })
     await mkdir(cacheRoot, { recursive: true, mode: 0o700 })
     await rename(staging, destination)

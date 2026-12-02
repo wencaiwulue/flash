@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { feature } from 'bun:bundle'
 import { createServer, type Server } from 'http'
-import { mkdtemp, readFile, rm, stat } from 'fs/promises'
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { strToU8, zipSync } from 'fflate'
 import { getTurnZeroSkillDiscovery } from '../src/services/skillSearch/prefetch.ts'
@@ -23,6 +23,7 @@ import {
   releaseCachedSkill,
 } from '../src/services/skillSearch/remoteSkillLoader.ts'
 import { getClaudeConfigHomeDir } from '../src/utils/envUtils.ts'
+import { SkillHubClient } from '../src/services/skillSearch/skillhubClient.ts'
 
 const { SkillTool } = await import('../src/tools/SkillTool/SkillTool.ts')
 const remoteSkillExecutionTest = feature('EXPERIMENTAL_SKILL_SEARCH')
@@ -163,6 +164,82 @@ describe('SkillHub discovery and loading', () => {
       expect(updated.content).toBe('updated instructions')
     } finally {
       for (const skillPath of leasedPaths) releaseCachedSkill(skillPath)
+    }
+  })
+
+  test('rechecks an expired cache lease acquired between enumeration and removal', async () => {
+    const expired = await loadRemoteSkill('default/demo', skillUrl(), { cacheDir })
+    releaseCachedSkill(expired.skillPath)
+    const expiredDate = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    await utimes(expired.skillPath, expiredDate, expiredDate)
+
+    const realFs = await import('fs/promises')
+    const realStat = realFs.stat
+    const expiredVersionClient = new SkillHubClient({
+      baseUrl,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 0, data: { version: '1.0.0' } }), {
+          headers: { 'content-type': 'application/json' },
+        }),
+    })
+    let reacquired: Awaited<ReturnType<typeof loadRemoteSkill>> | undefined
+    let acquireOnRemove = true
+    mock.module('fs/promises', () => ({
+      ...realFs,
+      stat: async (path: Parameters<typeof realStat>[0]) => {
+        const result = await realStat(path)
+        if (String(path) === expired.skillPath && acquireOnRemove) {
+          acquireOnRemove = false
+          // A query-only URL difference avoids joining the outer in-flight
+          // request while resolving to the exact same cache key.
+          reacquired = await loadRemoteSkill('default/demo', `${skillUrl()}?lease=1`, {
+            cacheDir,
+            client: expiredVersionClient,
+          })
+        }
+        return result
+      },
+    }))
+
+    let refreshed: Awaited<ReturnType<typeof loadRemoteSkill>> | undefined
+    try {
+      version = '2.0.0'
+      refreshed = await loadRemoteSkill('default/demo', skillUrl(), { cacheDir })
+      expect(reacquired?.skillPath).toBe(expired.skillPath)
+      expect((await stat(expired.skillPath)).isDirectory()).toBe(true)
+    } finally {
+      if (reacquired) releaseCachedSkill(reacquired.skillPath)
+      if (refreshed) releaseCachedSkill(refreshed.skillPath)
+      mock.module('fs/promises', () => realFs)
+    }
+  })
+
+  test('does not replace a leased cache directory after a cache-read failure', async () => {
+    const first = await loadRemoteSkill('default/demo', skillUrl(), { cacheDir })
+    const destination = first.skillPath
+    await writeFile(join(destination, '.skillhub.json'), 'not-json')
+    await writeFile(join(destination, 'lease-sentinel'), 'still in use')
+    packageEntries['SKILL.md'] = strToU8('refreshed instructions')
+
+    let cacheError: unknown
+    try {
+      await loadRemoteSkill('default/demo', skillUrl(), { cacheDir })
+    } catch (error) {
+      cacheError = error
+    }
+    expect(cacheError).toBeInstanceOf(SyntaxError)
+    expect(await readFile(join(destination, 'lease-sentinel'), 'utf8')).toBe(
+      'still in use',
+    )
+
+    releaseCachedSkill(destination)
+    const retry = await loadRemoteSkill('default/demo', skillUrl(), { cacheDir })
+    try {
+      expect(retry.cacheHit).toBe(false)
+      expect(retry.content).toBe('refreshed instructions')
+    } finally {
+      releaseCachedSkill(retry.skillPath)
+      releaseCachedSkill(destination)
     }
   })
 

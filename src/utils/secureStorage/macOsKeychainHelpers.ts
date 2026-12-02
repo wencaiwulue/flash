@@ -19,6 +19,7 @@ import { randomUUID } from 'crypto'
 import { createHash } from 'crypto'
 import { userInfo } from 'os'
 import {
+  existsSync,
   linkSync,
   mkdirSync,
   readFileSync,
@@ -29,6 +30,7 @@ import {
 import { dirname, join } from 'path'
 import { getOauthConfig } from 'src/constants/oauth.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
+import { lockSync } from '../lockfile.js'
 import type { SecureStorageData } from './types.js'
 
 // Suffix distinguishing the OAuth credentials keychain entry from the legacy
@@ -112,6 +114,27 @@ function logMarkerFailure(operation: string, error: unknown): void {
   }
 }
 
+const keychainMarkerLockWaitArray = new Int32Array(new SharedArrayBuffer(4))
+
+function acquireKeychainMarkerLock(
+  marker: string,
+  retries: number,
+): () => void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return lockSync(marker, { stale: 10_000, retries: 0 })
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== 'ELOCKED' ||
+        attempt >= retries
+      ) {
+        throw error
+      }
+      Atomics.wait(keychainMarkerLockWaitArray, 0, 0, 10 * 2 ** attempt)
+    }
+  }
+}
+
 export function readKeychainCacheVersion(): string | null {
   try {
     const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
@@ -142,15 +165,19 @@ export function ensureKeychainCacheVersion(): string | null {
     } catch (error) {
       if ((error as { code?: string }).code !== 'EEXIST') return null
 
-      // Prefer a complete marker published by another process. If the marker
-      // is still corrupt, atomically replace it once with our complete temp.
-      const current = readKeychainCacheVersion()
-      if (current) return current
+      // Serialize the re-read and repair with touchKeychainCacheVersion. The
+      // re-read must happen inside the lock: otherwise a paused repair can
+      // overwrite a newer invalidation published after its unlocked read.
+      // Bounded retries let concurrent repairs adopt the winner; failure
+      // degrades to real keychain reads rather than throwing from read paths.
+      const release = acquireKeychainMarkerLock(marker, 5)
       try {
+        const current = readKeychainCacheVersion()
+        if (current) return current
         renameSync(temporary, marker)
         return version
-      } catch {
-        return null
+      } finally {
+        release()
       }
     }
   } catch {
@@ -166,8 +193,15 @@ export function ensureKeychainCacheVersion(): string | null {
 
 export function touchKeychainCacheVersion(): void {
   let temporary: string | null = null
+  let release: (() => void) | null = null
   try {
     const marker = getKeychainCacheVersionPath()
+    // proper-lockfile requires its target to exist. First creation needs no
+    // repair/touch serialization; an existing marker is locked before write+
+    // rename so it cannot overtake or overwrite a concurrent repair section.
+    if (existsSync(marker)) {
+      release = acquireKeychainMarkerLock(marker, 0)
+    }
     temporary = `${marker}.tmp-${process.pid}-${randomUUID()}`
     writeFileSync(temporary, JSON.stringify({ version: randomUUID() }), {
       mode: 0o600,
@@ -178,6 +212,13 @@ export function touchKeychainCacheVersion(): void {
     // Cross-process invalidation is best-effort; local storage must continue.
     logMarkerFailure('cache-version marker update', error)
   } finally {
+    if (release) {
+      try {
+        release()
+      } catch (error) {
+        logMarkerFailure('cache-version marker unlock', error)
+      }
+    }
     if (temporary) {
       try {
         unlinkSync(temporary)

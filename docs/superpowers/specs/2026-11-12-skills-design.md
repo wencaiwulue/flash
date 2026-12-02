@@ -125,7 +125,7 @@ policySettings (企业) > userSettings (用户) > projectSettings (项目，从c
 | 变更检测debounce 300ms | 快速多次变更合并为一次重载，300ms延迟 | 避免频繁重载，防止死锁 | 立即重载: 可能死锁 | 延迟感知 | skillChangeDetector.ts 43, 258-280 |
 | chokidar usePolling (Bun) | Bun的fs.watch有PathWatcherManager死锁问题，用stat polling替代 | 稳定性优先 | 用fs.watch: 可能死锁 | 性能略低 | skillChangeDetector.ts 63, 111-133 |
 | 文件稳定性等待 | 等待1000ms稳定，500ms轮询 | 避免读写竞争 | 不等待: 可能读到部分写入 | 延迟感知 | skillChangeDetector.ts 28-34, 114-120 |
-| 远程技能缓存 TTL/上限与租约 | cache miss 写入前调用 `pruneCache`；先移除超过 7 天的无租约条目，再按 mtime 从旧到新裁到 50 条；两处 active 检查均只跳过 count>0 | 限制长期磁盘占用，同时保护仍在执行的消费者 | 永久 active Set：没有生产 release 时 TTL/上限失效；后台定时清理：额外生命周期与竞态 | 清理只在后续 cache miss 触发；租约未配对会延迟清理 | remoteSkillLoader.ts `pruneCache`/`loadRemoteSkill`/`releaseCachedSkill`；skillsLifecycle.test.ts aged-leased、容量与并发用例 |
+| 远程技能缓存 TTL/上限与租约 | cache miss 写入前调用 `pruneCache`；先移除超过 7 天的无租约条目，再按 mtime 从旧到新裁到 50 条；TTL 与容量两次删除都在 `rm` 前重新检查 count>0，防止枚举后新租约被误删；cache-read 失败后的 refresh 若发现 destination 已持租约，则记录 skip、清理 staging 并重抛原 cache 错误，不删除目录，release 后下次调用重试 | 限制长期磁盘占用，同时保护仍在执行的消费者；枚举检查和删除不是同一原子操作，因此必须在每个删除点复检 | 永久 active Set：没有生产 release 时 TTL/上限失效；只在枚举时检查：stat/下载/写 staging 期间的新租约仍会被 rm；后台定时清理：额外生命周期与竞态 | 清理只在后续 cache miss 触发；租约未配对会延迟清理；持租约 refresh 本次失败而非提供新内容 | remoteSkillLoader.ts `pruneCache`/`load`/`loadRemoteSkill`/`releaseCachedSkill`；skillsLifecycle.test.ts aged-leased、容量与并发用例；remoteSkills.test.ts 的 stat 后取租约和 leased-corrupt-cache/retry 回归 [B3-skills-08/10] |
 
 ## 3. 目标与非目标
 
