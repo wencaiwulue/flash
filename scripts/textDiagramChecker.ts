@@ -255,7 +255,8 @@ function analyzeRectangles(
 ): RectangleAnalysis {
   const tops = lines.flatMap((line, index) => findBorders(line, index, '┌', '┐'))
   const bottoms = lines.flatMap((line, index) => findBorders(line, index, '└', '┘'))
-    .filter(bottom => !isMergeBottom(bottom))
+    .filter(bottom => !isMergeBottom(bottom) || tops.some(top => top.index < bottom.index
+      && top.left === bottom.left && top.right === bottom.right))
   const fanoutTops = new Set(tops.filter(top => isFanoutTop(top, lines)))
   const usedBottoms = new Set<Border>()
   for (const top of fanoutTops) {

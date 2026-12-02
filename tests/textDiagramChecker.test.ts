@@ -243,3 +243,8 @@ test('keeps staggered side-by-side boxes with their own bottoms', () => {
   ].join('\n')
   expect(checkTextDiagram('staggered.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
+
+test('keeps a matching outer bottom that contains a connector junction', () => {
+  const source = ['┌────┐', '│ a  │', '└──┼─┘'].join('\n')
+  expect(checkTextDiagram('junction.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
