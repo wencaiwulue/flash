@@ -749,16 +749,27 @@ export type TeamContextAttachment = {
 
 const ATTACHMENT_PRODUCER_TIMEOUT_MS = 1000
 
-function settleAttachmentProducers<T>(
+async function settleAttachmentProducers<T>(
   producers: Promise<T>[],
 ): Promise<PromiseSettledResult<T>[]> {
-  return Promise.allSettled(
+  const results = await Promise.allSettled(
     producers.map(producer => withTimeout(
       producer,
       ATTACHMENT_PRODUCER_TIMEOUT_MS,
       'Attachment producer timed out',
     )),
   )
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      const reason = toError(result.reason)
+      logForDebugging(
+        `Attachment producer ${index} rejected: ${reason.message}`,
+        { level: 'warn' },
+      )
+      logError(result.reason)
+    }
+  })
+  return results
 }
 
 /**

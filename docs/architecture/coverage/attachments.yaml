@@ -49,3 +49,4 @@ groups:
     summary: 附件去重、错误隔离、超时、PDF 和日期边界测试
     files:
       - tests/attachments.test.ts
+      - tests/attachmentProducerLogging.test.ts
