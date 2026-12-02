@@ -746,40 +746,40 @@ QueryEngine.submitMessage()
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    调用方 (SDK/CLI)                               │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │  createSdkQuery() / ask() / QueryEngine.submitMessage()    │ │
-│  └───────────────────────────────────────────────────────────────┘ │
+│                    调用方 (SDK/CLI)                                 │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │  createSdkQuery() / ask() / QueryEngine.submitMessage()       │  │
+│  └───────────────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
                          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│                   src/QueryEngine.ts                               │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │  跨轮次状态：mutableMessages, readFileCache,                │ │
-│  │  permissionDenials, totalUsage, abortController              │ │
-│  └───────────────────────────────────────────────────────────────┘ │
+│                   src/QueryEngine.ts                                │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │  跨轮次状态：mutableMessages, readFileCache,                  │  │
+│  │  permissionDenials, totalUsage, abortController               │  │
+│  └───────────────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
                          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    src/query.ts                                    │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │  query() / queryLoop() — 单轮模型-工具循环                │ │
-│  │  State: messages, autoCompactTracking,                      │ │
-│  │  maxOutputTokensRecoveryCount, turnCount, ...              │ │
-│  └───────────────────────────────────────────────────────────────┘ │
+│                    src/query.ts                                     │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │  query() / queryLoop() — 单轮模型-工具循环                    │  │
+│  │  State: messages, autoCompactTracking,                        │  │
+│  │  maxOutputTokensRecoveryCount, turnCount, ...                 │  │
+│  └───────────────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
          ▼               ▼               ▼
-┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
-│  src/utils/     │ │  Claude API    │ │  工具执行层     │
-│  queryHelpers.ts│ │  (模型调用)    │ │  (runTools /   │
-│  normalizeMessage│ │                │ │   StreamingTool)│
-│  handleOrphaned │ │                │ │                │
-│  extractReadFiles│ │                │ │                │
-└─────────────────┘ └─────────────────┘ └─────────────────┘
+┌──────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│  src/utils/      │ │  Claude API     │ │  工具执行层     │
+│  queryHelpers.ts │ │  (模型调用)     │ │  (runTools /    │
+│  normalizeMessage│ │                 │ │   StreamingTool)│
+│  handleOrphaned  │ │                 │ │                 │
+│  extractReadFiles│ │                 │ │                 │
+└──────────────────┘ └─────────────────┘ └─────────────────┘
          │                   │                   │
          └───────────────────┼───────────────────┘
                              ▼
@@ -801,57 +801,57 @@ QueryEngine.submitMessage()
 用户消息进入 QueryEngine.submitMessage()
        │
        ▼
-┌─────────────────────────────────────┐
-│  processUserInput()               │
-│  └─► 处理斜杠命令，检查是否继续 │
-└────────┬────────────────────────────┘
+┌────────────────────────────────────────┐
+│  processUserInput()                    │
+│  └─► 处理斜杠命令，检查是否继续        │
+└────────┬───────────────────────────────┘
+         │
+         ▼
+┌────────────────────────────────────────────┐
+│  用户消息提前持久化                        │
+│  ├─► 非 bare 模式：await recordTranscript()│
+│  └─► bare 模式：void recordTranscript()    │
+└────────┬───────────────────────────────────┘
          │
          ▼
 ┌─────────────────────────────────────┐
-│  用户消息提前持久化              │
-│  ├─► 非 bare 模式：await recordTranscript() │
-│  └─► bare 模式：void recordTranscript()   │
-└────────┬────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────┐
-│  yield buildSystemInitMessage()  │
+│  yield buildSystemInitMessage()     │
 └────────┬────────────────────────────┘
          │
          ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  进入 query() 循环（单次模型-工具轮次）                 │
-│  ┌───────────────────────────────────────────────────────┐ │
-│  │  1. 历史压缩（snip / micro-compact / context-  │ │
-│  │     collapse / auto-compact）                       │ │
-│  │  2. 调用模型（deps.callModel()）                   │ │
-│  │  3. 检查 withheld 可恢复错误                        │ │
-│  │  4. 执行工具（StreamingToolExecutor 或 runTools()）│ │
-│  │  5. 检查终止条件（maxTurns / maxBudget / abort） │ │
-│  │  6. yield 结果 / 错误                               │ │
-│  └───────────────────────────────────────────────────────┘ │
+│  进入 query() 循环（单次模型-工具轮次）                     │
+│  ┌───────────────────────────────────────────────────────┐  │
+│  │  1. 历史压缩（snip / micro-compact / context-         │  │
+│  │     collapse / auto-compact）                         │  │
+│  │  2. 调用模型（deps.callModel()）                      │  │
+│  │  3. 检查 withheld 可恢复错误                          │  │
+│  │  4. 执行工具（StreamingToolExecutor 或 runTools()）   │  │
+│  │  5. 检查终止条件（maxTurns / maxBudget / abort）      │  │
+│  │  6. yield 结果 / 错误                                 │  │
+│  └───────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────┘
-         │
-         ▼
+                         │
+                         ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  消息分派（QueryEngine 中）                               │
-│  ├─► assistant：fire-and-forget 持久化，yield SDK 消息 │
-│  ├─► user：await 持久化，yield SDK 消息                │
-│  ├─► compact_boundary：await 持久化，裁剪数组，yield │
-│  ├─► tombstone：跳过，不持久化，不 yield               │
-│  ├─► progress：fire-and-forget 持久化，normalize 后 yield │
-│  ├─► attachment：fire-and-forget 持久化，检查 maxTurns │
-│  ├─► stream_event：可选 yield，更新 usage/stopReason   │
-│  └─► tool_use_summary：直接 yield                        │
+│  消息分派（QueryEngine 中）                                 │
+│  ├─► assistant：fire-and-forget 持久化，yield SDK 消息      │
+│  ├─► user：await 持久化，yield SDK 消息                     │
+│  ├─► compact_boundary：await 持久化，裁剪数组，yield        │
+│  ├─► tombstone：跳过，不持久化，不 yield                    │
+│  ├─► progress：fire-and-forget 持久化，normalize 后 yield   │
+│  ├─► attachment：fire-and-forget 持久化，检查 maxTurns      │
+│  ├─► stream_event：可选 yield，更新 usage/stopReason        │
+│  └─► tool_use_summary：直接 yield                           │
 └────────────────────────┬────────────────────────────────────┘
-         │
-         ▼
+                         │
+                         ▼
 ┌─────────────────────────────────────────────────────────────┐
-│  完成或失败                                             │
-│  ├─► 成功：yield result (success)                      │
-│  ├─► 失败：yield result (error_during_execution /       │
-│  │          error_max_turns / error_max_budget / ...)    │
-│  └─► 条件 flush：CLAUDE_CODE_EAGER_FLUSH / COWORK 模式   │
+│  完成或失败                                                 │
+│  ├─► 成功：yield result (success)                           │
+│  ├─► 失败：yield result (error_during_execution /           │
+│  │          error_max_turns / error_max_budget / ...)       │
+│  └─► 条件 flush：CLAUDE_CODE_EAGER_FLUSH / COWORK 模式      │
 └─────────────────────────────────────────────────────────────┘
 ```
 

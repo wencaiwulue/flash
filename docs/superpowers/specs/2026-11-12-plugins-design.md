@@ -1075,39 +1075,41 @@ installed_plugins.json V2格式：
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────┐
-│                    调用方 (CLI/SDK/UI)                            │
+│                    调用方 (CLI/SDK/UI)                              │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
          ▼               ▼               ▼
-┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
-│  loadAllPlugins()│ │  /plugin UI    │ │  installPlugin()│
-│  (主入口)      │ │  (交互)        │ │  (显式安装)    │
-└────────┬────────┘ └────────┬────────┘ └────────┬────────┘
+┌──────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│  loadAllPlugins()│ │  /plugin UI     │ │  installPlugin()│
+│  (主入口)        │ │  (交互)         │ │  (显式安装)     │
+└────────┬─────────┘ └────────┬────────┘ └────────┬────────┘
          │                   │                   │
          └───────────────────┼───────────────────┘
                              ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│                   src/utils/plugins/                              │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │  pluginLoader.ts (协调层)                                    │ │
-│  │  marketplaceManager.ts (市场源管理)                          │ │
-│  │  installedPluginsManager.ts (已安装插件元数据)              │ │
-│  │  dependencyResolver.ts (依赖解析与降级)                    │ │
-│  │  schemas.ts (manifest/schema验证)                          │ │
-│  └───────────────────────────────────────────────────────────────┘ │
+│                   src/utils/plugins/                                │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │  pluginLoader.ts (协调层)                                     │  │
+│  │  marketplaceManager.ts (市场源管理)                           │  │
+│  │  installedPluginsManager.ts (已安装插件元数据)                │  │
+│  │  dependencyResolver.ts (依赖解析与降级)                       │  │
+│  │  schemas.ts (manifest/schema验证)                             │  │
+│  └───────────────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
          ▼               ▼               ▼
-┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
-│  ~/.claude/     │ │  Git/GitHub/   │ │  其他子系统     │
-│  plugins/       │ │  npm/URL源     │ │  (commands/     │
-│  ├─ cache/      │ │                │ │   agents/       │
-│  ├─ marketplaces/│ │                │ │   skills/MCP) │
-│  ├─ known_marketplaces.json│ │ │               │
-│  └─ installed_plugins.json│ │ │               │
-└─────────────────┘ └─────────────────┘ └─────────────────┘
+┌──────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│  ~/.claude/      │ │  Git/GitHub/    │ │  其他子系统     │
+│  plugins/        │ │  npm/URL源      │ │  (commands/     │
+│  ├─ cache/       │ │                 │ │   agents/       │
+│  ├─ marketplaces/│ │                 │ │   skills/MCP)   │
+│  ├─ known_market │ │                 │ │                 │
+│  │  places.json  │ │                 │ │                 │
+│  └─ installed_pl │ │                 │ │                 │
+│     ugins.json   │ │                 │ │                 │
+└──────────────────┘ └─────────────────┘ └─────────────────┘
 ```
 
 **边界说明**：
@@ -1123,7 +1125,7 @@ installed_plugins.json V2格式：
        │
        ▼
 ┌─────────────────────────┐
-│  Memoization检查       │
+│  Memoization检查        │
 └────────┬────────────────┘
          ├─► 命中缓存：直接返回上次结果
          │
@@ -1131,53 +1133,53 @@ installed_plugins.json V2格式：
                 │
                 ▼
 ┌───────────────────────────────────┐
-│  loadPluginsFromMarketplaces()  │
-│  ├─► 读取 enabledPlugins 设置  │
-│  ├─► 企业策略检查              │
-│  └─► [并行] 加载每个插件       │
+│  loadPluginsFromMarketplaces()    │
+│  ├─► 读取 enabledPlugins 设置     │
+│  ├─► 企业策略检查                 │
+│  └─► [并行] 加载每个插件          │
 └────────┬──────────────────────────┘
          │
          ▼
-┌────────────────────────────────────────┐
-│  单个插件加载流程                    │
-│  ├─► calculatePluginVersion()         │
-│  ├─► 检查版本化缓存是否存在          │
-│  ├─► 缓存不存在：cachePlugin()        │
-│  │         ├─► Git clone/npm install  │
-│  │         ├─► 失败：记录错误，继续   │
-│  │         └─► copyPluginToVersionedCache() │
-│  └─► finishLoadingPluginFromPath()    │
-│         ├─► loadPluginManifest()      │
-│         └─► createPluginFromPath()   │
-└────────┬───────────────────────────────┘
+┌────────────────────────────────────────────┐
+│  单个插件加载流程                          │
+│  ├─► calculatePluginVersion()              │
+│  ├─► 检查版本化缓存是否存在                │
+│  ├─► 缓存不存在：cachePlugin()             │
+│  │         ├─► Git clone/npm install       │
+│  │         ├─► 失败：记录错误，继续        │
+│  │         └─► copyPluginToVersionedCache()│
+│  └─► finishLoadingPluginFromPath()         │
+│         ├─► loadPluginManifest()           │
+│         └─► createPluginFromPath()         │
+└────────┬───────────────────────────────────┘
          │
          ▼
 ┌───────────────────────────────┐
-│  loadSessionOnlyPlugins()   │
-│  loadBuiltinPlugins()       │
+│  loadSessionOnlyPlugins()     │
+│  loadBuiltinPlugins()         │
 └────────┬──────────────────────┘
          │
          ▼
 ┌───────────────────────────────┐
-│  mergePluginSources()        │
+│  mergePluginSources()         │
 └────────┬──────────────────────┘
          │
          ▼
 ┌───────────────────────────────┐
-│  verifyAndDemote() (定点)   │
-│  ├─► 检查依赖是否满足       │
-│  ├─► 不满足：降级插件       │
-│  └─► 有变更：继续固定点迭代 │
+│  verifyAndDemote() (定点)     │
+│  ├─► 检查依赖是否满足         │
+│  ├─► 不满足：降级插件         │
+│  └─► 有变更：继续固定点迭代   │
 └────────┬──────────────────────┘
          │
          ▼
 ┌───────────────────────────────┐
-│  cachePluginSettings()       │
+│  cachePluginSettings()        │
 └────────┬──────────────────────┘
          │
          ▼
 ┌───────────────────────────────┐
-│  返回 PluginLoadResult      │
+│  返回 PluginLoadResult        │
 │  { enabled, disabled, errors }│
 └───────────────────────────────┘
 ```

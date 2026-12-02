@@ -465,20 +465,20 @@ type PackageManager =
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────┐
-│                           CLI (main.tsx / update.ts)                      │
-│  ┌───────────────────────────────────────────────────────────────────┐ │
-│  │  claude install / claude update                                    │ │
-│  └────────────────────────────┬──────────────────────────────────────┘ │
+│                           CLI (main.tsx / update.ts)                     │
+│  ┌───────────────────────────────────────────────────────────────────┐   │
+│  │  claude install / claude update                                   │   │
+│  └────────────────────────────┬──────────────────────────────────────┘   │
 └───────────────────────────────┼──────────────────────────────────────────┘
                                 │
                                 ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
-│                    installer.ts (src/utils/nativeInstaller/)            │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────────────────┐ │
-│  │installLatest()   │  │lockCurrentVersion()│ │cleanupOldVersions()   │ │
-│  │  - de-duplicate  │  │  - PID lock       │ │  - version retention  │ │
-│  │  - maxVersion    │  │  - mtime fallback │ │  - stale lock cleanup │ │
-│  └────────┬─────────┘  └──────────────────┘  └───────────────────────┘ │
+│                    installer.ts (src/utils/nativeInstaller/)             │
+│  ┌──────────────────┐  ┌────────────────────┐  ┌───────────────────────┐ │
+│  │installLatest()   │  │lockCurrentVersion()│  │cleanupOldVersions()   │ │
+│  │  - de-duplicate  │  │  - PID lock        │  │  - version retention  │ │
+│  │  - maxVersion    │  │  - mtime fallback  │  │  - stale lock cleanup │ │
+│  └────────┬─────────┘  └────────────────────┘  └───────────────────────┘ │
 └───────────┼──────────────────────────────────────────────────────────────┘
             │
     ┌───────┴─────────────┐
@@ -494,19 +494,19 @@ type PackageManager =
          │
          ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
-│                           FILESYSTEM RESOURCES                            │
+│                           FILESYSTEM RESOURCES                           │
 │                                                                          │
-│  ~/.local/share/claude/versions/                                        │
-│    └── <version> (binary executable)                                    │
+│  ~/.local/share/claude/versions/                                         │
+│    └── <version> (binary executable)                                     │
 │                                                                          │
 │  ~/.local/bin/                                                           │
-│    └── claude -> <version> (symlink, or direct copy on Windows)         │
+│    └── claude -> <version> (symlink, or direct copy on Windows)          │
 │                                                                          │
 │  ~/.cache/claude/staging/                                                │
-│    └── <version>/ (temporary download location)                         │
+│    └── <version>/ (temporary download location)                          │
 │                                                                          │
-│  ~/.local/state/claude/locks/                                           │
-│    └── <version>.lock (JSON lock file)                                  │
+│  ~/.local/state/claude/locks/                                            │
+│    └── <version>.lock (JSON lock file)                                   │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 

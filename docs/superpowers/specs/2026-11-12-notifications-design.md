@@ -544,122 +544,122 @@ collapseBackgroundBashNotifications(messages)
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                         Claude Code User Session                            │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                     React UI Layer                                  │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ Banner Notification (single, prioritized)                      │ │  │
-│  │  │   - immediate (preempts)                                       │ │  │
-│  │  │   - high/medium/low (queued)                                   │ │  │
-│  │  │   - timeout (default 8s, custom)                               │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ Task Notification (inline in conversation)                      │ │  │
-│  │  │   - background bash completion                                 │ │  │
-│  │  │   - may be collapsed (fullscreen + non-verbose)                │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    ▲                                       │
-│                                    │ useNotifications()                   │
-│                                    │                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │               Notifications Context (src/context/)                   │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ useNotifications() Hook                                        │ │  │
-│  │  │  ┌──────────────────────────────────────────────────────────┐ │  │  │
-│  │  │  │ addNotification(notification)                            │ │  │  │
-│  │  │  │  - key (unique, dedupe)                                  │ │  │  │
-│  │  │  │  - priority (immediate/high/medium/low)                  │ │  │  │
-│  │  │  │  - text/jsx (content)                                    │ │  │  │
-│  │  │  │  - timeoutMs (default 8000)                              │ │  │  │
-│  │  │  │  - invalidates (array of keys)                           │ │  │  │
-│  │  │  │  - fold (function for merging)                           │ │  │  │
-│  │  │  └──────────────────────────────────────────────────────────┘ │  │  │
-│  │  │  ┌──────────────────────────────────────────────────────────┐ │  │  │
-│  │  │  │ removeNotification(key)                                  │ │  │  │
-│  │  │  └──────────────────────────────────────────────────────────┘ │  │  │
-│  │  │                                                                  │ │  │
-│  │  │ Internal State:                                                │ │  │
-│  │  │  ┌──────────────────────────────────────────────────────────┐ │  │  │
-│  │  │  │ current: Notification | null (displayed now)             │ │  │  │
-│  │  │  │ queue: Notification[] (prioritized, FIFO same priority)  │ │  │  │
-│  │  │  │ currentTimeoutId: number | null (closure-scoped module)  │ │  │  │
-│  │  │  └──────────────────────────────────────────────────────────┘ │  │  │
-│  │  │                                                                  │ │  │
-│  │  │ Key Functions:                                                 │ │  │
-│  │  │  - processQueue() [select next, set timeout]                   │ │  │
-│  │  │  - getNext() [select highest priority, FIFO same priority]     │ │  │
-│  │  │  - immediate handling [preempt current, requeue non-immediate]│ │  │
-│  │  │  - fold handling [merge same key, reset timeout]              │ │  │
-│  │  │  - invalidates handling [remove specified keys]               │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    │                                       │
-│        ┌───────────────────────────┼───────────────────────────┐           │
-│        │                           │                           │           │
-│        ▼                           ▼                           ▼           │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐  │
-│  │ Notification Hooks│     │   OS Notifier    │     │PushNotification  │  │
-│  │ (src/hooks/notifs/)│    │ (src/services/)  │     │      Tool       │  │
-│  │                  │     │                  │     │                  │  │
-│  │ ┌──────────────┐ │     │ sendNotification()│     │ PushNotification │  │
-│  │ │useStartupNot│ │     │ sendToChannel()  │     │  Tool (webhook)  │  │
-│  │ │ification()  │ │     │ sendAuto()       │     │                  │  │
-│  │ └──────────────┘ │     │                  │     │ Input:           │  │
-│  │ ┌──────────────┐ │     │ Channels:        │     │  - message       │  │
-│  │ │useFastModeNot│ │     │  - auto          │     │  - title (opt)   │  │
-│  │ │ification()  │ │     │  - iterm2        │     │  - url (opt)     │  │
-│  │ └──────────────┘ │     │  - iterm2_with_  │     │                  │  │
-│  │ ┌──────────────┐ │     │    bell          │     │ Output:          │  │
-│  │ │useRateLimitW│ │     │  - kitty         │     │  - deliveredVia  │  │
-│  │ │arningNotif()│ │     │  - ghostty       │     │  - message       │  │
-│  │ └──────────────┘ │     │  - terminal_bell │     │                  │  │
-│  │ ┌──────────────┐ │     │  - notifications_│     │ Fail: throws, no│  │
-│  │ │useSettingsErr│ │     │    disabled      │     │ auto-degrade    │  │
-│  │ │orsNotif()   │ │     │                  │     │                  │  │
-│  │ └──────────────┘ │     │ Apple Terminal:  │     │ Environment:    │  │
-│  │ ...more hooks... │     │  check bell conf │     │ CLAUDE_NOTIFICA │  │
-│  │                  │     │  if disabled send│     │ TION_WEBHOOK_URL│  │
-│  │ ALL hooks check:│     │  bell (triggers  │     │ Timeout: 10s    │  │
-│  │ getIsRemoteMode()│    │  Dock badge!)    │     │                  │  │
-│  │ → YES: skip     │     │                  │     │                  │  │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘  │
-│                                    │                                       │
-│                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │              Task Notification Collapsing                           │  │
-│  │              (src/utils/collapseBackgroundBashNotifications.ts)     │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ collapseBackgroundBashNotifications(messages, verbose)         │ │  │
-│  │  │  - checks: isFullscreenEnvEnabled()? && !verbose?             │ │  │
-│  │  │  - identifies: continuous task-notification with status=compl │ │  │
-│  │  │  - single: passes through                                    │ │  │
-│  │  │  - N>1: synthesizes "N background commands completed"         │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                              │
+│                                                                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                     React UI Layer                                   │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ Banner Notification (single, prioritized)                      │  │   │
+│  │  │   - immediate (preempts)                                       │  │   │
+│  │  │   - high/medium/low (queued)                                   │  │   │
+│  │  │   - timeout (default 8s, custom)                               │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ Task Notification (inline in conversation)                     │  │   │
+│  │  │   - background bash completion                                 │  │   │
+│  │  │   - may be collapsed (fullscreen + non-verbose)                │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    ▲                                        │
+│                                    │ useNotifications()                     │
+│                                    │                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │               Notifications Context (src/context/)                   │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ useNotifications() Hook                                        │  │   │
+│  │  │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│  │  │  │ addNotification(notification)                            │  │  │   │
+│  │  │  │  - key (unique, dedupe)                                  │  │  │   │
+│  │  │  │  - priority (immediate/high/medium/low)                  │  │  │   │
+│  │  │  │  - text/jsx (content)                                    │  │  │   │
+│  │  │  │  - timeoutMs (default 8000)                              │  │  │   │
+│  │  │  │  - invalidates (array of keys)                           │  │  │   │
+│  │  │  │  - fold (function for merging)                           │  │  │   │
+│  │  │  └──────────────────────────────────────────────────────────┘  │  │   │
+│  │  │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│  │  │  │ removeNotification(key)                                  │  │  │   │
+│  │  │  └──────────────────────────────────────────────────────────┘  │  │   │
+│  │  │                                                                │  │   │
+│  │  │ Internal State:                                                │  │   │
+│  │  │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│  │  │  │ current: Notification | null (displayed now)             │  │  │   │
+│  │  │  │ queue: Notification[] (prioritized, FIFO same priority)  │  │  │   │
+│  │  │  │ currentTimeoutId: number | null (closure-scoped module)  │  │  │   │
+│  │  │  └──────────────────────────────────────────────────────────┘  │  │   │
+│  │  │                                                                │  │   │
+│  │  │ Key Functions:                                                 │  │   │
+│  │  │  - processQueue() [select next, set timeout]                   │  │   │
+│  │  │  - getNext() [select highest priority, FIFO same priority]     │  │   │
+│  │  │  - immediate handling [preempt current, requeue non-immediate] │  │   │
+│  │  │  - fold handling [merge same key, reset timeout]               │  │   │
+│  │  │  - invalidates handling [remove specified keys]                │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│        ┌───────────────────────────┼───────────────────────────┐            │
+│        │                           │                           │            │
+│        ▼                           ▼                           ▼            │
+│  ┌────────────────────┐     ┌───────────────────┐     ┌──────────────────┐  │
+│  │ Notification Hooks │     │   OS Notifier     │     │PushNotification  │  │
+│  │ (src/hooks/notifs/)│     │ (src/services/)   │     │      Tool        │  │
+│  │                    │     │                   │     │                  │  │
+│  │ ┌──────────────┐   │     │ sendNotification()│     │ PushNotification │  │
+│  │ │useStartupNot │   │     │ sendToChannel()   │     │  Tool (webhook)  │  │
+│  │ │ification()   │   │     │ sendAuto()        │     │                  │  │
+│  │ └──────────────┘   │     │                   │     │ Input:           │  │
+│  │ ┌──────────────┐   │     │ Channels:         │     │  - message       │  │
+│  │ │useFastModeNot│   │     │  - auto           │     │  - title (opt)   │  │
+│  │ │ification()   │   │     │  - iterm2         │     │  - url (opt)     │  │
+│  │ └──────────────┘   │     │  - iterm2_with_   │     │                  │  │
+│  │ ┌──────────────┐   │     │    bell           │     │ Output:          │  │
+│  │ │useRateLimitW │   │     │  - kitty          │     │  - deliveredVia  │  │
+│  │ │arningNotif() │   │     │  - ghostty        │     │  - message       │  │
+│  │ └──────────────┘   │     │  - terminal_bell  │     │                  │  │
+│  │ ┌──────────────┐   │     │  - notifications_ │     │ Fail: throws, no │  │
+│  │ │useSettingsErr│   │     │    disabled       │     │ auto-degrade     │  │
+│  │ │orsNotif()    │   │     │                   │     │                  │  │
+│  │ └──────────────┘   │     │ Apple Terminal:   │     │ Environment:     │  │
+│  │ ...more hooks...   │     │  check bell conf  │     │ CLAUDE_NOTIFICA  │  │
+│  │                    │     │  if disabled send │     │ TION_WEBHOOK_URL │  │
+│  │ ALL hooks check:   │     │  bell (triggers   │     │ Timeout: 10s     │  │
+│  │ getIsRemoteMode()  │     │  Dock badge!)     │     │                  │  │
+│  │ → YES: skip        │     │                   │     │                  │  │
+│  └────────────────────┘     └───────────────────┘     └──────────────────┘  │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │              Task Notification Collapsing                            │   │
+│  │              (src/utils/collapseBackgroundBashNotifications.ts)      │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ collapseBackgroundBashNotifications(messages, verbose)         │  │   │
+│  │  │  - checks: isFullscreenEnvEnabled()? && !verbose?              │  │   │
+│  │  │  - identifies: continuous task-notification with status=compl  │  │   │
+│  │  │  - single: passes through                                      │  │   │
+│  │  │  - N>1: synthesizes "N background commands completed"          │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                                                             │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                              App State Store                                │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
 │  │ notifications: { current: Notification | null, queue: Notification[] }│  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                          Configuration & Gates                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │ - getIsRemoteMode() [disables banners]                              │  │
-│  │ - preferredNotifChannel (user config)                               │  │
-│  │ - CLAUDE_NOTIFICATION_WEBHOOK_URL (env var)                         │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │ - getIsRemoteMode() [disables banners]                               │   │
+│  │ - preferredNotifChannel (user config)                                │   │
+│  │ - CLAUDE_NOTIFICATION_WEBHOOK_URL (env var)                          │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                        External Integrations                                │
-│  ┌──────────────────────┐  ┌───────────────────────────────────────────┐  │
-│  │  Terminal (iTerm2/  │  │  Webhook Endpoint (if configured)        │  │
-│  │  Kitty/Ghostty/     │  │  (user-provided URL, POST JSON)           │  │
-│  │  Apple Terminal)    │  │                                           │  │
-│  │  - native notifs    │  │  Timeout: 10s                             │  │
-│  │  - bell             │  │  No auto-retry                           │  │
-│  │  - Dock badge       │  │  No auto-degrade (throws on fail)        │  │
-│  └──────────────────────┘  └───────────────────────────────────────────┘  │
+│  ┌──────────────────────┐  ┌───────────────────────────────────────────┐    │
+│  │  Terminal (iTerm2/   │  │  Webhook Endpoint (if configured)         │    │
+│  │  Kitty/Ghostty/      │  │  (user-provided URL, POST JSON)           │    │
+│  │  Apple Terminal)     │  │                                           │    │
+│  │  - native notifs     │  │  Timeout: 10s                             │    │
+│  │  - bell              │  │  No auto-retry                            │    │
+│  │  - Dock badge        │  │  No auto-degrade (throws on fail)         │    │
+│  └──────────────────────┘  └───────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

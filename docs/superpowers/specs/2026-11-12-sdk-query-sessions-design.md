@@ -183,22 +183,22 @@ SDK caller
 ### 公开 API 层级
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│         Public API (agentSdkTypes.ts)                   │
-│  ┌─────────────────────────────────────────────────┐  │
-│  │  query() / unstable_v2_createSession()          │  │
-│  │  listSessions() / getSessionMessages()          │  │
-│  │  forkSession() / renameSession()                │  │
-│  └─────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│         Public API (agentSdkTypes.ts)                                │
+│  ┌─────────────────────────────────────────────────┐                 │
+│  │  query() / unstable_v2_createSession()          │                 │
+│  │  listSessions() / getSessionMessages()          │                 │
+│  │  forkSession() / renameSession()                │                 │
+│  └─────────────────────────────────────────────────┘                 │
+└──────────────────────────────────────────────────────────────────────┘
                               │
                               ▼
-┌─────────────────────────────────────────────────────────┐
-│         Internal Implementation                         │
-│  ┌─────────────┐  ┌─────────────┐  ┌───────────────┐ │
-│  │ sdkQuery.ts │  │sdkSessions.ts│  │ sdkControl.ts│ │
-│  └─────────────┘  └─────────────┘  └───────────────┘ │
-└─────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│         Internal Implementation                                      │
+│  ┌─────────────┐  ┌──────────────┐  ┌───────────────────────────────┐│
+│  │ sdkQuery.ts │  │sdkSessions.ts│  │ sdkControl.ts                 ││
+│  └─────────────┘  └──────────────┘  └───────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 内部接口边界
@@ -233,16 +233,16 @@ SDK caller
        ▼
 ┌─────────────────────────────────┐
 │  createSdkQuery.run() generator │
-│  ┌───────────────────────────┐ │
-│  │ fileCheckpointing.make-  │ │
-│  │ Snapshot(userMsg.uuid)   │ │
-│  └───────────┬───────────────┘ │
-│              ▼                 │
-│     ┌─────────────────┐        │
-│     │  QueryEngine.ask│        │
-│     │  (model loop)   │        │
-│     └────────┬────────┘        │
-└──────────────┼─────────────────┘
+│  ┌───────────────────────────┐  │
+│  │ fileCheckpointing.make-   │  │
+│  │ Snapshot(userMsg.uuid)    │  │
+│  └───────────┬───────────────┘  │
+│              ▼                  │
+│     ┌─────────────────┐         │
+│     │  QueryEngine.ask│         │
+│     │  (model loop)   │         │
+│     └────────┬────────┘         │
+└──────────────┼──────────────────┘
                │ yield
                ▼
          ┌───────────────┐
@@ -1075,24 +1075,24 @@ export function emitTaskTerminatedSdk(taskId, status, opts): void
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────┐
-│                  公开 API (agentSdkTypes.ts)                     │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │  query() / unstable_v2_createSession() / listSessions()   │ │
-│  └───────────────────────────────────────────────────────────────┘ │
+│                  公开 API (agentSdkTypes.ts)                        │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │  query() / unstable_v2_createSession() / listSessions()       │  │
+│  └───────────────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
                          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│              内部实现模块                                          │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │  src/utils/sdkQuery.ts — createSdkQuery()                  │ │
-│  │  src/utils/sdkSessionConversation.ts — createSdkSession()│ │
-│  │  src/utils/sdkSessions.ts — 会话访问器                      │ │
-│  │  src/utils/sdkControl.ts — 控制面方法                   │ │
-│  │  src/utils/fileCheckpointing.ts — 文件快照/回滚          │ │
-│  │  src/utils/sessionChainRecovery.ts — DAG 恢复纯函数    │ │
-│  │  src/utils/sdkEventQueue.ts — 事件队列（可选）          │ │
-│  └───────────────────────────────────────────────────────────────┘ │
+│              内部实现模块                                           │
+│  ┌───────────────────────────────────────────────────────────────┐  │
+│  │  src/utils/sdkQuery.ts — createSdkQuery()                     │  │
+│  │  src/utils/sdkSessionConversation.ts — createSdkSession()     │  │
+│  │  src/utils/sdkSessions.ts — 会话访问器                        │  │
+│  │  src/utils/sdkControl.ts — 控制面方法                         │  │
+│  │  src/utils/fileCheckpointing.ts — 文件快照/回滚               │  │
+│  │  src/utils/sessionChainRecovery.ts — DAG 恢复纯函数           │  │
+│  │  src/utils/sdkEventQueue.ts — 事件队列（可选）                │  │
+│  └───────────────────────────────────────────────────────────────┘  │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
@@ -1100,13 +1100,13 @@ export function emitTaskTerminatedSdk(taskId, status, opts): void
 ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
 │  QueryEngine    │ │  ~/.claude/     │ │  其他子系统     │
 │  (query-core)   │ │  sessions/      │ │  (settings/     │
-│                 │ │  *.jsonl       │ │   plugins/...) │
+│                 │ │  *.jsonl        │ │   plugins/...)  │
 └─────────────────┘ └─────────────────┘ └─────────────────┘
          │                   │
          ▼                   ▼
 ┌─────────────────┐ ┌─────────────────┐
 │  FileCheckpoint │ │  文件历史快照   │
-│  实例           │ │  （可选）      │
+│  实例           │ │  （可选）       │
 └─────────────────┘ └─────────────────┘
 ```
 
@@ -1120,114 +1120,114 @@ export function emitTaskTerminatedSdk(taskId, status, opts): void
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│  Query 完整生命周期                                         │
-└─────────────────────────────┬───────────────────────────────┘
+│  Query 完整生命周期                                             │
+└─────────────────────────────┬───────────────────────────────────┘
                               │
                               ▼
-              ┌───────────────────────────────────┐
-              │  createSdkQuery({ prompt, opts })│
-              │  ├─► 创建 AbortController       │
-              │  ├─► 创建 UserMessageChannel    │
+              ┌──────────────────────────────────────────────┐
+              │  createSdkQuery({ prompt, opts })            │
+              │  ├─► 创建 AbortController                    │
+              │  ├─► 创建 UserMessageChannel                 │
               │  ├─► 处理 prompt 输入（字符串/AsyncIterable）│
-              │  └─► 返回增强的 AsyncGenerator   │
-              └─────────────┬─────────────────────┘
+              │  └─► 返回增强的 AsyncGenerator               │
+              └─────────────┬────────────────────────────────┘
                             │
                             ▼
-              ┌───────────────────────────────────┐
-              │  懒加载初始化（首次 next()）     │
-              │  ├─► acquireSessionPersistence()│
-              │  │   ├─► 检查冲突：不同 persistSession值 │
-              │  │   ├─► 引用计数+1              │
-              │  │   └─► 保存 previousDisabled  │
-              │  ├─► 设置 bootstrap/state        │
-              │  ├─► 处理 session 切换（如提供）│
-              │  ├─► 应用环境变量              │
-              │  ├─► 初始化 FileCheckpointing  │
-              │  ├─► 连接 MCP 服务器             │
-              │  ├─► 组装工具池                 │
-              │  └─► 初始化权限上下文           │
-              └─────────────┬─────────────────────┘
+              ┌─────────────────────────────────────────┐
+              │  懒加载初始化（首次 next()）            │
+              │  ├─► acquireSessionPersistence()        │
+              │  │   ├─► 检查冲突：不同 persistSession值│
+              │  │   ├─► 引用计数+1                     │
+              │  │   └─► 保存 previousDisabled          │
+              │  ├─► 设置 bootstrap/state               │
+              │  ├─► 处理 session 切换（如提供）        │
+              │  ├─► 应用环境变量                       │
+              │  ├─► 初始化 FileCheckpointing           │
+              │  ├─► 连接 MCP 服务器                    │
+              │  ├─► 组装工具池                         │
+              │  └─► 初始化权限上下文                   │
+              └─────────────┬───────────────────────────┘
                             │
                             ▼
-              ┌───────────────────────────────────┐
-              │  消息消费循环（run() generator）│
-              │  loop:                           │
-              │    ├─► 等待 channel.iterate() 用户消息│
-              │    ├─► 非合成消息：makeSnapshot(uuid)│
+              ┌──────────────────────────────────────────┐
+              │  消息消费循环（run() generator）         │
+              │  loop:                                   │
+              │    ├─► 等待 channel.iterate() 用户消息   │
+              │    ├─► 非合成消息：makeSnapshot(uuid)    │
               │    ├─► 调用 QueryEngine.ask()  yield 结果│
-              │    └─► 检查 channel 错误/关闭     │
-              └─────────────┬─────────────────────┘
+              │    └─► 检查 channel 错误/关闭            │
+              └─────────────┬────────────────────────────┘
                             │
                             ▼
-              ┌───────────────────────────────────┐
-              │  清理（finally / return()）     │
-              │  ├─► 检查 cleanupPromise（仅一次）│
-              │  ├─► remoteController.stop()（如活跃）│
-              │  ├─► cleanupClients(MCP clients) │
-              │  ├─► runCleanupFunctions()       │
-              │  ├─► flushSessionStorage()       │
-              │  └─► releasePersistence()        │
+              ┌───────────────────────────────────────────────┐
+              │  清理（finally / return()）                   │
+              │  ├─► 检查 cleanupPromise（仅一次）            │
+              │  ├─► remoteController.stop()（如活跃）        │
+              │  ├─► cleanupClients(MCP clients)              │
+              │  ├─► runCleanupFunctions()                    │
+              │  ├─► flushSessionStorage()                    │
+              │  └─► releasePersistence()                     │
               │      └─► 引用计数-1，0 时恢复 previousDisabled│
-              └───────────────────────────────────┘
+              └───────────────────────────────────────────────┘
 ```
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│  Session 完整生命周期                                         │
-└─────────────────────────────┬───────────────────────────────┘
+│  Session 完整生命周期                                           │
+└─────────────────────────────┬───────────────────────────────────┘
                               │
                               ▼
-              ┌───────────────────────────────────┐
-              │  createSdkSession(opts)          │
-              │  ├─► 实例化 LocalSdkSession     │
-              │  ├─► 创建 UserMessageChannel    │
+              ┌────────────────────────────────────────────┐
+              │  createSdkSession(opts)                    │
+              │  ├─► 实例化 LocalSdkSession                │
+              │  ├─► 创建 UserMessageChannel               │
               │  ├─► 调用 createSdkQuery(channel.iterate())│
-              │  └─► 启动后台消费循环 consume() │
-              └─────────────┬─────────────────────┘
+              │  └─► 启动后台消费循环 consume()            │
+              └─────────────┬──────────────────────────────┘
                             │
                             ▼
-              ┌───────────────────────────────────┐
-              │  后台消费循环 consume()           │
-              │  for await msg of query:         │
+              ┌─────────────────────────────────────┐
+              │  后台消费循环 consume()             │
+              │  for await msg of query:            │
               │    ├─► 有 session_id 更新 #sessionId│
-              │    ├─► push 到 #messages 队列     │
-              │    └─► notify() 所有 waiters     │
-              │  catch error:                    │
-              │    ├─► #error = error            │
-              │    └─► notify()                  │
-              └─────────────┬─────────────────────┘
+              │    ├─► push 到 #messages 队列       │
+              │    └─► notify() 所有 waiters        │
+              │  catch error:                       │
+              │    ├─► #error = error               │
+              │    └─► notify()                     │
+              └─────────────┬───────────────────────┘
                             │
                             ▼
-              ┌───────────────────────────────────┐
-              │  用户交互                         │
-              │  ├─► send(message) → push到channel│
-              │  ├─► stream() → wait/consume #messages│
+              ┌──────────────────────────────────────────────────────────────┐
+              │  用户交互                                                    │
+              │  ├─► send(message) → push到channel                           │
+              │  ├─► stream() → wait/consume #messages                       │
               │  ├─► close() → #closed=true, notify, channel.close, interrupt│
-              │  └─► Symbol.asyncDispose → close() + await #background│
-              └───────────────────────────────────┘
+              │  └─► Symbol.asyncDispose → close() + await #background       │
+              └──────────────────────────────────────────────────────────────┘
 ```
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│  Session 恢复（resumeSdkSession / getSessionMessages）│
-└─────────────────────────────┬───────────────────────────────┘
+│  Session 恢复（resumeSdkSession / getSessionMessages）          │
+└─────────────────────────────┬───────────────────────────────────┘
                               │
                               ▼
-              ┌───────────────────────────────────┐
-              │  读取与 DAG 恢复                 │
-              │  ├─► resolveSessionFilePath(id)  │
-              │  ├─► readTranscriptEntries(file) │
-              │  ├─► 构建 Map<uuid, entry> 索引   │
-              │  ├─► 从叶节点（最新消息）回溯主链│
-              │  ├─► collectSeenSet(chain)       │
+              ┌──────────────────────────────────────────┐
+              │  读取与 DAG 恢复                         │
+              │  ├─► resolveSessionFilePath(id)          │
+              │  ├─► readTranscriptEntries(file)         │
+              │  ├─► 构建 Map<uuid, entry> 索引          │
+              │  ├─► 从叶节点（最新消息）回溯主链        │
+              │  ├─► collectSeenSet(chain)               │
               │  ├─► recoverOrphanedParallelToolResults()│
-              │  │   ├─► 收集 API message.id 锚点  │
-              │  │   ├─► 按 API ID 分组 assistant│
-              │  │   ├─► 找出孤儿 sibling 和 tool_result│
-              │  │   ├─► 按 timestamp 稳定排序    │
-              │  │   └─► 插入到 anchor point 之后│
-              │  └─► 转换为 SDK 类型，过滤系统消息，分页│
-              └───────────────────────────────────┘
+              │  │   ├─► 收集 API message.id 锚点        │
+              │  │   ├─► 按 API ID 分组 assistant        │
+              │  │   ├─► 找出孤儿 sibling 和 tool_result │
+              │  │   ├─► 按 timestamp 稳定排序           │
+              │  │   └─► 插入到 anchor point 之后        │
+              │  └─► 转换为 SDK 类型，过滤系统消息，分页 │
+              └──────────────────────────────────────────┘
 ```
 
 **关键失败分支**：
