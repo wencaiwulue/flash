@@ -362,6 +362,7 @@ function checkTreePrefixes(
   lines: DisplayLine[],
   boxes: Box[],
 ): TextDiagramDiagnostic[] {
+  if (lines.some(line => /[▼↓↑→►]/.test(line.text) || /[├└]─>/.test(line.text))) return []
   const diagnostics: TextDiagramDiagnostic[] = []
   let openAncestors: number[] = []
   let active = false

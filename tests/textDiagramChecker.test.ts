@@ -257,6 +257,19 @@ test('does not start a tree group in the middle of a vertical flow', () => {
   expect(checkTextDiagram('no-root.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
 
+test('skips tree checks in mixed decision flows', () => {
+  const source = [
+    '          ├─► is valid JSON? ────┬─── Yes → Zod validate HookOutput',
+    '          │                       │           │',
+    '          │                       │           ├─ success → merge',
+    '          │                       │           └─ fail → treat as plain text',
+    '          │                       │',
+    '          │                       └─── No → treat as plain text',
+    '          ▼',
+  ].join('\n')
+  expect(checkTextDiagram('decision.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
 test('reports the left corner when it is the differing bottom corner', () => {
   const source = ['  ┌───┐', '  │ a │', '└───┘'].join('\n')
   expect(checkTextDiagram('left-corner.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
