@@ -20,7 +20,7 @@
 - `bun run test` 通过 `scripts/test.ts` 逐文件顺序执行，必须以退出码 0 且无 `Failed test files` 为准。
 - 每个提交结尾必须包含 `Co-Authored-By: Kimi <noreply@moonshot.cn>`。
 - 不暂存用户已有工作：`.claude/worktrees/`、`docs/architecture/coverage/upstream-config-b0-baseline.yaml`、`docs/status/design-docs-completeness-audit/pr-20-post-merge-audit.md`、`docs/superpowers/plans/2026-11-16-upstream-config-b0-baseline.md`、`docs/superpowers/specs/2026-11-16-upstream-config-b0-baseline-design.md`。
-- `docs/status/design-docs-completeness-audit/README.md` 在任务开始前已有修改；只修复其中的图，不暂存该文件，并在最终状态中明确保留其未提交状态。
+- `docs/status/design-docs-completeness-audit/README.md` 在原工作区的修改内容已包含于 native worktree 基线 `10f4354`，当前为 tracked clean；本任务可正常提交其中纯图形行修改，不得包含其他正文变化。
 
 ### 文档修复操作契约
 
@@ -1080,14 +1080,14 @@ git commit -m "Align text diagrams in UI and platform specs" -m "Co-Authored-By:
   - `docs/external-stubs/contracts/open-runner-v1.md`
   - `docs/external-stubs/contracts/peer-messaging.md`
   - `docs/status/design-docs-completeness-audit/01-startup-context-model.md`
-  - `docs/status/design-docs-completeness-audit/README.md`（不暂存）
+  - `docs/status/design-docs-completeness-audit/README.md`
   - `README.md`
   - `README.zh-CN.md`
   - `docs/superpowers/specs/2026-12-02-text-diagram-alignment-design.md`
 
 **Interfaces:**
 - Consumes: 全局“文档修复操作契约”。
-- Produces: 所有非 spec 候选和本工程 spec 零诊断；用户已有 README 审计修改保持未提交。
+- Produces: 所有非 spec 候选和本工程 spec 零诊断；审计 README 只包含本任务的图形修复。
 
 - [ ] **Step 1: 输出并修复本批次诊断**
 
@@ -1095,7 +1095,7 @@ Run: `bun run check:diagrams -- docs/external-stubs/contracts docs/status/design
 
 Expected before repair: 对确有错误的文件退出 1。按全局契约修复；README 英文和中文仓库树若一边变更，另一边同步对应结构。审计 README 只编辑图形行。
 
-- [ ] **Step 2: 验证并确认用户文件没有被暂存**
+- [ ] **Step 2: 验证并确认用户未跟踪文件没有被暂存**
 
 Run: 重新执行 Step 1 的 CLI 命令。
 
@@ -1103,17 +1103,17 @@ Expected: 退出 0，`Text diagrams: 0 errors in 0 files`。
 
 Run: `git diff --check && git status --short`
 
-Expected: 无 whitespace 错误；审计 README 仍显示未暂存修改，用户其他未跟踪文件保持原状。
+Expected: 无 whitespace 错误；三个 upstream-config 未跟踪文件保持原状。
 
-- [ ] **Step 3: 提交干净文件，明确排除审计 README**
+- [ ] **Step 3: 提交本批次，明确排除三个用户未跟踪文件**
 
 ```bash
-git add -- docs/external-stubs/contracts/bash-prompt-rules.md docs/external-stubs/contracts/computer-use-backends.md docs/external-stubs/contracts/inbound-envelope.md docs/external-stubs/contracts/open-chrome.md docs/external-stubs/contracts/open-runner-v1.md docs/external-stubs/contracts/peer-messaging.md docs/status/design-docs-completeness-audit/01-startup-context-model.md README.md README.zh-CN.md docs/superpowers/specs/2026-12-02-text-diagram-alignment-design.md
+git add -- docs/external-stubs/contracts/bash-prompt-rules.md docs/external-stubs/contracts/computer-use-backends.md docs/external-stubs/contracts/inbound-envelope.md docs/external-stubs/contracts/open-chrome.md docs/external-stubs/contracts/open-runner-v1.md docs/external-stubs/contracts/peer-messaging.md docs/status/design-docs-completeness-audit/01-startup-context-model.md docs/status/design-docs-completeness-audit/README.md README.md README.zh-CN.md docs/superpowers/specs/2026-12-02-text-diagram-alignment-design.md
 git diff --cached --name-only
 git commit -m "Align remaining Markdown text diagrams" -m "Co-Authored-By: Kimi <noreply@moonshot.cn>"
 ```
 
-Expected: 暂存清单不含 `docs/status/design-docs-completeness-audit/README.md` 或任何 upstream-config 用户文件；没有实际改动的干净路径不会进入提交。
+Expected: 暂存清单不含任何 upstream-config 用户未跟踪文件；没有实际改动的干净路径不会进入提交。
 
 ### Task 10: 真实仓库门禁、coverage、CI 与完整验收
 
@@ -1259,7 +1259,7 @@ Expected: 中文行右边框、英文行右边框和竖直连接点在等宽显�
 
 Run: `git diff --check && git status --short`
 
-Expected: 无 whitespace 错误。最终未提交项只允许任务开始前已有的用户文件，以及明确不暂存的审计 README；本任务的计划、checker、测试、coverage、CI 和 spec 均已暂存。
+Expected: 无 whitespace 错误。最终未提交项只允许三个任务开始前已有的 upstream-config 用户文件；本任务的计划、checker、测试、coverage、CI 和 spec 均已暂存。
 
 - [ ] **Step 7: 提交最终门禁**
 
