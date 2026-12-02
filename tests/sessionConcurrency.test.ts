@@ -7,6 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { randomUUID } from 'crypto'
+import { existsSync } from 'fs'
 import { mkdtemp, rm, writeFile, readFile, mkdir, utimes, realpath } from 'fs/promises'
 import { join, resolve, dirname } from 'path'
 import { tmpdir } from 'os'
@@ -17,6 +18,8 @@ import {
   recordTranscript,
   recordContextCollapseSnapshot,
   getTranscriptPath,
+  removeTranscriptMessage,
+  saveCustomTitle,
 } from '../src/utils/sessionStorage.ts'
 import { switchSession, resetStateForTests } from '../src/bootstrap/state.ts'
 import { canonicalizePath, getProjectDir, sanitizePath } from '../src/utils/sessionStoragePortable.ts'
@@ -109,6 +112,58 @@ async function runCreateWorker(
   const encoded = stdout.match(/TRANSCRIPT_CONTENT:([A-Za-z0-9+/=]+)/)?.[1]
   expect(encoded).toBeTruthy()
   return Buffer.from(encoded!, 'base64').toString('utf8')
+}
+
+type MutationWorkerRole =
+  | 'tombstone-remover'
+  | 'locked-writer'
+  | 'lock-holder'
+  | 'in-process-reentrancy'
+
+function spawnMutationWorker(
+  role: MutationWorkerRole,
+  testTempDir: string,
+  sessionId: string,
+  transcriptPath: string,
+) {
+  return Bun.spawn({
+    cmd: [process.execPath, resolve(__dirname, 'fixtures', 'session-mutation-worker.ts')],
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      WORKER_ROLE: role,
+      TEST_TEMP_DIR: testTempDir,
+      SHARED_SESSION_ID: sessionId,
+      TRANSCRIPT_PATH: transcriptPath,
+      TEST_PROJECT_ROOT: projectRoot,
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+}
+
+async function waitForMutationWorker(
+  worker: ReturnType<typeof spawnMutationWorker>,
+): Promise<void> {
+  const timeout = setTimeout(() => worker.kill(), 10_000)
+  const [exitCode, stdout, stderr] = await Promise.all([
+    worker.exited,
+    new Response(worker.stdout).text(),
+    new Response(worker.stderr).text(),
+  ])
+  clearTimeout(timeout)
+  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' })
+}
+
+async function waitForMarker(testTempDir: string, name: string): Promise<void> {
+  const marker = join(testTempDir, name)
+  const deadline = Date.now() + 5000
+  while (!existsSync(marker)) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for worker marker: ${name}`)
+    }
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
 }
 
 describe('Session Concurrency Contracts', () => {
@@ -880,4 +935,149 @@ describe('Session Concurrency Contracts', () => {
     // Also verify the two transcript paths are different (different session IDs)
     expect(transcriptPath1).not.toBe(transcriptPath2)
   })
+})
+
+describe('Session transcript mutation locking', () => {
+  test('tombstone truncation preserves a completed locked append', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-tombstone-lock-'))
+    const sessionId = randomUUID()
+    const transcriptPath = join(testTempDir, `${sessionId}.jsonl`)
+    const prefix = { type: 'user', uuid: 'prefix-uuid' }
+    const target = { type: 'user', uuid: 'target-uuid' }
+    await writeFile(
+      transcriptPath,
+      JSON.stringify(prefix) + '\n' + JSON.stringify(target) + '\n',
+      { mode: 0o600 },
+    )
+    const remover = spawnMutationWorker(
+      'tombstone-remover',
+      testTempDir,
+      sessionId,
+      transcriptPath,
+    )
+    let writer: ReturnType<typeof spawnMutationWorker> | undefined
+
+    try {
+      await waitForMarker(testTempDir, 'remover-ready')
+      writer = spawnMutationWorker(
+        'locked-writer',
+        testTempDir,
+        sessionId,
+        transcriptPath,
+      )
+      if (existsSync(join(testTempDir, 'remover-lock-acquired'))) {
+        // The remover owns the lock, so the writer can only finish after the
+        // remover's truncation and release. Do not wait for writer-started or
+        // writer-done: its materialization path also acquires this lock.
+        await writeFile(join(testTempDir, 'release-remover'), 'release')
+      } else {
+        // Legacy behavior: the completed append happens while the unlocked
+        // remover is paused, then is erased by the positional truncation.
+        await waitForMarker(testTempDir, 'writer-started')
+        await waitForMarker(testTempDir, 'writer-done')
+      }
+      await Promise.all([
+        waitForMutationWorker(remover),
+        waitForMutationWorker(writer),
+      ])
+
+      const entries = (await readFile(transcriptPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line))
+      expect(entries.some(entry => entry.uuid === 'target-uuid')).toBe(false)
+      expect(entries.some(entry => entry.uuid === 'concurrent-uuid')).toBe(true)
+    } finally {
+      remover.kill()
+      writer?.kill()
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('sync metadata waits for another process to release the transcript lock', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-metadata-lock-'))
+    const sessionId = randomUUID()
+    const transcriptPath = join(testTempDir, `${sessionId}.jsonl`)
+    await writeFile(transcriptPath, JSON.stringify({ uuid: 'prefix-uuid' }) + '\n')
+    const holder = spawnMutationWorker(
+      'lock-holder',
+      testTempDir,
+      sessionId,
+      transcriptPath,
+    )
+
+    try {
+      await waitForMarker(testTempDir, 'external-lock-ready')
+      await saveCustomTitle(sessionId as never, 'locked-title', transcriptPath)
+      const releasedBeforeReturn = existsSync(
+        join(testTempDir, 'external-lock-released'),
+      )
+      await waitForMutationWorker(holder)
+      expect(releasedBeforeReturn).toBe(true)
+      expect(await readFile(transcriptPath, 'utf8')).toContain('locked-title')
+    } finally {
+      holder.kill()
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('sync metadata under an in-process async lock neither self-locks nor loses entries', async () => {
+    const testTempDir = await mkdtemp(join(tmpdir(), 'session-reentrant-lock-'))
+    const sessionId = randomUUID()
+    const transcriptPath = join(testTempDir, `${sessionId}.jsonl`)
+    await writeFile(transcriptPath, JSON.stringify({ uuid: 'prefix-uuid' }) + '\n')
+    const worker = spawnMutationWorker(
+      'in-process-reentrancy',
+      testTempDir,
+      sessionId,
+      transcriptPath,
+    )
+
+    try {
+      await waitForMutationWorker(worker)
+      const content = await readFile(transcriptPath, 'utf8')
+      expect(content).toContain('async-uuid')
+      expect(content).toContain('reentrant-title')
+    } finally {
+      worker.kill()
+      await rm(testTempDir, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('tombstone flushes queued writes before removal without deadlocking flush', async () => {
+    resetStateForTests()
+    resetProjectForTesting()
+    const sessionId = randomUUID()
+    switchSession(sessionId as never, projectDir)
+    const target = {
+      type: 'user',
+      uuid: randomUUID(),
+      parentUuid: null,
+      message: { role: 'user', content: 'queued target' },
+      isMeta: false,
+    }
+    const later = {
+      type: 'assistant',
+      uuid: randomUUID(),
+      parentUuid: target.uuid,
+      message: { role: 'assistant', content: 'queued survivor' },
+      isMeta: false,
+    }
+
+    try {
+      await recordTranscript([target, later] as never)
+      // The 100ms queue drain has not run. Removal must first persist both
+      // entries, then delete only the target while flush() remains awaitable.
+      await removeTranscriptMessage(target.uuid as never)
+      await flushSessionStorage()
+
+      const { messages } = await loadTranscriptFile(getTranscriptPath())
+      expect(messages.has(target.uuid as never)).toBe(false)
+      expect(messages.has(later.uuid as never)).toBe(true)
+    } finally {
+      resetStateForTests()
+      resetProjectForTesting()
+    }
+  }, 15000)
 })

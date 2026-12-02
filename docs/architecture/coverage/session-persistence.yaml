@@ -69,3 +69,4 @@ groups:
       - tests/sessionPersistenceRecovery.test.ts
       - tests/fixtures/concurrent-worker.ts
       - tests/fixtures/session-create-worker.ts
+      - tests/fixtures/session-mutation-worker.ts
