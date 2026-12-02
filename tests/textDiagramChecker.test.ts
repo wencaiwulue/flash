@@ -248,3 +248,25 @@ test('keeps a matching outer bottom that contains a connector junction', () => {
   const source = ['┌────┐', '│ a  │', '└──┼─┘'].join('\n')
   expect(checkTextDiagram('junction.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
+
+test('reports the left corner when it is the differing bottom corner', () => {
+  const source = ['  ┌───┐', '  │ a │', '└───┘'].join('\n')
+  expect(checkTextDiagram('left-corner.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({
+      code: 'BOX_WIDTH_MISMATCH', side: 'left', expectedColumn: 2, actualColumn: 0,
+    }),
+  ])
+})
+
+test('does not assign a horizontal junction as a movable parent side', () => {
+  const source = [
+    '┌───────┐',
+    '│ ┌──┐  │',
+    '│ │ x││┼',
+    '│ └──┘  │',
+    '└───────┘',
+  ].join('\n')
+  expect(checkTextDiagram('junction-owner.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'BOX_ROW_WIDTH', expectedColumn: 8, actualColumn: 6 }),
+  ])
+})

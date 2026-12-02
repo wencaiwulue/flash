@@ -17,6 +17,7 @@ export interface TextDiagramDiagnostic {
   message: string
   expectedColumn?: number
   actualColumn?: number
+  side?: 'left' | 'right'
 }
 
 export interface SourceLine {
@@ -211,7 +212,7 @@ function checkBoxInteriors(
       .map(([column, boundaries]) => ({ column, boundaries }))
       .sort((a, b) => a.column - b.column)
     const actual = [...line.cells.entries()]
-      .filter(([, segment]) => SIDE_CHARACTERS.has(segment))
+      .filter(([column, segment]) => segment === '│' || (SIDE_CHARACTERS.has(segment) && byColumn.has(column)))
       .map(([column]) => column)
       .sort((a, b) => a - b)
     const assigned = alignBoundaryGroups(groups, actual)
@@ -292,10 +293,13 @@ function analyzeRectangles(
     if (interior.length > 0 && !hasSideEvidence) continue
     boxes.push({ top, bottom })
     if (bottom.left !== top.left || bottom.right !== top.right) {
+      const side = bottom.left !== top.left ? 'left' : 'right'
       diagnostics.push({
         path, line: bottom.line.number, code: 'BOX_WIDTH_MISMATCH',
         message: 'bottom corners do not match top corners',
-        expectedColumn: top.right, actualColumn: bottom.right,
+        side,
+        expectedColumn: side === 'left' ? top.left : top.right,
+        actualColumn: side === 'left' ? bottom.left : bottom.right,
       })
     }
   }
