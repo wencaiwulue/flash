@@ -32,6 +32,22 @@ function createTestSkill(name: string, paths?: string[]) {
   }
 }
 
+function createRemoteSkillClient(content = '---\nname: Test Skill\ndescription: A test skill\n---\nTest content\n') {
+  const calls = { resolve: 0, download: 0 }
+  const client = {
+    async resolve(): Promise<SkillHubResolveResult> {
+      calls.resolve++
+      return { version: '1.0.0', latestVersion: '1.0.0' }
+    },
+    async download(): Promise<Uint8Array> {
+      calls.download++
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return zipSync({ 'SKILL.md': new TextEncoder().encode(content) }, { level: 6 })
+    },
+  } as unknown as SkillHubClient
+  return { client, calls }
+}
+
 describe('skillsLifecycle', () => {
   beforeEach(() => {
     clearDynamicSkills()
@@ -113,6 +129,21 @@ describe('skillsLifecycle', () => {
 
       expect(() => handleDirectoryDeletion('/test/parent')).not.toThrow()
       expect(getTrackedDirs()).not.toContain('/test/parent/child')
+    })
+
+    it('removes only equal and descendant native paths, not sibling prefixes', () => {
+      const parent = join(tmpdir(), 'flash-skill-delete-parent')
+      const child = join(parent, 'child', 'grandchild')
+      const siblingPrefix = `${parent}-sibling`
+      trackSkillDir(parent, [createTestSkill('equal-native')])
+      trackSkillDir(child, [createTestSkill('descendant-native')])
+      trackSkillDir(siblingPrefix, [createTestSkill('sibling-native')])
+
+      handleDirectoryDeletion(parent)
+
+      expect(getTrackedDirs()).not.toContain(parent)
+      expect(getTrackedDirs()).not.toContain(child)
+      expect(getTrackedDirs()).toContain(siblingPrefix)
     })
 
     it('can be called on nonexistent directories without throwing', () => {
@@ -344,25 +375,32 @@ Test skill content updated
       expect(remainingEntries).toEqual(['entry2'])
     })
 
-    it('does not prune active cached paths', async () => {
-      // Create cache entry
-      const activeEntryDir = join(tempCacheDir, 'active-entry')
-      await mkdir(activeEntryDir, { recursive: true })
-      await writeFile(join(activeEntryDir, '.skillhub.json'), JSON.stringify({ fileCount: 1, totalBytes: 100 }))
+    it('keeps an aged leased path until release, then prunes it', async () => {
+      const { client } = createRemoteSkillClient()
+      let leasedPath: string | undefined
+      try {
+        const result = await loadRemoteSkill(
+          'test/leased-skill',
+          'https://skillhub.example.com/api/v1/skills/test/leased-skill',
+          { cacheDir: tempCacheDir, client },
+        )
+        leasedPath = result.skillPath
+        expect(isPathActive(leasedPath)).toBe(true)
+        expect(getActivePathsCount()).toBe(1)
 
-      // Mark as active
-      expect(getActivePathsCount()).toBe(0)
-      // We'll test this by checking that isPathActive works, but since we can't easily call load with our fake options, we'll test the pruning logic directly by adding to active paths via testing helper
-      // Since clearActivePathsForTesting is exposed, let's check that we can add a path to active paths and it's not pruned
+        const oldTime = new Date(Date.now() - (8 * 24 * 60 * 60 * 1000))
+        await utimes(leasedPath, oldTime, oldTime)
+        await pruneCache(tempCacheDir)
+        expect((await stat(leasedPath)).isDirectory()).toBe(true)
 
-      // To test, let's create a situation where the path would be pruned if not active
-      const oldTime = new Date(Date.now() - (8 * 24 * 60 * 60 * 1000))
-      await utimes(activeEntryDir, oldTime, oldTime)
-
-      // Now let's manually add it to active paths (we need to use the internal set, but since we can't, let's just verify that the pruning logic checks isPathActive)
-      // For this test, we'll just verify that pruneCache can be called without errors, but to properly test we need to get access to cachedActivePaths
-      // Since cachedActivePaths is a private Set, we'll just verify that pruneCache runs without errors here and we'll test the max entry case separately
-      expect(() => pruneCache(tempCacheDir)).not.toThrow()
+        releaseCachedSkill(leasedPath)
+        expect(isPathActive(leasedPath)).toBe(false)
+        await pruneCache(tempCacheDir)
+        await expect(stat(leasedPath)).rejects.toThrow()
+        leasedPath = undefined
+      } finally {
+        if (leasedPath) releaseCachedSkill(leasedPath)
+      }
     })
 
     it('prunes oldest entries when max entries exceeded', async () => {
@@ -410,94 +448,116 @@ Test skill content updated
       expect(getActivePathsCount()).toBe(0)
     })
 
-    it('only performs one download for concurrent loadRemoteSkill calls and releases active path exactly once', async () => {
+    it('leases each consumer sharing one in-flight load', async () => {
       clearActivePathsForTesting()
-
-      // Create temporary cache directory
-      const tempCacheDir = await realpath(await mkdir(join(tmpdir(), `flash-concurrent-test-${Date.now()}`), { recursive: true }))
-
-      // Track how many times resolve and download are called
-      let resolveCallCount = 0
-      let downloadCallCount = 0
-
-      // Create test skill content
-      const skillContent = `---
-name: Test Skill
-description: A test skill
----
-Test content
-`
-
-      // Create a valid zip file using fflate (same library as production)
-      const skillZip = zipSync({
-        'SKILL.md': new TextEncoder().encode(skillContent)
-      }, { level: 6 })
-
-      // Create mock client that resolves immediately but tracks calls
-      const mockClient = {
-        async resolve(namespace: string, slug: string, options?: { version?: string, signal?: AbortSignal }): Promise<SkillHubResolveResult> {
-          resolveCallCount++
-          return { version: '1.0.0', latestVersion: '1.0.0' }
-        },
-        async download(namespace: string, slug: string, version?: string, signal?: AbortSignal): Promise<Uint8Array> {
-          downloadCallCount++
-          // Add a tiny delay to ensure concurrent requests can happen
-          await new Promise(resolve => setTimeout(resolve, 10))
-          return skillZip
-        }
-      } as unknown as SkillHubClient
-
+      const tempCacheDir = await realpath(await mkdir(join(tmpdir(), `flash-concurrent-test-${randomUUID()}`), { recursive: true }))
+      const { client, calls } = createRemoteSkillClient()
       const testSlug = 'test/test-skill'
       const testUrl = 'https://skillhub.example.com/api/v1/skills/test/test-skill'
+      const leasedPaths: string[] = []
+      const releaseOne = (skillPath: string) => {
+        const index = leasedPaths.indexOf(skillPath)
+        if (index >= 0) leasedPaths.splice(index, 1)
+        releaseCachedSkill(skillPath)
+      }
 
-      // Start both loads concurrently - critical that they start at the same time
-      const [result1, result2] = await Promise.all([
-        loadRemoteSkill(testSlug, testUrl, {
-          cacheDir: tempCacheDir,
-          client: mockClient
-        }),
-        loadRemoteSkill(testSlug, testUrl, {
-          cacheDir: tempCacheDir,
-          client: mockClient
-        })
-      ])
+      try {
+        const [result1, result2] = await Promise.all([
+          loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client }),
+          loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client }),
+        ])
+        leasedPaths.push(result1.skillPath, result2.skillPath)
 
-      // Verify both got the same result
-      expect(result1.skillPath).toBe(result2.skillPath)
-      expect(result1.cacheHit).toBe(false)
-      expect(result2.cacheHit).toBe(false)
-      expect(result1.content).toContain('Test Skill')
-      expect(result1.content).toBe(result2.content)
+        expect(result1.skillPath).toBe(result2.skillPath)
+        expect(result1.cacheHit).toBe(false)
+        expect(result2.cacheHit).toBe(false)
+        expect(calls.resolve).toBe(1)
+        expect(calls.download).toBe(1)
+        expect(isPathActive(result1.skillPath)).toBe(true)
+        expect(getActivePathsCount()).toBe(1)
 
-      // THE KEY TEST: only one resolve and download should have been called
-      expect(resolveCallCount).toBe(1)
-      expect(downloadCallCount).toBe(1)
+        releaseOne(result1.skillPath)
+        expect(isPathActive(result1.skillPath)).toBe(true)
+        expect(getActivePathsCount()).toBe(1)
 
-      // Verify active path tracking (production uses a Set, not reference counting)
-      expect(isPathActive(result1.skillPath)).toBe(true)
-      expect(getActivePathsCount()).toBe(1)
+        releaseOne(result2.skillPath)
+        expect(isPathActive(result1.skillPath)).toBe(false)
+        expect(getActivePathsCount()).toBe(0)
+      } finally {
+        for (const skillPath of leasedPaths) releaseCachedSkill(skillPath)
+        clearActivePathsForTesting()
+        await rm(tempCacheDir, { recursive: true, force: true })
+      }
+    })
 
-      // Release once - since it's a Set (not refcounted), it should clear completely
-      releaseCachedSkill(result1.skillPath)
-      expect(isPathActive(result1.skillPath)).toBe(false)
-      expect(getActivePathsCount()).toBe(0)
+    it('leases each cache-hit return independently', async () => {
+      clearActivePathsForTesting()
+      const tempCacheDir = await realpath(await mkdir(join(tmpdir(), `flash-cache-hit-lease-${randomUUID()}`), { recursive: true }))
+      const { client, calls } = createRemoteSkillClient()
+      const testSlug = 'test/cache-hit-skill'
+      const testUrl = 'https://skillhub.example.com/api/v1/skills/test/cache-hit-skill'
+      const leasedPaths: string[] = []
 
-      // Verify the inFlight map was cleaned up by checking call counts on next load
-      // First, reset counts to check what happens on next load
-      const initialResolveCount = resolveCallCount
-      const initialDownloadCount = downloadCallCount
+      try {
+        const initial = await loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client })
+        leasedPaths.push(initial.skillPath)
+        releaseCachedSkill(initial.skillPath)
+        leasedPaths.pop()
+        expect(isPathActive(initial.skillPath)).toBe(false)
 
-      const result3 = await loadRemoteSkill(testSlug, testUrl, {
-        cacheDir: tempCacheDir,
-        client: mockClient
-      })
+        const firstHit = await loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client })
+        const secondHit = await loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client })
+        leasedPaths.push(firstHit.skillPath, secondHit.skillPath)
+        expect(firstHit.cacheHit).toBe(true)
+        expect(secondHit.cacheHit).toBe(true)
+        expect(calls.download).toBe(1)
 
-      // This should be a cache hit now (no download)
-      expect(result3.cacheHit).toBe(true)
-      expect(downloadCallCount).toBe(initialDownloadCount) // No new download!
+        releaseCachedSkill(firstHit.skillPath)
+        leasedPaths.splice(leasedPaths.indexOf(firstHit.skillPath), 1)
+        expect(isPathActive(secondHit.skillPath)).toBe(true)
+        expect(getActivePathsCount()).toBe(1)
 
-      // Cleanup
-      await rm(tempCacheDir, { recursive: true, force: true })
+        releaseCachedSkill(secondHit.skillPath)
+        leasedPaths.splice(leasedPaths.indexOf(secondHit.skillPath), 1)
+        expect(isPathActive(secondHit.skillPath)).toBe(false)
+        expect(getActivePathsCount()).toBe(0)
+      } finally {
+        for (const skillPath of leasedPaths) releaseCachedSkill(skillPath)
+        clearActivePathsForTesting()
+        await rm(tempCacheDir, { recursive: true, force: true })
+      }
+    })
+
+    it('treats unmatched releases as no-ops without negative lease counts', async () => {
+      clearActivePathsForTesting()
+      const tempCacheDir = await realpath(await mkdir(join(tmpdir(), `flash-unmatched-release-${randomUUID()}`), { recursive: true }))
+      const { client } = createRemoteSkillClient()
+      const testSlug = 'test/unmatched-release-skill'
+      const testUrl = 'https://skillhub.example.com/api/v1/skills/test/unmatched-release-skill'
+      let leasedPath: string | undefined
+
+      try {
+        const result = await loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client })
+        leasedPath = result.skillPath
+        releaseCachedSkill(leasedPath)
+        releaseCachedSkill(leasedPath)
+        releaseCachedSkill(join(tempCacheDir, 'unknown'))
+        expect(isPathActive(leasedPath)).toBe(false)
+        expect(getActivePathsCount()).toBe(0)
+
+        const cacheHit = await loadRemoteSkill(testSlug, testUrl, { cacheDir: tempCacheDir, client })
+        expect(cacheHit.cacheHit).toBe(true)
+        expect(isPathActive(cacheHit.skillPath)).toBe(true)
+        expect(getActivePathsCount()).toBe(1)
+        releaseCachedSkill(cacheHit.skillPath)
+        expect(isPathActive(cacheHit.skillPath)).toBe(false)
+        expect(getActivePathsCount()).toBe(0)
+        leasedPath = undefined
+      } finally {
+        if (leasedPath) releaseCachedSkill(leasedPath)
+        clearActivePathsForTesting()
+        await rm(tempCacheDir, { recursive: true, force: true })
+      }
     })
 
     it('verifies in-flight deduplication works by tracking call counts', async () => {
@@ -554,12 +614,15 @@ Test content
       // Wait for all loads to finish
       const results = await loadPromise
 
-      // All should have the same result
-      expect(results[0].skillPath).toBe(results[1].skillPath)
-      expect(results[1].skillPath).toBe(results[2].skillPath)
-
-      // Cleanup
-      await rm(tempCacheDir, { recursive: true, force: true })
+      try {
+        // All should have the same result
+        expect(results[0].skillPath).toBe(results[1].skillPath)
+        expect(results[1].skillPath).toBe(results[2].skillPath)
+      } finally {
+        for (const result of results) releaseCachedSkill(result.skillPath)
+        clearActivePathsForTesting()
+        await rm(tempCacheDir, { recursive: true, force: true })
+      }
     })
   })
 })

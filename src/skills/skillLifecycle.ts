@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { isAbsolute, relative, sep } from 'path'
 import type { Command } from '../types/command.js'
 import { getAdditionalDirectoriesForClaudeMd } from '../bootstrap/state.js'
 import { logForDebugging } from '../utils/debug.js'
@@ -57,7 +58,13 @@ export function handleDirectoryDeletion(dirPath: string): void {
   // Find all tracked dirs that are under the deleted path
   const deletedDirs: string[] = []
   for (const [dir] of trackedDirs) {
-    if (dir === dirPath || dir.startsWith(dirPath + '/')) {
+    const relativePath = relative(dirPath, dir)
+    if (
+      relativePath === '' ||
+      (!isAbsolute(relativePath) &&
+        relativePath !== '..' &&
+        !relativePath.startsWith(`..${sep}`))
+    ) {
       deletedDirs.push(dir)
     }
   }

@@ -27,7 +27,7 @@ const MAX_TOTAL_BYTES = 5 * 1024 * 1024
 const CACHE_MAX_ENTRIES = 50 // Max cached skills
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
 const inFlight = new Map<string, Promise<RemoteSkillLoadResult>>()
-const cachedActivePaths = new Set<string>() // Track currently used cache paths
+const cachedActivePaths = new Map<string, number>() // Lease count per cache path
 
 function parseSkillLocation(slug: string, url: string): {
   baseUrl: string
@@ -86,7 +86,7 @@ export async function pruneCache(cacheRoot: string): Promise<void> {
       if (!entry.isDirectory()) continue
       const cachePath = join(cacheRoot, entry.name)
       // Skip any paths that are currently active
-      if (cachedActivePaths.has(cachePath)) continue
+      if ((cachedActivePaths.get(cachePath) ?? 0) > 0) continue
       try {
         const stats = await stat(cachePath)
         cacheEntries.push({
@@ -123,7 +123,7 @@ export async function pruneCache(cacheRoot: string): Promise<void> {
       remaining.sort((a, b) => a.mtimeMs - b.mtimeMs)
       const toRemove = remaining.slice(0, remaining.length - CACHE_MAX_ENTRIES)
       for (const entry of toRemove) {
-        if (cachedActivePaths.has(entry.path)) continue // Double-check
+        if ((cachedActivePaths.get(entry.path) ?? 0) > 0) continue // Double-check
         try {
           await rm(entry.path, { recursive: true, force: true })
           removed++
@@ -178,8 +178,6 @@ async function load(
       readFile(manifestPath, 'utf8'),
       readFile(metadataPath, 'utf8').then(JSON.parse),
     ])
-    // Mark this path as active while in use
-    cachedActivePaths.add(destination)
     // Touch the cache entry to update mtime
     try {
       await mkdir(cacheRoot, { recursive: true, mode: 0o700 })
@@ -248,9 +246,6 @@ async function load(
     throw error
   }
 
-  // Mark this path as active
-  cachedActivePaths.add(destination)
-
   return {
     cacheHit: false,
     latencyMs: Date.now() - started,
@@ -275,14 +270,22 @@ export async function loadRemoteSkill(
     })
     inFlight.set(key, pending)
   }
-  return pending
+  const result = await pending
+  cachedActivePaths.set(
+    result.skillPath,
+    (cachedActivePaths.get(result.skillPath) ?? 0) + 1,
+  )
+  return result
 }
 
 /**
- * Release a cached skill path (mark as no longer active)
+ * Release one cached skill lease. Unknown paths and unmatched releases are no-ops.
  */
 export function releaseCachedSkill(skillPath: string): void {
-  cachedActivePaths.delete(skillPath)
+  const count = cachedActivePaths.get(skillPath)
+  if (count === undefined) return
+  if (count <= 1) cachedActivePaths.delete(skillPath)
+  else cachedActivePaths.set(skillPath, count - 1)
 }
 
 /**
@@ -303,5 +306,5 @@ export function getActivePathsCount(): number {
  * Check if a path is currently active
  */
 export function isPathActive(skillPath: string): boolean {
-  return cachedActivePaths.has(skillPath)
+  return (cachedActivePaths.get(skillPath) ?? 0) > 0
 }

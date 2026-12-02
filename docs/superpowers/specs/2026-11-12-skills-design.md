@@ -26,7 +26,7 @@ status: draft
 ### 1.2 边界约束
 
 - **条件技能无自动失效**: 条件技能一旦激活，会保留在动态技能中，即使后续文件变更不再匹配paths也不会自动移除
-- **远程缓存无清理**: 远程技能缓存无限增长，没有LRU或大小限制清理机制
+- **远程缓存按租约清理**: 每次成功的 `loadRemoteSkill` 返回都取得一项路径租约；只有租约计数为 0 的条目才受 7 天 TTL 与 50 条上限清理，调用方必须在 `finally` 中恰好 release 一次
 - **动态目录监听边界**: watcher 已存在时，`watchNewDynamicDirs()` 会为动态发现目录注册 chokidar；无 static watch path 的初始化保持 null-watcher no-op，但 `onDynamicSkillsLoaded` 已提前注册，因此缓存失效、订阅通知和后续动态目录监听尝试不会被跳过
 - **getSkillDirCommands缓存键单一**: 仅以cwd为缓存键，环境变量、设置变更不会自动失效缓存
 
@@ -102,7 +102,10 @@ policySettings (企业) > userSettings (用户) > projectSettings (项目，从c
 |------|---------|-----------|---------------------|------|------|
 | SHA-256内容哈希缓存 | 对baseUrl/namespace/slug@version哈希，缓存目录名用哈希值 | 版本变化自动失效，缓存命中快 | 按名称缓存: 版本更新不失效 | 需要计算哈希 | remoteSkillLoader.ts 93-99 |
 | 压缩包安全检查 | 断言无符号链接(检查external attributes)，断言路径安全(无../，非绝对，不含\\) | 防止路径穿越和symlink攻击 | 不检查: 安全风险 | 需要解析zip结构 | remoteSkillLoader.ts 48-69 |
-| in-flight请求去重 | Map存储pending请求，同一slug+url共享 | 避免并发重复请求 | 不共享: 浪费网络 | 内存占用 | remoteSkillLoader.ts 174-190 |
+| in-flight请求去重 | Map存储pending请求，同一slug+url共享 | 避免并发重复请求 | 不共享: 浪费网络 | 内存占用 | remoteSkillLoader.ts `inFlight`；skillsLifecycle.test.ts 并发加载用例 |
+| 每个成功返回持有独立缓存租约 | 内部 `load()` 不标记 active；公开 `loadRemoteSkill` 在 await 共享 Promise 成功后把 `cachedActivePaths: Map<string, number>` 计数加一，缓存命中同样加一 | 多个消费者共享一次下载时，任一 release 不得提前删除其他消费者仍使用的目录 | 在共享 Promise 内只 add 一次：第二个消费者没有所有权，首个 release 会误清路径 | 调用方必须配对 release；额外 release 必须为 no-op | 官方 [skills.md](https://code.claude.com/docs/en/skills.md) 只描述 claude.ai 账号同步技能在会话内增改删，未定义 SkillHub 缓存；上游 2.1.212 strings 对 `SkillHub`、`/api/v1/skills/`、`skill-cache`、`remoteSkillLoader` 均无匹配；external-stubs 无对应契约，故 SkillHub cache+lease 明确为 flash 自造；仓库 RED 中共享/缓存命中首次 release 后 active 实际为 false |
+| SkillTool 恰好释放一次 | 成功 load 后立即进入 `try/finally`，telemetry、frontmatter、替换、`addInvokedSkill` 和结果构造全部在 try 内；finally 只 release `loadResult.skillPath` 一次 | 成功与后续失败都不能留下永久租约；compaction 使用已保存的 finalContent，不依赖缓存文件继续存在 | 只在成功路径 release：post-load 异常永久保活；在共享 Promise 内 release：其他消费者失去保护 | 多一次 release 会侵蚀其他消费者租约，故不变量是“每次成功返回恰好一次” | remoteSkills.test.ts 以 mock post-load getter 强制异常；旧实现 RED 实际 active count=1，修复后为 0；本地 HTTP server，非真实 SkillHub |
+| 目录删除按原生路径包含关系判断 | `path.relative(deleted, tracked)` 为空，或结果为相对后代且不等于 `..`、不以 `..${sep}` 开头，才删除 tracked dir | 同时避免 POSIX 字符串前缀误配与 Windows 反斜杠嵌套漏配 | `dir.startsWith(dirPath + '/')`：仅支持 POSIX 分隔符 | 依赖 watcher 与 tracked dir 使用同一原生路径表示；未做 Windows live | skillsLifecycle.test.ts 使用 `path.join` 覆盖 equal/nested/sibling-prefix；上游文档和二进制未公开此 flash 动态目录跟踪契约 |
 | _canonical_前缀命名 | 远程技能命名为_canonical_${namespace}/${slug} | 避免与本地技能冲突，明确标识来源 | 无前缀: 命名冲突风险 | 名称较长 | remoteSearch.ts 32, SkillTool.ts 312 |
 
 ### 2.6 技能执行设计
@@ -122,7 +125,7 @@ policySettings (企业) > userSettings (用户) > projectSettings (项目，从c
 | 变更检测debounce 300ms | 快速多次变更合并为一次重载，300ms延迟 | 避免频繁重载，防止死锁 | 立即重载: 可能死锁 | 延迟感知 | skillChangeDetector.ts 43, 258-280 |
 | chokidar usePolling (Bun) | Bun的fs.watch有PathWatcherManager死锁问题，用stat polling替代 | 稳定性优先 | 用fs.watch: 可能死锁 | 性能略低 | skillChangeDetector.ts 63, 111-133 |
 | 文件稳定性等待 | 等待1000ms稳定，500ms轮询 | 避免读写竞争 | 不等待: 可能读到部分写入 | 延迟感知 | skillChangeDetector.ts 28-34, 114-120 |
-| 远程技能缓存无清理 | 远程技能缓存无限增长，没有LRU或大小限制 | 简化实现，优先命中率 | 添加清理机制: 复杂度增加 | 长期使用可能占用大量磁盘空间 | remoteSkillLoader.ts 93-136 |
+| 远程技能缓存 TTL/上限与租约 | cache miss 写入前调用 `pruneCache`；先移除超过 7 天的无租约条目，再按 mtime 从旧到新裁到 50 条；两处 active 检查均只跳过 count>0 | 限制长期磁盘占用，同时保护仍在执行的消费者 | 永久 active Set：没有生产 release 时 TTL/上限失效；后台定时清理：额外生命周期与竞态 | 清理只在后续 cache miss 触发；租约未配对会延迟清理 | remoteSkillLoader.ts `pruneCache`/`loadRemoteSkill`/`releaseCachedSkill`；skillsLifecycle.test.ts aged-leased、容量与并发用例 |
 
 ## 3. 目标与非目标
 
@@ -1034,8 +1037,9 @@ Delete event ('unlink'):
 | skillsLoaded signal | loadSkillsDir.ts | 模块级信号，通知技能变化 | 进程级广播 | 不持久化 | 无重置 | 无特殊清理 |
 | indexCache Map | localSearch.ts | 缓存本地技能索引，键为cwd | 进程级共享 | 不持久化 | 技能重载时隐式失效 | 无特殊清理 |
 | discovered Map | remoteSearch.ts | 记录已发现的远程技能，键为slug | 进程级共享 | 不持久化 | 无自动清理 | 无特殊清理 |
-| inFlight Map | remoteSkillLoader.ts | 记录进行中的远程技能下载请求 | 进程级共享 | 不持久化 | 请求完成自动移除 | 无特殊清理 |
-| 远程技能缓存目录 | remoteSkillLoader.ts | ~/.claude/skill-cache/${sha256}/，存储下载的技能 | 用户级共享 | 持久化，无限增长！ | 无LRU，无大小限制，需手动清理 | 无自动清理 |
+| inFlight Map | remoteSkillLoader.ts | 记录进行中的远程技能下载请求 | 进程级共享 | 不持久化 | 请求完成自动移除 | 共享 Promise 不持有租约 |
+| cachedActivePaths Map | remoteSkillLoader.ts | 每次公开 load 成功返回后将 destination 计数加一，缓存命中也加一 | 进程级按路径共享计数 | 不持久化 | release 减一，归零删除；未知/零计数路径 no-op | SkillTool 在 post-load `finally` 恰好 release 一次；测试 helper 可清空 |
+| 远程技能缓存目录 | remoteSkillLoader.ts | ~/.claude/skill-cache/${sha256}/，存储下载的技能 | 用户级共享 | 持久化；仅无租约条目受 7 天 TTL 与 50 条上限约束 | cache miss 写入前 prune，租约 count>0 跳过；无后台定时清理 | release 后的下一次 prune 可删除；compaction 依赖 finalContent 而非缓存文件 |
 | chokidar监听器 | skillChangeDetector.ts | initialize()时创建，监听初始技能目录（不包括动态发现的目录！） | 进程级单例 | 不持久化 | dispose()关闭 | dispose()完整清理 |
 | pendingChangedPaths Set | skillChangeDetector.ts | 记录待处理的变更路径 | 进程级共享 | 不持久化 | 每次重载后清空 | 无特殊清理 |
 | debounce定时器 | skillChangeDetector.ts | 变更时创建/重启，300ms | 进程级单例 | 不持久化 | 新变更取消旧定时器 | clearTimeout取消 |
@@ -1064,7 +1068,9 @@ Delete event ('unlink'):
 | realpath失败 | getFileIdentity | 忽略，不用于去重 | 否 | 无 | 可能重复加载 |
 | git check-ignore失败 | isPathGitIgnored | 失败开放(不抛异常)，继续加载 | 否 | 无 | 技能仍加载 |
 | 远程技能搜索失败 | searchRemoteSkills | catch，返回[]，logForDebugging | 否 | 无 | 本地结果仍可用 |
-| 远程技能下载失败 | loadRemoteSkill | 抛异常 | 否(zip fetch无重试) | 无 | Skill调用失败 |
+| 远程技能下载失败 | loadRemoteSkill | 抛异常 | 否(zip fetch无重试) | await 失败不增加租约；inFlight finally 移除 | Skill调用失败 |
+| 远程技能 load 后处理失败 | executeRemoteSkill 的 telemetry/frontmatter/替换/结果构造 | 原异常继续传播 | 否 | 立即进入的 `finally` 对 `loadResult.skillPath` release 一次，不释放共享 Promise 内部路径 | Skill调用失败，缓存可在后续 prune 清理 |
+| 额外/未知缓存 release | releaseCachedSkill | 不抛异常 | 不适用 | 未知路径 no-op；计数最低归零，不出现负数 | 不影响其他有效路径 |
 | zip含symlink | assertNoZipSymlinks | 抛异常"SkillHub package contains a symlink" | 否 | 无 | Skill调用失败 |
 | zip含危险路径 | assertSafePath | 抛异常"Unsafe path in skill package: ${path}" | 否 | 无 | Skill调用失败 |
 | zip文件过多/过大 | loadRemoteSkill | 抛异常"Skill package has an invalid file count"或超过5MB | 否 | 无 | Skill调用失败 |
@@ -1094,7 +1100,7 @@ Delete event ('unlink'):
 | 场景 | 机制 | 说明 |
 |------|------|------|
 | 多来源并行加载 | Promise.all | 各来源独立，互不阻塞 |
-| in-flight远程请求去重 | Map存储pending Promise | 同一slug+url共享请求 |
+| in-flight远程请求去重 | Map存储pending Promise + 每消费者租约计数 | 同一slug+url共享下载；每个 await 成功返回独立加一，release 减一，归零才可 prune |
 | 动态发现同步 | skillsLoaded signal + onDynamicSkillsLoaded回调 | 通知其他模块清除缓存 |
 | 变更检测单线程 | debounce + 一次性处理所有pending paths | 避免并发重载 |
 
@@ -1114,7 +1120,10 @@ Delete event ('unlink'):
 | 自动重载 | 编辑SKILL.md后技能自动更新 | 修改技能文件，检查是否重载 |
 | 权限检查 | 非safe属性技能需要用户确认 | 创建带危险属性的技能，检查权限对话框 |
 | MCP安全 | MCP技能不执行shell注入 | 创建MCP技能带!`注入`，检查不执行 |
-| 远程缓存 | 同一远程技能第二次加载命中缓存 | 远程技能调用两次，检查第二次更快 |
+| 远程缓存 | 同一远程技能第二次加载命中缓存；两个共享/缓存命中消费者分别持租约 | 并发与 cache-hit 测试：第一次 release 后仍 active，第二次后 inactive；download 不重复 |
+| 远程缓存清理 | 超过 7 天的 leased path 在 release 前存活，release 后 prune 删除；未知/额外 release 不产生负数 | skillsLifecycle.test.ts 真实 load + utimes + 两次 await prune + 第三次 no-op |
+| 远程执行清理 | SkillTool 在 load 后任一步骤失败也释放本次租约 | remoteSkills.test.ts 用本地 HTTP server 与 mock post-load getter 强制失败，active count 归零 |
+| 动态目录删除 | 只移除与删除路径相等或为其原生后代的 tracked dir，不误删 sibling-prefix | 使用 `path.join` 的 equal/nested/sibling 用例；Windows 嵌套为代码推导，待 Windows runner |
 | zip安全 | 含symlink/../的zip被拒绝 | 构造恶意zip，检查拒绝 |
 
 ## 7. 代码与测试证据
@@ -1130,9 +1139,11 @@ Delete event ('unlink'):
 | 本地搜索Fuse.js | localSearch.ts 68-80 | skillSearch.test.ts 81-96 "ranks matching metadata" | 测试存在 |
 | 可见性跟踪 | localSearch.ts 135-150 | skillSearch.test.ts 97-113 "tracks both discovery attachments and Skill invocations" | 测试存在 |
 | 预取信号 | prefetch.ts 142-161 | skillSearch.test.ts 115-182 "skill discovery prefetch" | 测试存在 |
-| 远程技能缓存 | remoteSkillLoader.ts 93-136 | remoteSkills.test.ts 115-133 "downloads safely, caches by version" | 测试存在 |
-| zip安全检查 | remoteSkillLoader.ts 48-69 | remoteSkills.test.ts 135-143 "rejects path traversal"、145-166 "rejects symlink entries" | 测试存在 |
-| in-flight去重 | remoteSkillLoader.ts 174-190 | 无直接测试 | 测试覆盖不完整 |
+| 远程技能缓存与租约 | remoteSkillLoader.ts `cachedActivePaths`/`pruneCache`/`loadRemoteSkill` | remoteSkills.test.ts 缓存/失败释放；skillsLifecycle.test.ts aged lease、并发、cache-hit、unmatched release | 本地 HTTP/mock client，非真实 SkillHub；Windows 未运行 |
+| zip安全检查 | remoteSkillLoader.ts 48-69 | remoteSkills.test.ts "rejects path traversal"、"rejects symlink entries" | 测试存在 |
+| in-flight去重 | remoteSkillLoader.ts `inFlight` | skillsLifecycle.test.ts 两个并发消费者只下载一次且分别持租约 | 测试存在 |
+| SkillTool post-load 清理 | SkillTool.ts `executeRemoteSkill` try/finally | remoteSkills.test.ts 强制 load 后 queryTracking getter 抛错，active count 归零 | 本地 mock/offline，无真实 telemetry/provider |
+| 动态目录删除包含关系 | skillLifecycle.ts `handleDirectoryDeletion` | skillsLifecycle.test.ts 原生 equal/nested/sibling-prefix | macOS native 实测；Windows `path.relative` 行为为代码推导 |
 | SkillTool验证 | SkillTool.ts 354-430 | 无直接测试 | 测试覆盖不完整 |
 | 权限检查allowlist | SkillTool.ts 875-933 | 无直接测试 | 测试覆盖不完整 |
 | fork执行 | SkillTool.ts 122-289 | 无直接测试 | 测试覆盖不完整 |
@@ -1144,7 +1155,8 @@ Delete event ('unlink'):
 | 测试文件 | 覆盖范围 | 缺口 |
 |---------|---------|------|
 | skillSearch.test.ts | 本地搜索排名、可见性跟踪、预取信号、kill switch | 实际加载、去重、动态发现、条件激活 |
-| remoteSkills.test.ts | 远程搜索注册、缓存、zip安全(symlink/路径穿越) | 实际执行流、权限检查 |
+| remoteSkills.test.ts | 远程搜索注册、缓存、zip安全、SkillTool post-load 失败释放 | 真实 SkillHub/provider、权限检查 |
+| skillsLifecycle.test.ts | 动态目录删除、TTL/容量、真实租约、并发/cache-hit 计数、unmatched release | Windows live、远程服务 |
 
 ## 8. 文件覆盖与相关子系统
 
@@ -1157,10 +1169,10 @@ Delete event ('unlink'):
 | skills-load | 目录技能加载、frontmatter解析、动态发现、条件激活 | (无直接测试，功能在skillSearch间接涉及) | src/utils/markdownConfigLoader.ts (legacy commands) |
 | skills-bundled | 内置技能注册、带files技能的提取 | 无 | (独立，无相邻) |
 | skills-mcp | MCP技能集成 | mcp相关测试 | (归属mcp spec) |
-| skill-tool | SkillTool实现、inline/fork执行、权限检查 | 无 | processPromptSlashCommand (归属query-core) |
+| skill-tool | SkillTool实现、inline/fork执行、权限检查 | remoteSkills.test.ts 的远程 post-load 失败释放 | processPromptSlashCommand (归属query-core) |
 | discover-skills-tool | DiscoverSkillsTool实现 | 无 | (独立) |
 | skill-search-local | 本地技能索引、Fuse搜索、可见性 | skillSearch.test.ts | (独立) |
-| skill-search-remote | 远程搜索、缓存、加载、SkillHub | remoteSkills.test.ts | (独立) |
+| skill-search-remote | 远程搜索、缓存、加载、SkillHub | remoteSkills.test.ts、skillsLifecycle.test.ts 的缓存租约/清理用例 | (独立) |
 | skill-search-prefetch | 预取触发、query构建、write pivot | skillSearch.test.ts | (独立) |
 | skill-change-detector | 文件监听、变更检测、自动重载 | 无 | (独立) |
 
@@ -1176,7 +1188,7 @@ Delete event ('unlink'):
 | 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
 | --- | --- | --- | --- | --- | --- |
 | P0 | 条件技能激活后无失效机制，可能长期停留在dynamicSkills中，即使相关文件已不存在 | 增加条件技能失效机制: 定期重检或文件变更时重检paths是否仍匹配 | 中(需谨慎处理已激活状态) | 激活条件技能，删除匹配文件，检查技能是否失效或提示用户 | M | 已证实(基于代码阅读) |
-| P2 | 远程技能缓存无限增长，无清理策略 | 增加缓存大小限制和LRU清理，或提供/skills cache clean命令 | 低(仅影响缓存) | 下载大量远程技能，检查旧缓存被清理 | S | 设计推断 |
+| P3 | Windows 反斜杠嵌套 unlinkDir 修复由 `path.relative` 语义与 macOS native 测试推导，尚无 Windows runtime 证据 | 在 Windows runner 重跑 equal/nested/sibling-prefix，并验证 watcher 提供的原生路径形式 | 低(仅路径包含判断) | 嵌套目录被移除、兄弟前缀保留，动态技能同步注销 | S | 代码推导，待运行验证 |
 | P0 | 条件技能激活失败路径不明确，parseSkillPaths失败等情况无声跳过 | 增加条件技能加载/激活的可观测性，logForDebugging详细信息 | 低(仅加日志) | 构造错误paths frontmatter，检查日志有输出 | S | 已证实(基于代码阅读) |
 | P1 | 动态发现仅检测.claude/skills目录存在，不检测其中技能的增删改 | 对动态发现的目录也启动chokidar监听 | 中(需管理多个watcher) | 在动态发现的目录中增删技能，检查自动重载 | M | 已证实(基于代码阅读) |
 | P1 | getSkillDirCommands是memoize单一cwd键，实际可能有不同的additional dirs/环境变量组合 | 更精确的memoize键，包含所有影响结果的参数 | 低(仅缓存更精确) | 改变环境变量，检查缓存正确失效 | S | 已证实(基于代码阅读) |
@@ -1192,8 +1204,9 @@ Delete event ('unlink'):
 2. **gitignored不一致**: 启动加载不检查gitignore，动态发现检查，可能不一致
 3. **条件技能激活持久**: activatedConditionalSkillNames跨缓存清除，可能与期望不符
 4. **Bun polling**: 仅在Bun下用polling，其他环境仍用fs.watch，可能仍有罕见死锁
-5. **远程技能缓存膨胀**: 无大小限制，长期使用可能占用大量磁盘
-6. **错误路径不透明**: 很多失败仅logForDebugging，用户看不到具体错误
+5. **远程技能缓存清理边界**: 7 天 TTL/50 条上限只在 cache miss 写入前执行，不是后台任务；未配对 release 会推迟清理，未知/额外 release 则安全 no-op
+6. **Windows 删除验证边界**: `path.relative`/`sep` 在 Windows 可识别反斜杠嵌套路径，但本轮仅 macOS native 测试，未声称 Windows live
+7. **错误路径不透明**: 很多失败仅logForDebugging，用户看不到具体错误
 
 ---
 
@@ -1206,27 +1219,21 @@ Delete event ('unlink'):
 - 支持的frontmatter字段：name, description, whenToUse, allowedTools, hooks, paths, context
 - 条件技能paths使用gitignore语法
 - 技能来源优先级：policy > user > project > additional > legacy > bundled > plugin > MCP > remote
-- 远程技能通过SkillHub API加载，使用SHA-256缓存键
+- claude.ai 账号同步技能在终端会话启动时下载到 `~/.claude/skills/synced/`，会话运行中检查发现新增、编辑或关闭时，无需重启即可添加、更新或移除（文档注明 v2.1.273+）
+- 上述账号同步契约与 flash 的 SkillHub 远程搜索/版本缓存是不同来源和生命周期；官方文档未给出 SkillHub cache TTL、容量上限或 lease/release 协议
 
 **证据来源**：
-- 项目README.md技能章节
-- 代码中的注释与文档字符串
-- 内置技能示例（.claude/skills/）
+- 官方 [Skills](https://code.claude.com/docs/en/skills.md)，尤其 `How synced skills behave` / `Where synced skills load`
+- 项目README.md技能章节、代码注释与内置技能示例（.claude/skills/）
 
 ### 上游二进制验证
 
-对`/opt/homebrew/bin/claude`二进制字符串分析：
+对本机 `/opt/homebrew/bin/claude`（`claude --version` = 2.1.212）执行：
 ```
-strings /opt/homebrew/bin/claude | grep -i skill
+strings /opt/homebrew/bin/claude | rg -o 'SkillHub|/api/v1/skills/|skill-cache|remoteSkillLoader'
 ```
 
-发现以下关键字符串：
-- `getSkillDirCommands` - 技能加载入口函数
-- `skillChangeDetector` - 文件变更监听
-- `SkillHubClient` - 远程技能客户端
-- `CACHE_MAX_ENTRIES` - 缓存限制常量（值：50）
-- `CACHE_TTL_MS` - 缓存TTL常量（值：604800000，7天）
-- `paths` - 条件技能路径匹配字段
+实际无匹配输出。旧文所列 `SkillHubClient`、`CACHE_MAX_ENTRIES`、`CACHE_TTL_MS` 为上游证据不成立，予以纠正；flash 的 SkillHub 缓存、50 条/7 天清理和租约计数均声明为 flash 自造设计，不声称来自上游。external-stubs 也未定义该协议。
 
 ### 本地源代码证据
 
@@ -1240,10 +1247,16 @@ strings /opt/homebrew/bin/claude | grep -i skill
 - 当前实现：watchNewDynamicDirs跟踪动态发现目录，unwatchDir在删除时清理
 - 文件：`src/utils/skills/skillChangeDetector.ts` 299-321行
 
-**远程缓存边界（B3-skills-04）**：
-- 原始实现：无TTL，无条目限制，无限增长
-- 当前实现：CACHE_MAX_ENTRIES=50，CACHE_TTL_MS=7天，cachedActivePaths保护活跃条目
-- 文件：`src/services/skillSearch/remoteSkillLoader.ts` 24-29, 74-140行
+**远程缓存边界（B3-skills-04、B3-skills-08）**：
+- 原始实现：无 TTL、无条目限制；后续曾加入 50 条/7 天与 active Set，但内部 load 永久 add、生产无 release，导致限制实际失效
+- 当前实现：`CACHE_MAX_ENTRIES=50`、`CACHE_TTL_MS=7天`；`cachedActivePaths: Map<string, number>` 对每个公开成功返回计数，prune 两处均只保护 count>0
+- 不变量：每次成功的 `loadRemoteSkill` 返回对应恰好一次 `releaseCachedSkill`；共享 in-flight 的内部 load 不 add/release；未知或额外 release 为 no-op，计数不为负
+- 文件：`src/services/skillSearch/remoteSkillLoader.ts`、`src/tools/SkillTool/SkillTool.ts` 的 `executeRemoteSkill`
+
+**目录删除包含关系（B3-skills-09）**：
+- 原始实现：`dir === dirPath || dir.startsWith(dirPath + '/')`，Windows 反斜杠后代不匹配
+- 当前实现：以原生 `path.relative` 判断相等/后代，并排除 `..`、`..${sep}` 前缀及绝对 relative 结果
+- 文件：`src/skills/skillLifecycle.ts`；macOS native 测试通过，Windows 嵌套仍为代码推导边界
 
 **并发加载去重（B3-skills-05）**：
 - 实现：inFlight Map跟踪进行中的请求，相同slug+url共享Promise
@@ -1356,38 +1369,38 @@ activateConditionalSkillsForPaths(paths, cwd)
 Skill调用（_canonical_前缀）
   ↓
 loadRemoteSkill(slug, url)
-  ├─ 检查inFlight Map（并发去重）
-  ├─ 计算SHA-256缓存键
-  ├─ 检查缓存目录：
-  │   ├─ 命中：返回缓存，cachedActivePaths.add
-  │   └─ 未命中：
-  │       ├─ pruneCache() 清理过期/超额
-  │       ├─ SkillHubClient下载
-  │       ├─ ZIP安全检查
-  │       ├─ 解压到缓存
-  │       └─ cachedActivePaths.add
-  └─ 返回技能内容
+  ├─ 检查 inFlight Map（同一 slug+url 共享一个内部 Promise）
+  ├─ 内部 load() 计算 SHA-256 缓存键；此层不获取租约
+  ├─ 缓存命中：读取内容/metadata 并 touch
+  │   └─ 缓存未命中：pruneCache() → 下载 → ZIP 安全检查 → 原子解压
+  ├─ 每个消费者 await 共享 Promise 成功
+  │   └─ cachedActivePaths[result.skillPath] += 1（命中与未命中均加一）
+  └─ 返回技能内容；失败返回不加一
   ↓
-parseFrontmatter + 替换变量
+executeRemoteSkill 立即进入 try
+  ├─ telemetry
+  ├─ parseFrontmatter + 替换变量
+  ├─ addInvokedSkill(commandName, skillPath, finalContent)
+  └─ 构造 inline 结果
   ↓
-addInvokedSkill
+finally: releaseCachedSkill(loadResult.skillPath) 恰好一次
+  ├─ 计数 >1：减一，路径仍 active
+  └─ 计数 =1：删除计数，路径可参与后续 prune
   ↓
-执行（inline/fork）
-  ↓
-releaseCachedSkill(skillPath) 标记为不活跃
-  ↓
-下次pruneCache可清理
+下次 cache miss 前 pruneCache：仅对 count=0/不存在执行 TTL + 50 条上限
 ```
 
 **关键状态**：
-- `inFlight: Map<string, Promise>` - 进行中请求
-- `cachedActivePaths: Set<string>` - 活跃缓存路径
+- `inFlight: Map<string, Promise>` - 进行中请求；共享 Promise 本身不代表租约
+- `cachedActivePaths: Map<string, number>` - 每个 destination 的消费者租约计数；`getActivePathsCount()` 返回不同 leased path 数，`isPathActive()` 仅检查 count>0
 - `discovered: Map` - 已发现远程技能
+- `invokedSkills` - 保存已经转换的 `finalContent`；compaction 恢复不读取缓存文件，因此 release 后允许清理
 
-**清理触发**：
-- `pruneCache()` - TTL过期 + 超额LRU
-- `releaseCachedSkill()` - 从active移除
-- `cachedActivePaths保护` - 活跃条目不被清理
+**清理触发与不变量**：
+- 每次成功的公开 `loadRemoteSkill` 返回必须对应恰好一次 release；SkillTool 的成功和 post-load 失败都经同一 finally
+- 未知路径、已归零路径的额外 release 均为 no-op，不产生负数，也不影响其他路径
+- `pruneCache()` 先清 TTL 过期条目，再按 mtime 裁到 50；两处 active 检查均只跳过 count>0
+- 清理没有后台定时器；如果之后不再发生 cache miss，过期条目会继续留盘
 
 ### 5. 文件变更重载生命周期
 
