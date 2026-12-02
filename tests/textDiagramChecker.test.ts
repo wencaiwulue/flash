@@ -274,6 +274,17 @@ test('skips tree checks in mixed decision flows', () => {
   expect(checkTextDiagram('decision.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
 
+test('allows blank tree guides that anticipate the next child branch', () => {
+  const source = [
+    '        ├─ 创建 connection generation',
+    '        │       │',
+    '        │       └─ MCP 请求 context',
+    '        │              │',
+    '        │              ├─ chromium.launch()',
+  ].join('\n')
+  expect(checkTextDiagram('future-guides.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
 test('reports the left corner when it is the differing bottom corner', () => {
   const source = ['  ┌───┐', '  │ a │', '└───┘'].join('\n')
   expect(checkTextDiagram('left-corner.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([

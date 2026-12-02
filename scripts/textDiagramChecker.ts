@@ -368,11 +368,6 @@ function checkTreePrefixes(
       active = false
       continue
     }
-    if (connectorColumns(line).length === 1) {
-      openAncestors = []
-      active = false
-      continue
-    }
     const entries = [...line.cells.entries()].sort((a, b) => a[0] - b[0])
     const branch = entries.find(([column, segment]) =>
       (segment === '├' || segment === '└') && line.cells.get(column + 1) === '─'
@@ -382,6 +377,17 @@ function checkTreePrefixes(
     const prefix = entries.filter(([column]) => column < prefixEnd)
     const validPrefix = prefix.every(([, segment]) => segment === ' ' || segment === '│')
     const verticals = prefix.filter(([, segment]) => segment === '│').map(([column]) => column)
+    if (connectorColumns(line).length > 0) {
+      const nextLine = lines[index + 1]
+      const nextBranch = nextLine && [...nextLine.cells.entries()].find(([column, segment]) =>
+        (segment === '├' || segment === '└') && nextLine.cells.get(column + 1) === '─'
+        && nextLine.cells.get(column + 2) !== '─')
+      const allowed = nextBranch ? [...openAncestors, nextBranch[0]] : openAncestors
+      if (active && verticals.every(column => allowed.includes(column))) continue
+      openAncestors = []
+      active = false
+      continue
+    }
     if ((branch && !active && verticals.length > 0)
       || !validPrefix || (!branch && !active)) {
       openAncestors = []
