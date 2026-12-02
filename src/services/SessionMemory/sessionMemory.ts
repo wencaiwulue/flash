@@ -49,6 +49,7 @@ import {
   DEFAULT_SESSION_MEMORY_CONFIG,
   MemoryPathValidator,
   PathTraversalError,
+  addTrackedFile,
   checkAndInvalidateDeletedFiles,
   getLastSummarizedMessageId,
   getSessionMemoryConfig,
@@ -104,7 +105,7 @@ function getSessionMemoryRemoteConfig(): Partial<SessionMemoryConfig> {
  * Reset the last memory message UUID (for testing)
  */
 export function resetLastMemoryMessageUuid(): void {
-  // No-op now - use resetSessionMemoryState from sessionMemoryUtils instead
+  setLastSummarizedMessageId(undefined)
 }
 
 function countToolCallsSince(
@@ -176,7 +177,7 @@ export function shouldExtractMemory(messages: Message[]): boolean {
   return shouldExtract
 }
 
-async function setupSessionMemoryFile(
+export async function setupSessionMemoryFile(
   toolUseContext: ToolUseContext,
 ): Promise<{ memoryPath: string; currentMemory: string }> {
   const fs = getFsImplementation()
@@ -227,6 +228,7 @@ async function setupSessionMemoryFile(
     content_length: currentMemory.length,
   })
 
+  addTrackedFile('summary.md')
   return { memoryPath, currentMemory }
 }
 

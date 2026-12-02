@@ -44,15 +44,15 @@ Progress消息存在于mutableMessages中用于UI，但不在transcript链中持
 |---|---|---|---|---|
 | `ContextCollapseSession` | QueryEngine 创建，覆盖 staged/commit/generation/project/recover | 不同 QueryEngine/fork 不共享 committed、staged 或 activeSpawn | reset 仅影响当前会话；reset-during-persistence 丢弃当前 generation 的迟到结果 | `src/QueryEngine.ts`、`src/query.ts`、`tests/compactionSessionIsolation.test.ts` |
 | `MicrocompactSession` | QueryEngine 创建，管理工具注册、cache edits 与 pending 状态 | 不同会话不共享 cachedMCState 或 pendingCacheEdits | reset/dispose 仅清理当前会话，旧直接调用回退 legacySession | `src/Tool.ts`、`src/query.ts`、`tests/compactionSessionIsolation.test.ts` |
-| `SessionMemoryCursorManager` | 每个会话目录的原子 cursor sidecar | 仅当前 memory 目录共享；重启恢复，不跨目录共享 | 文件缺失或损坏时重新初始化；引用文件删除时 cursor 失效 | `src/services/SessionMemory/sessionMemoryUtils.ts`、`tests/sessionMemory.test.ts` |
+| `SessionMemoryCursorManager` | 进程级默认 manager 懒跟随活动会话，每个会话目录各有一份原子 cursor sidecar；显式目录 manager 不跟随 | re-key 清缓存但保留旧目录 sidecar；不跨目录复用 cursor，写入盖章当前 sessionId | shape 非法按无 cursor；不同 sessionId 拒绝且保留文件；summary.md 删除使 cursor 失效 | `src/services/SessionMemory/sessionMemoryUtils.ts`、`tests/memory.test.ts` |
 | `MemoryPathValidator` | 权限快速候选检查之后的执行层 realpath 校验 | 合法内部 symlink 允许，逃逸到 memory/team 根目录之外拒绝 | 读取、写入、setup 和扫描任一层失败都不得放行 | `src/services/SessionMemory/sessionMemoryUtils.ts`、`src/memdir/memoryScan.ts`、`tests/memoryPaths.test.ts` |
 
-**恢复与回滚语义**：sidecar 使用临时文件加 rename 原子替换；重启时只恢复当前 sessionId。缺少 sidecar 时从空 cursor 重新提取，损坏时回退到安全重建而非相信旧 cursor。若新会话隔离出现回归，回滚仅撤销状态注入改动，保留既有压缩阈值、staged/commit、PTL、恢复和取消语义，不改写历史发现。
+**恢复与回滚语义**：sidecar 使用 PID+UUID 的排他唯一临时文件加 rename 原子替换，跨进程仍为整份 cursor 的 last-writer-wins。默认 manager 在 A→B 切换时从 B 的当前目录读取，返回 A 时再恢复 A 的原 sidecar；带不同 sessionId 的 sidecar 被拒绝且不删除，缺少 sessionId 的旧格式仍可在所属目录恢复。缺少或损坏 sidecar 时从空 cursor 重新提取。若新会话隔离出现回归，回滚仅撤销状态注入改动，保留既有压缩阈值、staged/commit、PTL、恢复和取消语义，不改写历史发现。
 
 **三层证据**：
-- 官方文档：[Context window](https://code.claude.com/docs/en/context-window.md) 与 [Memory](https://code.claude.com/docs/en/memory.md) 用于核对上下文和记忆边界；会话级 cursor 属于本仓库实现细节，没有对应的公开协议承诺。
-- 上游二进制：对 `/opt/homebrew/bin/claude` 执行 `strings` 检索 `collapseStore`、`cachedMCState`、`lastSummarizedMessageId` 未找到对应符号；只能发现 `tengu_time_based_microcompact`、`compact_boundary` 等通用事件，不能据此声称上游采用相同会话隔离实现。
-- 本仓库源码/测试：`src/QueryEngine.ts`、`src/query.ts`、`src/Tool.ts`、`src/services/SessionMemory/sessionMemoryUtils.ts`、`tests/compactionSessionIsolation.test.ts`、`tests/sessionMemory.test.ts`、`tests/memoryPaths.test.ts`。
+- 官方文档：[Context window](https://code.claude.com/docs/en/context-window.md) 与 [Memory](https://code.claude.com/docs/en/memory.md) 用于核对上下文和记忆边界；Memory 只公开 CLAUDE.md/auto memory 跨会话语义，会话级 cursor sidecar 属于 flash 实现细节，没有对应的公开协议承诺。
+- 上游二进制：`/opt/homebrew/bin/claude` 为 2.1.212；`strings` 检索 `collapseStore`、`cachedMCState`、`lastSummarizedMessageId`、`.session-memory-cursor.json` 未找到对应符号；只能发现 `tengu_time_based_microcompact`、`compact_boundary` 等通用事件，不能据此声称上游采用相同会话隔离实现。
+- 本仓库源码/测试：`src/QueryEngine.ts`、`src/query.ts`、`src/Tool.ts`、`src/services/SessionMemory/sessionMemoryUtils.ts`、`tests/compactionSessionIsolation.test.ts`、`tests/sessionMemory.test.ts`、`tests/memory.test.ts`、`tests/memoryPaths.test.ts`；A→B→A 保留两份 sidecar 与双 Bun worker 原子写入均为本地离线证据。
 
 ### Feature Gates 与 Disabled 机制
 - **build-time gates**: `feature('CACHED_MICROCOMPACT')`、`feature('CONTEXT_COLLAPSE')`、`feature('REACTIVE_COMPACT')`、`feature('PROMPT_CACHE_BREAK_DETECTION')`、`feature('KAIROS')`

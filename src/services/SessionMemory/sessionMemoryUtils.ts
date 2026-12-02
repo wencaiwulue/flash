@@ -6,6 +6,8 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { dirname, join, resolve, sep } from 'path'
 import { homedir } from 'os'
+import { randomUUID } from 'crypto'
+import { getSessionId } from '../../bootstrap/state.js'
 import { isFsInaccessible } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { getSessionMemoryPath } from '../../utils/permissions/filesystem.js'
@@ -67,14 +69,30 @@ export type SessionMemoryCursor = {
  * Ensures cursor persists across restarts and invalidates on file deletion.
  */
 export class SessionMemoryCursorManager {
-  private readonly baseDir: string
-  private readonly cursorPath: string
+  private baseDir: string
+  private cursorPath: string
+  private readonly usesDefaultBaseDir: boolean
   private cachedCursor: SessionMemoryCursor | null = null
   private lastKnownTrackedFiles = new Set<string>()
 
   constructor(baseDir?: string) {
+    this.usesDefaultBaseDir = baseDir === undefined
     this.baseDir = baseDir ?? dirname(getSessionMemoryPath())
     this.cursorPath = join(this.baseDir, '.session-memory-cursor.json')
+  }
+
+  private rekeyDefaultManager(): void {
+    if (!this.usesDefaultBaseDir) return
+
+    const currentBaseDir = dirname(getSessionMemoryPath())
+    if (currentBaseDir === this.baseDir) return
+
+    // A session switch only changes the active location. Never delete the old
+    // session's sidecar: it must remain available when that session resumes.
+    this.baseDir = currentBaseDir
+    this.cursorPath = join(this.baseDir, '.session-memory-cursor.json')
+    this.cachedCursor = null
+    this.lastKnownTrackedFiles.clear()
   }
 
   /**
@@ -82,6 +100,7 @@ export class SessionMemoryCursorManager {
    * Returns undefined if no cursor exists or it's invalid.
    */
   getCursor(): SessionMemoryCursor | undefined {
+    this.rekeyDefaultManager()
     if (this.cachedCursor) {
       return this.cachedCursor
     }
@@ -92,15 +111,43 @@ export class SessionMemoryCursorManager {
 
     try {
       const content = readFileSync(this.cursorPath, 'utf-8')
-      const cursor = JSON.parse(content) as SessionMemoryCursor
-
-      // Validate cursor structure
-      if (!cursor || typeof cursor.timestamp !== 'number') {
+      const value = JSON.parse(content) as unknown
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return undefined
       }
 
+      const candidate = value as Record<string, unknown>
+      if (
+        typeof candidate.timestamp !== 'number' ||
+        (candidate.trackedFiles !== undefined &&
+          (!Array.isArray(candidate.trackedFiles) ||
+            !candidate.trackedFiles.every(file => typeof file === 'string'))) ||
+        (candidate.lastSummarizedMessageId !== undefined &&
+          typeof candidate.lastSummarizedMessageId !== 'string') ||
+        (candidate.sessionId !== undefined &&
+          typeof candidate.sessionId !== 'string')
+      ) {
+        return undefined
+      }
+
+      if (
+        this.usesDefaultBaseDir &&
+        candidate.sessionId !== undefined &&
+        candidate.sessionId !== getSessionId()
+      ) {
+        return undefined
+      }
+
+      const cursor: SessionMemoryCursor = {
+        lastSummarizedMessageId: candidate.lastSummarizedMessageId as
+          | string
+          | undefined,
+        timestamp: candidate.timestamp,
+        trackedFiles: (candidate.trackedFiles as string[] | undefined) ?? [],
+        sessionId: candidate.sessionId as string | undefined,
+      }
       this.cachedCursor = cursor
-      this.lastKnownTrackedFiles = new Set(cursor.trackedFiles ?? [])
+      this.lastKnownTrackedFiles = new Set(cursor.trackedFiles)
       return cursor
     } catch {
       // Invalid JSON or unreadable file - treat as no cursor
@@ -112,8 +159,10 @@ export class SessionMemoryCursorManager {
    * Sets the cursor atomically, writing to disk.
    */
   setCursor(cursor: Omit<SessionMemoryCursor, 'timestamp'>): void {
+    this.rekeyDefaultManager()
     const fullCursor: SessionMemoryCursor = {
       ...cursor,
+      sessionId: this.usesDefaultBaseDir ? getSessionId() : cursor.sessionId,
       timestamp: Date.now(),
     }
 
@@ -122,18 +171,26 @@ export class SessionMemoryCursorManager {
       mkdirSync(this.baseDir, { recursive: true, mode: 0o700 })
     }
 
-    // Write atomically - first to temp file, then rename
-    const tempPath = this.cursorPath + '.tmp'
-    writeFileSync(tempPath, JSON.stringify(fullCursor, null, 2), {
-      encoding: 'utf-8',
-      mode: 0o600,
-    })
-
-    const fs = getFsImplementation()
-    fs.renameSync(tempPath, this.cursorPath)
+    // Unique exclusive temp files prevent another process from renaming our
+    // pending write. The final rename still provides last-writer-wins atomicity.
+    const tempPath = `${this.cursorPath}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      writeFileSync(tempPath, JSON.stringify(fullCursor, null, 2), {
+        encoding: 'utf-8',
+        mode: 0o600,
+        flag: 'wx',
+      })
+      getFsImplementation().renameSync(tempPath, this.cursorPath)
+    } finally {
+      try {
+        unlinkSync(tempPath)
+      } catch {
+        // Best-effort cleanup; a successful rename already removed the temp.
+      }
+    }
 
     this.cachedCursor = fullCursor
-    this.lastKnownTrackedFiles = new Set(fullCursor.trackedFiles ?? [])
+    this.lastKnownTrackedFiles = new Set(fullCursor.trackedFiles)
   }
 
   /**
@@ -177,6 +234,7 @@ export class SessionMemoryCursorManager {
    * If so, invalidates the cursor and returns true.
    */
   checkAndInvalidateDeletedFiles(): boolean {
+    this.rekeyDefaultManager()
     const existing = this.getCursor()
     if (!existing || !existing.trackedFiles.length) {
       return false
@@ -202,6 +260,7 @@ export class SessionMemoryCursorManager {
    * Called when memory files are deleted or session restarts without valid state.
    */
   invalidate(): void {
+    this.rekeyDefaultManager()
     this.cachedCursor = null
     this.lastKnownTrackedFiles.clear()
     if (existsSync(this.cursorPath)) {
@@ -368,6 +427,13 @@ export function setLastSummarizedMessageId(
   sessionId?: string,
 ): void {
   getGlobalCursorManager().setLastSummarizedMessageId(messageId, sessionId)
+}
+
+/**
+ * Track a session memory file so its deletion invalidates the cursor.
+ */
+export function addTrackedFile(filePath: string): void {
+  getGlobalCursorManager().addTrackedFile(filePath)
 }
 
 /**

@@ -29,7 +29,7 @@ Claude Code 需要记忆用户偏好、项目上下文、团队共享信息，�
 ### 记忆类型职责与调用关系
 | 记忆类型 | 存储位置 | 共享范围 | 主要消费者 | 相关子系统 |
 |---------|---------|---------|----------|-----------|
-| **Session Memory** | 项目目录`.session-memory.md` | 本地会话 | context-compaction（session memory compact） | session-persistence、context-compaction |
+| **Session Memory** | `{projectDir}/{sessionId}/session-memory/summary.md` | 本地会话 | context-compaction（session memory compact） | session-persistence、context-compaction |
 | **Auto Memory** | `~/.claude/projects/.../memory/` | 本地用户 | 系统prompt注入 | query-core、extractMemories、autoDream |
 | **Team Memory** | auto目录下的`team/`子目录 | GitHub团队协作 | 团队同步、共享记忆 | teamMemorySync、permissions |
 | **CLAUDE.md** | 项目根目录 | 项目（git） | attachments系统 | ClaudeMD、attachments（非本系统） |
@@ -51,20 +51,20 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 
 ### 会话 cursor、路径与状态所有权（当前实现）
 
-**持久化 cursor 与真实路径校验。** `SessionMemoryCursorManager` 将 `lastSummarizedMessageId`、时间戳、trackedFiles 和 sessionId 原子写入每个会话目录的 `.session-memory-cursor.json`，真实 `getLastSummarizedMessageId()` / `setLastSummarizedMessageId()` 通过该 sidecar 读取和更新，而不是只保存在进程变量中。重启后从 sidecar 恢复；删除被跟踪记忆文件时，`checkAndInvalidateDeletedFiles()` 使 cursor 失效并允许重新提取。
+**持久化 cursor 与真实路径校验。** `SessionMemoryCursorManager` 将 `lastSummarizedMessageId`、时间戳、trackedFiles 和 sessionId 原子写入每个会话目录的 `.session-memory-cursor.json`，真实 `getLastSummarizedMessageId()` / `setLastSummarizedMessageId()` 通过该 sidecar 读取和更新，而不是只保存在进程变量中。默认 manager 在每次 cursor 操作前比较当前 `dirname(getSessionMemoryPath())`：会话切换后清空内存缓存并指向新目录，但不删除旧会话 sidecar；显式注入目录的 manager 不随全局会话切换。重启后从当前会话 sidecar 恢复；`setupSessionMemoryFile()` 成功读取后登记 `summary.md`，删除该文件时 `checkAndInvalidateDeletedFiles()` 使 cursor 失效并允许重新提取。
 
 | 对象/资源 | 所有者 | 创建与初始化 | 共享/隔离 | 持久化 | 重置/失效 | 取消与清理 |
 |---|---|---|---|---|---|---|
-| cursor sidecar | 当前会话的 `SessionMemoryCursorManager` | 首次读取或写入时创建 | 仅当前 memory 目录 | temp+rename 原子替换 | 文件删除、损坏或引用文件不存在时失效并重新提取 | 不删除历史记忆正文，回滚时保留旧 sidecar 以便诊断 |
+| cursor sidecar | 默认 manager 跟随当前会话；显式目录 manager 由注入方所有 | 首次写入创建目录和文件；读取不创建 | 默认 manager 懒 re-key，不跨会话复用缓存；显式目录固定 | PID+UUID 的 `wx` 唯一 temp + rename，跨进程 last-writer-wins | shape 非法或 sessionId 不匹配按无 cursor 处理且保留文件；引用文件删除时删除当前 sidecar | re-key 保留旧 sidecar；temp best-effort 清理；reset message cursor 保留 trackedFiles/sessionId |
 | `MemoryPathValidator` | memory 读取/写入/扫描/setup 调用方 | 先做前缀候选检查，再做 realpath 包含校验 | 内部 symlink 允许，逃逸到 memory/team 根目录外拒绝 | 不把被解析后的外部路径当作合法 memory 路径 | 校验失败返回错误，不执行写入或读取 | `src/services/SessionMemory/sessionMemoryUtils.ts`、`src/memdir/memoryScan.ts` |
 | collapse/microcompact 会话状态 | QueryEngine 通过 ToolUseContext 注入 | 每个 QueryEngine/fork 独立实例 | collapse commit/snapshot 按 sessionId 过滤恢复 | reset 仅影响当前会话 | `src/QueryEngine.ts`、`src/query.ts`、`tests/compactionSessionIsolation.test.ts` |
 
-**失败与回滚**：sidecar 缺失时从空 cursor 开始；损坏时不信任旧 cursor；删除文件不会导致 cursor 指向不存在的记忆。realpath 校验失败必须中止对应读取或写入，而不是退回纯前缀检查。若新机制出现回归，回滚仅撤销 cursor/path 改动，保留原记忆类型、索引、同步和压缩语义。
+**失败与回滚**：sidecar 缺失、JSON 无法解析或字段 shape 非法时从空 cursor 开始；默认 manager 遇到已定义但不匹配当前会话的 sessionId 时拒绝读取且不删除文件，缺少 sessionId 的旧 sidecar 仍可在其所属会话目录恢复。删除已跟踪 `summary.md` 会删除当前 cursor sidecar，但会话 re-key 不删除旧会话文件。realpath 校验失败必须中止对应读取或写入，而不是退回纯前缀检查。若新机制出现回归，回滚仅撤销 cursor/path 改动，保留原记忆类型、索引、同步和压缩语义。
 
 **三层证据**：
-- 官方文档：[How Claude remembers your project](https://code.claude.com/docs/en/memory.md) 用于核对持久指令与 auto memory 边界；具体 cursor sidecar 和 realpath 执行层属于本仓库实现。
-- 上游二进制：对 `/opt/homebrew/bin/claude` 执行 `strings` 检索 `lastSummarizedMessageId`、`collapseStore`、`cachedMCState` 未找到对应符号，不能据此推断上游的 cursor 或路径隔离实现。
-- 本仓库源码/测试：`src/services/SessionMemory/sessionMemoryUtils.ts`、`src/services/SessionMemory/sessionMemory.ts`、`src/memdir/memoryScan.ts`、`tests/sessionMemory.test.ts`、`tests/memoryPaths.test.ts`。
+- 官方文档：[How Claude remembers your project](https://code.claude.com/docs/en/memory.md) 只说明 CLAUDE.md 与 auto memory 跨会话携带知识，未公开 Session Memory cursor、sidecar 文件名或恢复格式；具体 cursor sidecar 和 realpath 执行层属于 flash 实现。
+- 上游二进制：`/opt/homebrew/bin/claude --version` 为 2.1.212；`strings /opt/homebrew/bin/claude` 检索 `.session-memory-cursor.json`、`lastSummarizedMessageId`、`session-memory` 均未检出。因此本 sidecar 是 flash 自造实现，不声称与上游格式兼容；此前 `collapseStore`、`cachedMCState` 同样未检出。
+- 本仓库契约/源码/测试：`src/external-stubs/` 与 `docs/external-stubs/contracts/` 无 cursor 契约；`src/services/SessionMemory/sessionMemoryUtils.ts`、`src/services/SessionMemory/sessionMemory.ts`、`src/memdir/memoryScan.ts`、`tests/sessionMemory.test.ts`、`tests/memory.test.ts`、`tests/memoryPaths.test.ts`、`tests/fixtures/session-memory-cursor-worker.ts`。
 
 **2026-11-18 执行层回归整改**：`tests/memory.test.ts` 新增真实文件、内部 symlink、文件 symlink 逃逸和目录 symlink 逃逸场景。RED 复现表明 `FsOperations` 契约只提供 `realpathSync`/`lstatSync`，而 validator 曾调用不存在的异步 `realpath`/`lstat`；无错误码异常被逐层吞掉后会退回原始路径，导致逃逸校验失效。实现仅改为调用契约内同步原语，保留 async API、 deepest-existing-ancestor 算法和失败关闭语义。回滚不得恢复为纯前缀检查或未知异步方法；若需撤回调用方，对应读写必须保持拒绝，且重跑上述对抗测试。
 
@@ -101,7 +101,7 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 
 | 决策维度 | 说明 |
 |---------|-----|
-| **实际机制** | 验证路径包含三个层次：1）字符串前缀检查（快速拒绝明显遍历）；2）null 字节、URL 编码遍历、Unicode 规范化攻击检测；3）symlink 解析（对最深已存在祖先调用 realpath），验证真实路径是否在 team 目录内；团队记忆文件写入前先 validateTeamMemWritePath，远程条目写入前先 validateTeamMemKey |
+| **实际机制** | 验证路径包含三个层次：1）字符串前缀检查（快速拒绝明显遍历）；2）null 字节、URL 编码遍历、Unicode 规范化攻击检测；3）symlink 解析（对最深已存在祖先调用 realpath），验证真实路径是否在 team 目录内；团队同步的远程条目落盘前统一调用 validateTeamMemKey。validateTeamMemWritePath 保留为绝对路径校验 helper，当前 teamMemorySync 写入链不调用它 |
 | **为什么采用** | 仅字符串前缀检查易被 symlink 绕过：攻击者可在 team 内存放指向 ~/.ssh 的 symlink，然后写入 team/symlink/authorized_keys；realpathDeepestExisting 处理目标文件不存在的情况（我们可能正要创建它），对最深已存在祖先调用 realpath；多层验证提供纵深防御 |
 | **备选方案及不采用原因** | 仅字符串前缀检查：不安全，易被 symlink 绕过；完全禁止 symlink：不灵活，用户可能需要在团队记忆内存放 symlink；每次都 realpath 整个路径：目标文件不存在时会失败（ENOENT） |
 | **代价** | 实现复杂，有多层检查和错误处理 |
@@ -113,7 +113,7 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 |-----|---------|---------|---------|------|
 | **读取/权限检查** | `isTeamMemPath`、`isAutoMemPath` | 同步 deepest-existing-ancestor realpath + 根目录包含检查 | `realPathContainment.ts`、`teamMemPaths.ts`、`paths.ts` | 保留同步 API；内部 symlink 允许，文件/目录逃逸和 dangling symlink 失败关闭 |
 | **团队本地读取** | `readLocalTeamMemory` 内 `validateTeamMemReadPath` | 读取前重新验证真实路径 | `src/services/teamMemorySync/index.ts`、`tests/memoryPathValidation.test.ts` | 普通 entry 保留，逃逸 entry 不进入同步集合 |
-| **写入/同步** | `validateTeamMemWritePath` | 完整 symlink 解析 + 真实路径检查 | `teamMemPaths.ts` | 新文件路径解析最深已存在祖先，保留合法创建行为 |
+| **写入/同步** | `validateTeamMemKey` | 相对键清理 + 完整 symlink 解析 + 真实路径检查 | `teamMemPaths.ts`、`teamMemorySync/index.ts:writeRemoteEntriesToLocal` | 当前远程条目落盘的实际调用点；新文件解析最深已存在祖先。`validateTeamMemWritePath` 仅保留为绝对路径 helper |
 | **远程键验证** | `validateTeamMemKey` | 清理 + 规范化 + realpath 检查 | `teamMemPaths.ts` | 键名和最终落盘位置均受约束 |
 
 - **设计取舍**：同步分类器需要文件系统 I/O，但权限/读取分类不能依赖调用方另选一个安全 API；共享 `PathTraversalError` 和 `realPathContainment.ts` 避免 auto/team 校验漂移。
@@ -121,6 +121,18 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 - **RED/GREEN**：旧实现对照在真实 symlink 上得到 `teamEscapeAccepted:true`、`autoEscapeAccepted:true`（退出 1）；统一调用方后，`bun test tests/memoryPathValidation.test.ts tests/memoryPaths.test.ts tests/memory.test.ts tests/sessionMemory.test.ts --timeout 60000` 退出 0（55 pass）。
 - **失败与回滚**：校验失败不得读取或返回权限允许；回滚不得恢复 lexical-only 分类，若撤销共享实现，必须同步保留所有现有调用方的 realpath 检查并重跑对抗测试。
 - **相关发现整改**：B3-memory-01、B3-memory-03、B3-memory-06；spec 当前为 draft，此行为变更仍需用户复审。
+
+### Session Memory 默认 cursor 懒 re-key，写盘采用唯一排他 temp，而非固定目录/固定 temp
+
+| 决策维度 | 说明 |
+|---|---|
+| **实际机制** | 默认 manager 在 get/set/check/invalidate 入口检测当前会话 memory 目录，变化时只清缓存并 re-key；写入总是盖章当前 sessionId，读取校验完整 shape 并拒绝不同 sessionId。每次写入使用 `.tmp-${process.pid}-${randomUUID()}`、`wx` 和 rename，最终文件保持原子替换与 last-writer-wins，不建立跨进程事务。setup 登记 `summary.md`；reset 只把 message cursor 写回 undefined。 |
+| **为什么采用** | `/clear` 与 resume 可在同一进程改变 sessionId；固定 baseDir 会把 B 的 cursor 写进 A 的 sidecar。固定 temp 名让两个进程互相 rename 对方 temp 并产生 ENOENT。只校验 timestamp 会使合法 JSON 的错误 shape 在 trackedFiles 操作时崩溃。 |
+| **备选方案及不采用原因** | 每次会话切换销毁全局 manager：需要额外监听且容易漏掉直接状态切换；re-key 时删除旧 sidecar：破坏旧会话恢复；跨进程锁/事务：超出本轮 last-writer-wins 契约；信任磁盘 TypeScript 类型：无法防御手工或损坏写入。 |
+| **代价** | 每次操作需重新计算当前路径；唯一 temp 增加随机 ID 成本；并发进程仍是整份 cursor 的 last-writer-wins，不合并 trackedFiles 或消息进度。 |
+| **证据** | 官方 [Memory](https://code.claude.com/docs/en/memory.md) 只记载 CLAUDE.md/auto memory 跨会话语义，无 cursor sidecar；上游 2.1.212 `strings` 未检出 `.session-memory-cursor.json`、`lastSummarizedMessageId`；`src/external-stubs/` 与 `docs/external-stubs/contracts/` 无对应契约，故明确为 flash 自造格式。仓库证据为 `sessionMemoryUtils.ts`、`sessionMemory.ts` 与 `tests/memory.test.ts` 的真实 A→B→A、错误 shape、sessionId 不匹配、两个 Bun worker 各 500 次写入及 setup 删除回归。 |
+| **RED/GREEN** | 未改实现时 `bun run test tests/memory.test.ts --timeout 30000` 退出 1，14 pass/10 fail；两个 worker 分别记录 9/17 个 ENOENT，A→B 聚焦用例实际读到 `message-from-a`。修复后同文件退出 0，24 pass/0 fail/62 assertions；必需四文件矩阵 25+24+9+9 pass。边界为 macOS 本地临时目录和真实 Bun 子进程，无 NFS 或上游 live。 |
+| **相关发现整改** | B3-memory-08、B3-memory-09；spec 保持 draft，待用户复审。 |
 
 ### 删除文件后的cursor/索引失效与重复注入
 
@@ -168,12 +180,12 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 
 #### 状态与生命周期
 
-- **模块级状态**：autoDream：closure-scoped（inside initAutoDream），包含 lastSessionScanAt；extractMemories：closure-scoped（inside initExtractMemories），包含 lastMemoryMessageUuid、inProgress、turnsSinceLastExtraction、pendingContext、inFlightExtractions；Session Memory：module-level（lastSummarizedMessageUuid / lastMemoryMessageUuid）；teamMemPaths：无（纯函数，状态由调用方传入 SyncState）
-- **持久化**：记忆存储在文件系统：auto 记忆在 auto 目录，team 记忆在 auto/team 子目录；Session Memory：存储在会话目录的 .session-memory.md；autoDream：lock 文件和 lastConsolidatedAt 存储在 auto 目录；team 记忆 SyncState（lastKnownChecksum、serverChecksums、serverMaxEntries）：会话级，不持久化
-- **重置**：extractMemories：initExtractMemories 创建新 closure；autoDream：initAutoDream 创建新 closure；Session Memory：resetLastMemoryMessageUuid（测试用）
-- **lastSummarizedMessageUuid持久化**：Session Memory的lastSummarizedMessageUuid**仅在内存中维护**，不持久化到磁盘。会话重启时重置为undefined，可能导致重复提取。
-  - **证据**: `SessionMemory/sessionMemoryUtils.ts:44-69`
-  - **验证边界**: 无持久化机制，重启后cursor丢失
+- **模块级状态**：autoDream：closure-scoped（inside initAutoDream），包含 lastSessionScanAt；extractMemories：closure-scoped（inside initExtractMemories），包含 lastMemoryMessageUuid、inProgress、turnsSinceLastExtraction、pendingContext、inFlightExtractions；Session Memory：默认全局 cursor manager 仅缓存当前活动会话的 cursor，磁盘 sidecar 才是恢复来源；teamMemPaths：无（纯函数，状态由调用方传入 SyncState）
+- **持久化**：记忆存储在文件系统：auto 记忆在 auto 目录，team 记忆在 auto/team 子目录；Session Memory：正文为 `{projectDir}/{sessionId}/session-memory/summary.md`，cursor 为同目录 `.session-memory-cursor.json`；autoDream：lock 文件和 lastConsolidatedAt 存储在 auto 目录；team 记忆 SyncState（lastKnownChecksum、serverChecksums、serverMaxEntries）：会话级，不持久化
+- **重置**：extractMemories：initExtractMemories 创建新 closure；autoDream：initAutoDream 创建新 closure；Session Memory：resetLastMemoryMessageUuid 通过 manager 把 lastSummarizedMessageId 设为 undefined，保留 trackedFiles、sessionId 和 sidecar 文件
+- **lastSummarizedMessageId 持久化**：默认 manager 将当前 sessionId 与消息 cursor 写入会话 sidecar；重启或 A→B→A 切换后，从当前目录恢复通过 shape/sessionId 校验的 cursor，而不是在会话切换时重置或复用旧缓存。
+  - **证据**: `SessionMemory/sessionMemoryUtils.ts` 的 SessionMemoryCursorManager；`tests/memory.test.ts` 的 restart、A→B→A 与 reset 用例
+  - **验证边界**: 本地文件恢复与进程内切换已测；未测试网络文件系统或崩溃中恢复 temp
 
 #### 接口与数据
 
@@ -438,7 +450,7 @@ type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 持久化位置：
 - **auto 记忆**：getAutoMemPath() → 通常 ~/.claude/projects/{sanitized-git-root}/memory/，含 MEMORY.md 索引和各个主题文件
 - **team 记忆**：getTeamMemPath() → auto 目录下的 team/ 子目录，同样含 MEMORY.md 和主题文件
-- **Session Memory**：getSessionMemoryPath() → 会话目录下的 .session-memory.md
+- **Session Memory**：getSessionMemoryPath() → `{projectDir}/{sessionId}/session-memory/summary.md`
 - **autoDream lock/lastConsolidatedAt**：auto 目录下的 .auto-dream.lock 和 .auto-dream-last
 - **KAIROS 每日日志**：auto 目录下的 logs/{YYYY}/{MM}/{YYYY-MM-DD}.md
 
@@ -762,9 +774,11 @@ async function manuallyExtractSessionMemory(
   toolUseContext: ToolUseContext
 ): Promise<ManualExtractionResult>
 function createMemoryFileCanUseTool(memoryPath: string): CanUseToolFn
+async function setupSessionMemoryFile(toolUseContext: ToolUseContext): Promise<{ memoryPath: string; currentMemory: string }>
+function resetLastMemoryMessageUuid(): void  // 仅清 message cursor，保留其他字段
 
-// 内部状态
-let lastMemoryMessageUuid: string | undefined  // module-level
+// 内部状态：默认 SessionMemoryCursorManager 缓存当前会话 cursor；
+// 持久恢复来源为每会话 .session-memory-cursor.json，不再有独立内存 UUID
 
 // 配置类型
 type SessionMemoryConfig = {
@@ -777,13 +791,13 @@ type SessionMemoryConfig = {
 **输入输出**
 - **输入**：完整 Message 数组（整个会话历史）
 - **输出**：manualExtract 返回 success/error + memoryPath
-- **副作用**：写入 `.session-memory.md`，可能更新 lastSummarizedMessageId
+- **副作用**：写入 `summary.md`，成功 setup 后登记跟踪，并在安全点更新 lastSummarizedMessageId
 
 **状态与文件布局**
-- **module 状态**：lastMemoryMessageUuid（仅在内存，测试可 reset）
-- **会话文件**：`{projectDir}/.session-memory.md`（每项目单独）
+- **module 状态**：默认 cursor manager 缓存当前会话 cursor，路径变化时懒 re-key
+- **会话文件**：`{projectDir}/{sessionId}/session-memory/summary.md`（每会话单独）
 - **配置持久化**：SessionMemoryConfig 从 tengu_sm_config gate 获取（cached）
-- **不持久光标**：lastSummarizedMessageId 会话重启重置
+- **持久光标**：同目录 `.session-memory-cursor.json` 保存 lastSummarizedMessageId、trackedFiles 和 sessionId；reset 仅清消息字段
 
 **提取流程**
 1. **门检查**：
@@ -799,6 +813,7 @@ type SessionMemoryConfig = {
    - 确保目录存在
    - 文件不存在 → 写入模板
    - 清除缓存，读取当前内容
+   - setup 成功后通过默认 manager `addTrackedFile('summary.md')`，使后续删除检查生效
 4. **构建提示**：`buildSessionMemoryUpdatePrompt()`
 5. **运行 forked agent**：
    - `runForkedAgent(session_memory)`
@@ -813,7 +828,7 @@ type SessionMemoryConfig = {
 - **光标仅在安全时更新**：避免截断 pending tool calls
 
 **隐私与信任边界**
-- **会话本地**：`.session-memory.md` 位于项目目录，不与团队同步
+- **会话本地**：`summary.md` 位于会话专属 session-memory 目录，不与团队同步
 - **工具权限极端限制**：仅允许 Edit 单一文件，完全没有 Read/Write/Bash
 - **不保存敏感信息**：与 auto 记忆相同的类型约束
 
@@ -1160,7 +1175,7 @@ async function rollbackConsolidationLock(priorMtime: number | null): Promise<voi
 │  └──────────────────────────────────────────────────────────────────────┘  │
 │                                                                              │
 │  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │  {projectDir}/.session-memory.md [per-project]                       │  │
+│  │  {projectDir}/{sessionId}/session-memory/summary.md [per-session]     │  │
 │  └──────────────────────────────────────────────────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                              External Services                               │
@@ -1416,7 +1431,9 @@ setupSessionMemoryFile()
 │
 ├─ clearMemoryFileCaches()
 │
-└─ read current content
+├─ read current content
+│
+└─ addTrackedFile('summary.md')
 │
 ▼
 buildSessionMemoryUpdatePrompt()
@@ -1426,14 +1443,14 @@ buildSessionMemoryUpdatePrompt()
 │   ├─ NO Read/Write/Bash permissions
 │   └─ [may fail]
 │
-└─ update lastSummarizedMessageUuid [if safe (no pending tool calls)]
+└─ update lastSummarizedMessageId [if safe (no pending tool calls)]
 ```
 
 **失败路径：**
 - `setupSessionMemoryFile()` 失败：异常向上传播（用户可见）
 - `shouldExtractMemory()` 安全点未满足：跳过，下次再试
 - `runForkedAgent()` 失败：异常向上传播（用户可见）
-- lastSummarizedMessageUuid 未持久化：会话重启重置，可能重复提取
+- lastSummarizedMessageId sidecar 缺失、损坏、shape 非法或 sessionId 不匹配：按无 cursor 处理并重新提取；不匹配文件保留，旧会话 re-key 不删除其 sidecar
 
 ### 4.8 核心对象生命周期
 
@@ -1443,7 +1460,7 @@ buildSessionMemoryUpdatePrompt()
 | `inProgress` flag (extractMemories) | extractMemories 服务 | `initExtractMemories()` 创建闭包时初始化为 false | 隔离：闭包内私有 | 否，仅内存 | 提取完成/失败后重置为 false | pendingContext 合并，尾随提取跳过节流 |
 | `pendingContext` (extractMemories) | extractMemories 服务 | `initExtractMemories()` 创建闭包时初始化为 undefined | 隔离：闭包内私有 | 否，仅内存 | 尾随提取执行后清除 | 用户取消不影响，继续处理 |
 | `inFlightExtractions` Set (extractMemories) | extractMemories 服务 | `initExtractMemories()` 创建闭包时初始化为空 Set | 隔离：闭包内私有 | 否，仅内存 | 所有提取完成后清空 | `drainPendingExtraction(timeoutMs)` 等待超时 |
-| `lastMemoryMessageUuid` (Session Memory) | Session Memory 模块 | 模块加载时初始化为 undefined | 隔离：模块级单例 | 否，仅内存 | `resetLastMemoryMessageUuid()` (测试用) | 会话重启重置，可能重复提取 |
+| Session Memory cursor sidecar | 默认 SessionMemoryCursorManager 跟随活动会话；显式目录 manager 固定 | 首次 set/addTrackedFile 创建；get 只读 | 默认 manager 懒 re-key 且清缓存，不删除旧会话 sidecar；不同 sessionId 拒绝读取 | 是，`{projectDir}/{sessionId}/session-memory/.session-memory-cursor.json` | reset 仅清 lastSummarizedMessageId；summary.md 删除使当前 cursor 失效 | 唯一 PID+UUID `wx` temp + rename；temp best-effort 清理；跨进程 last-writer-wins |
 | `SyncState` (teamMemorySync) | 调用方 | `createSyncState()` 创建 | 隔离：调用方拥有，多个 watcher 可独立同步 | 否，仅内存 | 重新创建新 SyncState 重置 | 412 冲突时刷新 serverChecksums 重试 |
 | `lastSessionScanAt` (autoDream) | autoDream 服务 | `initAutoDream()` 创建闭包时初始化为 undefined | 隔离：每个 initAutoDream() 有自己的闭包 | 否，仅内存 | 调用 `initAutoDream()` 重置 | 扫描节流 10 分钟内不重复扫描 |
 | `.auto-dream.lock` | autoDream 服务 | `tryAcquireConsolidationLock()` 时通过 mtime 原子获取 | 共享：文件系统级锁，防止多进程/实例并发整理 | 是，`{autoMemDir}/.auto-dream.lock` (mtime-based) | `rollbackConsolidationLock(priorMtime)` 回滚 mtime | 用户取消时 kill handler 已处理，无需额外回滚 |
@@ -1451,11 +1468,11 @@ buildSessionMemoryUpdatePrompt()
 | `MEMORY.md` (index) | memdir 模块 | `ensureMemoryDirExists()` 时目录存在，文件按需创建 | 共享：项目级别，所有进程读取相同文件 | 是，`{autoMemDir}/MEMORY.md` | 无，用户可编辑，系统不主动失效 | `truncateEntrypointContent()` 仅在内存截断，不修改原文件 |
 | 记忆主题文件 (*.md) | 用户/模型 | 模型通过工具写入 | 共享：项目级别 | 是，`{autoMemDir}/*.md` | 用户可删除，删除后无追踪 | 删除后 extractMemories cursor 不追踪，重启可能重新提取 |
 | team/ 子目录文件 | teamMemorySync | 拉取时写入 | 共享：团队级别，通过 GitHub 同步 | 是，`{autoMemDir}/team/*.md` | 412 冲突时本地覆盖服务器 | 含 secrets 文件跳过不上传 |
-| `.session-memory.md` | Session Memory | `setupSessionMemoryFile()` 时写入模板（如不存在） | 隔离：每个项目一个 | 是，`{projectDir}/.session-memory.md` | 用户可编辑 | 无锁，通过 sequential 装饰器防止并发 |
+| `summary.md` | Session Memory | `setupSessionMemoryFile()` 时写入模板（如不存在），成功后登记 trackedFiles | 隔离：每个会话一个 | 是，`{projectDir}/{sessionId}/session-memory/summary.md` | 用户可编辑/删除；删除后下次检查使 cursor 失效 | 正文无跨进程锁，进程内通过 sequential 装饰器防止并发提取 |
 
 **生命周期证据：**
 - `src/services/extractMemories/extractMemories.ts:296-313,432-435` - cursor 不追踪已删除文件
-- `src/services/SessionMemory/sessionMemoryUtils.ts:44-69` - lastSummarizedMessageUuid 未持久化
+- `src/services/SessionMemory/sessionMemoryUtils.ts` 的 SessionMemoryCursorManager - lastSummarizedMessageId 持久化、会话 re-key、shape/sessionId 校验与唯一 temp 写入；`tests/memory.test.ts` 覆盖恢复、切换、删除与 reset
 - `src/services/autoDream/autoDream.ts` - closure 状态、锁机制
 - `src/memdir/teamMemPaths.ts` - PathTraversalError、symlink 验证
 - `src/services/teamMemorySync/index.ts` - SyncState、乐观锁、冲突处理
