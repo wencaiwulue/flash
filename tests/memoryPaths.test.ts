@@ -84,6 +84,15 @@ describe('Memory Paths - Symlink and Escape Prevention', () => {
     expect(() => validator.sanitizePathKey('%2e%2e%2fsecret.txt')).toThrow(PathTraversalError)
   })
 
+  test.each(['%2e%2e', '%2E%2E', '．．'])(
+    'bare decoded or NFKC traversal %s is rejected',
+    key => {
+      const validator = new MemoryPathValidator(memoryDir)
+
+      expect(() => validator.sanitizePathKey(key)).toThrow(PathTraversalError)
+    },
+  )
+
   test('absolute paths as keys are rejected', () => {
     const validator = new MemoryPathValidator(memoryDir)
 

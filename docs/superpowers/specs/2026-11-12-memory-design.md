@@ -116,11 +116,13 @@ CLAUDE.md通过attachments系统注入上下文，**不是**记忆系统的一�
 | **写入/同步** | `validateTeamMemKey` | 相对键清理 + 完整 symlink 解析 + 真实路径检查 | `teamMemPaths.ts`、`teamMemorySync/index.ts:writeRemoteEntriesToLocal` | 当前远程条目落盘的实际调用点；新文件解析最深已存在祖先。`validateTeamMemWritePath` 仅保留为绝对路径 helper |
 | **远程键验证** | `validateTeamMemKey` | 清理 + 规范化 + realpath 检查 | `teamMemPaths.ts` | 键名和最终落盘位置均受约束 |
 
+- **根与返回形式契约**：async team read/write 的 lexical containment 均接受“根本身”或 `root + sep` 后代，与共享同步 validator 一致；read 返回 canonical realpath，write/key 返回 resolved lexical path。team async walker 与 shared sync walker 继续分离，不为消除重复而合并不同步/异步 API。`MemoryPathValidator.sanitizePathKey` 与 team sanitizer 一样拒绝 URL decode 后裸 `..`（含 `%2e%2e`）及 NFKC 后的裸 `..`（含 `．．`）。
 - **设计取舍**：同步分类器需要文件系统 I/O，但权限/读取分类不能依赖调用方另选一个安全 API；共享 `PathTraversalError` 和 `realPathContainment.ts` 避免 auto/team 校验漂移。
-- **三层证据**：官方 [How Claude remembers your project](https://code.claude.com/docs/en/memory.md) 只约束记忆语义，不公开本校验实现；本机 `/opt/homebrew/bin/claude` `strings` 未提供可据此推断 auto/team realpath 契约的符号；本仓库源码与 `direct-connect` 无关，不借用私有协议证据。
-- **RED/GREEN**：旧实现对照在真实 symlink 上得到 `teamEscapeAccepted:true`、`autoEscapeAccepted:true`（退出 1）；统一调用方后，`bun test tests/memoryPathValidation.test.ts tests/memoryPaths.test.ts tests/memory.test.ts tests/sessionMemory.test.ts --timeout 60000` 退出 0（55 pass）。
+- **三层证据**：官方 [How Claude remembers your project](https://code.claude.com/docs/en/memory.md) 只约束记忆语义，不公开本校验实现；本机 `/opt/homebrew/bin/claude` 2.1.212 的 `strings` 实际包含 `Key escapes team memory directory via symlink`、`Key escapes personal memory directory via symlink`、`Dangling symlink detected`、deepest-existing realpath walker，以及 canonical 根判断 `if(e===t)return!0;return e.startsWith(t+w3.sep)` 和 lexical team classifier `Dhe`。因此 async team/personal key containment 是 upstream-aligned；把同步 realpath containment 扩展到 permission classifiers、scanner 与 Session Memory validation 是 flash hardening，不冒充上游实现。本仓库 `src/external-stubs/` 与 `docs/external-stubs/contracts/` 没有另一套路径契约。
+- **上游偏离与残余边界**：上游 relevant-memory suppression 是 raw path：`r.memories.filter((o)=>!t.has(o.path))`；flash 使用 canonical/native suppression keys 处理 realpath alias，是有意的 upstream divergence，见 10.4。validation 与后续 I/O 之间的 TOCTOU race 在上游式校验和 flash 中均存在，本设计不声称消除。
+- **RED/GREEN**：旧实现对照在真实 symlink 上得到 `teamEscapeAccepted:true`、`autoEscapeAccepted:true`（退出 1）；统一调用方后，`bun test tests/memoryPathValidation.test.ts tests/memoryPaths.test.ts tests/memory.test.ts tests/sessionMemory.test.ts --timeout 60000` 退出 0（55 pass）。B3-memory-10/11 的新 RED/GREEN 见 10.4。
 - **失败与回滚**：校验失败不得读取或返回权限允许；回滚不得恢复 lexical-only 分类，若撤销共享实现，必须同步保留所有现有调用方的 realpath 检查并重跑对抗测试。
-- **相关发现整改**：B3-memory-01、B3-memory-03、B3-memory-06；spec 当前为 draft，此行为变更仍需用户复审。
+- **相关发现整改**：B3-memory-01、B3-memory-03、B3-memory-06、B3-memory-10、B3-memory-11；spec 当前为 draft，此行为变更仍需用户复审。
 
 ### Session Memory 默认 cursor 懒 re-key，写盘采用唯一排他 temp，而非固定目录/固定 temp
 
@@ -1568,7 +1570,7 @@ buildSessionMemoryUpdatePrompt()
 | 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
 |-------|---------------|---------|---------|--------|-------|-------|
 | P2 | 记忆系统无专门测试文件，当前所有测试都是集成的 | 补充记忆系统单元测试：truncateEntrypointContent 边界情况、team memory 路径验证（含 symlink 遍历攻击）、extractMemories 并发控制、autoDream 门逻辑、secret 扫描 | 低（仅新增测试） | 每个核心模块有对应测试文件，覆盖主要路径和边界情况 | M | 设计推断 |
-| P1 | team memory 路径验证不一致：读取/权限检查 isTeamMemPath (src/memdir/teamMemPaths.ts:214-220) 仅做字符串前缀检查，不解析 symlink；写入路径验证 validateTeamMemWritePath/validateTeamMemKey (src/memdir/teamMemPaths.ts:228-256, 265-284) 做完整 symlink 解析。读取路径检查用于 memoryFileDetection、sessionFileAccessHooks、teamMemoryOps（写入前检查），写入路径检查用于 teamMemorySync 写入远程内容。不一致可能导致：通过 symlink 读取 team 目录外文件，或 isTeamMemPath 允许写入但 validateTeamMemWritePath 拒绝。 | 统一路径验证：读取/权限检查也使用完整 symlink 解析验证，或明确区分读取/写入边界并在 spec 中记录差异 | 中（需要修改权限检查逻辑，确保读取路径也安全） | 读取和写入路径验证一致，symlink 逃出 team 目录的操作被明确拒绝 | S | 待运行验证 |
+| P3 | B3-memory-10/11 已修复 suppression realpath alias、双 sanitizer 的裸 `..` 漂移和 team root equality；残余边界是 validation→I/O 的 TOCTOU race，以及 uncached 同步 realpath 的成本/网络挂载停顿 | 保持每次过滤操作新建 canonical Set、每条路径独立 fallback，不引入进程级 realpath cache，也不合并 async/sync walker；若要消除 TOCTOU，需另行设计基于已验证句柄的 I/O，而非声称当前前缀+realpath 已原子化 | 同步分类器增加文件系统 I/O；EACCES 会改变提示路径 | 本地 alias/NFC/root/traversal 回归通过；网络挂载和句柄级原子 I/O 仍是单独验收项 | M | 已证实当前边界 |
 | P2 | extractMemories 与主代理互斥，但主代理可能写入不完整 | 增加 "部分提取" 模式：主代理写入了但仍有新内容时，extractMemories 补充缺失部分 | 中（需要协调两个代理的写入，避免冲突） | 测试主代理写入部分记忆后，extractMemories 补充剩余部分 | M | 设计推断 |
 | P2 | MEMORY.md 截断是简单头截断，不考虑相关性或 freshness | 截断时优先保留近期/相关条目，或按文件名前缀分组，保留每个组的前几个 | 中（需要读取所有条目元数据，排序） | 测试大型 MEMORY.md 截断后仍包含最近修改的条目 | M | 设计推断 |
 | P2 | team memory 冲突时仅本地覆盖服务器，无合并提示 | 冲突时先提示用户，说明哪些文件有冲突，让用户选择拉取/覆盖/合并 | 中（需要 UI 交互） | 冲突时用户收到明确提示，可选择操作 | M | 设计推断 |
@@ -1583,7 +1585,7 @@ buildSessionMemoryUpdatePrompt()
 |---|---|---|---|
 | 共用 canonical containment | `MemoryPathValidator` 删除私有 walker/error，执行层委托 `validateRealPathContainmentSync(candidatePath, memoryDir)`，并 re-export 共享 `PathTraversalError` | validator 实例持有 `memoryDir`；共享 helper 无全局状态。lexical 与 canonical 判断都只接受“相等”或 `root + sep` 后代，sibling-prefix 不算包含 | `src/memdir/realPathContainment.ts`、`src/services/SessionMemory/sessionMemoryUtils.ts`；提交 `3a8501c` |
 | symlink 失败关闭 | 文件和目录 symlink 均在扫描/读取前解析；逃逸、dangling link 和 ELOOP 抛出共享错误，不返回权限允许或扫描结果 | 内部链接返回 canonical target；不能把 symlink 解析异常当作空记忆 | `tests/memoryPathValidation.test.ts` 的 sibling-prefix、内部链接、dangling、loop 用例 |
-| missing-root、原生 I/O 与 NFC cache keys | root 尚不存在时从最深已存在祖先验证并允许首次合法创建；containment/scanner/read 始终使用真实可读 native realpath，不做 NFC 改写 | `getRelevantMemoryAttachments` 与 `filterDuplicateMemoryAttachments` 仅在 readFileState suppression lookup 和 survivor marking 时使用 `expandPath(m.path)`；`alreadySurfaced` 仍用 native scanner path | 提交 `1f3e268`；`ff6b116` 的 I/O-path NFC 方案由跨平台 RED 否决并替换 |
+| missing-root、原生 I/O 与 canonical suppression keys | root 尚不存在时从最深已存在祖先验证并允许首次合法创建；containment/scanner/read 始终使用真实可读 native realpath，不做 NFC 改写 | `canonicalMemoryPathKey` 优先返回 native `realpathSync(path)`，单路径失败才回退 `expandPath(path)`；`getRelevantMemoryAttachments` 与 `filterDuplicateMemoryAttachments` 每次操作新建 canonical read-key Set，survivor 也用同一 helper 标记；`alreadySurfaced` 仍用 native scanner path | 提交 `1f3e268` 引入当时的 normalized keys，B3-memory-10 改为 canonical keys；`ff6b116` 的 I/O-path NFC 方案由跨平台 RED 否决并替换 |
 
 ### 10.2 实际 RED → GREEN
 
@@ -1607,7 +1609,7 @@ bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck
 
 ### 10.3 跨平台复审：native I/O path + 规范化 cache key（`1f3e268`）
 
-Linux 暴露早期方案的实质错误：对 NFD 文件名将 scanner realpath 改为 NFC 后，该字符串可能指向另一个不存在的路径，`scanMemoryFiles` 因而返回 `[]`。当前实现不再规范化任何实际 I/O path；只在 readFileState 的 suppression/marking 边界用 `expandPath` 统一 key。
+Linux 暴露早期方案的实质错误：对 NFD 文件名将 scanner realpath 改为 NFC 后，该字符串可能指向另一个不存在的路径，`scanMemoryFiles` 因而返回 `[]`。从 `1f3e268` 起不再规范化任何实际 I/O path；该提交当时只在 readFileState 的 suppression/marking 边界用 `expandPath` 统一 key。后续 B3-memory-10 发现 lexical alias 与 Linux distinct-file 边界，当前 canonical-key 机制以 10.4 为准。
 
 修复前运行 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/memoryPathValidation.test.ts tests/attachments.test.ts --timeout 20000`，退出 1，两个文件各 8 pass / 1 fail：scanner 返回 NFC 而非 native NFD realpath；已填 NFC cache key 时 relevant memory 仍未被 `filterDuplicateMemoryAttachments` 去重。
 
@@ -1622,3 +1624,18 @@ docker run --rm --platform linux/arm64 -w /home/bun/app --entrypoint /usr/local/
 退出 0，18 pass / 0 fail / 48 assertions。memory reviewer 已批准该实现；这不等于 spec 获用户批准，spec 仍为 draft。完整 suite 未在此 follow-up 重跑。
 
 **证据边界**：macOS 临时目录与真实 Linux overlayfs container offline；未做远程记忆同步、Windows 路径或私有协议 live。Finding 在合并前保持 in-review，不标 verified。
+
+### 10.4 B3-memory-10/11：canonical suppression keys 与 containment 契约对齐（2026-12-02）
+
+| 决策 | 当前契约 | 代价与失败路径 | 证据 |
+|---|---|---|---|
+| 每次过滤重新 canonicalize | `canonicalMemoryPathKey(path)` 优先调用 `realpathSync(path)` 并原样返回 native form，**不对结果做 NFC folding**；任何 realpath 错误仅对该 path 回退 `expandPath(path)`。两个过滤入口分别新建 read-key Set，不保留进程级 realpath cache | 删除文件仍走旧 lexical fallback；每次操作承担 realpath I/O，但 symlink 改指向或删除后不会沿用陈旧身份 | `src/utils/attachments.ts`；`tests/attachments.test.ts` 的 lexical symlink alias、native survivor、missing-path fallback |
+| suppression 与 survivor 使用同一身份 | prefetch 入口把现有 readFileState keys canonicalize 后与 `canonical(m.path)` 比较；最终过滤入口也新建 Set，survivor 用同一 helper 写入并加入本次 Set，第二个 attachment/下一 pass 可命中 | 不改变 FileReadTool 全局 key 派生、scanner native path 或 `alreadySurfaced` raw path；EACCES/ENOENT 只影响对应 key 的 canonicalization | 同一测试文件验证 `/var` 风格 lexical alias→`/private/var` native realpath suppression、NFD/NFC 同文件 suppression、canonical survivor 再次 suppression |
+| Linux Unicode 文件身份不合并 | realpath 结果保留 NFD/NFC 原生差异；两个不同 realpath 不会因结果再 `normalize('NFC')` 而合并 | macOS APFS 不能托管仅 NFC/NFD 不同的两个目录项；本机验证同文件 alias，Linux distinct-file 分支由 helper 的真实双文件测试承载，本轮未重跑 Linux container | `canonicalMemoryPathKey` 无 normalize；helper 测试在非 macOS 创建两个真实文件并断言不同 key |
+| sanitizer 与 root 对齐 | Session sanitizer 对 URL decode/NFKC 后的裸 `..` 与 team 一样拒绝；team async read/write lexical check 接受 root 或 `root + sep`，read 返回 canonical，write/key 返回 resolved lexical；shared sync 继续接受 root | 保留 team async walker 与 shared sync walker，不合并且不改变 entry-point 返回形式 | `tests/memoryPaths.test.ts`、`tests/memoryPathValidation.test.ts`；上游 team key 的 strict sanitizer 与 canonical root 判断见本节三层证据 |
+
+**EACCES 与性能边界**：同步 realpath classifier 在 EACCES 下由 lexical classifier 的 true 变为 false，auto/team 专用分类不再命中而 passthrough 到通用权限流程（可能多一次提示）；在相同权限条件下实际 I/O 也会 EACCES，因此这是 prompting difference，不是拒绝同条件下本可读取的文件。深审记录的 uncached 测量约 `24–30µs/call`，lexical `expandPath` 约 `0.3µs/call`；本轮本机热缓存 10,000 次补测为约 `6.85µs` 与 `0.397µs`，说明数字受 OS cache 影响，不作为跨机性能保证。网络挂载可能长时间 stall；不得用进程级 cache 隐瞒该成本或保留陈旧身份。
+
+**TOCTOU 残余边界**：validation 通过后、read/write 真正打开前，symlink 或目录仍可被替换；上游式 validation 与 flash 都存在此 race。本轮只对齐 key/containment 契约，不声称消除 TOCTOU。
+
+**RED → GREEN**：未改生产代码时 `bun run test tests/attachments.test.ts tests/memoryPaths.test.ts tests/memoryPathValidation.test.ts --timeout 30000` 退出 1：attachments 10 pass/3 fail（lexical alias 实际重新注入、survivor 实际写成 NFC key、helper undefined），memoryPaths 13 pass/3 fail（`%2e%2e`、`%2E%2E`、`．．` 实际原样返回），memoryPathValidation 12 pass/1 fail（team root read 实际 rejected）。最小修复后同命令退出 0，逐文件 13+16+13 pass、0 fail。另为 public prefetch 增加 selector/gate mock 回归；临时恢复旧 prefetch lookup 后 focused 命令退出 1、0 pass/1 fail，实际返回一条 native memory，恢复 canonical lookup 后 1 pass，完整 attachments 14 pass/0 fail。所有证据为本地真实临时文件/symlink 与 offline 单元测试，未访问真实模型 selector 或远程记忆服务。spec 状态保持 draft。

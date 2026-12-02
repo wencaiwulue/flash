@@ -212,6 +212,15 @@ export function isTeamMemPath(filePath: string): boolean {
   return isRealPathContainedSync(filePath, getTeamMemPath())
 }
 
+function isLexicalPathWithinTeamDir(
+  resolvedPath: string,
+  teamDir: string,
+): boolean {
+  const resolvedTeamDir = resolve(teamDir)
+  return resolvedPath === resolvedTeamDir ||
+    resolvedPath.startsWith(resolvedTeamDir + sep)
+}
+
 /**
  * Validate that an absolute file path is safe for reading from team memory.
  * Returns the resolved real path if valid.
@@ -229,7 +238,7 @@ export async function validateTeamMemReadPath(filePath: string): Promise<string>
   const resolvedPath = resolve(filePath)
   const teamDir = getTeamMemPath()
 
-  if (!resolvedPath.startsWith(teamDir)) {
+  if (!isLexicalPathWithinTeamDir(resolvedPath, teamDir)) {
     throw new PathTraversalError(`Path escapes team memory directory: "${filePath}"`)
   }
 
@@ -258,9 +267,9 @@ export async function validateTeamMemWritePath(
   // the filesystem.
   const resolvedPath = resolve(filePath)
   const teamDir = getTeamMemPath()
-  // Prefix attack protection: teamDir already ends with sep (from getTeamMemPath),
-  // so "team-evil/" won't match "team/"
-  if (!resolvedPath.startsWith(teamDir)) {
+  // Prefix attack protection: require the root itself or root + sep so
+  // "team-evil/" won't match "team/".
+  if (!isLexicalPathWithinTeamDir(resolvedPath, teamDir)) {
     throw new PathTraversalError(
       `Path escapes team memory directory: "${filePath}"`,
     )

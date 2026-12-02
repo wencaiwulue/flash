@@ -5,8 +5,11 @@ import { join } from 'path'
 import {
   isTeamMemPath,
   PathTraversalError,
+  validateTeamMemKey,
   validateTeamMemReadPath,
+  validateTeamMemWritePath,
 } from '../src/memdir/teamMemPaths.ts'
+import { validateRealPathContainmentSync } from '../src/memdir/realPathContainment.ts'
 import {
   getAutoMemPath,
   isAutoMemPath,
@@ -56,6 +59,27 @@ describe('memory realpath execution checks', () => {
     expect(isTeamMemPath(link)).toBe(true)
     expect(await validateTeamMemReadPath(link)).toBe(await realpath(target))
   })
+
+  test('team read/write and shared sync validation accept the root with stable return forms', async () => {
+    const canonicalTeamDir = await realpath(teamDir)
+
+    await expect(validateTeamMemReadPath(teamDir)).resolves.toBe(canonicalTeamDir)
+    await expect(validateTeamMemWritePath(teamDir)).resolves.toBe(teamDir)
+    expect(validateRealPathContainmentSync(teamDir, teamDir)).toBe(canonicalTeamDir)
+
+    await expect(validateTeamMemReadPath(join(teamDir, 'new.md')))
+      .resolves.toBe(join(canonicalTeamDir, 'new.md'))
+    await expect(validateTeamMemWritePath(join(teamDir, 'new.md')))
+      .resolves.toBe(join(teamDir, 'new.md'))
+    await expect(validateTeamMemKey('new.md')).resolves.toBe(join(teamDir, 'new.md'))
+  })
+
+  test.each(['%2e%2e', '%2E%2E', '．．'])(
+    'team sanitizer rejects bare decoded or NFKC traversal %s',
+    async key => {
+      await expect(validateTeamMemKey(key)).rejects.toBeInstanceOf(PathTraversalError)
+    },
+  )
 
   test('isTeamMemPath rejects file and directory symlink escapes', async () => {
     const outside = join(testDir, 'outside.md')

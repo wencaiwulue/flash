@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'fs/promises'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { mkdtemp, rm, symlink, writeFile } from 'fs/promises'
+import { realpathSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
+  canonicalMemoryPathKey,
   createAttachmentMessage,
   extractAtMentionedFiles,
   extractMcpResourceMentions,
@@ -10,6 +12,7 @@ import {
   getAttachments,
   getDateChangeAttachments,
   memoryFilesToAttachments,
+  startRelevantMemoryPrefetch,
   tryGetPDFReference,
   type Attachment,
 } from '../src/utils/attachments.ts'
@@ -18,6 +21,9 @@ import { createFileStateCacheWithSizeLimit } from '../src/utils/fileStateCache.t
 import { getEmptyToolPermissionContext } from '../src/Tool.ts'
 import { randomUUID } from 'crypto'
 import { expandPath } from '../src/utils/path.ts'
+import * as findRelevantMemoriesModule from '../src/memdir/findRelevantMemories.ts'
+import * as growthbook from '../src/services/analytics/growthbook.ts'
+import * as memoryPaths from '../src/memdir/paths.ts'
 
 let tempDir: string
 
@@ -199,6 +205,127 @@ describe('attachments behavior', () => {
     expect(filterDuplicateMemoryAttachments(attachments, survivors)).toHaveLength(1)
     expect(survivors.has(expandPath(nativePath))).toBe(true)
     expect(filterDuplicateMemoryAttachments(attachments, survivors)).toEqual([])
+  })
+
+  test('suppresses a native memory realpath already read through its lexical alias', async () => {
+    const memoryPath = join(tempDir, 'memory.md')
+    const aliasPath = join(tempDir, 'memory-alias.md')
+    await writeFile(memoryPath, 'memory')
+    await symlink(memoryPath, aliasPath)
+
+    const nativePath = realpathSync(memoryPath)
+    const alreadyRead = createFileStateCacheWithSizeLimit(100)
+    alreadyRead.set(expandPath(aliasPath), {
+      content: 'memory',
+      timestamp: 1,
+      offset: undefined,
+      limit: undefined,
+    })
+    const attachments: Attachment[] = [{
+      type: 'relevant_memories',
+      memories: [{ path: nativePath, content: 'memory', mtimeMs: 1 }],
+    }]
+
+    expect(expandPath(aliasPath)).not.toBe(expandPath(nativePath))
+    expect(filterDuplicateMemoryAttachments(attachments, alreadyRead)).toEqual([])
+  })
+
+  test('prefetch suppresses a native memory path read through its lexical alias', async () => {
+    const memoryPath = join(tempDir, 'prefetch-memory.md')
+    const aliasPath = join(tempDir, 'prefetch-memory-alias.md')
+    await writeFile(memoryPath, 'memory')
+    await symlink(memoryPath, aliasPath)
+    const nativePath = realpathSync(memoryPath)
+    const readFileState = createFileStateCacheWithSizeLimit(100)
+    readFileState.set(expandPath(aliasPath), {
+      content: 'memory',
+      timestamp: 1,
+      offset: undefined,
+      limit: undefined,
+    })
+    const autoMemory = spyOn(memoryPaths, 'isAutoMemoryEnabled').mockReturnValue(true)
+    const gate = spyOn(growthbook, 'getFeatureValue_CACHED_MAY_BE_STALE').mockReturnValue(true)
+    const selector = spyOn(findRelevantMemoriesModule, 'findRelevantMemories')
+      .mockResolvedValue([{ path: nativePath, mtimeMs: 1 }])
+    const messages = [{
+      type: 'user',
+      message: { role: 'user', content: 'project context' },
+    }] as any
+    let handle: ReturnType<typeof startRelevantMemoryPrefetch>
+
+    try {
+      handle = startRelevantMemoryPrefetch(messages, context({ readFileState }))
+      expect(handle).toBeDefined()
+      await expect(handle!.promise).resolves.toEqual([])
+      expect(selector).toHaveBeenCalledTimes(1)
+    } finally {
+      handle?.[Symbol.dispose]()
+      selector.mockRestore()
+      gate.mockRestore()
+      autoMemory.mockRestore()
+    }
+  })
+
+  test('marks survivors with native realpath keys without NFC folding', async () => {
+    const nfdPath = join(tempDir, 'café.md')
+    await writeFile(nfdPath, 'memory')
+    const nativePath = realpathSync(nfdPath)
+    const attachments: Attachment[] = [{
+      type: 'relevant_memories',
+      memories: [{ path: nativePath, content: 'memory', mtimeMs: 1 }],
+    }]
+    const readFileState = createFileStateCacheWithSizeLimit(100)
+
+    expect(filterDuplicateMemoryAttachments(attachments, readFileState)).toHaveLength(1)
+    expect([...readFileState.keys()]).toEqual([nativePath])
+    expect(filterDuplicateMemoryAttachments(attachments, readFileState)).toEqual([])
+  })
+
+  test.skipIf(process.platform !== 'darwin')('suppresses NFC and NFD aliases of the same macOS file', async () => {
+    const nfdPath = join(tempDir, 'café.md')
+    const nfcAlias = join(tempDir, 'café.md')
+    await writeFile(nfdPath, 'memory')
+    const nativePath = realpathSync(nfdPath)
+    const canonicalNfcAlias = realpathSync(nfcAlias)
+    const alreadyRead = createFileStateCacheWithSizeLimit(100)
+    alreadyRead.set(expandPath(canonicalNfcAlias), {
+      content: 'memory',
+      timestamp: 1,
+      offset: undefined,
+      limit: undefined,
+    })
+    const attachments: Attachment[] = [{
+      type: 'relevant_memories',
+      memories: [{ path: nativePath, content: 'memory', mtimeMs: 1 }],
+    }]
+
+    expect(nativePath).toBe(nativePath.normalize('NFD'))
+    expect(filterDuplicateMemoryAttachments(attachments, alreadyRead)).toEqual([])
+  })
+
+  test('canonical memory keys preserve realpath identity and fall back per missing path', async () => {
+    const nfdPath = join(tempDir, 'café.md')
+    const otherPath = join(tempDir, 'other.md')
+    await writeFile(nfdPath, 'memory')
+    await writeFile(otherPath, 'other')
+    const nativePath = realpathSync(nfdPath)
+    const otherNativePath = realpathSync(otherPath)
+
+    expect(canonicalMemoryPathKey(nfdPath)).toBe(nativePath)
+    expect(canonicalMemoryPathKey(otherPath)).toBe(otherNativePath)
+    expect(nativePath).not.toBe(otherNativePath)
+    if (process.platform === 'darwin') {
+      expect(nativePath).not.toBe(nativePath.normalize('NFC'))
+    } else {
+      const nfcPath = join(tempDir, 'café.md')
+      await writeFile(nfcPath, 'distinct NFC memory')
+      const nfcNativePath = realpathSync(nfcPath)
+      expect(nfcNativePath).not.toBe(nativePath)
+      expect(canonicalMemoryPathKey(nfcPath)).toBe(nfcNativePath)
+      expect(canonicalMemoryPathKey(nfdPath)).not.toBe(canonicalMemoryPathKey(nfcPath))
+    }
+    const missingPath = join(tempDir, 'missing.md')
+    expect(canonicalMemoryPathKey(missingPath)).toBe(expandPath(missingPath))
   })
 
   test('returns lightweight PDF references for large documents', async () => {

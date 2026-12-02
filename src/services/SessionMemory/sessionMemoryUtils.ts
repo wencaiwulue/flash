@@ -337,7 +337,7 @@ export class MemoryPathValidator {
       decoded = key
     }
 
-    if (decoded !== key && (decoded.includes('../') || decoded.includes('/'))) {
+    if (decoded !== key && (decoded.includes('..') || decoded.includes('/'))) {
       throw new PathTraversalError(`URL-encoded traversal in path key: ${key}`)
     }
 
@@ -346,7 +346,7 @@ export class MemoryPathValidator {
     const normalized = key.normalize('NFKC')
     if (
       normalized !== key &&
-      (normalized.includes('../') ||
+      (normalized.includes('..') ||
         normalized.includes('/') ||
         normalized.includes('\\') ||
         normalized.includes('\0'))

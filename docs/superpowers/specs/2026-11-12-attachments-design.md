@@ -121,6 +121,20 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 
 ---
 
+### 决策 2.5a：相关记忆使用每次操作的 canonical key 去重
+
+**实际机制：** `canonicalMemoryPathKey(path)` 优先返回 `realpathSync(path)` 的 native form，不对结果做 NFC folding；单路径 realpath 失败才回退 `expandPath(path)`。`getRelevantMemoryAttachments()` 在 selector 完成后新建 canonical read-key Set，过滤 native scanner paths；`filterDuplicateMemoryAttachments()` 每次调用也新建 Set，survivor 以同一 helper 标记并加入本次 Set。没有进程级 realpath cache，不改变 FileReadTool、scanner 或 `alreadySurfaced` 的 key/path 派生。
+
+**为什么采用：** native scanner path 与 lexical FileReadTool alias 可能指向同一文件，单纯 `expandPath(m.path)` 会让 `/var`↔`/private/var` 或 symlink alias 双重注入；但对 realpath 结果再折叠 NFC 又会在 Linux 合并两个不同文件。每次操作重建集合既覆盖 alias，又避免删除/symlink 改指向后复用陈旧身份。
+
+**备选方案及不采用原因：** 全局修改 FileReadTool key 会影响权限/编辑等无关契约；进程级 realpath cache 会保留陈旧身份；upstream raw key 不处理 alias；对 I/O path 做 NFC 改写已被 Linux 回归否决。
+
+**代价：** 每次过滤需同步 realpath，单路径失败保留 lexical fallback；深审 uncached 测量约 `24–30µs/call`，lexical 约 `0.3µs/call`，网络挂载可能 stall。validation 与后续 I/O 的 TOCTOU race 不在本机制中消除。
+
+**证据：** 官方 [Memory](https://code.claude.com/docs/en/memory.md) 不公开 suppression key；上游 2.1.212 `strings` 为 raw `r.memories.filter((o)=>!t.has(o.path))`，canonical keys 是 flash 有意偏离；`src/external-stubs/` 与 `docs/external-stubs/contracts/` 无另一套 suppression 契约。`tests/attachments.test.ts` 覆盖 public prefetch 与最终 filter 两处 lexical alias RED/GREEN、native survivor 二次 suppression、macOS NFD/NFC 同文件、非 macOS 两个真实 NFC/NFD 文件的 distinct-key 分支及 missing-path fallback；prefetch 使用 mock selector/gate，不调用真实模型。spec 保持 draft；关联 B3-memory-10。
+
+---
+
 ### 决策 2.6：PDF 引用而非内联大文件
 
 **实际机制：** `tryGetPDFReference()` 检查页数或估算大小，超过阈值返回引用而非内联；阈值基于页数（优先）或大小估算（~100KB/页）。
@@ -888,6 +902,8 @@ export async function readMemoriesForSurfacing(
 
 export function memoryHeader(path: string, mtimeMs: number): string
 
+export function canonicalMemoryPathKey(filePath: string): string
+
 export function filterDuplicateMemoryAttachments(
   attachments: Attachment[],
   readFileState: FileStateCache
@@ -930,7 +946,7 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
    ├─ 检查是否 @ 提到 agent → 是 → 搜索该 agent memory dir
    │  └─ 否 → 搜索 auto memory dir
    ├─ findRelevantMemories() 并行搜索所有 dir
-   ├─ 过滤已在 readFileState 或 alreadySurfaced 的路径
+   ├─ 每次操作新建 canonical read-key Set，过滤 readFileState 或 alreadySurfaced 的路径
    ├─ 取前 5 条
    └─ readMemoriesForSurfacing() 读取内容
 
@@ -942,7 +958,7 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
 
 5. 使用时（query.ts）
    ├─ await handle.promise（若需要）
-   ├─ filterDuplicateMemoryAttachments() 过滤并标记到 readFileState
+   ├─ filterDuplicateMemoryAttachments() 以每次操作的新 Set 过滤，并用 canonical key 标记到 readFileState
    └─ using 语句结束 → Symbol.dispose() → controller.abort()
    └─ 记录 tengu_memdir_prefetch_collected 事件
 ```
@@ -966,7 +982,7 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
 **源码/测试证据：**
 - 源码：`src/utils/attachments.ts:2204-2549`
 - 关键常量：`src/utils/attachments.ts:272-291`
-- 测试：无独立测试
+- 测试：`tests/attachments.test.ts` 的 relevant-memory canonical alias/survivor/Unicode/fallback 回归；未做真实模型 selector 或远程记忆 live
 
 ---
 
