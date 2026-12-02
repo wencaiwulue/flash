@@ -56,7 +56,8 @@ Progress消息存在于mutableMessages中用于UI，但不在transcript链中持
 
 ### Feature Gates 与 Disabled 机制
 - **build-time gates**: `feature('CACHED_MICROCOMPACT')`、`feature('CONTEXT_COLLAPSE')`、`feature('REACTIVE_COMPACT')`、`feature('PROMPT_CACHE_BREAK_DETECTION')`、`feature('KAIROS')`
-- **runtime gates**: `tengu_compact_cache_prefix`、`tengu_cobalt_raccoon`、`tengu_compact_streaming_retry`
+- **runtime gates**: `tengu_compact_cache_prefix`（仅 compact-summary cache sharing，不是 cached-MC enablement）、`tengu_cobalt_raccoon`、`tengu_compact_streaming_retry`
+- **cached MC 配置**: 没有生效中的 GrowthBook gate；`cachedMCConfig.ts` 固定返回 `DISABLED_CONFIG`。上游 2.1.212 的 `Qe("tengu_compact_cache_prefix",!0)` 与 `tengu_compact_cache_sharing_success` 位于 compact summary 的 cache-sharing 分支，不能据此声称 cached MC 已启用
 - **环境变量**:
   - `CLAUDE_CONTEXT_COLLAPSE` (默认true)
   - `CLAUDE_REACTIVE_COMPACT` (默认true)
@@ -67,11 +68,13 @@ Progress消息存在于mutableMessages中用于UI，但不在transcript链中持
   - `DISABLE_AUTO_COMPACT` (仅禁用autocompact)
 - **用户配置**: `autoCompactEnabled` (全局配置)
 
-### Cache Edits API层消费
-Cached microcompact的pending cache edits不在query.ts循环中应用，而是在API层(`claude.ts`)通过`consumePendingCacheEdits()`消费。该函数在API请求构建前调用，将cache edits附加到请求中，避免修改原始消息数组。
+### Cache Edits API 层（flash 自造、默认禁用的实验脚手架）
+Cached microcompact 的 pending cache edits 不在 query.ts 循环中应用，而是在 API 层（`claude.ts`）通过 `consumePendingCacheEdits()` 消费。只有 `cachedMCEnabled && getAPIProvider()==='firstParty' && querySource==='repl_main_thread'` 的完整 gate 成立时才消费并附加到请求；其他来源保留 pending，不得静默丢弃。
 
-- **证据**: `microCompact.ts:92-98`、`claude.ts`（见model-api spec）
-- **职责边界**: 本层仅设置pendingCacheEdits，API层负责消费，query-core负责协调时机
+**这不是已验证的上游 API 契约。** `CACHE_EDITING_BETA_HEADER=''`，`@anthropic-ai/sdk` 0.137.0 schema 不含 `cache_edits`/`cache_reference`，external-stubs 也没有对应契约；该 wire format 是 flash 自造且默认禁用的实验脚手架，从未 live 验证。强行启用会把未知 content blocks 发给真实 API，预期结果为 400，但这只是基于未知字段的风险判断，不是实测结论。
+
+- **证据**: `src/constants/betas.ts`、`src/services/compact/cachedMCConfig.ts`、`microCompact.ts`、`claude.ts`（见 model-api spec）；SDK 0.137.0 全包检索无 `cache_edits`/`cache_reference`
+- **职责边界**: 本层仅设置 pendingCacheEdits，API 层在完整 gate 下负责恰好一次消费，query-core 负责协调时机
 
 ### Compact Boundary Yield前持久化
 Compact boundary在yield到SDK前必须先持久化到session storage，确保resume时preserved segment relink能找到tailUuid。QueryEngine在yield前会flush到tailUuid的消息。
@@ -97,7 +100,7 @@ Forked agent（如context collapse的marble_origami、extract memories等）若�
 | compact boundary后数组裁剪+GC | QueryEngine收到compact boundary时，裁剪mutableMessages和局部messages数组，仅保留边界后的内容 | 避免压缩后历史仍在内存中累积，防止长期运行会话OOM | 保留完整历史：内存无限增长，长会话变慢 | 需要正确维护preserved segment的parent UUID链；重放时需从session storage重建 | src/QueryEngine.ts (compact boundary处理分支，见query-core spec) |
 | autocompact circuit breaker防止死循环 | consecutiveFailures计数，达到MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES(=3)时停止尝试 | 避免在上下文 irrecoverably over limit时，每轮都尝试注定失败的压缩 | 无限制重试：浪费API调用，延迟每轮对话 | 用户可能不知道为什么autocompact停止工作；需手动触发 | src/services/compact/autoCompact.ts:260-265 (circuit breaker), 341-349 (failure计数) |
 | post-compaction重建工作上下文，而非仅保留摘要 | 重新注入附件：最近读取的文件、plan、invoked skills、工具delta；清空readFileState但立即恢复关键文件；执行sessionStart hooks | 纯摘要会丢失模型执行后续任务所需的状态，造成"失忆" | 仅保留摘要：模型需要重新问问题/重新读文件，用户体验差 | post-compaction token预算仍可能紧张；需要平衡恢复多少上下文 | src/services/compact/compact.ts:526-602 (附件重建), 344-347 (postCompactCleanup) |
-| microcompact分两条路径：cached MC vs time-based MC | cached MC: cache_edits API删除工具结果，保留缓存前缀；time-based MC: 长时间gap后直接content-clear旧工具结果 | cached MC性能最优（不重写前缀）；time-based MC处理缓存过期场景 | 仅cached MC: 缓存过期时仍发送完整旧结果；仅time-based MC: 始终修改消息，破坏缓存 | cached MC仅支持主线程、特定模型；time-based MC直接修改消息内容 | src/services/compact/microCompact.ts:257-296 (microcompactMessages), 450-533 (time-based路径) |
+| microcompact 分两条路径：cached MC 实验脚手架 vs time-based MC | cached MC 尝试以 flash 自造的 cache_edits 删除工具结果；time-based MC 在长时间 gap 后直接 content-clear 旧工具结果 | “不重写前缀可能改善缓存复用”仅是未验证假设，不再声称 cached MC 性能最优；当前可依赖的清理路径是 time-based content-clear | 仅 cached MC：未知 wire block 可能被真实 API 400 拒绝；仅 time-based MC：始终修改消息，破坏缓存 | cached MC 默认禁用、无有效 beta/schema、仅完整 gate 下消费；time-based MC 直接修改消息内容 | `src/constants/betas.ts`、`cachedMCConfig.ts`、`microCompact.ts`；上游 2.1.212 `context_hint` + `keepRecent` 实际执行 content-clear |
 
 ## 3. 目标与非目标
 
@@ -1025,7 +1028,7 @@ type ContextCollapseSnapshotEntry = {
 // restoreStateFromEntries(session.state, commits, snapshot, options)重建目标 owner 状态
 ```
 
-#### Cached Microcompact State（每个 MicrocompactSession 独立持有）
+#### Cached Microcompact State（flash 自造、默认禁用的实验状态；每个 MicrocompactSession 独立持有）
 ```typescript
 class CachedMicrocompactState {
   readonly registeredTools = new Set<string>()
@@ -1043,9 +1046,11 @@ interface CacheEditsBlock {
   }>
 }
 
-// pendingCacheEdits: 当前 owner 的单次请求临时状态，由同一 owner 消费后清空
+// pendingCacheEdits: 当前 owner 的临时状态；仅完整请求 gate 成立时由同一 owner 消费后清空
 // pinnedEdits: 当前 owner 跨请求保留，用于cache hits时重发；不跨会话共享
 ```
+
+上述 `CacheEditsBlock` 仅描述离线实验脚手架，不是 SDK 0.137.0 或官方文档承认的 wire schema。`CACHE_EDITING_BETA_HEADER=''`，没有 live 验证；非 first-party 或非 `repl_main_thread` 请求不得消费 pending。若未来强行启用，未知 `cache_edits` content block 预期会被真实 API 以 400 拒绝，必须先取得正式协议证据并做受控 live 验证。
 
 #### Compaction Result
 ```typescript
@@ -1147,8 +1152,8 @@ interface CompactMetadata {
 
 边界说明：
 - **contextCollapse 状态由 QueryEngine/headless owner 持有**：不同会话不共享；实例 generation 防当前 owner 的过期 spawn，fork 恢复用 null sentinel 但新写入保持 fresh session
-- **cached MC 仅主线程可用**：非主线程调用被禁用；主线程 producer/API 使用同一 MicrocompactSession，constructor model 不再是 active state
-- **pendingCacheEdits 是当前 owner 的单次请求临时状态**：API 层在同一 owner 消费后清空，空/null 不 fallback legacy
+- **cached MC 是默认禁用的实验脚手架**：仅 first-party `repl_main_thread` 请求具备消费资格；producer/API 使用同一 MicrocompactSession，constructor model 不再是 active state
+- **pendingCacheEdits 是当前 owner 待 eligible 请求消费的状态**：非 eligible 请求保留，eligible API 请求在同一 owner 恰好消费一次后清空，空/null 不 fallback legacy
 - **压缩不修改原始消息数组的所有权**：仅修改内容或返回新数组
 - **compact boundary 由 QueryEngine 处理数组裁剪**：compaction 模块仅生成 boundary marker
 
@@ -1294,11 +1299,11 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | `ContextCollapseSession.generation` (实例计数器) | 当前 `ContextCollapseSession` | 实例构造时为 0 | 每 owner 隔离，不是进程全局 | 不持久化 | `session.reset()` 对当前实例 increment | `startSpawn()` 捕获实例内 currentGeneration；reset/新 spawn 后旧 generation 不得提交，防止当前 owner 接收过期结果 |
 | `ContextCollapseSession.activeSpawn` (实例 Promise) | 当前 `ContextCollapseSession` | 当前实例 `startSpawn()` 设置，完成后仅当仍是同一 Promise 才清 undefined | 每 owner 隔离；>=95% 时可 await 当前 owner 的 spawn | 不持久化 | 当前实例 reset 时清 undefined | 无底层 summarize 取消保证；以 generation 和 Promise 身份忽略过期完成，不能清其他 session 的 spawn |
 | `MicrocompactSession.cachedState` | 当前 QueryEngine/ToolUseContext；API request builder 显式接收同一 session | 构造 `MicrocompactSession` 时创建 `CachedMicrocompactState`：registeredTools/toolOrder/deletedRefs/pinnedEdits/pendingCacheEdits | 每 owner 隔离；无注入调用方才走 legacy delegate；动态 model/gate 每次调用读取 | 不持久化 | `session.reset()`/time-based MC 清当前 cachedState | producer、consume/pin 和 sent-marker 必须使用同一 owner；注入 owner 的空/null 结果不得 fallback 到 legacy |
-| `MicrocompactSession.cachedState.pendingCacheEdits` | 当前 `MicrocompactSession` | 当前 owner 的 cached MC 路径设置 | 单 owner 的单次请求临时状态 | 不持久化 | API 在同一 owner `consumePendingCacheEdits()` 后清空；reset 清空 | 成功流在同一 owner pin/mark sent；禁止从注入 owner 断链到 module legacy state |
+| `MicrocompactSession.cachedState.pendingCacheEdits` | 当前 `MicrocompactSession` | 当前 owner 的 cached MC 路径设置 | 单 owner 保留到下一个 eligible 请求；非 eligible 请求不消费 | 不持久化；headless 支持前需另设 owner 持久化契约 | 仅完整 gate 下 API 在同一 owner `consumePendingCacheEdits()` 后清空；reset 清空 | 成功流在同一 owner pin/mark sent；禁止从注入 owner 断链到 module legacy state |
 | `consecutiveFailures` (circuit breaker) | 调用方 (query.ts) tracking 参数 | 每次 autocompact 失败递增，成功重置为 0 | 单次 query 调用隔离（由调用方 tracking 持有） | 不持久化 | autocompact 成功后重置为 0；无时间衰减重置 | 无（无取消机制，circuit breaker 仅静默跳过） |
 | `CompactionResult` (返回值) | compactConversation()/autoCompactIfNeeded() 等 | 压缩成功时创建 | 单次调用隔离 | 不持久化（仅返回给调用方） | 调用方处理后 GC | 无（无取消机制） |
 | `staged collapse` (在途) | 当前 `ContextCollapseSession.state.staged` | 当前 owner 的 `startSpawn()` 完成后添加 | 每 owner 隔离 | 持久化到 session storage (snapshot) | 当前 owner `commitStaged()` 移到 committed；reset 清空 | generation 过期则不在该 owner commit；headless 多轮复用 owner，不重放旧 snapshot |
-| `committed collapse` | 当前 `ContextCollapseSession.state.committed` | 当前 owner `commitStaged()` 创建并添加 | 每 owner 隔离；legacy `/context` projection 读取 legacy owner | 持久化到 session storage (commit entries) | 当前 owner reset 清空 | projection/restore/reset 不得跨 owner；fork 新写入保留 fresh session ID |
+| `committed collapse` | 当前 `ContextCollapseSession.state.committed` | 当前 owner `commitStaged()` 创建并添加 | 每 owner 隔离；`/context` 有注入 owner 时投影该 owner，无 owner 才读取 legacy | 持久化到 session storage (commit entries) | 当前 owner reset 清空 | projection/restore/reset 不得跨 owner；fork 新写入保留 fresh session ID |
 | `signal.aborted` (用户取消) | 调用方传入 | 调用方创建 AbortController，传入 signal | 单次调用隔离 | 不持久化 | 调用方 controller.abort() 设置 | 压缩函数检查 signal.aborted，抛出 APIUserAbortError；不计入 autocompact consecutiveFailures |
 
 生命周期证据：
@@ -1357,9 +1362,9 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | partialCompact支持前缀/后缀保留 | src/services/compact/compact.ts:779-1132 | 无直接测试 | 不包含preserved segment UUID链验证 |
 | autocompact阈值计算与circuit breaker | src/services/compact/autoCompact.ts:72-91, 260-265 | 无直接测试 | 不包含tracking state的集成测试 |
 | shouldAutoCompact多条件过滤 | src/services/compact/autoCompact.ts:160-238 | 无直接测试 | 不包含query-source=marble_origami的集成测试 |
-| microcompact两条路径选择 | src/services/compact/microCompact.ts:257-296 | 无直接测试 | 不包含cached MC的端到端API测试 |
+| microcompact 两条路径选择 | src/services/compact/microCompact.ts:257-296 | tests/microcompactRecovery.test.ts 覆盖 cached MC 的动态 model/runtime gate；不覆盖 time-based 分支 | cachedMicrocompact 决策模块被 mock；无真实 API live |
 | time-based MC条件与内容清空 | src/services/compact/microCompact.ts:426-533 | 无直接测试 | 不包含实际timestamp gap测试 |
-| cached MC注册与删除决策 | src/services/compact/microCompact.ts:308-404 | 无直接测试 | 不包含API层cache edits集成 |
+| cached MC 注册、pending 保留/消费与删除决策 | src/services/compact/microCompact.ts:308-404；src/services/api/claude.ts | tests/microcompactRecovery.test.ts 覆盖 pending 在非 eligible 来源保留、eligible 请求发送 cache_edits、同 owner pin/sent | cachedMicrocompact.js 被 mock，不证明真实注册/删除决策；本地 SSE/fetchOverride，不是真实 API |
 | reactiveCompact错误检测与恢复映射 | src/services/compact/reactiveCompact.ts:68-186 | tests/reactiveCompact.test.ts:49-168 (isWithheld检测、media stripping、outcome映射) | 不包含与query.ts withheld分支的集成测试 |
 | applyCollapsesIfNeeded 90%/95%阈值行为 | src/services/contextCollapse/index.ts:284-317 | tests/contextCollapse.test.ts:38-91 (blocking/non-blocking行为) | 不包含真实API summarization |
 | startSpawn generation防过期 | src/services/contextCollapse/index.ts:228-282 | tests/contextCollapse.test.ts:38-91 (generation计数器未直接验证) | 不包含并发reset测试 |
@@ -1368,7 +1373,7 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | selectCollapseSpan不切断tool-use/result | src/services/contextCollapse/operations.ts:44-61 | tests/contextCollapse.test.ts:170-185 (tool-use/result配对边界) | 不包含多对嵌套场景 |
 | restoreFromEntries重建状态 | src/services/contextCollapse/persist.ts:12-44 | tests/contextCollapse.test.ts:120-168 (恢复路径) | 不包含部分entries损坏场景 |
 | collapseStore状态结构 | src/services/contextCollapse/store.ts:36-90 | tests/contextCollapse.test.ts:38-91 (stats验证) | 无 |
-| cachedMicrocompact工具注册/删除 | src/services/compact/cachedMicrocompact.ts | 无直接测试 | 不包含API集成 |
+| cachedMicrocompact 工具注册/删除 | src/services/compact/cachedMicrocompact.ts | tests/microcompactRecovery.test.ts 仅以 mock 模块驱动 owner/API 边界 | 真实工具注册与删除算法仍无直接测试；不得把 mocked recovery 当成该模块的行为证明 |
 | cachedMCConfig配置获取 | src/services/compact/cachedMCConfig.ts | 无直接测试 | 不包含GrowthBook集成 |
 | timeBasedMCConfig配置获取 | src/services/compact/timeBasedMCConfig.ts | 无直接测试 | 不包含GrowthBook集成 |
 | sessionMemoryCompact路径 | src/services/compact/sessionMemoryCompact.ts | 无直接测试 | 不包含端到端session memory集成 |
@@ -1429,7 +1434,7 @@ recoverFromOverflow() 流程（真正 PTL 时）
 |---|---|---|---|---|---|---|
 | P1 | STATUS 记录正常 `startSpawn` 未先写入 `collapseStore.staged`、默认 summarizer 重复提供 archive、reset-during-persistence 缺少回归；第 4/7 章已有对应状态边界 | 关闭正常执行的 staged 生命周期，去除重复 archive 输入，并定义持久化期间 reset 的完成条件 | 高：影响 prompt-too-long 恢复、摘要内容和跨会话状态 | 覆盖同次运行 overflow、恢复后 overflow、reset 与持久化交错；每类运行必须恰好使用一份 archive，且不能提交 reset 前状态 | M | 待运行验证 |
 | P1（原始建议已实施） | 原始设计使用进程全局 collapse 状态；当前已由 QueryEngine 的 ContextCollapseSession 持有，generation/activeSpawn 均为实例字段 | 保持 restore/reset/projection/headless 多轮使用同一 owner；fork 保留 `sessionId:null` sentinel，不回退 singleton | 中-高：owner 传递遗漏会重新造成状态断链 | `compactionSessionIsolation.test.ts` 与 `contextCollapsePrintRestore.test.ts` 已覆盖 owner 隔离、多轮和 fork；真实模型 live 另行验收 | M | 本地回归已执行 |
-| P1（原始建议已实施） | 原始设计使用进程全局 cached MC 状态；当前由 MicrocompactSession.cachedState 持有，API 显式使用同一 owner | 保持 consume/pin/sent 同 owner、空/null 不 fallback legacy、每次读取当前 model/gate | 中：API 或 query 漏传 owner 会重新断链 | `microcompactRecovery.test.ts` 在 feature-enabled profile 验证本地 SSE/cache_edits 和动态 gate；默认 profile 明示 skip | M | 本地回归已执行 |
+| P1（原始建议已实施；07 补充完整 gate） | 原始设计使用进程全局 cached MC 状态；当前由 MicrocompactSession.cachedState 持有，API 显式使用同一 owner | 保持 consume/pin/sent 同 owner、空/null 不 fallback legacy、每次读取当前 model/gate；pending/pinned 消费必须与请求体共用完整 provider/querySource gate | 中：API 或 query 漏传 owner 会重新断链；非 eligible 请求提前消费会丢 edit | `microcompactRecovery.test.ts` 在 feature-enabled profile 验证本地 SSE/cache_edits、动态 gate 和 ineligible 保留；默认 profile 明示 skip，CI 以独立 `--feature=CACHED_MICROCOMPACT` step 实际执行 | M | 本地离线回归已执行 |
 | P1 | autocompact circuit breaker仅在连续失败时触发，无reset机制除了成功；src/services/compact/autoCompact.ts:260-265, 341-349 | 增加时间衰减：若最后一次失败很久以前，允许重试；或在用户手动压缩成功后重置 | 低：仅修改计数逻辑 | 测试circuit breaker在时间窗口后或手动压缩后重置 | S | 已证实（代码逻辑） |
 | P1 | reactive compact仅strip images，不尝试其他渐进式策略（如先strip tool results、先snip等）；src/services/compact/reactiveCompact.ts:157-170 | 构建渐进式恢复阶梯：先strip media → 再strip旧tool results → 再snip → 最后full compact | 中：需协调多种策略，避免无限循环 | 测试不同PTL场景下各策略依次尝试 | M | 已证实（当前代码路径简单） |
 | P1 | time-based MC直接修改message content为静态字符串，与cached MC路径不一致；src/services/compact/microCompact.ts:479-496 | time-based MC也使用cache_edits API（若模型支持），或保持统一content-clear但不reset cachedMCState | 低-中：需区分是否仍有有效缓存 | 测试time-based MC在长gap后执行，但缓存仍有效时的行为 | S | 已证实（代码差异明显） |
@@ -1449,7 +1454,7 @@ recoverFromOverflow() 流程（真正 PTL 时）
 | Headless 多轮复用 | `ask(...)` 接收可选 owner/setter，`finally`（含异常）回传 engine owner；`runHeadlessStreaming` 保存并复用同一对象 | 注入 owner 时不得 replay restore snapshot；后续 prompt 不得重建 owner、倒退 nextId/armed | `tests/contextCollapsePrintRestore.test.ts` 两 prompt 对象身份测试 |
 | Fork 三态 sentinel | `contextCollapseRestore.sessionId?: string \| null`：`null` 表示单一源 transcript 不过滤，`undefined` 表示当前 session 默认过滤，string 表示显式过滤 | fork 只把 restore filter 设为 `null`；bootstrap/write session 仍是 fresh ID。禁止用 `undefined`，否则 constructor `?? getSessionId()` 又过滤掉源 commit/snapshot | 提交 `a9a0846`；continue/resume 两分支真实 QueryEngine constructor 测试 |
 | Microcompact 同 owner + 动态 gate | 每次 `microcompactMessages` 读取当前 `mainLoopModel`、runtime enabled 和 model support；API consume/pin/sent 显式使用注入 `MicrocompactSession`，空/null 结果也不回退 legacy | constructor model 参数仅为兼容，不再是 active state；producer/consumer/sent marker 不得跨 owner；无注入调用方才使用 legacy delegate | 提交 `c939bb3`；本地 SSE outgoing `cache_edits` 回归 |
-| Profile-aware 测试 | 默认 compile-time profile 下两项显式 `test.skip([requires --feature=CACHED_MICROCOMPACT])`；feature-enabled profile 执行原断言 | 不把 compile-out 当成行为通过，不修改生产 gate 或默认 `EXTERNAL_FEATURES` | 提交 `de107a0` |
+| Profile-aware 测试 | 默认 compile-time profile 下 cached-MC 用例显式 `test.skip([requires --feature=CACHED_MICROCOMPACT])`；feature-enabled profile 执行原断言；CI 在 Test 后增加独立 recovery step | 不把 compile-out 当成行为通过，不修改生产 gate 或默认 `EXTERNAL_FEATURES`；07 前该文件在每次默认 CI 中全部 skip，现由 `bun --feature=CACHED_MICROCOMPACT test tests/microcompactRecovery.test.ts --timeout 20000` 补足 | 提交 `de107a0`；本轮 CI step 与本地 feature-enabled RED/GREEN |
 
 ### 10.2 实际 RED → GREEN
 
@@ -1472,4 +1477,23 @@ bun --feature=CACHED_MICROCOMPACT test /tmp/flash-restore-pr20.bMLYuP/tests/micr
 退出 1，0 pass / 2 fail：runtime-off/model-b 仍走旧路径，真实本地 SSE request body 缺少 `cache_edits`。修复后同一命令退出 0，2 pass / 7 assertions；focused session/context 组合 34 pass / 0 fail。Profile follow-up 实测：默认 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test tests/microcompactRecovery.test.ts --timeout=20000` 退出 0、0 pass / 2 skip / 0 fail；`bun run --cwd /tmp/flash-restore-pr20.bMLYuP test tests/microcompactRecovery.test.ts --feature=CACHED_MICROCOMPACT --timeout=20000` 退出 0、2 pass / 0 fail。默认完整 suite 在 follow-up 退出 0；feature-enabled 完整 suite 在 `c939bb3` 退出 0。
 
 **证据边界**：本地 owner/print/constructor 测试和 offline `fetchOverride` + 本地 SSE/VCR pass-through；未调用真实模型、真实 prompt-overflow、fallback 或远程 API live。Finding 在合并前保持 in-review，不标 verified。
+
+## 11. PR #22 深度审计整改：B1-context-compaction-07/08（2026-12-02）
+
+### 11.1 三层证据与决策
+
+共同证据边界：官方 [Context window](https://code.claude.com/docs/en/context-window.md) 描述 compaction、内容保留和 `/context` 的实时用量视图，但不公开 `cache_edits`/`cache_reference` wire contract。上游 2.1.212 strings 显示 `context-hint-2026-04-09`，其 `keepRecent` 路径通过 `[Old tool result content cleared]` 实际清理旧工具结果；这才是可核对的 upstream microcompact 机制。`Qe("tengu_compact_cache_prefix",!0)` 与 `tengu_compact_cache_sharing_success` 则位于 compact-summary cache sharing。external-stubs 没有 cache-editing 或 `/context` owner 的私有协议契约，本仓库测试只提供离线实现证据。
+
+| Finding / 决策 | 实际契约 | 三层证据与仓库验证 |
+|---|---|---|
+| B1-context-compaction-07：完整 gate 对齐消费 | 在原 upfront 位置先计算一次 `useCachedMC = cachedMCEnabled && firstParty && repl_main_thread`，再以同一个值 gate pending 消费、pinned 选择和 `addCacheBreakpoints`；`paramsFromContext` 不再另算谓词。非 eligible 来源不消费/清空 pending；`paramsFromContext` 虽被 logging/retry 多次调用，pending 仍在原位置恰好消费一次 | 官方文档无 cache-edit 契约；上游 2.1.212 的 context-hint/keepRecent 是 content-clear，不支持 flash 自造 cache_edits 的合法性；仓库 `claude.ts` + `microcompactRecovery.test.ts` 以 SDK source、Foundry source、eligible first-party main-thread 顺序验证 |
+| B1-context-compaction-08：`/context` 使用调用方 owner | `collectContextData` 接收可选 collapse/microcompact owner；有 collapse owner 时 `projectView(apiView, owner.state)`，否则 `projectLegacyView`；有 microcompact owner 时调用其实例方法，空结果也不 fallback，否则才用 module delegate。`print.ts` 的 `get_context_usage` 传入已保留的 collapse owner；不新增 QueryEngine public getter，无 owner 调用方保持 REPL 行为 | 官方文档要求 `/context` 反映实际 session 用量；上游 context-hint/keepRecent 直接改变模型可见消息，说明只读统计必须基于同一投影；仓库 `QueryEngine.ts` owner 注入 + `compactionSessionIsolation.test.ts` 区分 injected/legacy commits、验证空结果与 fallback，`contextCollapsePrintRestore.test.ts` 走真实 control-request 分支 |
+
+### 11.2 CI、headless 与验证边界
+
+- 07 前 `CACHED_MICROCOMPACT` 不在 `EXTERNAL_FEATURES` 或 dist build features 中，`microcompactRecovery.test.ts` 在每次默认 CI 都全部 skip。本轮只在 CI 的 Test 后增加独立 `bun --feature=CACHED_MICROCOMPACT test tests/microcompactRecovery.test.ts --timeout 20000` step；生产默认 gate 保持不变。
+- headless SDK 请求的 `querySource='sdk'`，当前不符合 cached-MC 请求资格；pending edit 保留不代表已发送。`MicrocompactSession` 尚不持久化，`print.ts` 多轮只保留/回传 collapse owner。未来若要支持 headless cached MC，必须先定义并验证 microcompact owner 的跨轮持有、持久化/恢复与完整资格 gate，不能通过提前消费或跨 owner fallback 绕过。
+- recovery 测试使用 mock `cachedMicrocompact.js`、本地 SSE 和 `fetchOverride`，只证明 pending/pinning/request-body 行为；不证明真实工具删除算法、beta header 或真实 API 接受未知 block。/context 测试使用 mock `analyzeContextUsage` 隔离重复的内部分析调用，print 测试使用本地 control request；均未做真实模型 live。
+- RED：未改生产代码时 feature-enabled recovery 为 2 pass / 1 fail，SDK source 后 pending 实际为 null；session isolation 为 8 pass / 2 fail，injected projection/microcompact 方法未使用；print 为 3 pass / 1 fail，control input 的 collapse owner 实际为 undefined。
+- GREEN：feature-enabled recovery 为 3 pass / 0 fail / 15 assertions；session isolation 为 10 pass / 0 fail，print 为 4 pass / 0 fail。五文件默认 runner 退出 0，microcompact 3 skip（符合预期），其余 10 + 9 + 4 + 9 = 32 pass；完整 `bun run test` 的 177 个测试文件全部退出 0，无 Failed test files；typecheck、build、CI YAML parse 与 `git diff --check` 均退出 0，design-doc 检查 0 errors / 106 warnings。spec 保持 draft，Finding 保持 in-review。
 

@@ -1524,16 +1524,23 @@ async function* queryModel(
     }
   }
 
+  // Compute the full request-body gate before consuming any session state.
+  // Ineligible sources must retain pending edits for a later eligible request.
+  const useCachedMC =
+    cachedMCEnabled &&
+    getAPIProvider() === 'firstParty' &&
+    options.querySource === 'repl_main_thread'
+
   // Consume pending cache edits ONCE before paramsFromContext is defined.
   // paramsFromContext is called multiple times (logging, retries), so consuming
   // inside it would cause the first call to steal edits from subsequent calls.
   const owner = options.microcompactSession
-  const consumedCacheEdits = cachedMCEnabled
+  const consumedCacheEdits = useCachedMC
     ? owner
       ? owner.consumePendingCacheEdits()
       : consumePendingCacheEdits()
     : null
-  const consumedPinnedEdits = cachedMCEnabled
+  const consumedPinnedEdits = useCachedMC
     ? owner
       ? owner.pinnedCacheEdits
       : getPinnedCacheEdits()
@@ -1678,12 +1685,8 @@ async function* queryModel(
     }
 
     // Cache editing beta: header is latched session-stable; useCachedMC
-    // (controls cache_edits body behavior) stays live so edits stop when
-    // the feature disables but the header doesn't flip.
-    const useCachedMC =
-      cachedMCEnabled &&
-      getAPIProvider() === 'firstParty' &&
-      options.querySource === 'repl_main_thread'
+    // was computed once before pending consumption and controls cache_edits
+    // body behavior for logging, retries, and the actual request alike.
     if (
       cacheEditingHeaderLatched &&
       getAPIProvider() === 'firstParty' &&

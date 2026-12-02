@@ -126,6 +126,58 @@ function streamingResponse(): Response {
   )
 }
 
+async function runCachedMicrocompactRequest(
+  session: any,
+  querySource: string,
+  fetchOverride: any,
+): Promise<void> {
+  const { queryModelWithStreaming } = await import(
+    '../src/services/api/claude.ts'
+  )
+  const { getEmptyToolPermissionContext } = await import('../src/Tool.ts')
+  const { asSystemPrompt } = await import('../src/utils/systemPromptType.ts')
+  const messages = [
+    {
+      type: 'user' as const,
+      uuid: randomUUID(),
+      parentUuid: null,
+      timestamp: new Date().toISOString(),
+      message: {
+        role: 'user' as const,
+        content: [
+          {
+            type: 'tool_result' as const,
+            tool_use_id: 'tool-1',
+            content: 'old result',
+          },
+        ],
+      },
+    },
+  ]
+
+  for await (const _message of queryModelWithStreaming({
+    messages,
+    systemPrompt: asSystemPrompt([]),
+    thinkingConfig: { type: 'disabled' },
+    tools: [],
+    signal: new AbortController().signal,
+    options: {
+      getToolPermissionContext: async () => getEmptyToolPermissionContext(),
+      model: 'model-a',
+      isNonInteractiveSession: false,
+      querySource,
+      agents: [],
+      hasAppendSystemPrompt: false,
+      fetchOverride,
+      enablePromptCaching: true,
+      mcpTools: [],
+      microcompactSession: session,
+    } as any,
+  })) {
+    // consume the local SSE response to reach sent-marker bookkeeping
+  }
+}
+
 testCachedMicrocompact(
   'API consumes, pins and marks sent on the injected session',
   async () => {
@@ -197,5 +249,61 @@ testCachedMicrocompact(
     expect(session.cachedState.pendingCacheEdits).toBeNull()
     expect(session.pinnedCacheEdits[0]?.block).toBe(block)
     expect(markToolsSentToAPI).toHaveBeenCalledWith(session.cachedState)
+  },
+)
+
+testCachedMicrocompact(
+  'preserves pending edits for ineligible sources before eligible consumption',
+  async () => {
+    const { MicrocompactSession } = await import(
+      '../src/services/compact/microCompact.ts'
+    )
+    const session = new MicrocompactSession('model-a')
+    ;(session as any).cachedModule = await import(
+      '../src/services/compact/cachedMicrocompact.js'
+    )
+    const block = {
+      type: 'cache_edits' as const,
+      edits: [{ type: 'delete' as const, cache_reference: 'cache-ref-gated' }],
+    }
+    const requestBodies: any[] = []
+    const fetchOverride = mock(async (_input: unknown, init?: any) => {
+      requestBodies.push(JSON.parse(init.body))
+      return streamingResponse()
+    })
+
+    session.cachedState.pendingCacheEdits = block
+    await runCachedMicrocompactRequest(session, 'sdk', fetchOverride)
+    expect(JSON.stringify(requestBodies[0])).not.toContain('"type":"cache_edits"')
+    expect(session.cachedState.pendingCacheEdits).toBe(block)
+
+    // Re-seed so the provider case independently proves it does not consume.
+    session.cachedState.pendingCacheEdits = block
+    process.env.CLAUDE_CODE_USE_FOUNDRY = '1'
+    process.env.ANTHROPIC_FOUNDRY_API_KEY = 'offline-test-key'
+    process.env.ANTHROPIC_FOUNDRY_BASE_URL = 'http://foundry.local'
+    try {
+      await runCachedMicrocompactRequest(
+        session,
+        'repl_main_thread',
+        fetchOverride,
+      )
+    } finally {
+      delete process.env.CLAUDE_CODE_USE_FOUNDRY
+      delete process.env.ANTHROPIC_FOUNDRY_API_KEY
+      delete process.env.ANTHROPIC_FOUNDRY_BASE_URL
+    }
+    expect(JSON.stringify(requestBodies[1])).not.toContain('"type":"cache_edits"')
+    expect(session.cachedState.pendingCacheEdits).toBe(block)
+
+    await runCachedMicrocompactRequest(
+      session,
+      'repl_main_thread',
+      fetchOverride,
+    )
+    expect(requestBodies).toHaveLength(3)
+    expect(JSON.stringify(requestBodies[2])).toContain('"type":"cache_edits"')
+    expect(session.cachedState.pendingCacheEdits).toBeNull()
+    expect(session.pinnedCacheEdits[0]?.block).toBe(block)
   },
 )

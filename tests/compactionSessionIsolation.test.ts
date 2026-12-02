@@ -7,6 +7,23 @@ import type { Tools } from '../src/Tool.ts'
 import type { AppState } from '../src/state/AppState.ts'
 import { getEmptyToolPermissionContext } from '../src/Tool.ts'
 import { createAbortController } from '../src/utils/abortController.ts'
+import { createUserMessage } from '../src/utils/messages.ts'
+
+const actualMicrocompact = await import(
+  '../src/services/compact/microCompact.ts'
+)
+const legacyMicrocompactMessages = mock(
+  actualMicrocompact.microcompactMessages,
+)
+mock.module('../src/services/compact/microCompact.js', () => ({
+  ...actualMicrocompact,
+  microcompactMessages: legacyMicrocompactMessages,
+}))
+const actualAnalyzeContext = await import('../src/utils/analyzeContext.ts')
+mock.module('../src/utils/analyzeContext.js', () => ({
+  ...actualAnalyzeContext,
+  analyzeContextUsage: mock(async () => ({})),
+}))
 
 const noop = () => {}
 
@@ -48,6 +65,7 @@ describe('compaction session isolation', () => {
       require('../src/services/contextCollapse/index.ts')
     initContextCollapse()
     resetContextCollapse()
+    legacyMicrocompactMessages.mockClear()
   })
 
   test('each QueryEngine has its own ContextCollapseSession instance', async () => {
@@ -258,5 +276,117 @@ describe('compaction session isolation', () => {
     expect(session.state.nextId).toBe(1)
     expect(session.state.armed).toBe(false)
     expect((session as any).activeSpawn).toBeUndefined()
+  })
+
+  test('context data projects through the injected collapse owner', async () => {
+    const { collectContextData } = await import(
+      '../src/commands/context/context-noninteractive.ts'
+    )
+    const { restoreLegacyContextCollapseFromEntries } = await import(
+      '../src/services/contextCollapse/index.ts'
+    )
+    const messages = [
+      createUserMessage({ content: 'archived one' }),
+      createUserMessage({ content: 'archived two' }),
+      createUserMessage({ content: 'latest' }),
+    ]
+    const owner = new ContextCollapseSession()
+    owner.restoreFromEntries(
+      [
+        {
+          type: 'marble-origami-commit',
+          sessionId: randomUUID(),
+          collapseId: '0000000000000001',
+          summaryUuid: randomUUID(),
+          summaryContent: 'injected summary',
+          summary: 'injected summary',
+          firstArchivedUuid: messages[0]!.uuid,
+          lastArchivedUuid: messages[1]!.uuid,
+        },
+      ],
+      undefined,
+    )
+    restoreLegacyContextCollapseFromEntries(
+      [
+        {
+          type: 'marble-origami-commit',
+          sessionId: randomUUID(),
+          collapseId: '0000000000000001',
+          summaryUuid: randomUUID(),
+          summaryContent: 'legacy summary',
+          summary: 'legacy summary',
+          firstArchivedUuid: messages[0]!.uuid,
+          lastArchivedUuid: messages[1]!.uuid,
+        },
+      ],
+      undefined,
+    )
+    let projected: any[] = []
+    const microcompactSession = {
+      microcompactMessages: mock(async (view: any[]) => {
+        projected = view
+        return { messages: view }
+      }),
+    }
+
+    await collectContextData({
+      messages,
+      getAppState: createEmptyAppState,
+      contextCollapseSession: owner,
+      microcompactSession: microcompactSession as any,
+      options: {
+        mainLoopModel: 'test-model',
+        tools: [],
+        agentDefinitions: { activeAgents: [], allAgents: [] },
+      },
+    })
+
+    expect(projected.map(message => message.message.content)).toEqual([
+      'injected summary',
+      'latest',
+    ])
+  })
+
+  test('context data uses an injected microcompact owner even for an empty result', async () => {
+    const { collectContextData } = await import(
+      '../src/commands/context/context-noninteractive.ts'
+    )
+    const messages = [createUserMessage({ content: 'latest' })]
+    const microcompactSession = {
+      microcompactMessages: mock(async () => ({ messages: [] })),
+    }
+
+    await collectContextData({
+      messages,
+      getAppState: createEmptyAppState,
+      microcompactSession: microcompactSession as any,
+      options: {
+        mainLoopModel: 'test-model',
+        tools: [],
+        agentDefinitions: { activeAgents: [], allAgents: [] },
+      },
+    })
+
+    expect(microcompactSession.microcompactMessages).toHaveBeenCalledTimes(1)
+    expect(legacyMicrocompactMessages).not.toHaveBeenCalled()
+  })
+
+  test('context data retains legacy delegates without injected owners', async () => {
+    const { collectContextData } = await import(
+      '../src/commands/context/context-noninteractive.ts'
+    )
+    const messages = [createUserMessage({ content: 'latest' })]
+
+    await collectContextData({
+      messages,
+      getAppState: createEmptyAppState,
+      options: {
+        mainLoopModel: 'test-model',
+        tools: [],
+        agentDefinitions: { activeAgents: [], allAgents: [] },
+      },
+    })
+
+    expect(legacyMicrocompactMessages).toHaveBeenCalledTimes(1)
   })
 })

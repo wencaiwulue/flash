@@ -29,9 +29,21 @@ const actualQueryEngine = await import('../src/QueryEngine.ts')
 const actualSessionStorage = await import('../src/utils/sessionStorage.ts')
 const actualGracefulShutdown = await import('../src/utils/gracefulShutdown.ts')
 const actualCoordinatorMode = await import('../src/coordinator/coordinatorMode.ts')
+const actualContextCommand = await import(
+  '../src/commands/context/context-noninteractive.ts'
+)
+const collectContextDataCalls: any[] = []
 const loadConversationForResume = mock(async () => undefined as any)
 const askCalls: any[] = []
 const askSessions: ContextCollapseSession[] = []
+
+mock.module('../src/commands/context/context-noninteractive.js', () => ({
+  ...actualContextCommand,
+  collectContextData: mock(async (input: any) => {
+    collectContextDataCalls.push(input)
+    return {}
+  }),
+}))
 
 mock.module('../src/utils/conversationRecovery.ts', () => ({
   ...actualRecovery,
@@ -214,6 +226,7 @@ beforeEach(() => {
   loadConversationForResume.mockReset()
   askCalls.length = 0
   askSessions.length = 0
+  collectContextDataCalls.length = 0
 })
 
 afterAll(async () => {
@@ -302,5 +315,75 @@ describe('print resumed streaming owner', () => {
     expect(askSessions[1]).toBe(askSessions[0])
     expect(askSessions[1].state.nextId).toBe(9)
     expect(askSessions[1].state.armed).toBe(true)
+  })
+
+  test('get_context_usage uses the retained collapse owner', async () => {
+    async function* input() {
+      yield JSON.stringify({
+        type: 'user',
+        session_id: '',
+        message: { role: 'user', content: 'first prompt' },
+        parent_tool_use_id: null,
+        uuid: randomUUID(),
+      }) + '\n'
+      while (askSessions.length === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+      }
+      yield JSON.stringify({
+        type: 'control_request',
+        request_id: 'context-1',
+        request: { subtype: 'get_context_usage' },
+      }) + '\n'
+    }
+    const structuredIO = new StructuredIO(input(), false)
+    let appState = getDefaultAppState()
+    const options = {
+      verbose: false,
+      jsonSchema: undefined,
+      permissionPromptToolName: undefined,
+      allowedTools: undefined,
+      thinkingConfig: undefined,
+      maxTurns: 1,
+      maxBudgetUsd: undefined,
+      taskBudget: undefined,
+      systemPrompt: undefined,
+      appendSystemPrompt: undefined,
+      userSpecifiedModel: 'offline-test-model',
+      fallbackModel: undefined,
+      replayUserMessages: false,
+      includePartialMessages: false,
+      enableAuthStatus: false,
+      agent: undefined,
+      setSDKStatus: undefined,
+      promptSuggestions: false,
+      workload: undefined,
+    }
+
+    const output = printApi.runHeadlessStreaming(
+      structuredIO,
+      [],
+      [],
+      [],
+      [],
+      async () => ({ behavior: 'allow' }),
+      {},
+      () => appState,
+      (update: (previous: typeof appState) => typeof appState) => {
+        appState = update(appState)
+      },
+      [],
+      options,
+      { kind: 'none' },
+      undefined,
+    )
+    for await (const _message of output) {
+      // Drain the prompt result and control response.
+    }
+
+    expect(askSessions).toHaveLength(1)
+    expect(collectContextDataCalls).toHaveLength(1)
+    expect(collectContextDataCalls[0].contextCollapseSession).toBe(
+      askSessions[0],
+    )
   })
 })

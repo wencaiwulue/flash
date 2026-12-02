@@ -2988,6 +2988,7 @@ export function runHeadlessStreaming(
             const data = await collectContextData({
               messages: mutableMessages,
               getAppState,
+              contextCollapseSession,
               options: {
                 mainLoopModel: getMainLoopModel(),
                 tools: buildAllTools(appState),
