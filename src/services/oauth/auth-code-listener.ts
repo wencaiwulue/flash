@@ -159,8 +159,8 @@ export class AuthCodeListener {
     res: ServerResponse,
   ): void {
     if (this.authorizationSettled) {
-      res.writeHead(409)
-      res.end()
+      res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Authorization flow has already completed')
       return
     }
 

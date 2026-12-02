@@ -706,7 +706,8 @@ type AuthTokenSource =
 | 触发条件 | 检测位置 | 消息/异常如何传播 | 是否重试及上限 | 状态与资源清理 | 调用方可见结果 |
 |---|---|---|---|---|---|
 | Keychain 读取失败（如锁定） | `macOsKeychainStorage.read()` | 记录 warning，返回旧缓存（stale-while-error） | 否（只尝试一次） | 无，保留旧缓存 | 返回旧缓存，用户可能暂时使用过期 token |
-| Keychain 写入失败 | `macOsKeychainStorage.update()` | 返回 `{ success: false }`，fallback 到 plaintext | 否（直接 fallback） | 尝试删除 primary 中的旧数据（避免 stale） | 写入 plaintext，返回警告 |
+| Keychain marker touch/read 失败 | `touchKeychainCacheVersion()`、`clearKeychainCache()` | marker 更新为 best-effort，仅在错误路径 lazy 加载 debug logger；不向调用方抛出文件系统异常，也不记录凭据内容 | 本轮 marker 更新不重试；真实 Keychain 操作仍按原路径执行一次 | 内存数据、`cachedAt`、版本与 `readInFlight` 在 `finally` 中失效，`generation++`；临时文件尽力清理 | `update()`/`delete()` 继续执行；若真实 Keychain 写入也失败，则返回 `{ success: false }` 并到达 plaintext fallback |
+| Keychain 写入失败（含 marker 失败后真实 `security` 写入失败） | `macOsKeychainStorage.update()` | 返回 `{ success: false }`，`createFallbackStorage` 继续 fallback 到 plaintext | 否（直接 fallback） | 已失效的内存缓存保持为空；尝试删除 primary 中的旧数据（避免 stale） | 写入 plaintext，返回警告 |
 | Token refresh 网络失败 | `refreshOAuthToken()` | 抛出异常，不保存 | refresh 请求本身无重试，`checkAndRefreshOAuthTokenIfNeeded()` 有文件锁重试（5 次） | 不修改现有 tokens | 调用方收到异常，可稍后重试 |
 | Token refresh 服务器拒绝（无效 refresh token） | `refreshOAuthToken()` | 抛出异常 | 否 | 不修改现有 tokens（用户需要重新登录） | 调用方收到异常，提示用户重新登录 |
 | 并发刷新请求（同进程） | `checkAndRefreshOAuthTokenIfNeeded()` | 静默等待 in-flight 请求完成 | 否（复用 in-flight 结果） | 无 | 返回与 in-flight 请求相同的结果 |
@@ -752,17 +753,17 @@ type AuthTokenSource =
 | 托管会话隔离：isManagedOAuthContext() 阻止读取用户本地凭据 | `src/utils/auth.ts:91-96` | 需查找相关测试 | 未找到直接测试覆盖 |
 | OAuth 令牌刷新并发去重：同一进程内 pendingRefreshCheck + 跨进程文件锁 | `src/utils/auth.ts:1427-1562` | `tests/oauthRefresh.test.ts` | 有基本测试覆盖并发去重逻辑 |
 | 安全存储分层 fallback：Keychain → libsecret → plaintext | `src/utils/secureStorage/index.ts:10-20` | `tests/linuxSecretStorage.test.ts`、`tests/auth.test.ts` | 有 Linux fallback 测试和完整 fallback 行为测试覆盖 |
-| 安全存储缓存：30 秒 TTL + stale-while-error | `src/utils/secureStorage/macOsKeychainHelpers.ts:69-91` | 需查找相关测试 | 未找到直接测试覆盖 |
+| 安全存储缓存：30 秒 TTL + stale-while-error + marker repair | `macOsKeychainHelpers.ts`、`macOsKeychainStorage.ts` | `tests/macOsKeychainStorage.test.ts` 覆盖 success/stale/null、version 变化、防 stale TTL、corrupt repair 后五次读取一次 spawn；`tests/macOsKeychainCrossProcess.test.ts` 覆盖双进程初始化与 repair | 临时目录、mock security 与真实 Bun 子进程；未访问真实用户 Keychain 或网络文件系统 |
 | 令牌过期提前 5 分钟：isOAuthTokenExpired() 加 buffer | `src/utils/auth.ts:344-353` | 需查找相关测试 | 未找到直接测试覆盖 |
 | 日志边界：绝不记录完整 token，错误消息中 redact | `src/commands/oauth-refresh/oauthRefresh.ts:34-41` | `tests/oauthRefresh.test.ts` | 有测试验证 redaction 行为 |
-| Keychain 预取：启动时并行读取，避免阻塞主线程 | `src/utils/secureStorage/keychainPrefetch.ts:66-89` | 需查找相关测试 | 未找到直接测试覆盖 |
+| Keychain 预取：启动时并行读取，避免阻塞主线程 | `keychainPrefetch.ts`、`primeKeychainCacheFromPrefetch()` | `tests/macOsKeychainStorage.test.ts` 与 `tests/macOsKeychainCrossProcess.test.ts` 验证无 marker cold-start priming 建立版本，首次及后续 read 均返回 prefetch token 且零 security spawn | 直接调用 prime/read 的离线状态机证据；未测量真实 main.tsx 启动时延或真实 Keychain |
 | OAuth 登录双路径：自动浏览器回调 + 手动代码输入 | `src/services/oauth/index.ts:32-131` | `tests/auth.test.ts` | 有 AuthCodeListener 本地服务器和 state 验证测试覆盖 |
 | refresh 时 scope 扩展：Claude.ai 用户不指定 scope | `src/services/oauth/client.ts:146-273` | 需查找相关测试 | 未找到直接测试覆盖 |
 | 401 错误处理：对比 token + 并发去重 | `src/utils/auth.ts:1339-1392` | 需查找相关测试 | 未找到直接测试覆盖 |
 | plainTextStorage 权限 0o600、无效 JSON 处理 | `src/utils/secureStorage/plainTextStorage.ts:44-69` | `tests/auth.test.ts` | 有完整测试覆盖文件权限、JSON 解析、删除操作 |
-| fallbackStorage primary/secondary 迁移逻辑 | `src/utils/secureStorage/fallbackStorage.ts:27-62` | `tests/auth.test.ts` | 有完整测试覆盖 primary 成功、fallback、迁移清理、stale 防护 |
+| fallbackStorage primary/secondary 迁移逻辑 | `src/utils/secureStorage/fallbackStorage.ts:27-62` | `tests/auth.test.ts` 覆盖 primary 成功、fallback、迁移清理、stale 防护；`tests/macOsKeychainStorage.test.ts` 用真实 macOS primary + plaintext secondary 组合验证 marker-as-directory 时 update 不抛出、实际写入 `.credentials.json` 且内存失效 | mock security 与临时配置目录，不触达真实 Keychain |
 | OAuth crypto PKCE verifier/challenge | `src/services/oauth/crypto.ts` | `tests/auth.test.ts` 验证唯一性、base64url，并用独立 SHA-256/base64url 计算精确校验 S256 challenge | 不证明 provider 端接受，未执行远程登录 |
-| AuthCodeListener 本地随机端口服务器 | `src/services/oauth/auth-code-listener.ts` | `tests/auth.test.ts` 发真实本地 HTTP：成功 code/state、302 redirect、缺 code/state mismatch 的 400、连续错误请求及 server close 事件 | 新增 B3-auth-03 修复重复 wait 注册多 handler；不打开浏览器、不验证外部 provider 或手动输入路径 |
+| AuthCodeListener 本地随机端口服务器 | `src/services/oauth/auth-code-listener.ts` | `tests/auth.test.ts` 发真实本地 HTTP：成功 code/state、302 redirect、缺 code/state mismatch 的 400、连续错误请求及 server close；B3-auth-08 覆盖 success→duplicate success、success→missing-code/wrong-state、error→success、resolve+redirect→callback，所有 post-settlement 响应均为 409 + text body，首个 pending response 保持到 302 | 仅 localhost listener；不打开浏览器、不验证外部 provider 或手动输入路径；上游无 settled guard/覆盖 pendingResponse 的偏离已披露 |
 | authFileDescriptor FD/CCR 文件读取 | `src/utils/authFileDescriptor.ts` | `tests/auth.test.ts` 验证已知文件、空文件/whitespace、真实临时 FD 读取及非 CCR 不写文件 | 不访问真实 CCR FD/目录，不验证 subprocess 私有环境 |
 | OAuth token exchange/profile/roles | `src/services/oauth/client.ts`、`getOauthProfile.ts` | `tests/authRemote.test.ts` 以 axios 边界替身验证 grant body/header、401、profile 映射/错误隔离和 roles 全局配置写入 | 不执行真实 token exchange、refresh 或 profile 请求；refresh 主路径沿用 oauthRefresh 既有证据 |
 
@@ -794,13 +795,12 @@ type AuthTokenSource =
 
 ### 7.2 未覆盖行为（基于代码阅读）
 
-- macOS Keychain stale-while-error 行为测试
 - 跨进程文件锁刷新并发测试
 - 托管会话（CCR/Claude Desktop）隔离测试
 - 强制组织验证（validateForceLoginOrg）完整流程测试
 - security -i stdin 模式与 argv fallback 测试
 - apiKeyHelper SWR（stale-while-revalidate）缓存行为测试
-- Keychain 预取与缓存 priming 测试
+- 真实用户 Keychain、网络文件系统上的 marker 与 prefetch live 验收
 - auth.ts 中 _apiKeyHelperEpoch 竞态避免测试
 - OAuth 手动 code 输入、真实浏览器/provider、手动组织和额外 scope/401 组合的 live 验收
 
@@ -838,9 +838,11 @@ type AuthTokenSource =
 3. `clearOAuthTokenCache()` → `clearKeychainCache()` → `touchKeychainCacheVersion()`
 4. `handleOAuth401Error()` → `clearOAuthTokenCache()` → 间接调用
 
-`touchKeychainCacheVersion()` 的实现保证原子性：
-- 先写入临时文件 `{versionPath}.tmp-{pid}`
-- 然后重命名临时文件为目标路径（POSIX 原子操作）
+`touchKeychainCacheVersion()` 的实现保证正常写入路径的原子性：
+- 先以 `wx`/`0600` 完整写入唯一临时文件 `{versionPath}.tmp-{pid}-{uuid}`，避免同进程或跨进程 temp 冲突
+- 然后重命名临时文件为目标路径（POSIX 原子操作），并在 `finally` 中尽力清理临时文件
+- 文件系统失败仅通过错误路径上的 lazy debug logger 记录固定描述与错误码，不记录凭据；异常不传播给 `update()`/`delete()`
+- 无论 marker touch/read 是否成功，`clearKeychainCache()` 都在 `finally` 中清空内存数据与时间戳、递增 generation 并断开旧 in-flight read
 
 #### A.3.2 读取路径（双重检查）
 每次读取 Keychain 时都会检查两个条件：
@@ -850,20 +852,22 @@ type AuthTokenSource =
 只有两个条件都满足时才直接返回缓存，否则读取真实 Keychain。
 
 #### A.3.3 降级策略
-当版本标记出现以下情况时，系统安全降级：
+当版本标记出现以下情况时，系统安全降级或执行一次有界修复：
 - 标记文件不存在 → sync/async 凭据读取前以完整临时文件 + hard link 初始化；初始化失败返回 `cacheVersion:null` 并继续真实 Keychain/stale/null fallback
-- 标记文件内容无效 JSON → 按缺失 marker 尝试安全初始化；失败时不信任旧 TTL 版本
+- 标记文件内容无效 JSON 或缺少有效版本 → 先按缺失 marker 尝试 hard-link 发布；若 link 返回 `EEXIST`，立即重读以采用其他进程已经发布的有效版本
+- 重读后 marker 仍损坏 → 将本进程已经完整写入的 PID+UUID 唯一临时文件通过一次 `renameSync(temp, marker)` 原子替换损坏文件；不循环、不等待锁。修复失败返回 `null`，并继续真实 Keychain/stale/null fallback
+- 所有初始化/修复路径都在 `finally` 中尽力 unlink 本进程临时文件；两个并发 repair 最终只留一个完整可读 marker，最后 rename 的版本是磁盘 winner
 - 版本匹配但 TTL 过期 → 读取真实 Keychain
 
-降级时不影响 stale-while-error 行为（读取失败时仍返回旧缓存）。
+`cacheReadResult()` 仍在写入缓存前重读 marker，只有 expected version 与磁盘版本一致才保留该版本；较早 repair 返回的版本若已被另一进程替换，对应结果以 `cacheVersion:null` 降级，绝不把 stale 结果包装成有效 TTL 缓存。降级时不影响 stale-while-error 行为（读取失败时仍返回旧缓存）。
 
 ### A.4 三层证据对齐
 
 | 证据层 | 状态 | 说明/证据 |
 |---|---|---|
-| 1. 官方文档 | N/A | 此机制是 flash 仓库特有的本地优化，不涉及外部 API/协议，无官方文档参考 |
-| 2. 上游二进制 | 无匹配符号 | 检查 `/opt/homebrew/bin/claude` (v2.1.212 Claude Code) 后未发现对应机制，因为 flash 是教学研究快照，与上游产品独立演进 |
-| 3. 本地源码/契约 | 完整对齐 | 实现与 spec 完全一致，契约文件存在：<br>- 源码：`src/utils/secureStorage/macOsKeychainHelpers.ts:90-124` (版本标记)<br>- 源码：`src/utils/secureStorage/macOsKeychainStorage.ts:32-107` (双重检查)<br>- 测试：`tests/macOsKeychainHelpers.test.ts` (单元测试)<br>- 覆盖：`docs/architecture/coverage/auth.yaml` (注册分组) |
+| 1. 官方文档 | 仅有相邻契约 | [Authentication](https://code.claude.com/docs/en/authentication) 只公开 macOS Keychain、拒绝写入时 `0600` plaintext fallback 与 `CLAUDE_CONFIG_DIR` 隔离；未公开版本 marker、损坏修复或 prefetch 语义 |
+| 2. 上游二进制 | TTL 对齐，marker 为 flash 扩展 | `/opt/homebrew/bin/claude`（2.1.212）strings 中 `O4n=30000,Fk` 且 `Fk={cache:{data:null,cachedAt:0},generation:0,readInFlight:null}`；上游有 30 秒缓存，但该片段没有 flash 的磁盘版本 marker。损坏修复与 cold-start priming 是明确披露的本地强化，不冒充上游机制 |
+| 3. 本地源码/契约 | 实现与离线回归对齐 | 源码：`macOsKeychainHelpers.ts`（marker、修复、priming）与 `macOsKeychainStorage.ts`（TTL/version 双检）；测试：`tests/macOsKeychainStorage.test.ts`、`tests/macOsKeychainHelpers.test.ts`、`tests/macOsKeychainCrossProcess.test.ts`；覆盖：`docs/architecture/coverage/auth.yaml`。真实 Keychain/provider 未执行 |
 
 ### A.5 回滚策略
 如需回滚此修复：
@@ -873,10 +877,11 @@ type AuthTokenSource =
 4. 版本标记文件可保留（自动忽略）或删除（不影响功能）
 
 ### A.6 测试覆盖
-- ✅ 基本单元测试：版本标记创建/更新/验证
-- ✅ 降级场景：标记缺失/无效时的行为
-- ✅ 预取场景：无标记时的缓存初始化
-- ❌ 端到端跨进程测试（需多进程协调，暂未实现）
+- ✅ 基本单元测试：版本标记创建/更新/验证，touch 失败不抛出且内存失效
+- ✅ 降级与修复：缺失/损坏 marker、一次 repair、无临时文件残留、后续读取命中 TTL cache
+- ✅ 预取场景：无标记时 cold-start priming 建立版本，首次读取零 `security` spawn
+- ✅ 离线跨进程测试：独立 Bun 进程对缺失/损坏 marker 并发初始化/修复，最终版本完整可读
+- ❌ 真实用户 Keychain、网络文件系统与 OAuth provider live 不在这些测试的证据边界内
 
 ## 8. 文件覆盖与相关子系统
 
@@ -930,9 +935,11 @@ type AuthTokenSource =
 | 决策 | 实际契约 | owner / 失败路径 | 证据 |
 |---|---|---|---|
 | OAuth 持久 listener | `startLocalListener` 先 `removeAllListeners('request')`，再注册一个持久 `on('request')`；`error` 仍为 `once` | `AuthCodeListener` 拥有本地 HTTP 状态；无关 path 404 不消费授权，repeated attempt 不累加 handler | 提交 `f7750cd`；favicon→valid callback 本地回归 |
-| OAuth 明确终态 | 每次 `waitForAuthorization` 重置 `authorizationSettled`；成功 resolve 和终态 reject 都置位；settled 后重复合法 callback 返回 ended 409 | 不替换首个 `pendingResponse`，首个成功 redirect 仍可 302；活动 attempt missing-code/wrong-state 保持 400，server error 关闭并 reject | 提交 `3d3682c`；duplicate-callback 409/302 回归 |
-| 完整临时文件 + hard-link marker | `ensureKeychainCacheVersion` 先读 existing；缺失时以 PID+UUID 唯一临时文件 `wx`/0600 完整写 JSON，再 `linkSync(temp, marker)` 原子发布 | hard link 不覆盖既有 marker；`EEXIST` 后重读 winner 的完整版本；`finally` 总是尝试 unlink 临时文件。`touchKeychainCacheVersion` 的 temp+rename 更新不变 | 用户批准决策；提交 `7bfe8c3` |
-| Marker 失败安全与 TTL | mkdir/write/link 其他错误返回 `null`；sync/async storage 继续原有 Keychain 成功、stale-while-error、null fallback | `cacheReadResult` 仅当 expected version 与写缓存前磁盘 marker 一致才保留版本，否则 `cacheVersion:null`，防止 stale TTL；prefetch 不主动建 marker | `macOsKeychainHelpers.ts`、`macOsKeychainStorage.ts`；六条 mkdir/fallback 用例 |
+| OAuth 明确终态（B3-auth-08） | 每次 `waitForAuthorization` 重置 `authorizationSettled`；成功 resolve 和终态 reject 都置位；settled 后任何 callback（重复 success、missing-code、wrong-state、redirect 后 callback）都返回 `409`、`Content-Type: text/plain; charset=utf-8` 和固定 body `Authorization flow has already completed` | 不替换首个 `pendingResponse`，首个成功 redirect 仍可 302；活动 attempt missing-code/wrong-state 保持 400，server error 关闭并 reject。**上游偏离**：2.1.212 `Tcs` 没有 settled guard，重复合法 callback 会静默覆盖 `pendingResponse`；flash 保留既有单次终态强化，本轮只补 human-readable body，不改变 settlement/response ownership | 官方 [Authentication](https://code.claude.com/docs/en/authentication) 仅规定浏览器/手动 code 与完成提示，不规定重复 callback；上游 2.1.212 strings：`Tcs` 持久 `on("request")`、非 callback 404、`validateAndRespond` 直接覆盖 `pendingResponse` 且无 settled guard；仓库 `tests/auth.test.ts` 覆盖 success→duplicate success、success→missing-code/wrong-state、error→success、resolve+redirect→callback 与首个 302 |
+| 完整临时文件 + hard-link/有界 repair marker（B3-auth-07） | `ensureKeychainCacheVersion` 先读 existing；缺失时以 PID+UUID 唯一临时文件 `wx`/0600 完整写 JSON，再 `linkSync(temp, marker)` 原子发布；`EEXIST` 后重读，仍损坏则只执行一次 `renameSync(temp, marker)` 修复 | hard link 不覆盖既有有效 marker；repair 失败返回 null，所有路径清理 temp；`cacheReadResult` 的版本复核继续阻止 stale TTL 缓存。`touchKeychainCacheVersion` 同样使用 PID+UUID/`wx` temp，但更新失败为 best-effort | 官方文档未公开 marker；上游 2.1.212 `Fk` 只有 `data/cachedAt` 与 `O4n=30000`，磁盘 marker/repair 是 flash 扩展；仓库 `tests/macOsKeychainStorage.test.ts` 证明五次 corrupt-marker 读取仅一次 security spawn、marker 可读且无 temp，`tests/macOsKeychainCrossProcess.test.ts` 证明双进程 repair 收敛 |
+| Marker 失败安全、plaintext fallback 与 cold-start prefetch（B3-auth-06/07） | mkdir/write/link/rename 错误不向 `update()`/`delete()` 逃逸；内存失效无条件完成；sync/async storage 继续原有 Keychain 成功、stale-while-error、null fallback。`primeKeychainCacheFromPrefetch` 改用 `ensureKeychainCacheVersion()`，无 marker 时也建立可读版本 | `cacheReadResult` 仅当 expected version 与写缓存前磁盘 marker 一致才保留版本，否则 `cacheVersion:null`；cold-start 首次 `read()` 可直接消费 prefetched data，不再同步重读 security。缓存仍受 TTL+version 双检，未伴随 marker 更新的外部写入最多陈旧 30 秒，不承诺实时一致性 | 官方 [Authentication](https://code.claude.com/docs/en/authentication) 明确 Keychain 拒绝写入时落 `0600` plaintext；上游 2.1.212 `Fk`/`O4n=30000` 证明 30 秒缓存但没有本仓库 marker/prefetch 强化；仓库 `tests/macOsKeychainStorage.test.ts` 覆盖 config-dir-as-file 不抛出、generation/readInFlight 失效、marker-as-directory 时真实 `createFallbackStorage` 写入 plaintext，以及 cold-start 两次读取均命中 prefetch 且零 security spawn |
+
+监听地址也存在已知偏离：flash `AuthCodeListener.start()` 绑定 `localhost`，`buildAuthUrl()` 生成 `http://localhost:<port>/callback`；上游 2.1.212 `Tcs.start()` strings 显示绑定 `127.0.0.1`。本轮不改变监听 host 或 OAuth redirect URI，只披露该差异；本地 HTTP 测试不代表外部 provider live 验证。
 
 ### 10.2 实际 RED → GREEN
 
@@ -956,4 +963,25 @@ bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/macOsKeychainStorage.test.ts
 
 完整 `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` 在 Keychain 初版 `e0f38f7` 退出 0；hard-link follow-up 只重跑上表 focused/typecheck/diff，不声称该 follow-up 独自再次运行全套。OAuth Task 1 当时全套因尚未整合的 microcompact 两例失败，未记为全绿；后续整合结果由各后续任务的全套记录单独证明。
 
-**证据边界**：OAuth 仅 localhost；Keychain 仅隔离临时 `CLAUDE_CONFIG_DIR`、mock security 和独立 Bun 进程，未访问真实用户 Keychain、浏览器、OAuth provider 或远程服务。Finding 在合并前保持 in-review，不标 verified。
+#### PR #22 深度审计整改：B3-auth-06/07/08（2026-12-02）
+
+生产源码未修改时取得的真实 RED：
+
+| 命令 | 实际结果 |
+|---|---|
+| `bun run test tests/macOsKeychainStorage.test.ts --timeout 25000` | 退出 1，8 pass/5 fail/38 assertions；update/delete 在 `touchKeychainCacheVersion` 分别抛 `ENOTDIR`，marker-as-directory 在真实 fallback 组合中抛 `EISDIR`；corrupt marker 五次读取实际 5 spawns（期望 1）；cold prime `cacheVersion` 实际 null |
+| `bun run test tests/macOsKeychainCrossProcess.test.ts --timeout 25000` | 退出 1，10 pass/2 fail/40 assertions；无 marker prefetch 版本为 null；两个 corrupt-marker helper 都没有返回版本 |
+| `bun run test tests/auth.test.ts --timeout 25000` | 退出 1，40 pass/4 fail/103 assertions；四种 post-settlement 顺序都返回 409，但 body 实际为 `""`，期望 `Authorization flow has already completed` |
+
+修复后的 GREEN：
+
+| 命令 | 实际结果 |
+|---|---|
+| `bun run test tests/auth.test.ts tests/authRemote.test.ts tests/macOsKeychainStorage.test.ts tests/macOsKeychainHelpers.test.ts tests/macOsKeychainCrossProcess.test.ts --timeout 25000` | 退出 0，runner 逐文件 44+5+13+6+12 pass、0 fail，无 `Failed test files`；OAuth 完整矩阵 409 text body/首个 302，corrupt marker 五次读取 1 spawn，cold-start 两次 prefetch read 0 spawn，双进程 repair 可读且无 temp |
+| `bun run typecheck` | 退出 0，无诊断 |
+| `bun run build` | 退出 0，包含 declaration build |
+| `bun scripts/check-design-docs.ts` | 退出 0，0 errors/106 warnings；auth spec 保持 draft，未新增未登记测试文件 |
+
+构建产物的本地运行观察（独立临时 config + PATH 级 dummy `security`，不访问真实 Keychain）补充了调用方证据：`auth status --text` cold-start 退出 0，只有 OAuth/legacy 两次预期 prefetch spawn，marker 可读且无 temp；损坏 marker 的同一命令退出 0、marker 完成修复且无 temp；marker-path-as-directory 下 `auth logout` 退出 0，输出 `Successfully logged out from your Anthropic account.`，dummy plaintext 文件删除且无 temp。OAuth listener 的完整顺序矩阵仍仅由真实 localhost socket 离线回归覆盖，不执行外部 provider。
+
+**证据边界**：OAuth 仅 localhost；Keychain 仅隔离临时 `CLAUDE_CONFIG_DIR`、mock security 和独立 Bun 进程，未访问真实用户 Keychain、浏览器、OAuth provider、网络文件系统或远程服务。上游证据来自 2.1.212 strings 与官方公开文档，不执行上游 OAuth live。Finding 在合并前保持 in-review，不标 verified；spec 仍为 draft。

@@ -262,10 +262,11 @@ describe('macOS Keychain Cross-Process Behavior', () => {
     });
     primeKeychainCacheFromPrefetch(testPrefetchData);
 
-    // Verify cache is primed but cacheVersion is null since no marker existed
+    // Priming initializes a readable marker so the first read can use the cache.
     expect(keychainCacheState.cache.data?.claudeAiOauth?.accessToken).toBe("prefetched-token-1234567890");
-    expect(keychainCacheState.cache.cacheVersion).toBeNull();
+    expect(keychainCacheState.cache.cacheVersion).toEqual(expect.any(String));
     expect(keychainCacheState.cache.cachedAt).toBeGreaterThan(0);
+    expect(isKeychainCacheVersionCurrent(keychainCacheState.cache.cacheVersion)).toBe(true);
 
     // Now touch a marker and verify isKeychainCacheVersionCurrent returns false for null
     touchKeychainCacheVersion();
@@ -289,6 +290,26 @@ describe('macOS Keychain Cross-Process Behavior', () => {
     const marker = JSON.parse(await readFile(getKeychainCacheVersionPath(), 'utf8'))
     expect(marker.version).toBe(versions[0])
     expect(marker.version.length).toBeGreaterThan(0)
+    const files = await readdir(tempDir)
+    expect(files.filter(file => file.includes('.keychain-cache-version.json.tmp-'))).toEqual([])
+  })
+
+  test('cross-process: concurrent corrupt-marker repairs leave one readable marker and no temps', async () => {
+    await writeFile(getKeychainCacheVersionPath(), 'not-json', { mode: 0o600 })
+    const results = await Promise.all([
+      spawnBunHelper('initMarker'),
+      spawnBunHelper('initMarker'),
+    ])
+
+    expect(results.every(result => result.success)).toBe(true)
+    const versions = results.map(result =>
+      result.stdout.match(/MARKER_INIT:\s*([a-z0-9-]+)/)?.[1],
+    )
+    expect(versions[0]).toBeTruthy()
+    expect(versions[1]).toBeTruthy()
+    const marker = JSON.parse(await readFile(getKeychainCacheVersionPath(), 'utf8'))
+    expect(versions).toContain(marker.version)
+    expect(isKeychainCacheVersionCurrent(marker.version)).toBe(true)
     const files = await readdir(tempDir)
     expect(files.filter(file => file.includes('.keychain-cache-version.json.tmp-'))).toEqual([])
   })

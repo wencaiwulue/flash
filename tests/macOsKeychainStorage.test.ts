@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm } from 'fs/promises'
-import { readFileSync, writeFileSync } from 'fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
   getKeychainCacheVersionPath,
   keychainCacheState,
+  primeKeychainCacheFromPrefetch,
   touchKeychainCacheVersion,
 } from '../src/utils/secureStorage/macOsKeychainHelpers.ts'
+import { createFallbackStorage } from '../src/utils/secureStorage/fallbackStorage.ts'
+import { plainTextStorage } from '../src/utils/secureStorage/plainTextStorage.ts'
+import type { SecureStorageData } from '../src/utils/secureStorage/types.ts'
+
+const securityWrite = mock(() => ({ exitCode: 1 }))
+mock.module('execa', () => ({ execaSync: securityWrite }))
 
 let duringSecurityRead: () => void = () => {}
 const securityRead = mock(() => {
@@ -46,6 +53,7 @@ beforeEach(async () => {
   keychainCacheState.generation = 0
   keychainCacheState.readInFlight = null
   securityRead.mockClear()
+  securityWrite.mockClear()
   duringSecurityRead = () => {}
   securityReadAsync.mockClear()
   duringSecurityReadAsync = () => {}
@@ -166,4 +174,101 @@ test('async read returns null when marker initialization and security fail', asy
   expect(keychainCacheState.cache.cachedAt).toBeGreaterThan(0)
   expect(keychainCacheState.cache.cacheVersion).toBeNull()
   expect(keychainCacheState.readInFlight).toBeNull()
+})
+
+test('update with an unusable marker parent returns failure and still invalidates memory', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+  keychainCacheState.cache = {
+    data: { claudeAiOauth: { accessToken: 'stale-token' } },
+    cachedAt: Date.now(),
+    cacheVersion: 'stale-version',
+  }
+  keychainCacheState.generation = 3
+  keychainCacheState.readInFlight = Promise.resolve({})
+
+  expect(macOsKeychainStorage.update({
+    claudeAiOauth: { accessToken: 'new-token' },
+  } as SecureStorageData)).toEqual({ success: false })
+  expect(securityWrite).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache).toEqual({
+    data: null,
+    cachedAt: 0,
+    cacheVersion: null,
+  })
+  expect(keychainCacheState.generation).toBe(4)
+  expect(keychainCacheState.readInFlight).toBeNull()
+})
+
+test('delete with an unusable marker parent does not throw and still invalidates memory', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  useFileAsConfigDir()
+  keychainCacheState.cache = {
+    data: { claudeAiOauth: { accessToken: 'stale-token' } },
+    cachedAt: Date.now(),
+    cacheVersion: 'stale-version',
+  }
+  keychainCacheState.generation = 5
+  keychainCacheState.readInFlight = Promise.resolve({})
+
+  expect(macOsKeychainStorage.delete()).toBe(true)
+  expect(securityRead).toHaveBeenCalledTimes(1)
+  expect(keychainCacheState.cache).toEqual({
+    data: null,
+    cachedAt: 0,
+    cacheVersion: null,
+  })
+  expect(keychainCacheState.generation).toBe(6)
+  expect(keychainCacheState.readInFlight).toBeNull()
+})
+
+test('marker touch failure does not bypass the plaintext fallback', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  mkdirSync(getKeychainCacheVersionPath())
+  keychainCacheState.generation = 7
+  keychainCacheState.readInFlight = Promise.resolve({})
+  const storage = createFallbackStorage(macOsKeychainStorage, plainTextStorage)
+  const data = {
+    claudeAiOauth: { accessToken: 'fallback-token' },
+  } as SecureStorageData
+
+  expect(storage.update(data).success).toBe(true)
+  expect(securityWrite).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(readFileSync(join(tempDir, '.credentials.json'), 'utf8'))).toEqual(data)
+  expect(keychainCacheState.cache).toEqual({
+    data: null,
+    cachedAt: 0,
+    cacheVersion: null,
+  })
+  expect(keychainCacheState.generation).toBeGreaterThan(7)
+  expect(keychainCacheState.readInFlight).toBeNull()
+})
+
+test('a corrupt marker is repaired once and subsequent reads use the TTL cache', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+  writeFileSync(getKeychainCacheVersionPath(), 'garbage-not-json', { mode: 0o600 })
+
+  for (let i = 0; i < 5; i++) {
+    expect(macOsKeychainStorage.read()?.claudeAiOauth?.accessToken).toBe('offline-token')
+  }
+
+  expect(securityRead).toHaveBeenCalledTimes(1)
+  const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
+  expect(marker.version).toBe(keychainCacheState.cache.cacheVersion)
+  expect(readdirSync(tempDir).filter(file =>
+    file.startsWith('.keychain-cache-version.json.tmp-'),
+  )).toEqual([])
+})
+
+test('cold-start prefetch without a marker serves the first read without security', async () => {
+  const { macOsKeychainStorage } = await loadStorage()
+
+  primeKeychainCacheFromPrefetch(JSON.stringify({
+    claudeAiOauth: { accessToken: 'prefetched-token' },
+  }))
+
+  expect(keychainCacheState.cache.cacheVersion).toEqual(expect.any(String))
+  expect(macOsKeychainStorage.read()?.claudeAiOauth?.accessToken).toBe('prefetched-token')
+  expect(macOsKeychainStorage.read()?.claudeAiOauth?.accessToken).toBe('prefetched-token')
+  expect(securityRead).not.toHaveBeenCalled()
 })

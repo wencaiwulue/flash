@@ -11,7 +11,8 @@
  *
  * The imports below (envUtils, oauth constants, crypto, os) are already
  * evaluated by startupProfiler.ts at main.tsx:5, so they add no module-init
- * cost when keychainPrefetch.ts pulls this file in.
+ * cost when keychainPrefetch.ts pulls this file in. The debug logger is loaded
+ * lazily on marker-error paths only, never during startup module evaluation.
  */
 
 import { randomUUID } from 'crypto'
@@ -98,6 +99,19 @@ export function getKeychainCacheVersionPath(): string {
   return join(getClaudeConfigHomeDir(), '.keychain-cache-version.json')
 }
 
+function logMarkerFailure(operation: string, error: unknown): void {
+  try {
+    // Keep debug.js and its transitive imports out of the startup prefetch path.
+    const { logForDebugging } = require('../debug.js') as typeof import('../debug.js')
+    const code = (error as { code?: unknown }).code
+    const suffix = typeof code === 'string' ? ` (${code})` : ''
+    // Log only the operation and filesystem code, never credential contents.
+    logForDebugging(`[keychain] ${operation} failed${suffix}`, { level: 'warn' })
+  } catch {
+    // Marker diagnostics are best-effort too.
+  }
+}
+
 export function readKeychainCacheVersion(): string | null {
   try {
     const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
@@ -122,12 +136,24 @@ export function ensureKeychainCacheVersion(): string | null {
       mode: 0o600,
       flag: 'wx',
     })
-    linkSync(temporary, marker)
-    return version
-  } catch (error) {
-    if ((error as { code?: string }).code === 'EEXIST') {
-      return readKeychainCacheVersion()
+    try {
+      linkSync(temporary, marker)
+      return version
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') return null
+
+      // Prefer a complete marker published by another process. If the marker
+      // is still corrupt, atomically replace it once with our complete temp.
+      const current = readKeychainCacheVersion()
+      if (current) return current
+      try {
+        renameSync(temporary, marker)
+        return version
+      } catch {
+        return null
+      }
     }
+  } catch {
     return null
   } finally {
     try {
@@ -139,10 +165,27 @@ export function ensureKeychainCacheVersion(): string | null {
 }
 
 export function touchKeychainCacheVersion(): void {
-  const marker = getKeychainCacheVersionPath()
-  const temporary = `${marker}.tmp-${process.pid}`
-  writeFileSync(temporary, JSON.stringify({ version: randomUUID() }), { mode: 0o600 })
-  renameSync(temporary, marker)
+  let temporary: string | null = null
+  try {
+    const marker = getKeychainCacheVersionPath()
+    temporary = `${marker}.tmp-${process.pid}-${randomUUID()}`
+    writeFileSync(temporary, JSON.stringify({ version: randomUUID() }), {
+      mode: 0o600,
+      flag: 'wx',
+    })
+    renameSync(temporary, marker)
+  } catch (error) {
+    // Cross-process invalidation is best-effort; local storage must continue.
+    logMarkerFailure('cache-version marker update', error)
+  } finally {
+    if (temporary) {
+      try {
+        unlinkSync(temporary)
+      } catch {
+        // The temp was renamed or was never created.
+      }
+    }
+  }
 }
 
 export function isKeychainCacheVersionCurrent(cachedVersion: string | null): boolean {
@@ -150,12 +193,18 @@ export function isKeychainCacheVersionCurrent(cachedVersion: string | null): boo
 }
 
 export function clearKeychainCache(): void {
-  // Touch the version marker first to signal any other processes that cache is invalid
-  touchKeychainCacheVersion()
-  const currentVersion = readKeychainCacheVersion()
-  keychainCacheState.cache = { data: null, cachedAt: 0, cacheVersion: currentVersion }
-  keychainCacheState.generation++
-  keychainCacheState.readInFlight = null
+  let currentVersion: string | null = null
+  try {
+    // Touch first to signal other processes, but never skip local invalidation.
+    touchKeychainCacheVersion()
+    currentVersion = readKeychainCacheVersion()
+  } catch (error) {
+    logMarkerFailure('cache invalidation', error)
+  } finally {
+    keychainCacheState.cache = { data: null, cachedAt: 0, cacheVersion: currentVersion }
+    keychainCacheState.generation++
+    keychainCacheState.readInFlight = null
+  }
 }
 
 /**
@@ -178,6 +227,6 @@ export function primeKeychainCacheFromPrefetch(stdout: string | null): void {
   keychainCacheState.cache = {
     data,
     cachedAt: Date.now(),
-    cacheVersion: readKeychainCacheVersion(),
+    cacheVersion: ensureKeychainCacheVersion(),
   }
 }

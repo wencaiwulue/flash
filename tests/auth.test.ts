@@ -363,6 +363,16 @@ describe('Auth - OAuth crypto', () => {
 })
 
 describe('Auth - AuthCodeListener', () => {
+  async function expectAlreadyCompleted(response: Response): Promise<void> {
+    expect(response.status).toBe(409)
+    expect(await response.text()).toBe(
+      'Authorization flow has already completed',
+    )
+    expect(response.headers.get('content-type')).toBe(
+      'text/plain; charset=utf-8',
+    )
+  }
+
   test('starts and closes a random local port', async () => {
     const listener = new AuthCodeListener()
     const port = await listener.start()
@@ -435,8 +445,7 @@ describe('Auth - AuthCodeListener', () => {
         },
       )
       const secondResponse = await secondResponsePromise
-      expect(secondResponse.status).toBe(409)
-      expect(await secondResponse.text()).toBe('')
+      await expectAlreadyCompleted(secondResponse)
 
       listener.handleSuccessRedirect(['user:inference'])
       const firstResponse = await firstResponsePromise!
@@ -448,6 +457,123 @@ describe('Auth - AuthCodeListener', () => {
       await closeListenerAndWait(listener)
     } finally {
       firstController.abort()
+      listener.close()
+      await Promise.allSettled([firstResponsePromise, secondResponsePromise])
+    }
+  }, 5000)
+
+  test('success followed by invalid callbacks returns 409 bodies and preserves the first redirect', async () => {
+    const listener = new AuthCodeListener()
+    const port = await listener.start()
+    const firstController = new AbortController()
+    let firstResponsePromise: Promise<Response> | undefined
+    const postSettlementResponses: Promise<Response>[] = []
+
+    try {
+      const authorization = listener.waitForAuthorization('expected-state', () => {
+        firstResponsePromise = fetch(
+          `http://localhost:${port}/callback?code=first-code&state=expected-state`,
+          {
+            redirect: 'manual',
+            headers: { connection: 'close' },
+            signal: firstController.signal,
+          },
+        )
+        return Promise.resolve()
+      })
+      await expect(authorization).resolves.toBe('first-code')
+
+      for (const query of [
+        'state=expected-state',
+        'code=second-code&state=wrong-state',
+      ]) {
+        const responsePromise = fetch(`http://localhost:${port}/callback?${query}`, {
+          redirect: 'manual',
+          headers: { connection: 'close' },
+          signal: AbortSignal.timeout(1000),
+        })
+        postSettlementResponses.push(responsePromise)
+        await expectAlreadyCompleted(await responsePromise)
+      }
+
+      expect(listener.hasPendingResponse()).toBe(true)
+      listener.handleSuccessRedirect(['user:inference'])
+      const firstResponse = await firstResponsePromise!
+      expect(firstResponse.status).toBe(302)
+      expect(firstResponse.headers.get('location')).toBe(
+        getOauthConfig().CLAUDEAI_SUCCESS_URL,
+      )
+      await closeListenerAndWait(listener)
+    } finally {
+      firstController.abort()
+      listener.close()
+      await Promise.allSettled([
+        firstResponsePromise,
+        ...postSettlementResponses,
+      ])
+    }
+  }, 5000)
+
+  test('error followed by success returns a readable post-settlement 409', async () => {
+    const listener = new AuthCodeListener()
+    const port = await listener.start()
+    let secondResponsePromise: Promise<Response> | undefined
+
+    try {
+      const authorization = listener.waitForAuthorization('expected-state', async () => {})
+      const settled = authorization.then(
+        value => ({ status: 'resolved', value }),
+        error => ({ status: 'rejected', value: (error as Error).message }),
+      )
+      const firstResponse = await fetch(
+        `http://localhost:${port}/callback?state=expected-state`,
+        { redirect: 'manual', headers: { connection: 'close' } },
+      )
+      expect(firstResponse.status).toBe(400)
+      expect(await firstResponse.text()).toBe('Authorization code not found')
+      expect(await settled).toEqual({
+        status: 'rejected',
+        value: 'No authorization code received',
+      })
+
+      secondResponsePromise = fetch(
+        `http://localhost:${port}/callback?code=late-code&state=expected-state`,
+        { redirect: 'manual', headers: { connection: 'close' } },
+      )
+      await expectAlreadyCompleted(await secondResponsePromise)
+      expect(listener.hasPendingResponse()).toBe(false)
+      await closeListenerAndWait(listener)
+    } finally {
+      listener.close()
+      await Promise.allSettled([secondResponsePromise])
+    }
+  }, 5000)
+
+  test('callback after resolve and final redirect returns a readable 409', async () => {
+    const listener = new AuthCodeListener()
+    const port = await listener.start()
+    let firstResponsePromise: Promise<Response> | undefined
+    let secondResponsePromise: Promise<Response> | undefined
+
+    try {
+      const authorization = listener.waitForAuthorization('expected-state', () => {
+        firstResponsePromise = fetch(
+          `http://localhost:${port}/callback?code=first-code&state=expected-state`,
+          { redirect: 'manual', headers: { connection: 'close' } },
+        )
+        return Promise.resolve()
+      })
+      await expect(authorization).resolves.toBe('first-code')
+      listener.handleSuccessRedirect(['user:inference'])
+      expect((await firstResponsePromise!).status).toBe(302)
+
+      secondResponsePromise = fetch(
+        `http://localhost:${port}/callback?code=after-redirect&state=expected-state`,
+        { redirect: 'manual', headers: { connection: 'close' } },
+      )
+      await expectAlreadyCompleted(await secondResponsePromise)
+      await closeListenerAndWait(listener)
+    } finally {
       listener.close()
       await Promise.allSettled([firstResponsePromise, secondResponsePromise])
     }
