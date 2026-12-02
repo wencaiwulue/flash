@@ -74,6 +74,20 @@ export async function writeBridgePointer(
   }
 }
 
+/** Delete exactly the pointer file that failed validation. */
+async function clearBridgePointerFile(path: string): Promise<void> {
+  try {
+    await unlink(path)
+    logForDebugging(`[bridge:pointer] cleared ${path}`)
+  } catch (err: unknown) {
+    if (!isENOENT(err)) {
+      logForDebugging(`[bridge:pointer] clear failed: ${err}`, {
+        level: 'warn',
+      })
+    }
+  }
+}
+
 /**
  * Read the pointer and its age (ms since last write). Operates directly
  * and handles errors — no existence check (CLAUDE.md TOCTOU rule). Returns
@@ -99,14 +113,14 @@ export async function readBridgePointer(
   const parsed = BridgePointerSchema().safeParse(safeJsonParse(raw))
   if (!parsed.success) {
     logForDebugging(`[bridge:pointer] invalid schema, clearing: ${path}`)
-    await clearBridgePointer(dir)
+    await clearBridgePointerFile(path)
     return null
   }
 
   const ageMs = Math.max(0, Date.now() - mtimeMs)
   if (ageMs > BRIDGE_POINTER_TTL_MS) {
     logForDebugging(`[bridge:pointer] stale (>4h mtime), clearing: ${path}`)
-    await clearBridgePointer(dir)
+    await clearBridgePointerFile(path)
     return null
   }
 

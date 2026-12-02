@@ -1525,16 +1525,16 @@ interface PollConfig {
 | 会话 spawn 与 activity 跟踪 | sessionRunner.ts | 未找到直接测试 | 未覆盖所有工具动词映射 |
 | 权限回调路由 | bridgePermissionCallbacks.ts，sessionRunner.ts control request 检测 | `tests/bridge.test.ts`：本地 HTTP 延迟响应在 axios 10s timeout 内失败并清理 | 未验证真实权限回调服务或 >10MB payload |
 | 多会话容量管理 | bridgeMain.ts 容量判断，capacityWake.ts | `tests/bridge.test.ts`：wake 替换 controller，outer abort 传播并清理 | 不验证真实 poll loop 负载 |
-| Worktree 指针 namespace | bridgePointer.ts read/write/clear | `tests/bridge.test.ts`：lexical write/direct read；canonical 兼容 fallback；Set 双路径幂等 clear；真实 git worktree sibling 恢复 | macOS /var ↔ /private/var 实测；Linux 未声称路径分裂 |
+| Worktree 指针 namespace | bridgePointer.ts read/write/clear | `tests/bridge.test.ts`：lexical write/direct read；canonical-only 兼容 fallback 直测；invalid/stale lexical 自动单路径清理且 canonical bytes/mtime 保留；Set 双路径幂等 explicit clear；真实 git worktree sibling 恢复 | macOS /var ↔ /private/var 与 symlink alias 实测；Linux 未声称默认路径分裂 |
 | Worktree 创建与清理 | bridgeMain.ts worktree 逻辑，bridgePointer.ts readBridgePointerAcrossWorktrees | 未找到直接测试 | 未覆盖所有 git 错误回退场景 |
 | Clean shutdown 流程 | bridgeMain.ts teardown 逻辑（2435-2600+ 行） | 未找到直接测试 | 未覆盖强制 kill 场景 |
-| 崩溃恢复 pointer | bridgePointer.ts，envLessBridgePointer.ts，perpetualBridge.test.ts | `tests/bridge.test.ts`：stale/corrupt 清理、真实 worktree fanout、lexical 写入和双 namespace 清理 | 只验证本地 pointer；旧 alias 全量迁移和私有后端 live 未覆盖 |
+| 崩溃恢复 pointer | bridgePointer.ts，envLessBridgePointer.ts，perpetualBridge.test.ts | `tests/bridge.test.ts`：stale/corrupt 单路径清理、fresh canonical 存活与后续读取、canonical-only fallback、真实 worktree fanout、lexical 写入和显式双 namespace 清理 | 只验证本地 pointer；旧 alias 全量迁移和私有后端 live 未覆盖 |
 | 四层认证与输入验证 | bridgeApi.ts，trustedDevice.ts，inboundMessages.ts | tests/inboundEnvelope.test.ts：输入信封验证 | 未覆盖所有攻击向量 |
 | Feature gate 分层检查 | bridgeEnabled.ts，initReplBridge.ts | 未找到直接测试 | 未覆盖所有禁用原因组合 |
 | REPL bridge v2 与 flush gate | replBridge.ts，remoteBridgeCore.ts，initReplBridge.ts，flushGate.ts | perpetualBridge.test.ts：perpetual模式指针管理 | 未覆盖历史刷新与实时写入交错场景 |
 | Daemon bridge集成 | assistant/daemonBridge.ts | tests/daemonBridge.test.ts：daemon bridge队列和状态 | 未覆盖长时间运行场景 |
 
-**当前证据补充（B2-bridge-01/-04/-05）**：官方 [Remote Control](https://code.claude.com/docs/en/remote-control.md) 只承诺恢复与多端同步，不公开 token generation 或 pointer 路径规范化细节；本机 `/opt/homebrew/bin/claude` `strings` 命中 `readBridgePointerAcrossWorktrees` 和 `bridge-pointer.json`，但不能证明上游采用 canonical 写入。当前实现只写 lexical path，跨 worktree 读取保留 canonical fallback，clear 幂等清理 lexical/canonical 两种残留。回滚必须保留真实 worktree sibling 恢复、direct read 与 stale/corrupt/双路径清理测试；spec 保持 draft。
+**当前证据补充（B2-bridge-01/-04/-05/-06）**：官方 [Remote Control](https://code.claude.com/docs/en/remote-control.md) 只承诺恢复与多端同步，不公开 token generation 或 pointer 路径规范化细节；本机 `/opt/homebrew/bin/claude` `strings` 命中 `readBridgePointerAcrossWorktrees` 和 `bridge-pointer.json`，但不能证明上游采用 canonical 写入。当前实现只写 lexical path，跨 worktree 读取保留 canonical fallback；自动清理只删除验证失败的精确路径，显式 `clearBridgePointer` 才幂等清理 lexical/canonical 两种残留。回滚必须保留真实 worktree sibling 恢复、direct read、canonical-only fallback、stale/corrupt 单路径清理与显式双路径清理测试；spec 保持 draft。
 
 ## 8. 文件覆盖与相关子系统
 
@@ -1603,3 +1603,21 @@ bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/bridge.test.ts --timeout 150
 | `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` | 退出 0，无 `Failed test files` |
 
 **证据边界**：真实 RED/GREEN 仅在本机 macOS `/var` 分裂路径取得；Linux 只覆盖同一代码路径，不声称复现路径分裂。未进行私有 bridge/Remote Control 后端 live。Finding 在合并前保持 in-review，不标 verified。
+
+## 11. PR #22 复审整改实录：B2-bridge-06（2026-12-02）
+
+### 11.1 自动清理、显式清理与 compat 移除决策
+
+| 决策维度 | 实际机制 | 为什么采用 | 备选方案及不采用原因 | 代价 | 证据 |
+|---|---|---|---|---|---|
+| invalid/stale 自动清理 | `readBridgePointer` 只把实际读取且验证失败的 `path` 交给私有 `clearBridgePointerFile`；ENOENT 静默，其他 unlink 失败由 `logForDebugging` 记录；missing/stat-failure 仍直接返回 null，不做清理 | lexical 文件无效或超过 4h 不能证明另一 namespace 的 fresh canonical pointer 也无效；单路径删除保住崩溃恢复 | 自动调用双路径 `clearBridgePointer(dir)`：会把有效 canonical pointer 一并删除，不采用 | 另一 namespace 的无效残留要等自身被读取或显式清理才删除 | 官方 [Remote Control](https://code.claude.com/docs/en/remote-control.md) 说明 `--continue` 可恢复本目录/其他 worktree，但未公开 pointer 清理细节；上游 2.1.212 strings 中 `tHs` 的 invalid/stale 分支调用 `rHs(e)`，而 `rHs` 只 unlink `jRo(e)` 单路径，无 canonicalize；`tests/bridge.test.ts` 对 invalid/stale lexical + fresh canonical 分别验证 lexical 删除、canonical bytes/mtime 不变且后续可读 |
+| 显式 shutdown/resume 清理 | public `clearBridgePointer(dir)` 保持 `Set<string>` 去重的 lexical + canonical 双路径并行删除；不改变 `readBridgePointerAcrossWorktrees` 的 canonical fallback | 显式清理的目标是移除当前目录的所有 PR #20 兼容残留，与自动修复单个坏文件的权限边界不同 | 把 public clear 也缩成单路径：会遗留 canonical 残留，不采用 | compat 期内仍需维护双路径候选与 canonicalization 失败回退 | 官方文档未规定本地双路径；上游 2.1.212 `R8_` 仅 lexical write、`tHs` 仅 lexical read、`rHs` 单路径 clear，证明 canonical 兼容是 flash 的迁移层而非上游契约；仓库既有 explicit clear 用例继续证明两路径都删除 |
+| canonical compat 移除 | PR #20 canonical writers 被 lexical writer 取代后，canonical read fallback 与 explicit-clear canonical candidate 再保留一个 release，随后一并移除；不做主动全量迁移 | pointer TTL 只有 4h，旧残留会自然过期；一个 release 覆盖短期恢复与显式清理需求，之后继续保留只会扩大双 namespace 风险 | 立即删除：短窗口内可能失去旧 canonical 恢复；永久保留：持续承担误删与双状态成本，均不采用 | 一个 release 内保留兼容代码和 canonical-only 回归测试；移除时需同步删除该兼容测试 | 官方恢复文档未要求 canonical 迁移；上游 pointer 代码片段没有 canonicalize；仓库 canonical-only fallback、fresh canonical 存活和显式双路径 clear 测试构成移除前的安全网 |
+
+`docs/external-stubs/contracts/open-runner-v1.md` 只划分私有 runner API 与开放实现边界，不定义 bridge pointer 本地路径契约；本次不据此声明私有 Remote Control 协议兼容。
+
+### 11.2 实际 RED → GREEN
+
+未改生产代码时运行 `bun run test tests/bridge.test.ts --timeout 20000`，退出 1，7 pass / 2 fail / 31 assertions；invalid 与 stale 两个用例均在读取 fresh canonical bytes 时实际得到 ENOENT，证明旧自动清理同时删除两路径；canonical-only fallback 新用例在同轮通过。加入精确路径私有 helper 后，同命令退出 0，9 pass / 0 fail / 37 assertions。
+
+修复后 `bun run test tests/bridge.test.ts tests/remoteControl.test.ts --timeout 20000` 退出 0，runner 分别报告 9 pass / 37 assertions 与 23 pass / 97 assertions，无 `Failed test files`。证据来自 macOS 临时目录及真实 symlink alias，覆盖 `/var` 与 `/private/var` namespace；未访问私有 bridge/Remote Control 后端，不声称网络恢复 live。Finding 保持 in-review，spec 保持 draft。

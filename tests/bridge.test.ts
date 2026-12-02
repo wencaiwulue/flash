@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'fs/promises'
 import { createServer, type Server } from 'node:http'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
@@ -108,6 +108,61 @@ describe('bridge offline contracts', () => {
     expect(second.signal.aborted).toBe(true)
     first.cleanup()
     second.cleanup()
+  })
+
+  async function createCanonicalPointerFixture() {
+    const targetDir = join(tempDir, 'project')
+    const lexicalDir = join(tempDir, 'lexical-project')
+    await mkdir(targetDir, { recursive: true })
+    await symlink(targetDir, lexicalDir, 'dir')
+    const canonicalDir = await realpath(lexicalDir)
+    const lexicalPath = getBridgePointerPath(lexicalDir)
+    const canonicalPath = getBridgePointerPath(canonicalDir)
+    expect(lexicalPath).not.toBe(canonicalPath)
+
+    const pointer = {
+      sessionId: 'canonical-session',
+      environmentId: 'canonical-env',
+      source: 'standalone' as const,
+    }
+    await mkdir(dirname(lexicalPath), { recursive: true })
+    await mkdir(dirname(canonicalPath), { recursive: true })
+    await writeFile(canonicalPath, JSON.stringify(pointer))
+    return { lexicalDir, canonicalDir, lexicalPath, canonicalPath, pointer }
+  }
+
+  for (const mode of ['invalid', 'stale'] as const) {
+    test(`${mode} lexical pointer cleanup preserves a fresh canonical pointer`, async () => {
+      const fixture = await createCanonicalPointerFixture()
+      const canonicalBytes = await readFile(fixture.canonicalPath, 'utf8')
+      const canonicalMtimeMs = (await stat(fixture.canonicalPath)).mtimeMs
+
+      await writeFile(fixture.lexicalPath, JSON.stringify(fixture.pointer))
+      if (mode === 'invalid') {
+        await writeFile(fixture.lexicalPath, '{"broken":')
+      } else {
+        const old = new Date(Date.now() - 5 * 60 * 60 * 1000)
+        await utimes(fixture.lexicalPath, old, old)
+      }
+
+      expect(await readBridgePointer(fixture.lexicalDir)).toBeNull()
+      await expect(stat(fixture.lexicalPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(fixture.canonicalPath, 'utf8')).toBe(canonicalBytes)
+      expect((await stat(fixture.canonicalPath)).mtimeMs).toBe(canonicalMtimeMs)
+      expect((await readBridgePointer(fixture.canonicalDir))?.sessionId).toBe('canonical-session')
+    })
+  }
+
+  test('canonical-only pointer is returned by the worktree fallback', async () => {
+    const fixture = await createCanonicalPointerFixture()
+    const canonicalBytes = await readFile(fixture.canonicalPath, 'utf8')
+
+    const result = await readBridgePointerAcrossWorktrees(fixture.lexicalDir)
+
+    expect(result?.pointer.sessionId).toBe('canonical-session')
+    expect(result?.dir).toBe(fixture.canonicalDir)
+    expect(await readFile(fixture.canonicalPath, 'utf8')).toBe(canonicalBytes)
+    await expect(stat(fixture.lexicalPath)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   test('bridge pointer rejects stale and corrupt files and clears them', async () => {
