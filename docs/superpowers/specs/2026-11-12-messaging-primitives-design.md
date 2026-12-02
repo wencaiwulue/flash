@@ -140,73 +140,73 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           flash 进程内消息路由                               │
+│                           flash 进程内消息路由                              │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  ADDRESS RESOLUTION                                             │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
+│                                                                             │
+│  ┌─────────────────────────────────────────────────────────────────┐        │
+│  │  ADDRESS RESOLUTION                                             │        │
+│  └─────────────────────────────────────────────────────────────────┘        │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
 │              │  parseAddress(input)          │                              │
 │              └───────────────────────────────┘                              │
 │                  │           │           │                                  │
-│         ┌────────┴─────┬─────┴─────┬─────┴───────┐                        │
-│         ▼              ▼           ▼             ▼                        │
-│  ┌───────────┐  ┌───────────┐ ┌───────────┐ ┌───────────┐                │
-│  │ uds:      │  │ bridge:   │ │ /path     │ │ teammate  │                │
-│  │ scheme    │  │ scheme    │ │ (legacy)  │ │ name      │                │
-│  └───────────┘  └───────────┘ └───────────┘ └───────────┘                │
-│         │              │           │             │                        │
-│         └───────┬──────┴───────────┴─────────────┘                        │
+│         ┌────────┴─────┬─────┴─────┬─────┴───────┐                          │
+│         ▼              ▼           ▼             ▼                          │
+│  ┌───────────┐  ┌───────────┐ ┌───────────┐ ┌───────────┐                   │
+│  │ uds:      │  │ bridge:   │ │ /path     │ │ teammate  │                   │
+│  │ scheme    │  │ scheme    │ │ (legacy)  │ │ name      │                   │
+│  └───────────┘  └───────────┘ └───────────┘ └───────────┘                   │
+│         │              │           │             │                          │
+│         └───────┬──────┴───────────┴─────────────┘                          │
 │                 ▼                                                           │
-│     ┌───────────────────────┐                                              │
-│     │ { scheme, target }    │                                              │
-│     └───────────────────────┘                                              │
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  COMMAND QUEUE (single queue, 3 priorities)                     │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
+│     ┌───────────────────────┐                                               │
+│     │ { scheme, target }    │                                               │
+│     └───────────────────────┘                                               │
+│                                                                             │
+│  ┌─────────────────────────────────────────────────────────────────┐        │
+│  │  COMMAND QUEUE (single queue, 3 priorities)                     │        │
+│  └─────────────────────────────────────────────────────────────────┘        │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
 │              │  commandQueue: QueuedCommand[]│                              │
 │              │  (module-level single array)  │                              │
 │              └───────────────────────────────┘                              │
-│                              │                                               │
+│                              │                                              │
 │              ┌───────────────┼───────────────┐                              │
 │              │               │               │                              │
-│         enqueue()       dequeue()       peek()                            │
+│         enqueue()       dequeue()       peek()                              │
 │              │               │               │                              │
 │              ▼               ▼               ▼                              │
-│  ┌───────────────────────┐ ┌───────────────────┐ ┌───────────────────┐    │
-│  │ priority: 'now'   │ │ scan for highest │ │ scan for highest │    │
-│  │ priority: 'next'   │ │ priority (0>1>2),│ │ priority (0>1>2),│    │
-│  │ priority: 'later'  │ │ same priority:  │ │ same priority:  │    │
-│  │ (default: 'next')  │ │ FIFO (index order)│ │ FIFO (index order)│    │
-│  │ notifications: 'later' │ │ return command │ │ return noop    │    │
-│  └───────────────────────┘ └───────────────────┘ └───────────────────┘    │
+│  ┌───────────────────────┐ ┌───────────────────┐ ┌───────────────────┐      │
+│  │ priority: 'now'       │ │ scan for highest  │ │ scan for highest  │      │
+│  │ priority: 'next'      │ │ priority (0>1>2), │ │ priority (0>1>2), │      │
+│  │ priority: 'later'     │ │ same priority:    │ │ same priority:    │      │
+│  │ (default: 'next')     │ │ FIFO (index order)│ │ FIFO (index order)│      │
+│  │ notifications: 'later'│ │ return command    │ │ return noop       │      │
+│  └───────────────────────┘ └───────────────────┘ └───────────────────┘      │
 │              │               │               │                              │
 │              └───────┬───────┴───────────────┘                              │
 │                      ▼                                                      │
-│          ┌─────────────────────────┐                                      │
-│          │ snapshot: readonly      │                                      │
-│          │ Object.freeze([...])    │                                      │
-│          │ React useSyncExternalStore │                                  │
-│          └─────────────────────────┘                                      │
+│          ┌───────────────────────────┐                                      │
+│          │ snapshot: readonly        │                                      │
+│          │ Object.freeze([...])      │                                      │
+│          │ React useSyncExternalStore│                                      │
+│          └───────────────────────────┘                                      │
 │                      │                                                      │
 │                      ▼                                                      │
-│          ┌─────────────────────────┐                                      │
-│          │ subscribeToCommandQueue()│                                      │
-│          │ (notify React on change) │                                      │
-│          └─────────────────────────┘                                      │
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  MAILBOX (message storage + waiters)                           │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
+│          ┌──────────────────────────┐                                       │
+│          │ subscribeToCommandQueue()│                                       │
+│          │ (notify React on change) │                                       │
+│          └──────────────────────────┘                                       │
+│                                                                             │
+│  ┌─────────────────────────────────────────────────────────────────┐        │
+│  │  MAILBOX (message storage + waiters)                            │        │
+│  └─────────────────────────────────────────────────────────────────┘        │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
 │              │  Mailbox class:               │                              │
 │              │  - queue: Message[]           │                              │
@@ -215,89 +215,89 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 │              │  - _revision: number          │                              │
 │              └───────────────────────────────┘                              │
 │                  │           │           │                                  │
-│         ┌────────┴─────┬─────┴─────┬─────┴───────┐                        │
-│         ▼              ▼           ▼             ▼                        │
-│  ┌───────────┐  ┌───────────┐ ┌───────────┐ ┌───────────┐                │
-│  │ send(msg) │  │ poll(fn)  │ │receive(fn)│ │subscribe()│                │
-│  └───────────┘  └───────────┘ └───────────┘ └───────────┘                │
-│         │              │           │             │                        │
-│         ▼              │           │             │                        │
-│  ┌───────────────────┐ │           │             │                        │
-│  │ match waiters first│ │           │             │                        │
-│  │ fn(msg) === true? │ │           │             │                        │
-│  └─────────┬─────────┘ │           │             │                        │
-│            │           │           │             │                        │
-│        Yes │       No  │           │             │                        │
-│            ▼           ▼           │             │                        │
-│  ┌───────────────────┐ ┌───────────┐ │             │                        │
-│  │ resolve(waiter)   │ │queue.push │ │             │                        │
-│  │ emit changed      │ │(msg)      │ │             │                        │
-│  │ _revision++       │ │emit changed│ │             │                        │
-│  └───────────────────┘ └───────────┘ │             │                        │
-│                                    │             │                        │
-│                                    ▼             │                        │
-│                          ┌───────────────────┐  │                        │
-│                          │ receive(fn):      │  │                        │
-│                          │ first poll(fn),   │  │                        │
-│                          │ if no match: add  │  │                        │
-│                          │ to waiters list   │  │                        │
-│                          └───────────────────┘  │                        │
-│                                                   │                        │
-│                                                   ▼                        │
-│                                          ┌───────────────────┐            │
-│                                          │ subscribe(callback)│            │
-│                                          │ returns unsubscribe │            │
-│                                          └───────────────────┘            │
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  CONTROL MESSAGE COMPAT (receive-side normalization)            │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
+│         ┌────────┴─────┬─────┴─────┬─────┴───────┐                          │
+│         ▼              ▼           ▼             ▼                          │
+│  ┌───────────┐  ┌───────────┐ ┌───────────┐ ┌───────────┐                   │
+│  │ send(msg) │  │ poll(fn)  │ │receive(fn)│ │subscribe()│                   │
+│  └───────────┘  └───────────┘ └───────────┘ └───────────┘                   │
+│         │              │           │             │                          │
+│         ▼              │           │             │                          │
+│  ┌────────────────────┐ │           │             │                         │
+│  │ match waiters first│ │           │             │                         │
+│  │ fn(msg) === true? ││           │             │                           │
+│  └─────────┬──────────┘ │           │             │                         │
+│            │           │           │             │                          │
+│        Yes │       No  │           │             │                          │
+│            ▼           ▼           │             │                          │
+│  ┌───────────────────┐ ┌────────────┐ │             │                       │
+│  │ resolve(waiter)   │ │queue.push ││             │                         │
+│  │ emit changed      │ │(msg)      ││             │                         │
+│  │ _revision++       │ │emit changed│ │             │                       │
+│  └───────────────────┘ └────────────┘ │             │                       │
+│                                    │             │                          │
+│                                    ▼             │                          │
+│                          ┌───────────────────┐  │                           │
+│                          │ receive(fn):      │  │                           │
+│                          │ first poll(fn),   │  │                           │
+│                          │ if no match: add  │  │                           │
+│                          │ to waiters list   │  │                           │
+│                          └───────────────────┘  │                           │
+│                                                   │                         │
+│                                                   ▼                         │
+│                                          ┌────────────────────┐             │
+│                                          │ subscribe(callback)│             │
+│                                          │ returns unsubscribe│             │
+│                                          └────────────────────┘             │
+│                                                                             │
+│  ┌─────────────────────────────────────────────────────────────────┐        │
+│  │  CONTROL MESSAGE COMPAT (receive-side normalization)            │        │
+│  └─────────────────────────────────────────────────────────────────┘        │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
 │              │ normalizeControlMessageKeys() │                              │
 │              └───────────────────────────────┘                              │
-│                              │                                               │
-│                              ▼                                               │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
 │              │ check: 'requestId' in obj     │                              │
-│              │   AND NOT 'request_id' in obj? │                              │
+│              │   AND NOT 'request_id' in obj?│                              │
 │              └───────────────────────────────┘                              │
-│                              │                                               │
+│                              │                                              │
 │              ┌───────────────┴───────────────┐                              │
 │              │                               │                              │
 │            Yes                              No                              │
 │              │                               │                              │
 │              ▼                               │                              │
-│  ┌───────────────────────┐                  │                              │
-│  │ obj.request_id = obj.requestId         │                              │
-│  │ delete obj.requestId                   │                              │
-│  └───────────────────────┘                  │                              │
+│  ┌───────────────────────────────┐                  │                       │
+│  │ obj.request_id = obj.requestId│                                          │
+│  │ delete obj.requestId          │                                          │
+│  └───────────────────────────────┘                  │                       │
 │              │                               │                              │
 │              └───────────────┬───────────────┘                              │
-│                              ▼                                               │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
-│              │ recursively check obj.response │                              │
-│              │ (if exists, not null, object)  │                              │
+│              │ recursively check obj.response│                              │
+│              │ (if exists, not null, object) │                              │
 │              └───────────────────────────────┘                              │
-│                              │                                               │
-│                              ▼                                               │
-│              ┌───────────────────────────────┐                              │
-│              │ snake_case key takes priority │                              │
-│              │ (never overwrite if both present) │                         │
-│              └───────────────────────────────┘                              │
-│                                                                              │
+│                              │                                              │
+│                              ▼                                              │
+│              ┌──────────────────────────────────┐                           │
+│              │ snake_case key takes priority    │                           │
+│              │ (never overwrite if both present)│                           │
+│              └──────────────────────────────────┘                           │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                            │
-│  • messageQueueManager.ts: commandQueue (array), snapshot (frozen array),│
-│                         queueChanged (signal)                            │
-│  • mailbox.ts: queue (Message[]), waiters (Waiter[]), changed (signal), │
-│               _revision (number)                                          │
-│  • peerAddress.ts: no state (pure parseAddress())                        │
-│  • directMemberMessage.ts: no state (pure functions)                     │
-│  • controlMessageCompat.ts: no state (pure normalize())                  │
+│  STATE OWNERSHIP:                                                           │
+│  • messageQueueManager.ts: commandQueue (array), snapshot (frozen array),   │
+│                         queueChanged (signal)                               │
+│  • mailbox.ts: queue (Message[]), waiters (Waiter[]), changed (signal),     │
+│               _revision (number)                                            │
+│  • peerAddress.ts: no state (pure parseAddress())                           │
+│  • directMemberMessage.ts: no state (pure functions)                        │
+│  • controlMessageCompat.ts: no state (pure normalize())                     │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -305,7 +305,7 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Address Resolution Flow (Main + Legacy)                                      │
+│  Address Resolution Flow (Main + Legacy)                                    │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   parseAddress(input: string)
@@ -330,7 +330,7 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Command Queue Enqueue Flow (Priority + FIFO)                                 │
+│  Command Queue Enqueue Flow (Priority + FIFO)                               │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   enqueue(command: QueuedCommand, priority?: QueuePriority)
@@ -358,7 +358,7 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Command Queue Dequeue Flow (Priority Scan + FIFO)                           │
+│  Command Queue Dequeue Flow (Priority Scan + FIFO)                          │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   dequeue(filter?: (cmd: QueuedCommand) => boolean)
@@ -402,7 +402,7 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Mailbox Send Flow (Waiters First, No Priority)                              │
+│  Mailbox Send Flow (Waiters First, No Priority)                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   mailbox.send(msg: Message)
@@ -440,7 +440,7 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Control Message Normalization Flow (Receive-Side Only)                      │
+│  Control Message Normalization Flow (Receive-Side Only)                     │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   normalizeControlMessageKeys(obj: unknown)
@@ -473,7 +473,7 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Failure Modes (No Persistence, Best Effort)                                  │
+│  Failure Modes (No Persistence, Best Effort)                                │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   • Command queue: no size limit → can grow unbounded

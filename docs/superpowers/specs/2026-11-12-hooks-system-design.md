@@ -182,79 +182,79 @@ Claude Code 的 Hooks System 需要解决以下核心问题：
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                           flash 主事件循环                                   │
+│                           flash 主事件循环                                  │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  HOOK TRIGGER POINTS                                            │       │
-│  │  • pre-tool-use / post-tool-use / post-tool-use-failure      │       │
-│  │  • permission-denied / permission-request                     │       │
-│  │  • session-start / session-end / setup                       │       │
-│  │  • user-prompt-submit / instructions-loaded                  │       │
-│  │  • subagent-start / subagent-stop / teammate-idle            │       │
-│  │  • task-created / task-completed / elicitation               │       │
-│  │  • file-changed / cwd-changed / config-change                │       │
-│  │  • notification / stop / stop-failure / pre-compact / post-compact │   │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
+│                                                                             │
+│  ┌───────────────────────────────────────────────────────────────────┐      │
+│  │  HOOK TRIGGER POINTS                                              │      │
+│  │  • pre-tool-use / post-tool-use / post-tool-use-failure           │      │
+│  │  • permission-denied / permission-request                         │      │
+│  │  • session-start / session-end / setup                            │      │
+│  │  • user-prompt-submit / instructions-loaded                       │      │
+│  │  • subagent-start / subagent-stop / teammate-idle                 │      │
+│  │  • task-created / task-completed / elicitation                    │      │
+│  │  • file-changed / cwd-changed / config-change                     │      │
+│  │  • notification / stop / stop-failure / pre-compact / post-compact│      │
+│  └───────────────────────────────────────────────────────────────────┘      │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
 │              │  loadHooksConfig()            │                              │
 │              │  (settings + plugins +        │                              │
 │              │   session + managed hooks)    │                              │
 │              └───────────────────────────────┘                              │
-│                              │                                               │
-│                              ▼                                               │
+│                              │                                              │
+│                              ▼                                              │
+│              ┌─────────────────────────────────────┐                        │
+│              │  getMatchingHooks()                 │                        │
+│              │  • event match                      │                        │
+│              │  • tool/agent/notify matcher        │                        │
+│              │  • if condition eval                │                        │
+│              │  • dedupe (source + payload)        │                        │
+│              │  • filter HTTP (session-start/setup)│                        │
+│              └─────────────────────────────────────┘                        │
+│                              │                                              │
+│                              ▼                                              │
 │              ┌───────────────────────────────┐                              │
-│              │  getMatchingHooks()           │                              │
-│              │  • event match                │                              │
-│              │  • tool/agent/notify matcher  │                              │
-│              │  • if condition eval          │                              │
-│              │  • dedupe (source + payload)  │                              │
-│              │  • filter HTTP (session-start/setup) │                       │
+│              │  shouldSkipHookDueToTrust()?  │                              │
 │              └───────────────────────────────┘                              │
-│                              │                                               │
-│                              ▼                                               │
-│              ┌───────────────────────────────┐                              │
-│              │  shouldSkipHookDueToTrust()? │                              │
-│              └───────────────────────────────┘                              │
-│                  │           │                                               │
-│                 Yes          No                                              │
-│                  │           │                                               │
-│                  ▼           ▼                                               │
+│                  │           │                                              │
+│                 Yes          No                                             │
+│                  │           │                                              │
+│                  ▼           ▼                                              │
 │              [skip]    ┌───────────────────────────────┐                    │
 │                        │  Promise.allSettled()         │                    │
-│                        │  execute all hooks in parallel │                    │
+│                        │  execute all hooks in parallel│                    │
 │                        └───────────────────────────────┘                    │
-│                              │                                               │
+│                              │                                              │
 │          ┌───────────────────┼───────────────────┐                          │
 │          │                   │                   │                          │
 │          ▼                   ▼                   ▼                          │
-│  ┌──────────────┐    ┌──────────────┐   ┌──────────────┐                  │
-│  │Command Hook  │    │  HTTP Hook   │   │ Prompt Hook  │                  │
-│  │execCommand() │    │ execHttp()   │   │ execPrompt() │                  │
-│  │shellCommand  │    │SSRFG guarded  │   │ small model  │                  │
-│  └──────────────┘    └──────────────┘   └──────────────┘                  │
+│  ┌──────────────┐    ┌──────────────┐   ┌──────────────┐                    │
+│  │Command Hook  │    │  HTTP Hook   │   │ Prompt Hook  │                    │
+│  │execCommand() │    │ execHttp()   │   │ execPrompt() │                    │
+│  │shellCommand  │    │SSRFG guarded │   │ small model  │                    │
+│  └──────────────┘    └──────────────┘   └──────────────┘                    │
 │          │                   │                   │                          │
 │          │                   ▼                   │                          │
 │          │    ┌───────────────────────────────┐  │                          │
-│          │    │ 首行 {"async":true}?         │  │                          │
+│          │    │ 首行 {"async":true}?          │  │                          │
 │          │    └───────────────────────────────┘  │                          │
-│          │              │           │             │                          │
+│          │              │           │             │                         │
 │          │             Yes         No            │                          │
-│          │              │           │             │                          │
-│          │              ▼           ▼             │                          │
-│          │    ┌──────────────┐ ┌──────────────┐  │                          │
-│          │    │Async Registry│ │Sync resolve  │  │                          │
-│          │    │register hook │ │parse output  │  │                          │
+│          │              │           │             │                         │
+│          │              ▼           ▼             │                         │
+│          │    ┌──────────────┐ ┌───────────────┐  │                         │
+│          │    │Async Registry│ │Sync resolve   │  │                         │
+│          │    │register hook │ │parse output   │  │                         │
 │          │    │add to Map()  │ │exit code 0/1/2│ │                          │
-│          │    └──────────────┘ └──────────────┘  │                          │
+│          │    └──────────────┘ └───────────────┘  │                         │
 │          │              │                        │                          │
 │          │              ▼                        │                          │
-│          │    ┌──────────────┐                  │                          │
-│          │    │Agent Hook    │                  │                          │
-│          │    │execAgent()   │                  │                          │
-│          │    └──────────────┘                  │                          │
+│          │    ┌──────────────┐                  │                           │
+│          │    │Agent Hook    │                  │                           │
+│          │    │execAgent()   │                  │                           │
+│          │    └──────────────┘                  │                           │
 │          │              │                        │                          │
 │          └──────────────┼────────────────────────┘                          │
 │                         ▼                                                   │
@@ -267,16 +267,16 @@ Claude Code 的 Hooks System 需要解决以下核心问题：
 │              └───────────────────────────────┘                              │
 │                         │                                                   │
 │                         ▼                                                   │
-│              emitHookResponse()                                            │
-│              (notify listeners)                                            │
-│                                                                              │
+│              emitHookResponse()                                             │
+│              (notify listeners)                                             │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                            │
-│  • hooks.ts: no module state (pure functions)                            │
-│  • AsyncHookRegistry.ts: pendingHooks (Map<processId, PendingAsyncHook>)│
-│  • shellCommand.ts: ChildProcess, stdout/stderr buffers                │
+│  STATE OWNERSHIP:                                                           │
+│  • hooks.ts: no module state (pure functions)                               │
+│  • AsyncHookRegistry.ts: pendingHooks (Map<processId, PendingAsyncHook>)    │
+│  • shellCommand.ts: ChildProcess, stdout/stderr buffers                     │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -284,7 +284,7 @@ Claude Code 的 Hooks System 需要解决以下核心问题：
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Command Hook Execution (Main + Failure + Async)                              │
+│  Command Hook Execution (Main + Failure + Async)                            │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   execCommandHook(hook, event, name, jsonInput, signal, ...)
@@ -389,7 +389,7 @@ Claude Code 的 Hooks System 需要解决以下核心问题：
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  HTTP Hook Execution (Main + Failure + SSRF)                                  │
+│  HTTP Hook Execution (Main + Failure + SSRF)                                │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   execHttpHook(hook, event, jsonInput, signal?)
@@ -462,7 +462,7 @@ Claude Code 的 Hooks System 需要解决以下核心问题：
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Async Hook Registry Flow (Check + Finalize)                                  │
+│  Async Hook Registry Flow (Check + Finalize)                                │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   Main Loop periodically calls checkForAsyncHookResponses()
