@@ -22,6 +22,7 @@
     "build:types": "tsc --emitDeclarationOnly --noEmit false --outDir dist/types",
     "check:diagrams": "bun scripts/check-text-diagrams.ts",
     "generate:sdk-types": "bun scripts/generate-sdk-types.ts",
+    "generate:diagrams": "bun scripts/generate-diagrams.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun scripts/test.ts",
     "test:integration": "bun scripts/test-integration.ts"
