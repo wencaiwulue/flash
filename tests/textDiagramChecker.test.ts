@@ -305,6 +305,17 @@ test('does not reserve a later real box bottom for an open fan-out', () => {
   expect(checkTextDiagram('fanout-reservation.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
 })
 
+test('uses geometric distance when neither corner aligns for a side-by-side bottom', () => {
+  const source = [
+    '┌────┐   ┌───────┐',
+    '└────┘   │ a     │',
+    '          └─────┘',
+  ].join('\n')
+  expect(checkTextDiagram('geometric.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ side: 'left', expectedColumn: 9, actualColumn: 10 }),
+  ])
+})
+
 test('does not assign a horizontal junction as a movable parent side', () => {
   const source = [
     '┌───────┐',

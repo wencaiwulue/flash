@@ -266,9 +266,10 @@ function analyzeRectangles(
     .sort((a, b) => b.index - a.index || b.left - a.left)) {
     const available = bottoms.filter(bottom => bottom.index > top.index && !usedBottoms.has(bottom))
     const aligned = available.filter(candidate => candidate.left === top.left || candidate.right === top.right)
-    const candidates = aligned.length > 0 ? aligned : available
-    const nearestIndex = candidates.length > 0 ? Math.min(...candidates.map(candidate => candidate.index)) : -1
-    const nearest = candidates.filter(candidate => candidate.index === nearestIndex)
+    const nearestIndex = aligned.length > 0 ? Math.min(...aligned.map(candidate => candidate.index)) : -1
+    const nearest = aligned.length > 0
+      ? aligned.filter(candidate => candidate.index === nearestIndex)
+      : available
     const bottom = nearest.find(candidate => candidate.left === top.left && candidate.right === top.right)
       ?? nearest.sort((a, b) =>
         Math.abs(a.left - top.left) + Math.abs(a.right - top.right)
