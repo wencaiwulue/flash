@@ -3,7 +3,7 @@ id: diagram-generation
 batch: 0
 title: Mermaid 源图与 mermaid-ascii 生成式文本渲染设计
 date: 2026-12-03
-status: draft
+status: approved
 ---
 
 # Mermaid 源图与 mermaid-ascii 生成式文本渲染设计
