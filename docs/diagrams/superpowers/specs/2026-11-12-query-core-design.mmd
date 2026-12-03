@@ -1,0 +1,54 @@
+%% @diagram d001
+flowchart TD
+  A["用户输入 (string | ContentBlockParam[])"] --> B["QueryEngine.submitMessage()"]
+  B --> B1["pre-query: processUserInput() —— 处理 slash 命令，返回 shouldQuery=false 时直接返回"]
+  B --> B2["用户消息提前持久化: await recordTranscript(messages)"]
+  B --> B3["yield buildSystemInitMessage() —— 工具、模型、权限模式等信息"]
+  B --> B4["if (!shouldQuery): yield 本地命令结果，return"]
+  B --> B5["for await (const message of query(...))"]
+  B5 --> C1["收到模型响应 (assistant/stream_event)"]
+  C1 --> C1a["如果是 withheld 错误 (prompt_too_long/max_output_tokens/media_error)"]
+  C1a --> C1a1["尝试 context collapse drain (若可用且之前没试过)"]
+  C1a --> C1a2["尝试 reactive compact (若可用且之前没试过)"]
+  C1a --> C1a3["尝试 max tokens escalation (若启用且之前没试过)"]
+  C1a --> C1a4["若恢复失败: yield withheld error，return"]
+  C1 --> C1b["检测 tool_use: set needsFollowUp=true"]
+  C1 --> C1c["StreamingToolExecutor (若启用): 立即开始执行工具"]
+  C1 --> C1d["yield 消息 (tombstone 除外)"]
+  B5 --> C2["执行工具 (runTools() 或 StreamingToolExecutor.getRemainingResults())"]
+  C2 --> C2a["每个 tool_result: yield user message"]
+  C2 --> C2b["收集附件 (attachments): yield attachment message"]
+  C2 --> C2c["stop hooks: 可能产生更多 progress/attachment 消息"]
+  B5 --> C3["检查终止条件"]
+  C3 --> C3a["max turns exceeded → yield max_turns_reached attachment，return"]
+  C3 --> C3b["max budget exceeded → yield result error，return"]
+  C3 --> C3c["structured output retries exceeded → yield result error，return"]
+  C3 --> C3d["abort → yield interruption (若需要)，return"]
+  C3 --> C3e["!needsFollowUp → 检查 stop hooks，return 或继续"]
+  B5 --> C4["检查历史压缩"]
+  C4 --> C4a["snip (若启用且需要)"]
+  C4 --> C4b["micro-compact (若需要)"]
+  C4 --> C4c["context collapse (若启用且需要)"]
+  C4 --> C4d["auto-compact (若启用且需要)"]
+  B5 --> C5["下一轮迭代: state = { messages: [...messages, assistant, tool_results, ...], ... }"]
+  B --> FIN["最终结果:<br/>成功: yield result message (type='result', subtype='success')<br/>失败: yield result message (subtype='error_during_execution'/'error_max_turns'/...)<br/>清理: flushSessionStorage()，cleanupClients()，runCleanupFunctions()"]
+
+%% @diagram d002
+flowchart TD
+  CALLER["调用方 (SDK/CLI)<br/>createSdkQuery() / ask() / QueryEngine.submitMessage()"] --> QE["src/QueryEngine.ts<br/>跨轮次状态：mutableMessages, readFileCache,<br/>permissionDenials, totalUsage, abortController"]
+  QE --> Q["src/query.ts<br/>query() / queryLoop() — 单轮模型-工具循环<br/>State: messages, autoCompactTracking,<br/>maxOutputTokensRecoveryCount, turnCount, ..."]
+  Q --> QH["src/utils/<br/>queryHelpers.ts<br/>normalizeMessage<br/>handleOrphaned<br/>extractReadFiles"]
+  Q --> API["Claude API<br/>(模型调用)"]
+  Q --> TOOL["工具执行层<br/>(runTools /<br/>StreamingTool)"]
+  QH --> P["会话持久化<br/>(可选)"]
+  API --> P
+  TOOL --> P
+
+%% @diagram d003
+flowchart TD
+  A["用户消息进入 QueryEngine.submitMessage()"] --> B["processUserInput()<br/>└─► 处理斜杠命令，检查是否继续"]
+  B --> C["用户消息提前持久化<br/>├─► 非 bare 模式：await recordTranscript()<br/>└─► bare 模式：void recordTranscript()"]
+  C --> D["yield buildSystemInitMessage()"]
+  D --> E["进入 query() 循环（单次模型-工具轮次）<br/>1. 历史压缩（snip / micro-compact / context-<br/>collapse / auto-compact）<br/>2. 调用模型（deps.callModel()）<br/>3. 检查 withheld 可恢复错误<br/>4. 执行工具（StreamingToolExecutor 或 runTools()）<br/>5. 检查终止条件（maxTurns / maxBudget / abort）<br/>6. yield 结果 / 错误"]
+  E --> F["消息分派（QueryEngine 中）<br/>├─► assistant：fire-and-forget 持久化，yield SDK 消息<br/>├─► user：await 持久化，yield SDK 消息<br/>├─► compact_boundary：await 持久化，裁剪数组，yield<br/>├─► tombstone：跳过，不持久化，不 yield<br/>├─► progress：fire-and-forget 持久化，normalize 后 yield<br/>├─► attachment：fire-and-forget 持久化，检查 maxTurns<br/>├─► stream_event：可选 yield，更新 usage/stopReason<br/>└─► tool_use_summary：直接 yield"]
+  F --> G["完成或失败<br/>├─► 成功：yield result (success)<br/>├─► 失败：yield result (error_during_execution /<br/>error_max_turns / error_max_budget / ...)<br/>└─► 条件 flush：CLAUDE_CODE_EAGER_FLUSH / COWORK 模式"]

@@ -1,0 +1,143 @@
+%% @diagram d001
+flowchart TD
+  CLI["Claude CLI (Main Process)"] --> CMD["Commands<br/>/desktop<br/>/mobile<br/>/chrome<br/>/install-slack-app"]
+  CMD --> UTILS["Platform Integration Utils"]
+  UTILS --> DDL["desktopDeepLink.ts (纯函数，无状态)<br/>- buildDesktopDeepLink()<br/>- getDesktopInstallStatus()<br/>- openCurrentSessionInDesktop()"]
+  UTILS --> CIC["claudeInChrome/common.ts (内存状态: trackedTabIds Set)<br/>- detectAvailableBrowser() (按优先级: Chrome > Brave > Arc)<br/>- openInChrome()<br/>- getSecureSocketPath() (Unix: /tmp/... Windows: \\.\pipe\...)"]
+  UTILS --> CD["claudeDesktop.ts (纯函数，无状态)<br/>- getClaudeDesktopConfigPath() (macOS/WSL路径探测)<br/>- readClaudeDesktopMcpServers()"]
+  UTILS --> APP1["Desktop App<br/>(deep link)"]
+  UTILS --> APP2["Mobile App<br/>(QR code)"]
+  UTILS --> APP3["Chrome Browser<br/>(Native Messaging / WebSocket)"]
+  EXT["External Resources<br/>/Applications/Claude.app (macOS Desktop Path)<br/>~/Library/Application Support/Claude/claude_desktop_config.json<br/>/tmp/claude-mcp-browser-bridge-{user}/{pid}.sock (Unix)<br/>\\.\pipe\claude-mcp-browser-bridge-{user} (Windows)"]
+
+%% @diagram d002
+flowchart TD
+  F1["桌面会话迁移主流程 (Desktop Hand-off)"] --> A1["用户运行 /desktop"]
+  A1 --> B1["检查 Desktop 安装状态"]
+  B1 -->|未安装| B1a["提示下载 (y/n)"]
+  B1a -->|y| B1a1["打开浏览器 → 完成"]
+  B1a -->|n| B1a2["取消"]
+  B1 -->|版本过旧| B1b["提示更新 (y/n)"]
+  B1b -->|y| B1b1["打开浏览器 → 完成"]
+  B1b -->|n| B1b2["继续尝试"]
+  B1 -->|就绪| B1c["继续"]
+  B1c --> C1["Flush session storage<br/>[关键: 确保 transcript 完全写入]"]
+  B1b2 --> C1
+  C1 --> D1["构建 deep link URL<br/>claude://resume?session={sessionId}&cwd={cwd}<br/>(开发模式: claude-dev://...)"]
+  D1 --> E1["打开 deep link"]
+  E1 -->|成功| E1a["显示成功消息 → 500ms 后优雅退出 CLI"]
+  E1 -->|失败| E1b["显示错误消息 → 按任意键继续 [降级: 不阻塞]"]
+  F2["Claude in Chrome 连接流程"] --> A2["启动时检测是否启用"]
+  A2 --> B2["检测可用浏览器 (按优先级顺序)"]
+  B2 -->|无可用浏览器| B2a["不启动 MCP 服务器 [静默降级]"]
+  B2 --> C2["设置 Native Messaging Host"]
+  C2 --> D2["创建安全 Socket/Pipe"]
+  D2 -->|失败| D2a["记录日志，不启动 [静默降级]"]
+  D2 --> E2["建立连接 → 等待浏览器扩展连接"]
+  F3["移动应用 QR 码流程"] --> A3["用户运行 /mobile"]
+  A3 --> B3["预生成 iOS + Android QR 码"]
+  B3 --> C3["显示默认平台 (iOS) QR 码"]
+  C3 --> D3["用户交互"]
+  D3 -->|Tab/←/→| D3a["切换平台状态 → 显示对应 QR 码"]
+  D3 -->|Esc/q/Ctrl+C| D3b["调用 onDone 关闭"]
+
+%% @diagram d003
+flowchart TD
+  A["isDesktopInstalled()"] -->|dev mode| T["true"]
+  A -->|macOS| M["检查 /Applications/Claude.app 存在"]
+  A -->|Linux| L["检查 xdg-mime query default x-scheme-handler/claude 有输出"]
+  A -->|Windows| W["检查 reg query HKEY_CLASSES_ROOT\claude 成功"]
+  A -->|其他平台| F["false"]
+
+%% @diagram d004
+flowchart TD
+  V["getDesktopVersion()"] -->|macOS| VM["defaults read /Applications/Claude.app/Contents/Info.plist CFBundleShortVersionString"]
+  V -->|Windows| VW["读取 %LOCALAPPDATA%\AnthropicClaude 下 app-* 目录，取最高版本"]
+  V -->|其他平台| VN["null"]
+  S["getDesktopInstallStatus()"] -->|未安装| S1["{status: 'not-installed'}"]
+  S -->|版本检测失败| S2["{status: 'ready', version: 'unknown'}（最佳 effort）"]
+  S -->|版本 < 1.1.2396| S3["{status: 'version-too-old', version}"]
+  S -->|版本兼容| S4["{status: 'ready', version}"]
+
+%% @diagram d005
+flowchart TD
+  A["openDeepLink(url)"] --> MAC["macOS"]
+  MAC -->|dev mode| M1["osascript tell application “Electron” to open location url"]
+  MAC -->|生产| M2["open url"]
+  A -->|Linux| L["xdg-open url"]
+  A -->|Windows| W["cmd /c start “” url"]
+  A -->|其他平台| F["false"]
+
+%% @diagram d006
+flowchart TD
+  A["组件挂载 → 预生成 iOS + Android QR 码（Promise.all）"] --> B["显示默认平台（iOS）的 QR 码"]
+  B --> C["用户交互"]
+  C -->|Tab/←/→| C1["切换平台状态 → 显示对应 QR 码"]
+  C -->|Esc/q/Ctrl+C| C2["调用 onDone 关闭"]
+
+%% @diagram d007
+flowchart TD
+  A["detectAvailableBrowser()<br/>按优先级顺序 [chrome, brave, arc, edge, chromium, vivaldi, opera] 检测"] -->|macOS| M["检查 /Applications/{appName}.app 目录存在"]
+  A -->|Linux/WSL| L["检查哪个 binary 存在（which）"]
+  A -->|Windows| W["检查 {AppData}/Local/{dataPath} 存在（Opera 用 Roaming）"]
+
+%% @diagram d008
+flowchart TD
+  A["openInChrome(url)"] --> B["检测可用浏览器"]
+  A -->|macOS| M["open -a {appName} url"]
+  A -->|Windows| W["rundll32 url,OpenURL url（避免 cmd 元字符问题）"]
+  A -->|Linux/WSL| L["尝试每个 binary 直到成功"]
+  A --> R["返回是否成功"]
+
+%% @diagram d009
+flowchart TD
+  A["getAllSocketPaths()"] -->|Windows| W["[\\.\pipe\claude-mcp-browser-bridge-{username}]"]
+  A -->|Unix| U["扫描 /tmp/claude-mcp-browser-bridge-{username}/*.sock<br/>+ 遗留路径 /tmp/claude-mcp-browser-bridge-{username}<br/>+ 遗留路径 {tmpdir}/claude-mcp-browser-bridge-{username}"]
+
+%% @diagram d010
+flowchart TD
+  A["用户运行 /install-slack-app"] --> B["记录分析事件"]
+  B --> C["增加 slackAppInstallCount 计数（持久化到全局配置）"]
+  C --> D["尝试用浏览器打开 SLACK_APP_URL"]
+  D -->|成功| D1["显示 “Opening Slack app installation page in browser…”"]
+  D -->|失败| D2["显示 URL 让用户手动访问"]
+
+%% @diagram d011
+flowchart TD
+  A["getClaudeDesktopConfigPath() [WSL]"] --> S1["1. 尝试 USERPROFILE 环境变量<br/>→ /mnt/c/{USERPROFILE}/AppData/Roaming/Claude/claude_desktop_config.json"]
+  A --> S2["2. 列出 /mnt/c/Users 目录<br/>跳过 Public/Default/Default User/All Users"]
+  A --> S3["3. 对每个用户目录，尝试<br/>/mnt/c/Users/{user}/AppData/Roaming/Claude/claude_desktop_config.json"]
+  A -->|都失败| E["抛出 Error"]
+
+%% @diagram d012
+flowchart TD
+  A["readClaudeDesktopMcpServers()"] --> B["检查平台支持（仅 macOS/WSL）"]
+  B --> C["获取配置路径"]
+  C --> D["读取文件内容"]
+  D -->|文件不存在| D1["返回 {}"]
+  D -->|其他错误| D2["记录日志，返回 {}"]
+  D --> E["解析 JSON"]
+  E --> F["验证 mcpServers 字段存在且为对象"]
+  F --> G["对每个服务器配置用 McpStdioServerConfigSchema 验证"]
+  G --> H["返回通过验证的服务器配置"]
+
+%% @diagram d013
+flowchart TD
+  A["用户运行 /desktop"] --> B["检查 Desktop 安装状态"]
+  B -->|未安装| B1["提示下载 (y/n)"]
+  B -->|版本过旧| B2["提示更新 (y/n)"]
+  B -->|就绪| B3["继续"]
+  B --> C["Flush session storage（确保 transcript 完全写入）"]
+  C --> D["构建 deep link URL (claude://resume?session=...&cwd=...)"]
+  D --> E["打开 deep link"]
+  E -->|失败| E1["显示错误，按任意键继续"]
+  E -->|成功| E2["显示成功消息，500ms 后优雅退出"]
+
+%% @diagram d014
+flowchart TD
+  A["用户运行 /mobile"] --> B["预生成 iOS 和 Android QR 码"]
+  B --> C["显示默认平台（iOS）的 QR 码"]
+  C --> D["用户可以"]
+  D -->|Tab / ← / →| D1["切换平台"]
+  D -->|Esc / Ctrl+C / 任意键| D2["关闭"]
+  D -->|用手机扫描 QR 码| D3["打开应用商店"]

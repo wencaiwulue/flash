@@ -1,0 +1,31 @@
+%% @diagram d001
+flowchart TD
+  A["generate-sdk-types.ts"] --> B["1. Schema Discovery: 正则匹配导出的 *Schema<br/>/^export const (\\w+Schema)\\s*=/gm"]
+  B --> C["2. Name Resolution: 移除 Schema 后缀<br/>ModelUsageSchema → ModelUsage"]
+  C --> D["3. Type Generation: z.infer<> 模板"]
+  D --> E["4. File Writing: 带 preamble 和 prelude"]
+  E --> F1["coreSchemas.ts<br/>(源 Zod)"]
+  E --> F2["controlSchemas.ts<br/>(源 Zod)"]
+  E --> F3["(手写兼容层)<br/>settingsTypes..."]
+  F1 --> G1["coreTypes.generated<br/>(生成的类型)"]
+  F2 --> G2["controlTypes.ts<br/>(生成的类型)"]
+
+%% @diagram d002
+flowchart TD
+  A["调用方 (开发者)"] --> B["bun scripts/generate-sdk-types.ts"]
+  B --> C["scripts/generate-sdk-types.ts"]
+  C --> D["const targets: GenerationTarget[] = [<br/>{ schemaPath, outputPath, prelude? },<br/>...<br/>]"]
+  D --> E1["src/entrypoints/<br/>sdk/coreSchemas<br/>.ts (源)"]
+  D --> E2["src/entrypoints/<br/>sdk/controlSche<br/>mas.ts (源)"]
+  D --> E3["src/entrypoints/<br/>sdk/settingsTy<br/>pes.generated.ts<br/>(手写，不参与)"]
+  E1 --> F1["src/entrypoints/<br/>sdk/coreTypes.<br/>generated.ts<br/>(输出)"]
+  E2 --> F2["src/entrypoints/<br/>sdk/controlTyp<br/>es.ts (输出)"]
+
+%% @diagram d003
+flowchart TD
+  A["启动 generateSdkTypes()"] --> B["for (const target of targets)"]
+  B --> C["1. 读取源文件<br/>readFileSync(target.schemaPath)"]
+  C --> D["2. 正则匹配 schema 名称<br/>/^export const (\w+Schema)\s*=/gm<br/>→ schemaNames[]"]
+  D --> E["3. 空源文件防护<br/>schemaNames.length === 0 → throw"]
+  E --> F["4. 生成文件内容<br/>a. preamble: 生成标记 + zod import<br/>b. prelude: 可选 (如 controlTypes<br/>有 export * from './coreTypes.js')<br/>c. types: 每个 schemaName 生成<br/>export type ${name} = z.infer<<br/>ReturnType<typeof schemas.${schemaName}>>"]
+  F --> G["5. 写入输出文件<br/>writeFileSync(target.outputPath,<br/>content)"]

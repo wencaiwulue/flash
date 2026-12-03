@@ -1,0 +1,59 @@
+%% @diagram d001
+flowchart TD
+  APP["Application Layer"] --> BIZ["Business Logic (tools, hooks, etc.)"]
+  BIZ --> AC["AbortController Hierarchy<br/>- createChild()<br/>- WeakRef"]
+  BIZ --> AM["ActivityManager<br/>- User Activity<br/>- CLI Activity"]
+  BIZ --> ITM["IdleTimeoutManager<br/>- idle timeout<br/>- auto-exit (SDK)"]
+  AC --> CR["Cleanup Registry (cleanupRegistry.ts)<br/>Set<() => Promise<void>>"]
+  AM --> CR
+  ITM --> CR
+  CR --> GS["Graceful Shutdown (gracefulShutdown.ts)"]
+  GS --> SI["SIGINT Handler"]
+  GS --> ST["SIGTERM Handler"]
+  GS --> SH["SIGHUP (macOS orphan)"]
+  SI --> CT["cleanupTerminal<br/>Modes & Resume"]
+  ST --> RC["runCleanupFunctions<br/>(Set parallel)"]
+  SH --> EH["executeSessionEndHooks<br/>(with timeouts)"]
+  CT --> FT["failsafeTimer<br/>(max budget)"]
+  RC --> AF["analytics.flush()<br/>(500ms timeout)"]
+  EH --> PR["performance.report()"]
+  CT --> FE["forceExit() (process exit / SIGKILL)"]
+  RC --> FE
+  EH --> FE
+
+%% @diagram d002
+flowchart TD
+  A["信号触发 (SIGINT/SIGTERM/SIGHUP) 或显式调用"] --> B["幂等检查 shutdownInProgress → 已在进行?"]
+  B -->|是| B1["静默忽略"]
+  B -->|否| C["解析 SessionEnd hooks 超时预算"]
+  C --> D["安装 failsafeTimer (max(5s, hook预算+3.5s))"]
+  D -->|失败路径| D1["failsafeTimer 触发"]
+  D1 --> D2["先 cleanupTerminalModes() + printResumeHint()"]
+  D2 --> D3["然后强制退出 (优先保证终端恢复)"]
+  D --> E["cleanupTerminalModes() (同步执行，最先)"]
+  E --> E1["disable mouse tracking"]
+  E --> E2["Ink inst.unmount() (避免双重 EXIT_ALT_SCREEN)"]
+  E --> E3["detachForShutdown() (标记 unmounted)"]
+  E --> E4["发送所有 disable 序列 (无条件)"]
+  E --> F["printResumeHint() (同步，仅交互+持久化启用)"]
+  F --> G["runCleanupFunctions() (Set 并行，2s 超时)"]
+  G -->|单个清理函数抛错? 是| G1["静默继续，不中断整体"]
+  G --> H["executeSessionEndHooks() (总体预算控制)"]
+  H -->|hook 超时? 是| H1["超时后继续后续，不阻塞"]
+  H --> I["performance.report()"]
+  I --> J["analytics.flush() (500ms 超时)"]
+  J --> K["可选 finalMessage (writeSync to stderr)"]
+  K --> L["forceExit()"]
+  L --> L1["clearTimeout(failsafeTimer)"]
+  L --> L2["drainStdin() (最后一次，捕获清理期间鼠标事件)"]
+  L --> L3["try process.exit(exitCode)"]
+  L -->|dead PTY 抛 EPERM/EIO? 是| L4["process.kill(pid, SIGKILL) (不 flush)"]
+
+%% @diagram d003
+flowchart TD
+  A["进程启动，platform !== 'win32' 且 stdin.isTTY"] --> B["设置 orphanCheckInterval (30s 间隔，unref())"]
+  B --> C["每 30s 检测:"]
+  C -->|getIsScrollDraining()? 是| C1["跳过本次检测"]
+  C --> C2["!stdout.writable || !stdin.readable?"]
+  C2 -->|是| C2a["clearInterval(orphanCheckInterval)"]
+  C2 --> C2b["触发 gracefulShutdown(129)"]
