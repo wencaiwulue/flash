@@ -1,0 +1,34 @@
+%% @diagram d001
+flowchart TD
+  S["构建阶段 (scripts/build.ts / build-binary.ts)"] --> B["Bun.build({ entrypoints, plugins: [createPlaywrightInlinePlugin()] })"]
+  B --> P["scripts/playwrightInlinePlugin.ts (Bun Plugin)"]
+  P --> O["setup() → onLoad filter for playwright-core files"]
+  O --> I["1. require("playwright-core/package.json")<br/>→ 编译期内联为 JSON.parse(...)<br/>2. require("playwright-core/browsers.json")<br/>→ 编译期内联为 JSON.parse(...)<br/>(从真实 node_modules/playwright-core/ 读取文件内容)"]
+  I --> R["返回 { contents: transformedCode, loader: "js" }"]
+  R --> D["产物 (dist/main.js / bundled binary)"]
+  D --> N["NO REQUIRE("playwright-core/package.json") WITH ABS PATH!<br/>(no __dirname baked from build machine)<br/>instead: const packageJson = JSON.parse(INLINE_JSON_STRING);<br/>same for browsers.json!"]
+  N --> U["运行阶段 (flash CLI runtime)"]
+  U --> W["src/external-stubs/claude-for-chrome-mcp.ts (WebBrowserTool)"]
+  W --> C1["1. getOpenBrowserClient() → 动态 import("@playwright/mcp")<br/>2. chromium.launch({ channel: "chrome" })<br/>3. (uses playwright-core's inlined package/browsers json)<br/>4. Chrome on user's machine → CDP communication<br/>5. 失败 → 传播到 MCP 工具结果 (保持现有 stub 行为)"]
+  U --> F["src/main.tsx: FLASH_SMOKE_TOOL 环境变量处理<br/>→ 用于 release 冒烟测试，不经过模型/UI"]
+
+%% @diagram d002
+flowchart TD
+  A["[用户/CI 运行 bun run build / bun run build:binary]"] --> B["createBuildOptions() → 注入 createPlaywrightInlinePlugin()"]
+  B --> C["Bun.build onLoad: playwright-core/lib/coreBundle.js<br/>1. 正则匹配 require(path.join(packageRoot, "package.json"))<br/>2. 从 require.resolve("playwright-core/package.json") 读取文件内容<br/>3. 替换为内联 JSON.parse('{ "name": "playwright-core", ... }')<br/>4. 同理处理 browsers.json<br/>5. 返回转换后的代码"]
+  C --> D["生成 dist/main.js (单文件 bundle) 或 bundled binary<br/>→ NO __dirname from build machine!"]
+  D --> E["用户运行 flash CLI → WebBrowserTool 被调用<br/>1. 动态 import("@playwright/mcp") (已内联)<br/>2. chromium.launch({ channel: "chrome" })<br/>3. (使用内联的 package.json / browsers.json)<br/>4. 成功 → CDP 通信，浏览器操作正常"]
+
+%% @diagram d003
+flowchart TD
+  A["[playwright 升级，修改 coreBundle.js 的 require 语句]"] --> B["下一次构建 → onLoad 未匹配模式 → 原样返回代码<br/>→ 仍有编译机 __dirname 烘焙 → 运行期 ResolveMessage!"]
+  B --> C["[绊线测试 (tests/playwrightInlinePlugin.test.ts) 会在 CI 捕获!]"]
+  C --> D["测试失败 → 提示更新 playwrightInlinePlugin.ts 的正则"]
+
+%% @diagram d004
+flowchart TD
+  A["[chromium.launch({ channel: "chrome" }) 失败]"] --> B["保持现有 stub 行为 → catch 并返回 MCP 工具错误结果<br/>错误信息包含 "Executable doesn't exist" 或类似内容<br/>→ release 冒烟检测到此模式 → 警告跳过，不阻止构建"]
+
+%% @diagram d005
+flowchart TD
+  A["[LocalWorkflowTask done → 写入输出文件]"] --> B["写入失败 → catch → 修改 state.error → 任务状态设为 failed"]

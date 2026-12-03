@@ -1,0 +1,16 @@
+%% @diagram d001
+flowchart TD
+  A["scripts/test-integration.ts（逐文件独立 Bun 进程，顺序执行）"] --> B["tests/integration/sdk/*.test.ts"]
+  B --> S["support/sdk.ts"]
+  S --> S1["dist-fixture.distSdkPath ──> dist/sdk.mjs（公开 API）"]
+  S --> S2["sandbox：临时 HOME / project / CLAUDE_CONFIG_DIR"]
+  S --> S3["mock-anthropic：本地 /v1/messages、count_tokens、gated response"]
+  B --> Q["classic query({ prompt, options })"]
+  Q --> Q1["sdkQuerySession.ts：continue/resume/fork -> loader/storage"]
+  Q --> Q2["sdkQuery.ts"]
+  Q2 --> Q2a["UserMessageChannel -> 每轮 AbortController -> QueryEngine.ask"]
+  Q2 --> Q2b["canUseTool / options.hooks / onElicitation"]
+  Q2 --> Q2c["cleanup：MCP + hook lease + env + persistence lease"]
+  Q --> Q3["bootstrap/state.ts：按身份注册/释放 callback hooks"]
+  Q --> Q4["in-process MCP Client <-> InMemoryTransport <-> mock McpServer"]
+  Z["外部边界：无真实 API、OAuth、网络 MCP、子进程 MCP；临时目录和本地服务均须清理。"]

@@ -1,0 +1,35 @@
+%% @diagram d001
+flowchart TD
+  A["curl -fsSL <latest>/install.sh -o "$installer"（set -e 子 shell + trap）"] --> B["下载成功后：sh "$installer""]
+  B --> C["sh: set -eu，初始化并定义函数，完整文件末尾调用 main"]
+  C --> D["安装 EXIT/HUP/INT/TERM trap"]
+  D --> E["require_command preflight；选择 sha256sum 或 shasum"]
+  E --> F["确定 INSTALL_DIR 默认值；uname -s/-m 映射 platform/arch"]
+  F --> G{VERSION 为空？}
+  G -->|是| H["curl -L <releases-root>/latest，读取 url_effective<br/>→ 要求同一 root 的 /tag/vX.Y.Z → VERSION"]
+  G -->|否| I["不访问 latest"]
+  H --> J["valid_version：严格 vX.Y.Z，否则退出 1"]
+  I --> J
+  J --> K["asset = claude-code-${VERSION}-${platform}-${arch}.tar.gz"]
+  K --> L["work_dir = mktemp -d ${TMPDIR:-/tmp}/claude-code-install.XXXXXX"]
+  L --> M["curl SHA256SUMS 与 archive 到 work_dir"]
+  M --> N["awk：精确文件名匹配计数必须等于 1，digest 格式合法"]
+  N --> O["计算实际 digest；不一致则失败，尚未 tar"]
+  O --> P["tar -xzf archive -C work_dir claude-code，只选择该成员"]
+  P --> Q["要求解出文件为 regular file 且不是 symlink"]
+  Q --> R["mkdir -p INSTALL_DIR；若 target 为目录则失败"]
+  R --> S["staging_file = mktemp INSTALL_DIR/.claude-code.XXXXXX"]
+  S --> T["cp 已验证 binary 到 staging；chmod 0755 staging"]
+  T --> U["mv -f staging target；staging_file 置空 ← 唯一提交点"]
+  U --> V["打印成功信息，必要时打印 PATH 指导"]
+  V --> W["EXIT trap 删除 work_dir；返回 0"]
+
+%% @diagram d002
+flowchart TD
+  W["${TMPDIR:-/tmp}/claude-code-install.XXXXXX/"]
+  W --> W1["claude-code-vX.Y.Z-<platform>-<arch>.tar.gz"]
+  W --> W2["SHA256SUMS"]
+  W --> W3["claude-code  # 仅校验后由 tar 提取"]
+  I["$INSTALL_DIR/"]
+  I --> I1[".claude-code.XXXXXX  # 最终同目录 staging，提交前 0755"]
+  I --> I2["claude-code  # 最终原子替换目标"]
