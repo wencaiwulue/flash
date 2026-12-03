@@ -1,0 +1,34 @@
+%% @diagram d001
+flowchart TD
+  T["数据结构模块层"]
+  T --> A["纯函数工具组 (无状态)<br/>• array.ts: intersperse, count, uniq<br/>• objectGroupBy.ts: objectGroupBy (无原型)<br/>• contentArray.ts: insertBlockAfterToolResults (突变数组)<br/>• generators.ts: lastX, returnValue, all, toArray, fromArray<br/>• jsonRead.ts: stripBOM<br/>• lazySchema.ts: lazySchema (工厂延迟初始化)"]
+  T --> B["有状态类 (实例隔离)<br/>• CircularBuffer<T>: buffer[], head, size (实例私有)<br/>  - add(), addAll(), getRecent(), toArray(), clear()"]
+  T --> C["带缓存模块 (模块级状态，LRU 有界)<br/>• memoize.ts: Map (cache), Map (in-flight)<br/>  - memoizeWithTTL, memoizeWithTTLAsync, memoizeWithLRU<br/>• json.ts: LRUCache (parseJSONCached, 50 条目，≤8KB)<br/>  - safeParseJSON, safeParseJSONC, parseJSONL, readJSONLFile"]
+  T --> D["解析器 (纯函数，带重试逻辑)<br/>• frontmatterParser.ts: parseFrontmatter (YAML → quote重试)<br/>• markdownConfigLoader.ts: loadMarkdownFilesForSubdir<br/>  (dev+ino 去重，LRU 缓存)"]
+  T --> E["Schema 模块 (循环依赖隔离)<br/>• schemas/hooks.ts: HookCommandSchema, HookMatcherSchema,<br/>  HooksSchema (全部使用 lazySchema)"]
+
+%% @diagram d002
+flowchart TD
+  CB0["CircularBuffer 流程<br/>==================="]
+  CB0 --> CB1["1. new CircularBuffer<T>(capacity)"]
+  CB1 -->|成功| CB1A["buffer = new Array(capacity), head=0, size=0"]
+  CB1 -->|失败| CB1B["capacity ≤ 0 → 未定义行为 (无验证)"]
+  CB0 --> CB2["2. add(item) / addAll(items)"]
+  CB2 -->|成功| CB2A["buffer[head] = item, head = (head+1) % capacity<br/>size = min(size+1, capacity)"]
+  CB2 -->|总是| CB2B["总是成功 (无错误)"]
+  CB0 --> CB3["3. getRecent(count) / toArray()"]
+  CB3 -->|成功| CB3A["返回最近 N 项 / 全部项 (旧→新顺序)"]
+  CB3 -->|空| CB3B["返回 []"]
+  CB0 --> CB4["4. clear()"]
+  CB4 --> CB4A["成功: buffer.length = 0, head=0, size=0 (帮助 GC)"]
+  SP0["safeParseJSON 流程<br/>=================="]
+  SP0 --> SP1["1. 输入 json 字符串 (null/undefined → 返回 null)"]
+  SP1 --> SP2{"2. 检查 json.length > 8KB?"}
+  SP2 -->|是| SP2A["3. parseJSONUncached (不缓存)"]
+  SP2 -->|否| SP2B["3. parseJSONCached (LRU 50 条目)"]
+  SP2A -->|成功| SP2A1["4. { ok: true, value: ... }"]
+  SP2A -->|失败| SP2A2["4. { ok: false } (可选记录日志)"]
+  SP2B -->|缓存命中| SP2B1["5. 返回缓存值"]
+  SP2B -->|缓存未命中| SP2B2["5. 计算后缓存"]
+  SP2B2 --> SP3["6. 返回 result.ok ? value : null"]
+  F["失败路径<br/>=======<br/>• CircularBuffer capacity ≤ 0 → 未定义行为<br/>• safeParseJSON 输入 > 8KB → 不缓存<br/>• JSONL 部分行解析失败 → 跳过失败行<br/>• frontmatter YAML 解析失败 → 自动 quote 重试 → 仍失败 → 返回 {}<br/>• memoize 函数抛出 → 同步版本不缓存，异步版本传播<br/>• JSONL 文件 > 100MB → 只读最后 100MB，跳过第一行<br/>• markdownConfigLoader dev+ino 重复 → 去重"]

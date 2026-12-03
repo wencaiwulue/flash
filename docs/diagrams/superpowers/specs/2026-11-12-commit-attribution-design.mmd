@@ -1,0 +1,42 @@
+%% @diagram d001
+flowchart TD
+  TITLE["Claude Code Commit Attribution Subsystem"]
+  EW["Edit/Write Tool"] --> AH
+  BT["Bash Tool"] --> AH
+  AH["attributionHooks.ts<br/>• registerAttributionHooks()<br/>• PostToolUse: Edit/Write → trackFileModification()<br/>• PreToolUse: Bash → candidatePaths() + readCandidate()<br/>• PostToolUse: Bash → compare pre/post → trackBulkFileChanges()<br/>• PostToolUseFailure: Bash → cleanupBashHook()<br/>• reconcileCommitBaseline() (HEAD change counter)<br/>• sweepFileContentCache() (15min/5min expiry)"]
+  AH --> CA["commitAttribution.ts<br/>• createEmptyAttributionState()<br/>• trackFileModification()<br/>• trackBulkFileChanges()<br/>• computeFileModificationState()<br/>• calculateCommitAttribution()<br/>• isInternalModelRepo()<br/>• sanitizeModelName()"]
+  AH --> AT["attributionTrailer.ts<br/>• buildPRTrailers()<br/>• nonNegativeDelta()"]
+  AH --> PC["postCommitAttribution.ts<br/>• installPrepareCommitMsgHook()<br/>• uninstallPrepareCommitMsgHook()<br/>• dispatcher script<br/>• persistAttributionStateForGit()<br/>• readAttributionStates() (64 cap)<br/>• runPrepareCommitMsgAttribution()<br/>• atomicWrite()"]
+  IMS["In-Memory State<br/>• fileContentCache: LRU (500 entries, 15min TTL, 2MB total)<br/>• pendingBash: Map<toolUseId, PendingBash> (5min TTL, 32 cap)<br/>• lastHeadByRepo: Map<repoRoot, sha> (HEAD coordination)<br/>• AttributionState (per session):<br/>  - fileStates: Map<path, {contentHash, claudeContribution, mtime}><br/>  - sessionBaselines: Map<path, {contentHash, mtime}><br/>  - promptCount/AtLastCommit, permissionPromptCount/AtLastCommit<br/>  - escapeCount/AtLastCommit"]
+  PL["Persistence Layer<br/>• Session Storage: AttributionSnapshotMessage (full state, not delta)<br/>• Git Side: .git/claude-code/attribution/<sha256(sessionId)>.json<br/>  - 64 sessions max (filename sorted)<br/>  - 0o600 file permissions<br/>• Git Hooks: .git/hooks/prepare-commit-msg (dispatcher)<br/>• User Hook: .git/hooks/prepare-commit-msg.claude-user (if existing)"]
+  GI["Git Integration<br/>• git interpret-trailers (add/remove Claude-Code-* trailers)<br/>• git diff --cached (staged files for attribution)<br/>• git ls-files -​-others --exclude-standard (untracked candidates)<br/>• git rev-parse HEAD (baseline detection)"]
+  SB["Security Boundaries<br/>• Internal model names: only exposed if remote matches INTERNAL_MODEL-REPOS whitelist<br/>• Public commit message: only stats, NO paths/session IDs<br/>• Hook dispatcher: first runs user hook, attribution never blocks"]
+
+%% @diagram d002
+flowchart TD
+  A["Edit/Write 工具执行完成"] --> B["PostToolUse hook (attributionHooks.ts)<br/>• Validate filePath and tool input/output schema<br/>• Get file mtime from filesystem<br/>• Read old content (from tool output) and new content<br/>  (Edit: from disk; Write: from response)"]
+  B --> C["addBaselines()<br/>(only if no baseline yet)"]
+  C --> D["trackFileModification() (commitAttribution.ts)<br/>• computeFileModificationState():<br/>  - Find longest common prefix/suffix<br/>  - Changed region is middle part<br/>  - Contribution = max(old changed chars, new changed)<br/>• Accumulate: claudeContribution += contribution<br/>• Update contentHash and mtime"]
+  D --> E["updateAndPersist()<br/>• Update AppState.attribution<br/>• queuePersistence():<br/>  - stateToSnapshotMessage()<br/>  - recordAttributionSnapshot()<br/>  - persistAttributionStateForGit()"]
+  X["失败路径：<br/>- File read failed → skip tracking, log debug only<br/>- JSON parse failed (stored state) → skip, continue with empty<br/>- persistAttributionStateForGit() failed → log debug, do NOT block tool"]
+
+%% @diagram d003
+flowchart TD
+  A["PreToolUse (Bash)"] --> B["candidatePaths()<br/>• attribution.fileStates paths<br/>• attribution.sessionBaselines paths<br/>• git diff --name-only (modified unstagged)<br/>• git ls-files -​-others --exclude-standard (untracked)<br/>• Truncate to MAX_CANDIDATE_FILES=200"]
+  B --> C["readCandidate() for each path<br/>• Check binary by extension<br/>• Check MAX_FILE_BYTES=256KB, MAX_TOTAL_BYTES=2MB<br/>• Check normalized path still in repo<br/>• Check real binary content (isBinaryContent())<br/>• Skip generated files"]
+  C --> D["Store in pendingBash[toolUseId]<br/>• PendingBash: {repoRoot, createdAt, before: Map,<br/>  incomplete: Set}"]
+  D --> E["Bash executes"]
+  E -->|Success| F["PostToolUse: Bash<br/>• Re-get candidatePaths<br/>• Filter incomplete files<br/>• For new files: git ls-files --error-unmatch<br/>• Compare pre/post hash<br/>• Build changes[] array<br/>• trackBulkFileChanges()<br/>• Cleanup pendingBash entry"]
+  E -->|User Cancel| F
+  E -->|Tool Failure| G["PostToolUseFailure: Bash<br/>• cleanupBashHook()<br/>• pendingBash.delete()"]
+  F --> H["updateAndPersist()<br/>(same as Edit/Write)"]
+  X["失败路径：<br/>- PreToolUse: readCandidate() fails → mark as 'incomplete', skip in post<br/>- PreToolUse: >200 files → truncate, only track first 200<br/>- PreToolUse: >256KB/file OR >2MB total → mark as 'incomplete'<br/>- PostToolUse: Bash failed → cleanupBashHook(), delete pending entry<br/>- pendingBash >32 entries → skip tracking (capacity guard)"]
+
+%% @diagram d004
+flowchart TD
+  A["User runs git commit"] --> B["Git calls prepare-commit-msg hook<br/>(dispatcher script installed by installPrepareCommitMsgHook())"]
+  B --> C["Check for prepare-commit-msg.claude-user<br/>• If exists and executable: run it first<br/>• If user hook fails (exit code !=0): terminate commit<br/>  WITHOUT running attribution"]
+  C -->|User hook OK| D["Run node <cli> --internal-prepare-commit-msg-attribution<br/>(this avoids loading full CLI, avoids recursive hooks)"]
+  D --> E["runPrepareCommitMsgAttribution()<br/>• Set original cwd state<br/>• Check attribution feature enabled in settings<br/>• Check isGitTransientState(): merge/rebase/cherry-pick<br/>  → IF yes: SKIP attribution completely<br/>• getStagedFiles() → IF empty: SKIP<br/>• readAttributionStates():<br/>  - Read .git/claude-code/attribution/*.json<br/>  - Take first 64 (filename sorted)<br/>  - Skip invalid JSON, skip non-attribution-snapshot<br/>• calculateCommitAttribution(states, stagedFiles):<br/>  - Merge fileStates across sessions (sum contributions)<br/>  - Merge baselines (earliest wins)<br/>  - Skip generated files (isGeneratedFile())<br/>  - For staged files with state: Claude = sum chars<br/>  - For staged files with baseline: Human = git diff estimate<br/>  - Otherwise: Human = file size<br/>  - Claude% = Claude / (Claude + Human)<br/>• Merge counters: take max values across sessions<br/>• Read original commit message file<br/>• Clean up old Claude-Code-* trailers from final para<br/>• buildPRTrailers() → add Claude-Code-Contribution etc<br/>• git interpret-trailers --if-exists replace --if-missing add<br/>• atomicWrite() back to commit message file"]
+  E --> F["Always exit with code 0 (NEVER block commit)<br/>• If ANY step fails: print 'Claude Code attribution was<br/>  unavailable; continuing commit.' to stderr, exit 0"]
+  X["失败路径：<br/>- Git transient state (merge/rebase/cherry-pick) → SKIP attribution<br/>- No staged files → SKIP<br/>- readAttributionStates(): some files corrupt → skip those only<br/>- calculateCommitAttribution() fails → skip attribution<br/>- git interpret-trailers fails → skip, commit message unchanged<br/>- ANY error → log debug, exit 0, NO commit block"]

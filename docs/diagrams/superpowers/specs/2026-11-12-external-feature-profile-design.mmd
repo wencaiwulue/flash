@@ -1,0 +1,10 @@
+%% @diagram d001
+flowchart TD
+  A["coreSchemas.ts / controlSchemas.ts"] --> B["scripts/generate-sdk-types.ts"]
+  B --> C["coreTypes.generated.ts / controlTypes.ts"]
+  C --> D["src/entrypoints/cli.tsx"]
+  C --> E["src/entrypoints/agentSdkTypes.ts"]
+  D --> F["Bun.build"]
+  E --> F
+  F --> G["dist/main.js     dist/sdk.mjs"]
+  G --> H["tsc declarations → dist/types"]

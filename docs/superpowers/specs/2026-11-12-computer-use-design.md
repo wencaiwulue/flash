@@ -134,348 +134,477 @@ Computer Use 是 Claude Code 提供的桌面与浏览器自动化能力，支持
 
 ### 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-computer-use-design.mmd#d001 -->
 ```text
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Claude Code Main Tool Execution Loop                                                                                    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ User Request / Tool Call (e.g., screenshot, mouse move, key press)                                               │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                ↓                                                         │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Computer Use Wrapper (wrapper.tsx)                                                                               │    │
-│  │ - Feature Gate Check: feature(CHICAGO)?                                                                          │    │
-│  │ - Sub-gate Checks: pixel_validation, clipboard_guard, etc.                                                       │    │
-│  │ - Schema Validation (strict Zod)                                                                                 │    │
-│  │ - Error Normalization (isError())                                                                                │    │
-│  │ - Tool Rendering (human-readable output)                                                                         │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                ↓                                                         │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Host Adapter (hostAdapter.ts) → Selects Backend                                                                  │    │
-│  │ getComputerUseHostAdapter() → single instance                                                                    │    │
-│  │ - getSubGates(): { pixel_validation, ... }                                                                       │    │
-│  │ - isDisabled(): boolean (checks feature gate)                                                                    │    │
-│  │ - ensureOsPermissions(): OsPermissionState                                                                       │    │
-│  │ - executor: ComputerExecutor (Native or Zavora)                                                                  │    │
-│  │                                                        ↓ Backend Selection                                       │    │
-│  │ ┌─────────────────────────────────────────────────────┐  ┌─────────────────────────────────────────────────────┐ │    │
-│  │ │ Native Backend (macOS only)                         │  │ Zavora MCP Backend                                  │ │    │
-│  │ │ (Swift/Rust native helper)                          │  │ (MCP protocol, any OS)                              │ │    │
-│  │ │ - Native JSON Lines pipe                            │  │ - MCP client/server                                 │ │    │
-│  │ │ - Direct CGEventTap                                 │  │ - MCP protocol calls                                │ │    │
-│  │ │ - CoreGraphics screenshot                           │  │ - Delegate to Zavora                                │ │    │
-│  │ │ - CGWindowList hide                                 │  │ - Different cleanup                                 │ │    │
-│  │ └─────────────────────────────────────────────────────┘  └─────────────────────────────────────────────────────┘ │    │
-│  │                            ↓                                                         ↓                           │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                ↓ Common Executor Interface                               │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                              ↑
-                                                              │
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  ComputerExecutor Interface (executor.ts)                                                                                │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ screenshot() → capture, resize, metadata                                                                         │    │
-│  │ moveAndSettle(x,y) → move mouse, settle 50ms                                                                     │    │
-│  │ animatedMove() → smooth ease-out-cubic, max 0.5s                                                                 │    │
-│  │ holdKey(keys) → press keys, release on cleanup if failed                                                         │    │
-│  │ typeViaClipboard(text) → copy/paste with verification,                                                           │    │
-│  │                          restore original clipboard                                                              │    │
-│  │ withModifiers(mods, fn) → hold mods, call fn, release mods                                                       │    │
-│  │ prepareForAction(allowlist, display?) → hide unlisted apps                                                       │    │
-│  │ resolvePrepareCapture(allowlist, preferredDisplay, autoResolve, doHide)                                          │    │
-│  │ previewHideSet(allowlist, display?) → show what would hide                                                       │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Common Types & Constants (common.ts)                                                                             │    │
-│  │ - CLI_HOST_BUNDLE_ID (surrogate host)                                                                            │    │
-│  │ - getTerminalBundleId(): detects terminal bundle ID                                                              │    │
-│  │   (env.__CFBundleIdentifier or fallback table)                                                                   │    │
-│  │ - Coordinate conversion (logical ↔ physical, with display offset)                                                │    │
-│  │ - targetImageSize(): API resize constraints (max 1568x1568, total pixels ≤1.15M)                                 │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                              ↑
-                                                              │
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Native Helper Communication (nativeHelper.ts)                                                                           │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ NativeHelperClient (ChildProcess JSON Lines pipe)                                                                │    │
-│  │ - constructor(child): spawns Swift/Rust helper binary                                                            │    │
-│  │ - request<T>(method, params, options): Promise<T>                                                                │    │
-│  │   - writes NDJSON to stdin: { id, method, params }\n                                                             │    │
-│  │   - reads NDJSON from stdout: { id, ok, result/error }\n                                                         │    │
-│  │   - options: signal (AbortSignal), timeoutMs (default 30s)                                                       │    │
-│  │ - onEvent(event, listener): listens for escape events                                                            │    │
-│  │ - close(): stdin.end(), wait 250ms, SIGKILL if needed                                                            │    │
-│  │ - stderr: silently consumed (no logging, privacy)                                                                │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Lazy Loading (swiftLoader.ts, inputLoader.ts)                                                                    │    │
-│  │ - requireComputerUseSwift(): dynamic import on first use                                                         │    │
-│  │ - requireComputerUseInput(): dynamic import on first use                                                         │    │
-│  │ - Non-computer-use turns pay NO loading cost                                                                     │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Drain RunLoop (drainRunLoop.ts)                                                                                  │    │
-│  │ - Wraps *all* Swift helper calls (window events work)                                                            │    │
-│  │ - drainRunLoop(fn, cu?): Promise<T>                                                                              │    │
-│  │ - Internal: pump setInterval(drainTick, 1ms) while fn runs                                                       │    │
-│  │ - TIMEOUT_MS = 30s (max wait)                                                                                    │    │
-│  │ - pending counter: multiple calls share the pump                                                                 │    │
-│  │ - Orphan promises: attached catch() to avoid unhandled rejection                                                 │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Native Executor Implementation (native code, not TypeScript)                                                     │    │
-│  │ - OpenComputerUseHelper.swift (macOS Swift)                                                                      │    │
-│  │ - Rust helper (some parts?)                                                                                      │    │
-│  │ - CGEventTap for global ESC hotkey (PI defense)                                                                  │    │
-│  │ - CoreGraphics for screenshot & window hide/show                                                                 │    │
-│  │ - NSEvent for mouse/keyboard input                                                                               │    │
-│  │ - CGRequestAccess for TCC permissions                                                                            │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                              ↑
-                                                              │
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Session Lock & Concurrency Control (computerUseLock.ts)                                                                 │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Cross-Process File Lock (prevents multiple instances)                                                            │    │
-│  │ - Lock Path: join(getClaudeConfigHomeDir(), "computer-use.lock")                                                 │    │
-│  │ - Atomic Create: writeFile with flag "wx" (O_EXCL)                                                               │    │
-│  │ - Lock Content: JSON { sessionId, pid, acquiredAt }                                                              │    │
-│  │ - PID Liveness Check: process.kill(pid, 0) (no signal sent)                                                      │    │
-│  │ - Stale Recovery: PID dead OR lock damaged → delete & retry                                                      │    │
-│  │ - Zero-Syscall Check: isLockHeldLocally() (process holds lock)                                                   │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Lock Functions                                                                                                   │    │
-│  │ - checkComputerUseLock(): CheckResult (free/held-by-self/blocked)                                                │    │
-│  │ - tryAcquireComputerUseLock(): AcquireResult (acquired/blocked)                                                  │    │
-│  │   - acquired.fresh: boolean (whether we just acquired it)                                                        │    │
-│  │ - releaseComputerUseLock(): Promise<boolean>                                                                     │    │
-│  │ - registerLockCleanup(): process exit cleanup hook                                                               │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                              ↑
-                                                              │
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  ESC Hotkey & Abort Control (escHotkey.ts)                                                                               │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Global ESC Hotkey (CGEventTap, macOS only)                                                                       │    │
-│  │ - registerEscHotkey(onEscape): Promise<boolean>                                                                  │    │
-│  │   - Returns false if no permissions (accessibility)                                                              │    │
-│  │   - Injects ESC key globally when pressed → abort action                                                         │    │
-│  │ - unregisterEscHotkey(): Promise<void>                                                                           │    │
-│  │ - notifyExpectedEscape(): Promise<void>                                                                          │    │
-│  │   - 100ms window where model-generated ESC is ignored                                                            │    │
-│  │   (PI defense: model can't inject ESC to close dialogs)                                                          │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                              ↑
-                                                              │
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Turn Cleanup (cleanup.ts) – Called at 3 points                                                                          │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Cleanup Trigger Points                                                                                           │    │
-│  │ 1. Natural turn end (stopHooks.ts)                                                                               │    │
-│  │ 2. Streaming abort (query.ts)                                                                                    │    │
-│  │ 3. Tool execution abort (query.ts)                                                                               │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Cleanup Steps (isolation, failure doesn't block others)                                                          │    │
-│  │ 1. unhideComputerUseApps(hiddenBundleIds, timeout 5s)                                                            │    │
-│  │   - restore hidden apps, 5s timeout (doesn't wait forever)                                                       │    │
-│  │ 2. closeComputerUseBackend() (Zavora only)                                                                       │    │
-│  │ 3. unregisterEscHotkey() (best effort, catch/log)                                                                │    │
-│  │ 4. releaseComputerUseLock() (if held locally)                                                                    │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ AppState Tracking                                                                                                │    │
-│  │ - AppState.computerUseMcpState.hiddenDuringTurn: string[]                                                        │    │
-│  │   (remember which apps to unhide)                                                                                │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                              ↑
-                                                              │
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Permissions & Security (hostAdapter.ts, external-stubs)                                                                 │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ TCC Permission Checks (macOS only)                                                                               │    │
-│  │ - ensureOsPermissions(): Promise<OsPermissionState>                                                              │    │
-│  │   { granted: true } OR { granted: false, accessibility: boolean, screenRecording: boolean }                      │    │
-│  │ - checkAccessibility(): boolean (from Swift)                                                                     │    │
-│  │ - checkScreenRecording(): boolean (from Swift)                                                                   │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Application Allowlist (Exact Bundle ID Match)                                                                    │    │
-│  │ - Sentinel Apps (Terminal, Finder, System Settings, etc.)                                                        │    │
-│  │   → Special dialog/prompt for sensitive apps                                                                     │    │
-│  │ - prepareForAction(allowlistBundleIds): hides all except allowlist                                               │    │
-│  │ - Exact match only (no prefix, no glob) → strict security                                                        │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Sub-Gates (Fine-Grained Control)                                                                                 │    │
-│  │ - pixel_validation: boolean (currently unused future use)                                                        │    │
-│  │ - clipboard_guard: boolean (clipboard verification)                                                              │    │
-│  │ - mouse_animation: boolean (smooth vs teleport)                                                                  │    │
-│  │ - hide_before_action: boolean (hide apps before action)                                                          │    │
-│  │ - auto_target_display: boolean (auto-find app display)                                                           │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                             Claude Code Main Tool Execution Loop                            │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│              User Request / Tool Call (e.g., screenshot, mouse move, key press)             │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                              Computer Use Wrapper (wrapper.tsx)                             │
+│                                                                                             │
+│                           - Feature Gate Check: feature(CHICAGO)?                           │
+│                                                                                             │
+│                  - Sub-gate Checks: pixel_validation, clipboard_guard, etc.                 │
+│                                                                                             │
+│                               - Schema Validation (strict Zod)                              │
+│                                                                                             │
+│                              - Error Normalization (isError())                              │
+│                                                                                             │
+│                           - Tool Rendering (human-readable output)                          │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                       Host Adapter (hostAdapter.ts) → Selects Backend                       │
+│                                                                                             │
+│                        getComputerUseHostAdapter() → single instance                        │
+│                                                                                             │
+│                          - getSubGates(): { pixel_validation, ... }                         │
+│                                                                                             │
+│                        - isDisabled(): boolean (checks feature gate)                        │
+│                                                                                             │
+│                          - ensureOsPermissions(): OsPermissionState                         │
+│                                                                                             │
+│                       - executor: ComputerExecutor (Native or Zavora)                       │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               ├──────────────────────────────────────────────────────────────────────┐
+                                               │                                                                      │
+                                     "Backend Selection ↓"                                                  "Backend Selection ↓"
+                                               │                                                                      │
+                                               ▼                                                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────┐
+│                                                                                             │     │                                  │
+│                                 Native Backend (macOS only)                                 │     │        Zavora MCP Backend        │
+│                                                                                             │     │                                  │
+│                                  (Swift/Rust native helper)                                 │     │      (MCP protocol, any OS)      │
+│                                                                                             │     │                                  │
+│                                   - Native JSON Lines pipe                                  │     │       - MCP client/server        │
+│                                                                                             │     │                                  │
+│                                     - Direct CGEventTap                                     │     │       - MCP protocol calls       │
+│                                                                                             │     │                                  │
+│                                  - CoreGraphics screenshot                                  │     │       - Delegate to Zavora       │
+│                                                                                             │     │                                  │
+│                                     - CGWindowList hide                                     │     │       - Different cleanup        │
+│                                                                                             │     │                                  │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘     └─────────────────┬────────────────┘
+                                               │                                                                      │
+                                               │                                                                      │
+                                "↓ Common Executor Interface"                                                         │
+                                               │                                                                      │
+                                               ▼                                                                      │
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐                       │
+│                                                                                             │                       │
+│                           ComputerExecutor Interface (executor.ts)                          │                       │
+│                                                                                             │        "↓ Common Executor Interface"
+│                          - screenshot() → capture, resize, metadata                         │                       │
+│                                                                                             │                       │
+│                        - moveAndSettle(x,y) → move mouse, settle 50ms                       │                       │
+│                                                                                             │                       │
+│                      - animatedMove() → smooth ease-out-cubic, max 0.5s                     │                       │
+│                                                                                             │                       │
+│                  - holdKey(keys) → press keys, release on cleanup if failed                 │                       │
+│                                                                                             │                       │
+│                   - typeViaClipboard(text) → copy/paste with verification,                  │◄──────────────────────┘
+│                                                                                             │
+│                                   restore original clipboard                                │
+│                                                                                             │
+│                 - withModifiers(mods, fn) → hold mods, call fn, release mods                │
+│                                                                                             │
+│                 - prepareForAction(allowlist, display?) → hide unlisted apps                │
+│                                                                                             │
+│          - resolvePrepareCapture(allowlist, preferredDisplay, autoResolve, doHide)          │
+│                                                                                             │
+│                 - previewHideSet(allowlist, display?) → show what would hide                │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                             Common Types & Constants (common.ts)                            │
+│                                                                                             │
+│                            - CLI_HOST_BUNDLE_ID (surrogate host)                            │
+│                                                                                             │
+│                     - getTerminalBundleId(): detects terminal bundle ID                     │
+│                                                                                             │
+│                          (env.__CFBundleIdentifier or fallback table)                       │
+│                                                                                             │
+│              - Coordinate conversion (logical ↔ physical, with display offset)              │
+│                                                                                             │
+│       - targetImageSize(): API resize constraints (max 1568x1568, total pixels ≤1.15M)      │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                        Native Helper Communication (nativeHelper.ts)                        │
+│                                                                                             │
+│                      NativeHelperClient (ChildProcess JSON Lines pipe)                      │
+│                                                                                             │
+│                    - constructor(child): spawns Swift/Rust helper binary                    │
+│                                                                                             │
+│                      - request<T>(method, params, options): Promise<T>                      │
+│                                                                                             │
+│                        - writes NDJSON to stdin: { id, method, params }                     │
+│                                                                                             │
+│                      - reads NDJSON from stdout: { id, ok, result/error }                   │
+│                                                                                             │
+│                    - options: signal (AbortSignal), timeoutMs (default 30s)                 │
+│                                                                                             │
+│                    - onEvent(event, listener): listens for escape events                    │
+│                                                                                             │
+│                    - close(): stdin.end(), wait 250ms, SIGKILL if needed                    │
+│                                                                                             │
+│                      - stderr: silently consumed (no logging, privacy)                      │
+│                                                                                             │
+│                        Lazy Loading (swiftLoader.ts, inputLoader.ts)                        │
+│                                                                                             │
+│                   - requireComputerUseSwift(): dynamic import on first use                  │
+│                                                                                             │
+│                   - requireComputerUseInput(): dynamic import on first use                  │
+│                                                                                             │
+│                         - Non-computer-use turns pay NO loading cost                        │
+│                                                                                             │
+│                               Drain RunLoop (drainRunLoop.ts)                               │
+│                                                                                             │
+│                    - Wraps *all* Swift helper calls (window events work)                    │
+│                                                                                             │
+│                             - drainRunLoop(fn, cu?): Promise<T>                             │
+│                                                                                             │
+│                  - Internal: pump setInterval(drainTick, 1ms) while fn runs                 │
+│                                                                                             │
+│                                - TIMEOUT_MS = 30s (max wait)                                │
+│                                                                                             │
+│                       - pending counter: multiple calls share the pump                      │
+│                                                                                             │
+│               - Orphan promises: attached catch() to avoid unhandled rejection              │
+│                                                                                             │
+│                 Native Executor Implementation (native code, not TypeScript)                │
+│                                                                                             │
+│                         - OpenComputerUseHelper.swift (macOS Swift)                         │
+│                                                                                             │
+│                                 - Rust helper (some parts?)                                 │
+│                                                                                             │
+│                       - CGEventTap for global ESC hotkey (PI defense)                       │
+│                                                                                             │
+│                       - CoreGraphics for screenshot & window hide/show                      │
+│                                                                                             │
+│                              - NSEvent for mouse/keyboard input                             │
+│                                                                                             │
+│                            - CGRequestAccess for TCC permissions                            │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                   Session Lock & Concurrency Control (computerUseLock.ts)                   │
+│                                                                                             │
+│                    Cross-Process File Lock (prevents multiple instances)                    │
+│                                                                                             │
+│               - Lock Path: join(getClaudeConfigHomeDir(), “computer-use.lock”)              │
+│                                                                                             │
+│                      - Atomic Create: writeFile with flag “wx” (O_EXCL)                     │
+│                                                                                             │
+│                     - Lock Content: JSON { sessionId, pid, acquiredAt }                     │
+│                                                                                             │
+│                 - PID Liveness Check: process.kill(pid, 0) (no signal sent)                 │
+│                                                                                             │
+│                 - Stale Recovery: PID dead OR lock damaged → delete & retry                 │
+│                                                                                             │
+│                - Zero-Syscall Check: isLockHeldLocally() (process holds lock)               │
+│                                                                                             │
+│                                        Lock Functions                                       │
+│                                                                                             │
+│              - checkComputerUseLock(): CheckResult (free/held-by-self/blocked)              │
+│                                                                                             │
+│               - tryAcquireComputerUseLock(): AcquireResult (acquired/blocked)               │
+│                                                                                             │
+│                    - acquired.fresh: boolean (whether we just acquired it)                  │
+│                                                                                             │
+│                         - releaseComputerUseLock(): Promise<boolean>                        │
+│                                                                                             │
+│                      - registerLockCleanup(): process exit cleanup hook                     │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                          ESC Hotkey & Abort Control (escHotkey.ts)                          │
+│                                                                                             │
+│                          Global ESC Hotkey (CGEventTap, macOS only)                         │
+│                                                                                             │
+│                       - registerEscHotkey(onEscape): Promise<boolean>                       │
+│                                                                                             │
+│                       - Returns false if no permissions (accessibility)                     │
+│                                                                                             │
+│                     - Injects ESC key globally when pressed → abort action                  │
+│                                                                                             │
+│                            - unregisterEscHotkey(): Promise<void>                           │
+│                                                                                             │
+│                           - notifyExpectedEscape(): Promise<void>                           │
+│                                                                                             │
+│                      - 100ms window where model-generated ESC is ignored                    │
+│                                                                                             │
+│                     (PI defense: model can't inject ESC to close dialogs)                   │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                        Turn Cleanup (cleanup.ts) – Called at 3 points                       │
+│                                                                                             │
+│                                    Cleanup Trigger Points                                   │
+│                                                                                             │
+│                              1. Natural turn end (stopHooks.ts)                             │
+│                                                                                             │
+│                                2. Streaming abort (query.ts)                                │
+│                                                                                             │
+│                              3. Tool execution abort (query.ts)                             │
+│                                                                                             │
+│                   Cleanup Steps (isolation, failure doesn't block others)                   │
+│                                                                                             │
+│                    1. unhideComputerUseApps(hiddenBundleIds, timeout 5s)                    │
+│                                                                                             │
+│                    - restore hidden apps, 5s timeout (doesn't wait forever)                 │
+│                                                                                             │
+│                          2. closeComputerUseBackend() (Zavora only)                         │
+│                                                                                             │
+│                      3. unregisterEscHotkey() (best effort, catch/log)                      │
+│                                                                                             │
+│                        4. releaseComputerUseLock() (if held locally)                        │
+│                                                                                             │
+│                                      AppState Tracking                                      │
+│                                                                                             │
+│                  - AppState.computerUseMcpState.hiddenDuringTurn: string[]                  │
+│                                                                                             │
+│                                (remember which apps to unhide)                              │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                   Permissions & Security (hostAdapter.ts, external-stubs)                   │
+│                                                                                             │
+│                              TCC Permission Checks (macOS only)                             │
+│                                                                                             │
+│                     - ensureOsPermissions(): Promise<OsPermissionState>                     │
+│                                                                                             │
+│   { granted: true } OR { granted: false, accessibility: boolean, screenRecording: boolean } │
+│                                                                                             │
+│                         - checkAccessibility(): boolean (from Swift)                        │
+│                                                                                             │
+│                        - checkScreenRecording(): boolean (from Swift)                       │
+│                                                                                             │
+│                        Application Allowlist (Exact Bundle ID Match)                        │
+│                                                                                             │
+│                  - Sentinel Apps (Terminal, Finder, System Settings, etc.)                  │
+│                                                                                             │
+│                           → Special dialog/prompt for sensitive apps                        │
+│                                                                                             │
+│              - prepareForAction(allowlistBundleIds): hides all except allowlist             │
+│                                                                                             │
+│                  - Exact match only (no prefix, no glob) → strict security                  │
+│                                                                                             │
+│                               Sub-Gates (Fine-Grained Control)                              │
+│                                                                                             │
+│                  - pixel_validation: boolean (currently unused future use)                  │
+│                                                                                             │
+│                     - clipboard_guard: boolean (clipboard verification)                     │
+│                                                                                             │
+│                       - mouse_animation: boolean (smooth vs teleport)                       │
+│                                                                                             │
+│                   - hide_before_action: boolean (hide apps before action)                   │
+│                                                                                             │
+│                    - auto_target_display: boolean (auto-find app display)                   │
+│                                                                                             │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-computer-use-design.mmd#d002 -->
 ```text
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Typical Computer Use Turn (Screenshot Example)                                                                          │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ 1. Pre-Flight Checks & Lock Acquisition                                                                          │    │
-│  │    ├─→ feature(CHICAGO)? false → skip (gate closed)                                                              │    │
-│  │    ├─→ getComputerUseHostAdapter().isDisabled() → skip                                                           │    │
-│  │    ├─→ checkComputerUseLock():                                                                                   │    │
-│  │    │   ├─→ blocked → tell user "another instance is controlling"                                                 │    │
-│  │    │   ├─→ held-by-self → reuse without reacquiring                                                              │    │
-│  │    │   └─→ free → tryAcquireComputerUseLock()                                                                    │    │
-│  │    ├─→ acquire success → registerLockCleanup() (process exit hook)                                               │    │
-│  │    ├─→ ensureOsPermissions():                                                                                    │    │
-│  │    │   ├─→ { granted: false } → show TCC dialog → user must grant                                                │    │
-│  │    │   └─→ { granted: true } → proceed                                                                           │    │
-│  │    └─→ registerEscHotkey(onEscape = abortController.abort):                                                      │    │
-│  │        ├─→ returns false → log warning, continue without ESC abort                                               │    │
-│  │        └─→ returns true → ESC will abort current action                                                          │    │
-│  │                                                                                                                  │    │
-│  │ 2. Prepare for Action (Hide Unlisted Apps)                                                                       │    │
-│  │    ├─→ resolvePrepareCapture(allowlistBundleIds, preferredDisplay,                                               │    │
-│  │    │                          autoResolve = true, doHide = true)                                                 │    │
-│  │    │   ├─→ findWindowDisplays(allowlist) → find which display app is on                                          │    │
-│  │    │   ├─→ autoResolve to main display if not found                                                              │    │
-│  │    │   ├─→ remember displayResolvedForApps in session context                                                    │    │
-│  │    │   └─→ prepareForAction() → actually hide apps                                                               │    │
-│  │    ├─→ withoutTerminal(allowed) → filter out terminal bundle ID                                                  │    │
-│  │    │   (terminal is surrogate host, never hidden, never in screenshot)                                           │    │
-│  │    ├─→ getTerminalBundleId() → prefer env.__CFBundleIdentifier                                                   │    │
-│  │    │   fallback to table mapping terminal → bundle ID                                                            │    │
-│  │    ├─→ save hiddenBundleIds to AppState.computerUseMcpState.hiddenDuringTurn                                     │    │
-│  │    └─→ all Swift calls wrapped in drainRunLoop() → window events work                                            │    │
-│  │                                                                                                                  │    │
-│  │ 3. Execute Action (Screenshot)                                                                                   │    │
-│  │    ├─→ executor.screenshot(allowlistBundleIds, display?)                                                         │    │
-│  │    │   ├─→ hides unlisted apps again (idempotent?)                                                               │    │
-│  │    │   ├─→ captures screenshot via CoreGraphics                                                                  │    │
-│  │    │   ├─→ calculates targetImageSize(): max 1568x1568, ≤1.15M pixels                                            │    │
-│  │    │   ├─→ resizes image to target dimensions                                                                    │    │
-│  │    │   ├─→ attaches metadata: display_origin, physical_size, scale,                                              │    │
-│  │    │   │                     normalized_bounds, etc.                                                             │    │
-│  │    │   └─→ returns ScreenshotResult { data, metadata }                                                           │    │
-│  │    ├─→ wrapper renders human-readable output (image, dimensions)                                                 │    │
-│  │    └─→ error during action? → go to "Failure Cleanup" below                                                      │    │
-│  │                                                                                                                  │    │
-│  │ 4. Success / Turn Natural End → CleanupComputerUseAfterTurn()                                                    │    │
-│  │    ├─→ (also called at streaming abort and tool execution abort)                                                 │    │
-│  │    ├─→ STEP 1: unhideComputerUseApps(hiddenDuringTurn, timeout 5s)                                               │    │
-│  │    │   ├─→ restore hidden apps via Swift                                                                         │    │
-│  │    │   ├─→ Promise.race([unhide, timeoutAfter(5s)]) → don't wait                                                 │    │
-│  │    │   └─→ catch/log error, continue to next steps                                                               │    │
-│  │    ├─→ STEP 2: closeComputerUseBackend() (Zavora only)                                                           │    │
-│  │    ├─→ STEP 3: unregisterEscHotkey() (best effort, catch/log)                                                    │    │
-│  │    ├─→ STEP 4: releaseComputerUseLock() (if held locally)                                                        │    │
-│  │    └─→ clear AppState.computerUseMcpState.hiddenDuringTurn                                                       │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Failure Cleanup (e.g., screenshot fails mid-way)                                                                 │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ holdKey() / drag() / withModifiers() partial failure:                                                            │    │
-│  │ → executor releases all pressed keys IN REVERSE ORDER,                                                           │    │
-│  │   mouse button always released; original error rethrown                                                          │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ typeViaClipboard() failure:                                                                                      │    │
-│  │ → restores ORIGINAL clipboard content first, then rethrows                                                       │    │
-│  │   (never leaves partial content in clipboard)                                                                    │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ ANY error (network, permission, timeout, abort):                                                                 │    │
-│  │ → still calls cleanupComputerUseAfterTurn() at end of turn                                                       │    │
-│  │   → unhide apps, unregister hotkey, release lock                                                                 │    │
-│  │   → cleanup steps isolated: one fails doesn't block others                                                       │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Mouse & Keyboard Input Flow (with Failure Recovery)                                                                     │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ holdKey(keys: string[]): Promise<void>                                                                           │    │
-│  │ 1. Press keys one by one in order                                                                                │    │
-│  │ 2. IF ANY STEP FAILS (throws):                                                                                   │    │
-│  │    → RELEASE ALL PRESSED KEYS IN REVERSE ORDER                                                                   │    │
-│  │    → rethrow original error                                                                                      │    │
-│  │ 3. Success: return; caller responsible for releasing later                                                       │    │
-│  │    (usually via withModifiers() or finally block)                                                                │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ withModifiers(mods: string[], fn: () => Promise<T>): Promise<T>                                                  │    │
-│  │ 1. holdKey(mods) → press modifiers                                                                               │    │
-│  │ 2. try { await fn() } → call user function                                                                       │    │
-│  │ 3. finally { releasePressed(mods) } → ALWAYS release, even if fn throws                                          │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ typeViaClipboard(text: string): Promise<void>                                                                    │    │
-│  │ 1. SAVE ORIGINAL clipboard content first                                                                         │    │
-│  │ 2. Write text to clipboard                                                                                       │    │
-│  │ 3. READ BACK clipboard to VERIFY content matches                                                                 │    │
-│  │ 4. IF VERIFY FAILS:                                                                                              │    │
-│  │    → restore original clipboard first                                                                            │    │
-│  │    → throw error (never paste bad content)                                                                       │    │
-│  │ 5. VERIFY OK: sleep 100ms (let app catch up)                                                                     │    │
-│  │ 6. Press Cmd+V (paste)                                                                                           │    │
-│  │ 7. FINALLY: RESTORE ORIGINAL clipboard content no matter what                                                    │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ animatedMove(x, y, mouseAnimationEnabled): Promise<void>                                                         │    │
-│  │ 1. mouseAnimationEnabled? false → teleport directly                                                              │    │
-│  │ 2. true → ease-out-cubic animation, max duration 0.5s                                                            │    │
-│  │ 3. moveAndSettle(x,y) at end → wait 50ms for events to settle                                                    │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Native Helper JSON Lines Protocol & Timeouts                                                                            │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ NativeHelperClient.request<T>(method, params, options): Promise<T>                                               │    │
-│  │ Request (writes to child stdin):                                                                                 │    │
-│  │   { id: uuid(), method: string, params?: object }\n                                                              │    │
-│  │ Response (reads from child stdout):                                                                              │    │
-│  │   Success: { id: same uuid, ok: true, result: T }\n                                                              │    │
-│  │   Error:   { id: same uuid, ok: false, error: string }\n                                                         │    │
-│  │ Event (child pushes asynchronously):                                                                             │    │
-│  │   Escape: { event: "escape" }\n → calls onEscape listeners                                                       │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Timeout & Abort                                                                                                  │    │
-│  │ - Default timeout: 30s (TIMEOUT_MS in drainRunLoop too)                                                          │    │
-│  │ - options.timeoutMs: override default                                                                            │    │
-│  │ - options.signal: AbortSignal → cancel request                                                                   │    │
-│  │ - Timeout/abort: cleanup pending map, timer, listeners                                                           │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ Clean Shutdown (close())                                                                                         │    │
-│  │ - stdin.end() → tell helper to exit gracefully                                                                   │    │
-│  │ - wait 250ms → let helper cleanup                                                                                │    │
-│  │ - still running? → child.kill("SIGKILL") → force kill                                                            │    │
-│  │ - stderr: silently consumed (no logging, privacy)                                                                │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-│  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    │
-│  │ drainRunLoop<T>(fn: () => Promise<T>, cu?): Promise<T>                                                           │    │
-│  │ 1. retain(): pending++, no pump yet → start setInterval(drainTick, 1ms)                                          │    │
-│  │ 2. Promise.race([fn(), timeoutAfter(30s)])                                                                       │    │
-│  │ 3. release(): pending--, pending <= 0 → clearInterval                                                            │    │
-│  │ 4. Orphan promises from drainTick: attach empty catch()                                                          │    │
-│  │    to avoid unhandledRejection crashes                                                                           │    │
-│  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐                      ┌─────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────────┐
+│                                                                         │                      │                                                                         │     │                                                                    │
+│              Typical Computer Use Turn (Screenshot Example)             │                      │           Mouse & Keyboard Input Flow (with Failure Recovery)           │     │            Native Helper JSON Lines Protocol & Timeouts            │
+│                                                                         │                      │                                                                         │     │                                                                    │
+└────────────────────────────────────┬────────────────────────────────────┘                      └────────────────────────────────────┬────────────────────────────────────┘     └──────────────────────────────────┬─────────────────────────────────┘
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     ▼                                                                                                ▼                                                                             ▼
+┌─────────────────────────────────────────────────────────────────────────┐                      ┌─────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────────┐
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                 1. Pre-Flight Checks & Lock Acquisition                 │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│              - feature(CHICAGO)? false → skip (gate closed)             │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│            - getComputerUseHostAdapter().isDisabled() → skip            │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                        - checkComputerUseLock():                        │                      │                                                                         │     │ NativeHelperClient.request<T>(method, params, options): Promise<T> │
+│                                                                         │                      │                  holdKey(keys: string[]): Promise<void>                 │     │                                                                    │
+│          - blocked → tell user “another instance is controlling”        │                      │                                                                         │     │                  Request (writes to child stdin):                  │
+│                                                                         │                      │                    1. Press keys one by one in order                    │     │                                                                    │
+│                 - held-by-self → reuse without reacquiring              │                      │                                                                         │     │           { id: uuid(), method: string, params?: object }          │
+│                                                                         │                      │                      2. IF ANY STEP FAILS (throws):                     │     │                                                                    │
+│                    - free → tryAcquireComputerUseLock()                 │                      │                                                                         │     │                Response (reads from child stdout):                 │
+│                                                                         │                      │                → RELEASE ALL PRESSED KEYS IN REVERSE ORDER              │     │                                                                    │
+│      - acquire success → registerLockCleanup() (process exit hook)      │                      │                                                                         │     │           Success: { id: same uuid, ok: true, result: T }          │
+│                                                                         │                      │                          → rethrow original error                       │     │                                                                    │
+│                         - ensureOsPermissions():                        │                      │                                                                         │     │         Error:   { id: same uuid, ok: false, error: string }       │
+│                                                                         │                      │        3. Success: return; caller responsible for releasing later       │     │                                                                    │
+│          - { granted: false } → show TCC dialog → user must grant       │                      │                                                                         │     │                Event (child pushes asynchronously):                │
+│                                                                         │                      │               (usually via withModifiers() or finally block)            │     │                                                                    │
+│                       - { granted: true } → proceed                     │                      │                                                                         │     │        Escape: { event: “escape” } → calls onEscape listeners      │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│          - registerEscHotkey(onEscape = abortController.abort):         │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│         - returns false → log warning, continue without ESC abort       │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│               - returns true → ESC will abort current action            │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+└────────────────────────────────────┬────────────────────────────────────┘                      └────────────────────────────────────┬────────────────────────────────────┘     └──────────────────────────────────┬─────────────────────────────────┘
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     ▼                                                                                                ▼                                                                             ▼
+┌─────────────────────────────────────────────────────────────────────────┐                      ┌─────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────────┐
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                2. Prepare for Action (Hide Unlisted Apps)               │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│      - resolvePrepareCapture(allowlistBundleIds, preferredDisplay,      │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                     autoResolve = true, doHide = true)                  │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│       - findWindowDisplays(allowlist) → find which display app is on    │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                 - autoResolve to main display if not found              │                      │                                                                         │     │                          Timeout & Abort                           │
+│                                                                         │                      │     withModifiers(mods: string[], fn: () => Promise<T>): Promise<T>     │     │                                                                    │
+│            - remember displayResolvedForApps in session context         │                      │                                                                         │     │      - Default timeout: 30s (TIMEOUT_MS in drainRunLoop too)       │
+│                                                                         │                      │                    1. holdKey(mods) → press modifiers                   │     │                                                                    │
+│                 - prepareForAction() → actually hide apps               │                      │                                                                         │     │               - options.timeoutMs: override default                │
+│                                                                         │                      │                2. try { await fn() } → call user function               │     │                                                                    │
+│        - withoutTerminal(allowed) → filter out terminal bundle ID       │                      │                                                                         │     │           - options.signal: AbortSignal → cancel request           │
+│                                                                         │                      │ 3. finally { releasePressed(mods) } → ALWAYS release, even if fn throws │     │                                                                    │
+│      (terminal is surrogate host, never hidden, never in screenshot)    │                      │                                                                         │     │       - Timeout/abort: cleanup pending map, timer, listeners       │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│        - getTerminalBundleId() → prefer env.__CFBundleIdentifier        │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│               fallback to table mapping terminal → bundle ID            │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│ - save hiddenBundleIds to AppState.computerUseMcpState.hiddenDuringTurn │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│     - all Swift calls wrapped in drainRunLoop() → window events work    │                      │                                                                         │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+└────────────────────────────────────┬────────────────────────────────────┘                      └────────────────────────────────────┬────────────────────────────────────┘     └──────────────────────────────────┬─────────────────────────────────┘
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     │                                                                                                │                                                                             │
+                                     ▼                                                                                                ▼                                                                             ▼
+┌─────────────────────────────────────────────────────────────────────────┐                      ┌─────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────────┐
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                      3. Execute Action (Screenshot)                     │                      │              typeViaClipboard(text: string): Promise<void>              │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│           - executor.screenshot(allowlistBundleIds, display?)           │                      │                 1. SAVE ORIGINAL clipboard content first                │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                                                                    │
+│                 - hides unlisted apps again (idempotent?)               │                      │                        2. Write text to clipboard                       │     │                                                                    │
+│                                                                         │                      │                                                                         │     │                      Clean Shutdown (close())                      │
+│                   - captures screenshot via CoreGraphics                │                      │             3. READ BACK clipboard to VERIFY content matches            │     │                                                                    │
+│                                                                         │                      │                                                                         │     │           - stdin.end() → tell helper to exit gracefully           │
+│        - calculates targetImageSize(): max 1568x1568, ≤1.15M pixels     │                      │                           4. IF VERIFY FAILS:                           │     │                                                                    │
+│                                                                         ├───────────┐          │                                                                         ├──┐  │                 - wait 250ms → let helper cleanup                  ├──────────────────────────────────────────┐
+│                    - resizes image to target dimensions                 │           │          │                     → restore original clipboard first                  │  │  │                                                                    │                                          │
+│                                                                         │           │          │                                                                         │  │  │       - still running? → child.kill(“SIGKILL”) → force kill        │                                          │
+│         - attaches metadata: display_origin, physical_size, scale,      │           │          │                  → throw error (never paste bad content)                │  │  │                                                                    │                                          │
+│                                                                         │           │          │                                                                         │  │  │         - stderr: silently consumed (no logging, privacy)          │                                          │
+│                           normalized_bounds, etc.                       │           │          │               5. VERIFY OK: sleep 100ms (let app catch up)              │  │  │                                                                    │                                          │
+│                                                                         │           │          │                                                                         │  │  │                                                                    │                                          │
+│               - returns ScreenshotResult { data, metadata }             │  error during action │                          6. Press Cmd+V (paste)                         │  │  │                                                                    │                                          │
+│                                                                         │           │          │                                                                         │  │  │                                                                    │                                          │
+│       - wrapper renders human-readable output (image, dimensions)       │           │          │      7. FINALLY: RESTORE ORIGINAL clipboard content no matter what      │  │  │                                                                    │                                          │
+│                                                                         │           │          │                                                                         │  │  │                                                                    │                                          │
+└────────────────────────────────────┬────────────────────────────────────┘           │          └─────────────────────────────────────────────────────────────────────────┘  │  └────────────────────────────────────────────────────────────────────┘                                          │
+                                     │                                                │                                                                                       │                                                                                                                  │
+                                     │                                                │                                                                                       │                                                                                                                  │
+                        Success / Turn Natural End                                    └───────────────────────────────────────────────┐                                       └─────────────────────────────────────┐                                                                            │
+                                     │                                                                                                │                                                                             │                                                                            │
+                                     ▼                                                                                                ▼                                                                             ▼                                                                            ▼
+┌─────────────────────────────────────────────────────────────────────────┐                      ┌─────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │                      │                                                                         │     │                                                                    │     │                                                                         │
+│                                                                         │                      │             Failure Cleanup (e.g., screenshot fails mid-way)            │     │                                                                    │     │                                                                         │
+│                     4. CleanupComputerUseAfterTurn()                    │                      │                                                                         │     │                                                                    │     │                                                                         │
+│                                                                         │                      │          holdKey() / drag() / withModifiers() partial failure:          │     │                                                                    │     │                                                                         │
+│       - (also called at streaming abort and tool execution abort)       │                      │                                                                         │     │                                                                    │     │                                                                         │
+│                                                                         │                      │          → executor releases all pressed keys IN REVERSE ORDER,         │     │                                                                    │     │                                                                         │
+│      - STEP 1: unhideComputerUseApps(hiddenDuringTurn, timeout 5s)      │                      │                                                                         │     │                                                                    │     │          drainRunLoop<T>(fn: () => Promise<T>, cu?): Promise<T>         │
+│                                                                         │                      │           mouse button always released; original error rethrown         │     │                                                                    │     │                                                                         │
+│                      - restore hidden apps via Swift                    │                      │                                                                         │     │      animatedMove(x, y, mouseAnimationEnabled): Promise<void>      │     │ 1. retain(): pending++, no pump yet → start setInterval(drainTick, 1ms) │
+│                                                                         │                      │                       typeViaClipboard() failure:                       │     │                                                                    │     │                                                                         │
+│          - Promise.race([unhide, timeoutAfter(5s)]) → don't wait        │                      │                                                                         │     │        1. mouseAnimationEnabled? false → teleport directly         │     │                2. Promise.race([fn(), timeoutAfter(30s)])               │
+│                                                                         │                      │        → restores ORIGINAL clipboard content first, then rethrows       │     │                                                                    │     │                                                                         │
+│                 - catch/log error, continue to next steps               │                      │                                                                         │     │       2. true → ease-out-cubic animation, max duration 0.5s        │     │          3. release(): pending--, pending <= 0 → clearInterval          │
+│                                                                         │                      │                (never leaves partial content in clipboard)              │     │                                                                    │     │                                                                         │
+│            - STEP 2: closeComputerUseBackend() (Zavora only)            │                      │                                                                         │     │   3. moveAndSettle(x,y) at end → wait 50ms for events to settle    │     │         4. Orphan promises from drainTick: attach empty catch()         │
+│                                                                         │                      │             ANY error (network, permission, timeout, abort):            │     │                                                                    │     │                                                                         │
+│         - STEP 3: unregisterEscHotkey() (best effort, catch/log)        │                      │                                                                         │     │                                                                    │     │                    to avoid unhandledRejection crashes                  │
+│                                                                         │                      │        → still calls cleanupComputerUseAfterTurn() at end of turn       │     │                                                                    │     │                                                                         │
+│           - STEP 4: releaseComputerUseLock() (if held locally)          │                      │                                                                         │     │                                                                    │     │                                                                         │
+│                                                                         │                      │               → unhide apps, unregister hotkey, release lock            │     │                                                                    │     │                                                                         │
+│          - clear AppState.computerUseMcpState.hiddenDuringTurn          │                      │                                                                         │     │                                                                    │     │                                                                         │
+│                                                                         │                      │          → cleanup steps isolated: one fails doesn't block others       │     │                                                                    │     │                                                                         │
+│                                                                         │                      │                                                                         │     │                                                                    │     │                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘                      └─────────────────────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
