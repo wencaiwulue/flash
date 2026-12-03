@@ -332,8 +332,8 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 │  │ 2. Create AbortController                  │   1s Global Timeout  │   │  │
 │  │    setTimeout(1000, ac.abort) →──────────→ │  ┌──────────────────┐│   │  │
 │  │                                            │  │ Abort when done  ││   │  │
-│  │  3. Step 1: User Input Attachments         │  │ clearTimeout()   ││   │  │
-│  │     (Parallel)                             │  │                  ││   │  │
+│  │  3. Step 1: User Input Attachments         │  │                  ││   │  │
+│  │     (Parallel)                             │  │ clearTimeout()   ││   │  │
 │  │    ├─ maybe(at-mentioned-files)            │  └──────────────────┘│   │  │
 │  │    ├─ maybe(mcp-resources)                 └──────────────────────┘   │  │
 │  │    ├─ maybe(agent-mentions)                                           │  │

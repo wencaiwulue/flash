@@ -517,11 +517,16 @@ export default {
 │ │ Preflight     │ │ │ │ 项目MCP检测 │   │ │ │ 仅展示名称  │   │
 │ │ Theme选择     │ │ │ │ hooks检测   │   │ │ │ 不展示值    │   │
 │ │ API Key审批   │ │ │ │ bash权限    │   │ │ └─────────────┘   │
-│ │ OAuth Flow    │ │ │ │ apiKeyHelper│   │ │ otelHeaders       │
-│ │ Security Notes│ │ │ │ aws/gcp命令 │   │ │ 危险env变量       │
-│ │ Terminal Setup│ │ │ └─────────────┘   │ │ claude-code-hint  │
-│ └───────────────┘ │ │ globalConfig      │ │ 标签              │
-│                   │ │ 持久化            │ │ (non-home持久化， │
+│ │ OAuth Flow    │ │ │ │ apiKeyHelper│   │ │                   │
+│ │ Security Notes│ │ │ │ aws/gcp命令 │   │ │                   │
+│ │ Terminal Setup│ │ │ └─────────────┘   │ │                   │
+│ └───────────────┘ │ │                   │ │ otelHeaders       │
+│                   │ │                   │ │ 危险env变量       │
+│                   │ │                   │ │ claude-code-hint  │
+│                   │ │                   │ │ 标签              │
+│                   │ │ globalConfig      │ │                   │
+│                   │ │ 持久化            │ │                   │
+│                   │ │                   │ │ (non-home持久化， │
 │                   │ │                   │ │ home仅内存)       │
 │                   │ │                   │ │                   │
 └───────────────────┘ └───────────────────┘ └───────────────────┘

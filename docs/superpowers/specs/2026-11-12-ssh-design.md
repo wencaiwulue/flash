@@ -178,8 +178,8 @@ SSH Session 创建（主流程）：
 ┌──────────────┐   ┌──────────┐   ┌────────────┐   ┌──────────┐   ┌──────────┐ │                │
 │ ssh process  │──▶│ notify   │──▶│ invalidate │──▶│ schedule │──▶│ reconnect│ │                │
 │ closes       │   │ delivery │   │ permissions│   │ reconnect│──▶│ (3 max,  │ │                │
-│              │   │          │   │            │   │(exponen  │   │ exponenti│ │                │
-│              │   │          │   │            │   │tial)     │   │ al)      │ │                │
+│              │   │ unknown  │   │            │   │(exponen) │   │ exponenti│ │                │
+│              │   │          │   │            │   │          │   │ al)      │ │                │
 └──────────────┘   └──────────┘   └────────────┘   └──────────┘   └──────────┘ │                │
                                                                                │                │
                                                           ▼                    │                │
