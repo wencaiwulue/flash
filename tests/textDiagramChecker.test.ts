@@ -319,6 +319,60 @@ test('uses geometric distance when neither corner aligns for a side-by-side bott
   ])
 })
 
+test('checks fan-out arrows against child box centers', () => {
+  const valid = [
+    '┌─────────────────────────────────────────────────────────────────┐',
+    '│     ┌─────┴─────┐                                               │',
+    '│      ▼           ▼                                              │',
+    '│ ┌─────────┐ ┌─────────┐                                         │',
+    '│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │',
+    '│ └────┬────┘ └────┬────┘                                         │',
+    '│      │           │                                              │',
+    '│      └─────┬─────┘                                              │',
+    '│            ▼                                                    │',
+    '└─────────────────────────────────────────────────────────────────┘',
+  ].join('\n')
+  expect(checkTextDiagram('fanout-valid.md', `\`\`\`text\n${valid}\n\`\`\`\n`)).toEqual([])
+  const invalidLines = valid.split('\n')
+  const arrow = [...invalidLines[2]]
+  arrow[19] = ' '
+  arrow[18] = '▼'
+  invalidLines[2] = arrow.join('')
+  const invalid = invalidLines.join('\n')
+  expect(checkTextDiagram('fanout-invalid.md', `\`\`\`text\n${invalid}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({
+      code: 'CONNECTOR_COLUMN_MISMATCH', line: 4, expectedColumn: 19, actualColumn: 18,
+    }),
+  ])
+})
+
+test('checks fan-in endpoints against the outermost child connectors', () => {
+  const invalidLines = [
+    '┌─────────────────────────────────────────────────────────────────┐',
+    '│     ┌─────┴─────┐                                               │',
+    '│      ▼           ▼                                              │',
+    '│ ┌─────────┐ ┌─────────┐                                         │',
+    '│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │',
+    '│ └────┬────┘ └────┬────┘                                         │',
+    '│      │           │                                              │',
+    '│      └─────┬─────┘                                              │',
+    '│            ▼                                                    │',
+    '└─────────────────────────────────────────────────────────────────┘',
+  ]
+  const source = invalidLines.map((line, index) => {
+    if (index !== 7) return line
+    const merge = [...line]
+    merge[19] = '─'
+    merge[18] = '┘'
+    return merge.join('')
+  }).join('\n')
+  expect(checkTextDiagram('fanin-invalid.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({
+      code: 'CONNECTOR_COLUMN_MISMATCH', line: 9, expectedColumn: 19, actualColumn: 18,
+    }),
+  ])
+})
+
 test('repository Markdown text diagrams have no alignment diagnostics', async () => {
   const repositoryRoot = resolve(import.meta.dir, '..')
   const diagnostics: ReturnType<typeof checkTextDiagram> = []

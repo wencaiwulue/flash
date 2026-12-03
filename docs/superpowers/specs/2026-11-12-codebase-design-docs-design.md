@@ -375,7 +375,7 @@ bun scripts/check-design-docs.ts [--require-approved]
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
-         ▼               ▼               ▼
+         ▼                   ▼                   ▼
 ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
 │  docs/          │ │  src/           │ │  tests/         │
 │  architecture/  │ │   (源码根)      │ │   (测试根)      │
@@ -482,7 +482,7 @@ bun scripts/check-design-docs.ts [--require-approved]
 
 ### 4.14 文本框线图只读校验
 
-`textDiagramChecker.ts` 对无语言标记及 `text`、`txt`、`plaintext`、`ascii` fenced block 建立终端显示列，检查矩形边框、唯一竖直连接和明确树形前缀。其他语言块用于保存源码或测试 fixture，不进入图形检查。`check-text-diagrams.ts` 负责 Git Markdown 发现、读取、稳定诊断和 `0/1/2` 退出码，不写文件。
+`textDiagramChecker.ts` 对无语言标记及 `text`、`txt`、`plaintext`、`ascii` fenced block 建立终端显示列，检查矩形边框、唯一竖直连接、明确扇出/扇入和树形前缀。扇出箭头对应子框中心，扇入外端对应最外子框连接列，活动外框侧边不计为分支箭头。其他语言块用于保存源码或测试 fixture，不进入图形检查。`check-text-diagrams.ts` 负责 Git Markdown 发现、读取、稳定诊断和 `0/1/2` 退出码，不写文件。
 
 矩形按从后向前的最近合理底边配对；同一行所有活动框的左右边界与实际竖线做单调最小代价匹配，允许嵌套、并排和同列共享侧边。扇出/汇流线与混合决策流程不伪装成普通矩形或目录树。该校验只证明排版坐标一致，不证明流程语义正确。完整工程决策见 [全仓 Markdown 文本框线图对齐与只读校验设计](2026-12-02-text-diagram-alignment-design.md)。
 

@@ -353,6 +353,62 @@ function firstDifference(expected: number[], actual: number[]): { expected?: num
   return {}
 }
 
+function checkFanoutConnections(path: string, lines: DisplayLine[], boxes: Box[]): TextDiagramDiagnostic[] {
+  const diagnostics: TextDiagramDiagnostic[] = []
+  const connectorsOutsideBoxSides = (lineIndex: number): number[] => {
+    const sideColumns = boxes
+      .filter(box => box.top.index < lineIndex && lineIndex < box.bottom.index)
+      .flatMap(box => [box.top.left, box.top.right])
+    return connectorColumns(lines[lineIndex]).filter(column => !sideColumns.includes(column))
+  }
+  for (let index = 0; index < lines.length; index++) {
+    const tops = findBorders(lines[index], index, '┌', '┐')
+      .filter(top => isFanoutTop(top, lines))
+    for (const top of tops) {
+      const arrowIndex = top.index + 1
+      const childIndex = top.index + 2
+      if (childIndex >= lines.length) continue
+      const arrows = connectorsOutsideBoxSides(arrowIndex)
+      const children = findBorders(lines[childIndex], childIndex, '┌', '┐')
+      if (arrows.length < 2 || arrows.length !== children.length) continue
+      for (let child = 0; child < children.length; child++) {
+        const expectedColumn = Math.round((children[child].left + children[child].right) / 2)
+        const actualColumn = arrows[child]
+        if (actualColumn === expectedColumn) continue
+        diagnostics.push({
+          path, line: lines[arrowIndex].number, code: 'CONNECTOR_COLUMN_MISMATCH',
+          message: 'fan-out arrow does not meet child box center',
+          expectedColumn, actualColumn,
+        })
+      }
+    }
+
+    if (index < 2) continue
+    const merges = findBorders(lines[index], index, '└', '┘')
+      .filter(bottom => isMergeBottom(bottom) || borderPoints(bottom, new Set(['┬'])).length > 0)
+    for (const merge of merges) {
+      const connectors = connectorsOutsideBoxSides(index - 1)
+      if (connectors.length < 2) continue
+      const childBottoms = findBorders(lines[index - 2], index - 2, '└', '┘')
+      const childPoints = childBottoms.flatMap(bottom => borderPoints(bottom, new Set(['┬'])))
+        .sort((a, b) => a - b)
+      if (childPoints.length !== connectors.length
+        || childPoints.some((column, point) => column !== connectors[point])) continue
+      for (const side of ['left', 'right'] as const) {
+        const expectedColumn = side === 'left' ? connectors[0] : connectors[connectors.length - 1]
+        const actualColumn = side === 'left' ? merge.left : merge.right
+        if (actualColumn === expectedColumn) continue
+        diagnostics.push({
+          path, line: lines[index].number, code: 'CONNECTOR_COLUMN_MISMATCH',
+          message: `fan-in ${side} endpoint does not meet outermost child connector`,
+          expectedColumn, actualColumn,
+        })
+      }
+    }
+  }
+  return diagnostics
+}
+
 function checkTreePrefixes(
   path: string,
   lines: DisplayLine[],
@@ -429,6 +485,7 @@ export function checkTextDiagram(path: string, content: string): TextDiagramDiag
     const rectangles = analyzeRectangles(block, path, lines)
     diagnostics.push(...rectangles.diagnostics)
     diagnostics.push(...checkConnectors(path, lines, rectangles.boxes))
+    diagnostics.push(...checkFanoutConnections(path, lines, rectangles.boxes))
     diagnostics.push(...checkTreePrefixes(path, lines, rectangles.boxes))
   }
   return diagnostics

@@ -1096,7 +1096,7 @@ export function emitTaskTerminatedSdk(taskId, status, opts): void
 └────────────────────────┬────────────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────┐
-         ▼               ▼               ▼
+         ▼                   ▼                   ▼
 ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
 │  QueryEngine    │ │  ~/.claude/     │ │  其他子系统     │
 │  (query-core)   │ │  sessions/      │ │  (settings/     │

@@ -358,7 +358,7 @@ export const ModelUsageSchema = lazySchema(() =>
 └──────────────────────────┬──────────────────────────────────────┘
                            │
          ┌─────────────────┼─────────────────┐
-         ▼                 ▼                 ▼
+          ▼                    ▼                    ▼
 ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
 │  src/entrypoints/│ │  src/entrypoints/│ │  src/entrypoints/│
 │  sdk/coreSchemas │ │  sdk/controlSche │ │  sdk/settingsTy  │
