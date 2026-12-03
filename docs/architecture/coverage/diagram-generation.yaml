@@ -1,0 +1,5 @@
+schema_version: 1
+spec_id: diagram-generation
+spec: ../../superpowers/specs/2026-12-03-mermaid-ascii-generation-design.md
+status: draft
+groups: []

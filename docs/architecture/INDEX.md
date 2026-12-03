@@ -7,6 +7,7 @@
 | Spec ID | Batch | Status | Design | Coverage |
 |---|---:|---|---|---|
 | `documentation-system` | 0 | draft | [文档系统注册、覆盖与校验设计](../superpowers/specs/2026-11-12-codebase-design-docs-design.md) | [coverage](coverage/documentation-system.yaml) |
+| `diagram-generation` | 0 | draft | [Mermaid 源图与 mermaid-ascii 生成式文本渲染设计](../superpowers/specs/2026-12-03-mermaid-ascii-generation-design.md) | [coverage](coverage/diagram-generation.yaml) |
 | `plugins` | 0 | draft | [Plugins 插件发现、加载与生命周期设计](../superpowers/specs/2026-11-12-plugins-design.md) | [coverage](coverage/plugins.yaml) |
 | `query-core` | 0 | draft | [Query Core 对话与工具执行设计](../superpowers/specs/2026-11-12-query-core-design.md) | [coverage](coverage/query-core.yaml) |
 | `sdk-query-sessions` | 0 | draft | [SDK Query、Session、控制面与 Checkpoint 设计](../superpowers/specs/2026-11-12-sdk-query-sessions-design.md) | [coverage](coverage/sdk-query-sessions.yaml) |
