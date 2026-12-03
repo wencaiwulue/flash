@@ -1,0 +1,13 @@
+%% @diagram d001
+flowchart TD
+  A["bytes received"] --> B["JSON parse / control key normalization"]
+  B --> C["control_response | control_request（原路径，不变）"]
+  C --> D["strict user envelope validation"]
+  D -->|"invalid"| X["rejected + debug/system diagnostic → 不入队"]
+  D -->|"valid"| E["source routing"]
+  E -->|"remote_message"| F["image normalize → attachment resolve"]
+  E -->|"github_webhook"| G["trusted metadata check → sanitize"]
+  F --> H["UUID echo/replay dedup"]
+  G --> H
+  H --> I["enqueue(prompt, bridgeOrigin, origin)"]
+  I --> J["normal query drain"]

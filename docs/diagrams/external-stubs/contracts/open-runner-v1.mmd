@@ -1,0 +1,14 @@
+%% @diagram d001
+flowchart LR
+  Q["queued"] --> L["leased"] --> R["running"]
+  R --> S["succeeded"]
+  R --> F["failed"]
+  R --> C["cancelled"]
+  L -->|"retry_wait"| W["retry_wait"]
+  R -->|"cancel_requested"| C
+  L -->|"lease expired 且有剩余 attempt"| W
+  L -->|"lease expired 且无剩余 attempt"| F
+  W --> Q
+  W --> S
+  W --> F
+  W --> C

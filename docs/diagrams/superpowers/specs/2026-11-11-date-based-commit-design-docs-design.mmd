@@ -1,0 +1,12 @@
+%% @diagram d001
+flowchart TD
+  A["Git 历史（SHA、日期、parent、diff）"] --> B["显式结构化记录（slug、设计、引用、步骤、验收）"]
+  B --> C["记录/引用/命名/质量校验"]
+  C -->|"失败"| X["停止，不生成替代正文"]
+  C -->|"成功"| D["统一命名与渲染"]
+  D --> S["SPEC"]
+  D --> P["PLAN"]
+  D --> I["INDEX + JSON"]
+  S --> E["只读 checker 比较磁盘文件并发现孤儿"]
+  P --> E
+  I --> E

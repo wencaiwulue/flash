@@ -133,19 +133,95 @@ async function prepareInboundMessage(
 
 ## 4. 状态机
 
+<!-- text-diagram: docs/diagrams/external-stubs/contracts/inbound-envelope.mmd#d001 -->
 ```text
-bytes received
-  → JSON parse / control key normalization
-  → control_response | control_request（原路径，不变）
-  → strict user envelope validation
-       ├─ invalid → rejected + debug/system diagnostic → 不入队
-       └─ valid
-            → source routing
-                 ├─ remote_message → image normalize → attachment resolve
-                 └─ github_webhook → trusted metadata check → sanitize
-            → UUID echo/replay dedup
-            → enqueue(prompt, bridgeOrigin, origin)
-            → normal query drain
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│                   bytes received                   │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│       JSON parse / control key normalization       │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│ control_response | control_request（原路径，不变） │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│          strict user envelope validation           │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           ├─────────────────────────────────────────────────┐
+                           │                                                 │
+                       "invalid"                                          "valid"
+                           │                                                 │
+                           ▼                                                 ▼
+┌────────────────────────────────────────────────────┐     ┌───────────────────────────────────┐
+│                                                    │     │                                   │
+│    rejected + debug/system diagnostic → 不入队     │     │           source routing          │
+│                                                    │     │                                   │
+└────────────────────────────────────────────────────┘     └─────────────────┬─────────────────┘
+                                                                             │
+                           ┌─────────────────────────────────────────────────┤
+                           │                                                 │
+                   "remote_message"                                  "github_webhook"
+                           │                                                 │
+                           ▼                                                 ▼
+┌────────────────────────────────────────────────────┐     ┌───────────────────────────────────┐
+│                                                    │     │                                   │
+│        image normalize → attachment resolve        │     │ trusted metadata check → sanitize │
+│                                                    │     │                                   │
+└──────────────────────────┬─────────────────────────┘     └─────────────────┬─────────────────┘
+                           │                                                 │
+                           │                                                 │
+                           │                                                 │
+                           │                                                 │
+                           ▼                                                 │
+┌────────────────────────────────────────────────────┐                       │
+│                                                    │                       │
+│               UUID echo/replay dedup               │◄──────────────────────┘
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│       enqueue(prompt, bridgeOrigin, origin)        │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│                 normal query drain                 │
+│                                                    │
+└────────────────────────────────────────────────────┘
 ```
 
 附件单文件下载失败沿用现有 best-effort 行为，正文仍可入队并记录缺失附件；但附件 envelope 非法、webhook sanitizer 失败、严格内容校验失败均不得入队。重复 UUID 在入队前去重，重连不能重复触发模型 turn。

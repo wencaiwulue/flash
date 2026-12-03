@@ -1,0 +1,19 @@
+%% @diagram d001
+flowchart TD
+  A["disabled/unconfigured"] --> B["select explicit backend"]
+  B --> C["load backend + enumerate real tools"]
+  C --> D["OS/backend permission preflight"]
+  D -->|"unavailable/denied"| X["failed（不切换后端）"]
+  D -->|"ready"| E["acquire/check lock → resolve target/display"]
+  E --> F["permission request（每次按 scope）"]
+  F -->|"denied/aborted"| G["cleanup → ready/failed"]
+  F -->|"granted"| H["screenshot/action dispatch"]
+  H -->|"success + metadata"| I["ready"]
+  H -->|"structured error"| J["cleanup → ready with error"]
+  H -->|"user Escape/abort"| K["cancel → cleanup → ready"]
+  I --> L["turn end"]
+  J --> L
+  K --> L
+  G --> L
+  L --> M["unhide native apps / close Zavora session resources"]
+  M --> N["unregister native hotkey / stop backend controls → release lock"]

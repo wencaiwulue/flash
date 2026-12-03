@@ -1,0 +1,15 @@
+%% @diagram d001
+flowchart TD
+  A["Bash permission evaluation"] --> B["deterministic exact deny / existing gates（原顺序）"]
+  B --> C["collect prompt rules"]
+  C -->|"无规则"| D["原确定性权限路径"]
+  C -->|"有规则"| E["parallel deny + ask sideQuery"]
+  E --> F["forced tool response"]
+  F --> G["local schema + description-index validation"]
+  G -->|"valid high deny"| H["deny"]
+  G -->|"valid high ask"| I["ask + existing suggestions"]
+  G -->|"unavailable（且无有效 deny）"| J["ask（人工）"]
+  G -->|"no high match"| D
+  J -->|"若出现人工 ask 且有 allow descriptions"| K["speculative/parallel allow sideQuery"]
+  K -->|"valid high allow + shouldContinue"| L["auto allow"]
+  K -->|"其他结果/失败/abort/用户已操作"| J

@@ -1,0 +1,12 @@
+%% @diagram d001
+flowchart TD
+  A["disabled"] --> B["user enables --chrome or /chrome"]
+  B --> C["endpoint/profile preflight"]
+  C -->|"invalid/non-loopback/no Chrome"| X["failed（无浏览器回退）"]
+  C -->|"valid"| D["connecting CDP"]
+  D --> E["attached/default-context-restored"]
+  E --> F["list existing tabs → ready"]
+  F --> G["tool call active ⇄ ready"]
+  G --> H["CDP disconnected → disconnected（保留 profile/tabs）"]
+  H -->|"用户 reconnect"| D
+  G --> I["MCP close/disconnect → detached（不销毁默认 context）"]
