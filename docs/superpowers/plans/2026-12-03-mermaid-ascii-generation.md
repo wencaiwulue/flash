@@ -20,6 +20,7 @@
 - 不改变产品运行时、bundled 行为或 external-stubs 协议；不删除有语义的节点文字。唯一既有删除例外是 git-integration 的孤立第三箭头。
 - 测试判定使用退出码 0 且无 `Failed test files`；提交尾部为 `Co-Authored-By: Kimi <noreply@moonshot.cn>`。
 - 不暂存用户已有 upstream-config 未跟踪文件；不把 `/tmp` 中的研究/迁移辅助提交到仓库。
+- 本计划文档自身在仓库扫描范围内：文内出现的标记示例一律写成转义或拆分形式（`&lt;!--`、`'<' + '!--'`、`<![-][-]`），避免被 `generate:diagrams --check` 当作真实生成标记。
 
 ## File Structure
 
@@ -37,7 +38,7 @@
 
 1. 用 `bun run check:diagrams -- <文件...>` 读取当前块边界；逐块人工把原节点、边、标题和标签写成 Mermaid，不能按旧坐标机械翻译。
 2. 在对应 `docs/diagrams/...mmd` 中按原顺序添加 `%% @diagram dNNN` 和源图；已有 ID 不重排。
-3. 在 Markdown 每个旧块前添加 `<!-- text-diagram: <源路径>#<ID> -->`，随后运行 `bun run generate:diagrams -- <文件...>`，让生成器替换代码块。
+3. 在 Markdown 每个旧块前添加 HTML 注释生成标记（`&lt;!-- text-diagram: <源路径>#<ID> --&gt;`，实际写入时 `&lt;`/`&gt;` 为字面 `<`/`>`），随后运行 `bun run generate:diagrams -- <文件...>`，让生成器替换代码块。
 4. 逐块检查生成结果和 `git diff`，核对文字标签与流向；随后运行 `bun run generate:diagrams -- --check <文件...>` 和 `bun run check:diagrams -- <文件...>`。
 5. 只暂存本任务列出的 Markdown 和对应 `.mmd` 源文件并提交；不得暂存三个用户 upstream-config 未跟踪文件。
 
@@ -78,7 +79,7 @@ test('parses multiple source diagrams and generated markers', () => {
   expect(diagrams[0].mermaid).toContain('A[Start] --> B[End]')
   const marker = parseGeneratedMarker(
     'docs/example.md',
-    '<!-- text-diagram: docs/diagrams/example.mmd#d001 -->',
+    '<' + '!-- text-diagram: docs/diagrams/example.mmd#d001 -->',
   )
   expect(marker).toEqual({
     documentPath: 'docs/example.md',
@@ -92,8 +93,8 @@ test('parses multiple source diagrams and generated markers', () => {
 test('rejects duplicate IDs, empty diagrams, malformed markers, and missing targets', () => {
   expect(() => parseDiagramSource('x.mmd', '%% @diagram d001\n')).toThrow('empty diagram')
   expect(() => parseDiagramSource('x.mmd', `${source}\n%% @diagram d001\nflowchart LR\nX --> Y`)).toThrow('duplicate diagram id')
-  expect(() => parseGeneratedMarker('x.md', '<!-- text-diagram: bad -->')).toThrow('invalid generated marker')
-  const marker = parseGeneratedMarker('x.md', '<!-- text-diagram: x.mmd#d001 -->')
+  expect(() => parseGeneratedMarker('x.md', '<' + '!-- text-diagram: bad -->')).toThrow('invalid generated marker')
+  const marker = parseGeneratedMarker('x.md', '<' + '!-- text-diagram: x.mmd#d001 -->')
   expect(() => buildDiagramMapping([], [marker])).toThrow('missing source')
 })
 ```
@@ -120,7 +121,7 @@ export interface GeneratedMarker {
 }
 
 const DIAGRAM_HEADER = /^%%\s*@diagram\s+([a-z0-9-]+)\s*$/
-const MARKER = /^<!--\s*text-diagram:\s+(\S+)#([a-z0-9-]+)\s+-->\s*$/
+const MARKER = /^<![-][-]\s*text-diagram:\s+(\S+)#([a-z0-9-]+)\s+-->\s*$/
 
 export function parseDiagramSource(sourcePath: string, content: string): DiagramSource[] {
   const result: DiagramSource[] = []
@@ -389,7 +390,7 @@ function fixture(): { cwd: string; document: string } {
   const source = join(cwd, 'docs/diagrams/example.mmd')
   mkdirSync(dirname(document), { recursive: true })
   writeFileSync(source, '%% @diagram d001\nflowchart TD\nA --> B\n')
-  writeFileSync(document, `<!-- text-diagram: docs/diagrams/example.mmd#d001 -->\n\`\`\`text\nold\n\`\`\`\n`)
+  writeFileSync(document, '<' + '!-- text-diagram: docs/diagrams/example.mmd#d001 -->' + '\n\`\`\`text\nold\n\`\`\`\n')
   for (const args of [['init', '-q'], ['add', '.']]) {
     const result = Bun.spawnSync({ cmd: ['git', ...args], cwd, stdout: 'pipe', stderr: 'pipe' })
     if (result.exitCode !== 0) throw new Error(result.stderr.toString())
@@ -471,7 +472,7 @@ export async function generateDiagrams(options: Options): Promise<DiagramDiagnos
     const lines = content.split('\n')
     const targets: Array<{ marker: GeneratedMarker; start: number; end: number }> = []
     for (let index = 0; index < lines.length; index++) {
-      if (!lines[index].includes('<!--') || !lines[index].includes('text-diagram:')) continue
+      if (!lines[index].includes('<' + '!--') || !lines[index].includes('text-diagram:')) continue
       const marker = parseGeneratedMarker(path, lines[index])
       if (lines[index + 1] !== '```text') {
         diagnostics.push({ code: 'MISSING_TEXT_FENCE', path, message: `line ${index + 2}` })
