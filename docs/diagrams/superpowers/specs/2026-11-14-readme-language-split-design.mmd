@@ -1,0 +1,9 @@
+%% @diagram d001
+flowchart TD
+  ROOT["GitHub/源码根目录或解包目录"] --> OPEN1["打开 README.md"]
+  OPEN1 --> R1["阅读英文正文"]
+  OPEN1 --> R2["点击 [简体中文](README.zh-CN.md)"]
+  R2 --> R2a["同目录中文文件"]
+  R2a --> R2b["点击 [English](README.md) 可返回"]
+  ROOT --> OPEN2["直接打开 README.zh-CN.md"]
+  OPEN2 --> O2a["获得相同逻辑章节和命令，而不是精简版"]
