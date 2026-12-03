@@ -197,7 +197,10 @@ import {
 import { getLastCacheSafeParams } from 'src/utils/forkedAgent.js'
 import { getAccountInformation } from 'src/utils/auth.js'
 import { OAuthService } from 'src/services/oauth/index.js'
-import { installOAuthTokens } from 'src/cli/handlers/auth.js'
+import {
+  installSDKOAuthTokens,
+  startSDKOAuthFlow,
+} from 'src/entrypoints/sdk/auth.js'
 import { getAPIProvider } from 'src/utils/model/providers.js'
 import type { HookCallbackMatcher } from 'src/types/hooks.js'
 import { AwsAuthStatusManager } from 'src/utils/awsAuthStatusManager.js'
@@ -245,7 +248,10 @@ import {
   runElicitationHooks,
   runElicitationResultHooks,
 } from 'src/services/mcp/elicitationHandler.js'
-import { executeNotificationHooks } from 'src/utils/hooks.js'
+import {
+  executeMessageDisplayHooks,
+  executeNotificationHooks,
+} from 'src/utils/hooks.js'
 import {
   ElicitRequestSchema,
   ElicitationCompleteNotificationSchema,
@@ -956,13 +962,28 @@ export async function runHeadless(
         throw new Error('No messages returned')
       }
       switch (lastMessage.subtype) {
-        case 'success':
+        case 'success': {
+          // MessageDisplay (upstream 2.1.311): headless emits a single display
+          // event (index=0, final=true, delta=full text). displayContent
+          // replaces the rendered text only; exit 2 / failure shows the
+          // original. GAP: REPL streaming deltas not wired (needs turn/message
+          // tracking in the streaming layer).
+          let displayResult = lastMessage.result
+          const messageId = crypto.randomUUID()
+          for await (const r of executeMessageDisplayHooks({
+            turn_id: messageId,
+            message_id: messageId,
+            index: 0,
+            final: true,
+            delta: lastMessage.result,
+          })) {
+            if (r.displayContent) displayResult = r.displayContent
+          }
           writeToStdout(
-            lastMessage.result.endsWith('\n')
-              ? lastMessage.result
-              : lastMessage.result + '\n',
+            displayResult.endsWith('\n') ? displayResult : displayResult + '\n',
           )
           break
+        }
         case 'error_during_execution':
           writeToStdout(`Execution error`)
           break
@@ -3574,25 +3595,22 @@ export function runHeadlessStreaming(
             urlResolver = resolve
           })
 
-          const flow = service
-            .startOAuthFlow(
-              async (manualUrl, automaticUrl) => {
-                // automaticUrl is always defined when skipBrowserOpen is set;
-                // the signature is optional only for the existing single-arg callers.
-                urlResolver({ manualUrl, automaticUrl: automaticUrl! })
-              },
-              {
-                loginWithClaudeAi: loginWithClaudeAi ?? true,
-                skipBrowserOpen: true,
-              },
-            )
+          const flow = startSDKOAuthFlow(
+            service,
+            loginWithClaudeAi,
+            async (manualUrl, automaticUrl) => {
+              // automaticUrl is always defined when skipBrowserOpen is set;
+              // the signature is optional only for the existing single-arg callers.
+              urlResolver({ manualUrl, automaticUrl: automaticUrl! })
+            },
+          )
             .then(async tokens => {
               // installOAuthTokens: performLogout (clear stale state) →
               // store profile → saveOAuthTokensIfNeeded → clearOAuthTokenCache
               // → clearAuthRelatedCaches. After this resolves, the memoized
               // getClaudeAIOAuthTokens in this process is invalidated; the
               // next API call re-reads keychain/file and works. No respawn.
-              await installOAuthTokens(tokens)
+              await installSDKOAuthTokens(tokens)
               logEvent('tengu_oauth_success', {
                 loginWithClaudeAi: loginWithClaudeAi ?? true,
               })

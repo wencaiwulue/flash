@@ -14,10 +14,14 @@ import type {
 import { getCwd } from '../cwd.js'
 import { isEnvTruthy } from '../envUtils.js'
 import type { SettingSource } from '../settings/constants.js'
-import { SETTING_SOURCES } from '../settings/constants.js'
+import {
+  getEnabledSettingSources,
+  SETTING_SOURCES,
+} from '../settings/constants.js'
 import {
   getSettings_DEPRECATED,
   getSettingsFilePathForSource,
+  getSettingsForSource,
   getUseAutoModeDuringPlan,
   hasAutoModeOptIn,
 } from '../settings/settings.js'
@@ -683,6 +687,29 @@ function isSymlinkTo({
     : false
 }
 
+function getDefaultPermissionModeFromSettings(): PermissionMode | undefined {
+  const enabledSources = new Set(getEnabledSettingSources())
+  for (let i = SETTING_SOURCES.length - 1; i >= 0; i--) {
+    const source = SETTING_SOURCES[i]!
+    if (!enabledSources.has(source)) continue
+    const sourceMode = getSettingsForSource(source)?.permissions
+      ?.defaultMode as PermissionMode | undefined
+    if (!sourceMode) continue
+    if (
+      (source === 'projectSettings' || source === 'localSettings') &&
+      (sourceMode === 'auto' || sourceMode === 'bypassPermissions')
+    ) {
+      logForDebugging(
+        `Ignoring settings defaultMode "${sourceMode}" from ${source}; auto and bypassPermissions require user, managed, or --settings`,
+        { level: 'warn' },
+      )
+      continue
+    }
+    return sourceMode
+  }
+  return undefined
+}
+
 /**
  * Safely convert CLI flags to a PermissionMode
  */
@@ -740,8 +767,8 @@ export function initialPermissionModeFromCLI({
       orderedModes.push(parsedMode)
     }
   }
-  if (settings.permissions?.defaultMode) {
-    const settingsMode = settings.permissions.defaultMode as PermissionMode
+  const settingsMode = getDefaultPermissionModeFromSettings()
+  if (settingsMode) {
     // CCR only supports acceptEdits and plan — ignore other defaultModes from
     // settings (e.g. bypassPermissions would otherwise silently grant full
     // access in a remote environment).
@@ -1430,12 +1457,28 @@ export async function checkAndDisableBypassPermissions(
   void gracefulShutdown(1, 'bypass_permissions_disabled')
 }
 
+export function shouldSetAutoModeFlagCli({
+  enableAutoMode,
+  permissionModeCli,
+  permissionMode,
+}: {
+  enableAutoMode: boolean
+  permissionModeCli: string | undefined
+  permissionMode: PermissionMode
+}): boolean {
+  return Boolean(
+    enableAutoMode ||
+      permissionModeCli === 'auto' ||
+      permissionMode === 'auto' ||
+      (!permissionModeCli &&
+        getDefaultPermissionModeFromSettings() === 'auto'),
+  )
+}
+
 export function isDefaultPermissionModeAuto(): boolean {
-  if (feature('TRANSCRIPT_CLASSIFIER')) {
-    const settings = getSettings_DEPRECATED() || {}
-    return settings.permissions?.defaultMode === 'auto'
-  }
-  return false
+  return feature('TRANSCRIPT_CLASSIFIER')
+    ? getDefaultPermissionModeFromSettings() === 'auto'
+    : false
 }
 
 /**

@@ -54,7 +54,6 @@ import { logError } from './log.js'
 import { createSystemMessage, createUserMessage } from './messages.js'
 import { getMainLoopModel } from './model/model.js'
 import { isTranscriptMessage } from './sessionStorage.js'
-import { getSettings_DEPRECATED } from './settings/settings.js'
 import { jsonStringify } from './slowOperations.js'
 import { asSystemPrompt } from './systemPromptType.js'
 import {
@@ -65,6 +64,10 @@ import {
   getOAuthHeaders,
   type SessionResource,
 } from './teleport/api.js'
+import {
+  resolveDefaultEnvironment,
+  selectFallbackEnvironment,
+} from './teleport/environmentSelection.js'
 import { fetchEnvironments } from './teleport/environments.js'
 import { createAndUploadGitBundle } from './teleport/gitBundle.js'
 
@@ -1325,10 +1328,9 @@ export async function teleportToRemote(options: {
     // Prefer anthropic_cloud environments over byoc: anthropic_cloud environments (e.g. "Default")
     // are the standard compute environments with full repo access, whereas byoc environments
     // (e.g. "monorepo") are user-owned compute that may not support the current repository.
-    const settings = getSettings_DEPRECATED()
     const defaultEnvironmentId = options.useDefaultEnvironment
       ? undefined
-      : settings?.remote?.defaultEnvironmentId
+      : resolveDefaultEnvironment().id
     let cloudEnv = environments.find(env => env.kind === 'anthropic_cloud')
     // When the caller opts out of their configured default, do not fall
     // through to a BYOC env that may not support the current repo or the
@@ -1355,9 +1357,7 @@ export async function teleportToRemote(options: {
         environments.find(
           env => env.environment_id === defaultEnvironmentId,
         )) ||
-      cloudEnv ||
-      environments.find(env => env.kind !== 'bridge') ||
-      environments[0]
+      selectFallbackEnvironment(environments)
 
     if (!selectedEnvironment) {
       logError(new Error('No environments available for session creation'))

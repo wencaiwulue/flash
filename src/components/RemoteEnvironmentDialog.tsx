@@ -7,11 +7,19 @@ import { useKeybinding } from '../keybindings/useKeybinding.js'
 import { toError } from '../utils/errors.js'
 import { logError } from '../utils/log.js'
 import {
+  getEnabledSettingSources,
   getSettingSourceName,
   type SettingSource,
 } from '../utils/settings/constants.js'
-import { updateSettingsForSource } from '../utils/settings/settings.js'
-import { getEnvironmentSelectionInfo } from '../utils/teleport/environmentSelection.js'
+import {
+  getSettingsForSource,
+  updateSettingsForSource,
+} from '../utils/settings/settings.js'
+import {
+  getEnvironmentSelectionInfo,
+  resolveDefaultEnvironment,
+  type IgnoredEnvironment,
+} from '../utils/teleport/environmentSelection.js'
 import type { EnvironmentResource } from '../utils/teleport/environments.js'
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js'
 import { Select } from './CustomSelect/select.js'
@@ -28,6 +36,10 @@ type Props = {
 }
 
 type LoadingState = 'loading' | 'updating' | null
+type RemoteEnvironmentSettingSource =
+  | 'userSettings'
+  | 'projectSettings'
+  | 'localSettings'
 
 export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
   const [loadingState, setLoadingState] = useState<LoadingState>('loading')
@@ -36,6 +48,8 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
     useState<EnvironmentResource | null>(null)
   const [selectedEnvironmentSource, setSelectedEnvironmentSource] =
     useState<SettingSource | null>(null)
+  const [ignoredEnvironment, setIgnoredEnvironment] =
+    useState<IgnoredEnvironment | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -47,6 +61,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
         setEnvironments(result.availableEnvironments)
         setSelectedEnvironment(result.selectedEnvironment)
         setSelectedEnvironmentSource(result.selectedEnvironmentSource)
+        setIgnoredEnvironment(result.ignoredEnvironment)
         setLoadingState(null)
       } catch (err) {
         if (cancelled) return
@@ -77,14 +92,77 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       return
     }
 
-    updateSettingsForSource('localSettings', {
-      remote: {
-        defaultEnvironmentId: selectedEnv.environment_id,
-      },
-    })
+    const enabledSources = new Set(getEnabledSettingSources())
+    if (!enabledSources.has('userSettings')) {
+      setError('Cannot select a remote environment: user settings are disabled')
+      setLoadingState(null)
+      return
+    }
 
+    // Write the trusted user selection first. If that fails, leave repository
+    // overrides untouched. Later cleanup failures roll back earlier writes so
+    // the dialog never reports a selection that the resolver will not use.
+    const writes: Array<{
+      source: RemoteEnvironmentSettingSource
+      value: string | undefined
+      previous: string | undefined
+    }> = [
+      {
+        source: 'userSettings',
+        value: selectedEnv.environment_id,
+        previous: getSettingsForSource('userSettings')?.remote
+          ?.defaultEnvironmentId,
+      },
+    ]
+    for (const source of ['projectSettings', 'localSettings'] as const) {
+      if (!enabledSources.has(source)) continue
+      const previous =
+        getSettingsForSource(source)?.remote?.defaultEnvironmentId
+      if (previous !== undefined) {
+        writes.push({ source, value: undefined, previous })
+      }
+    }
+
+    const applied: typeof writes = []
+    for (const write of writes) {
+      const result = updateSettingsForSource(write.source, {
+        remote: { defaultEnvironmentId: write.value },
+      })
+      if (result.error) {
+        logError(result.error)
+        const rollbackErrors: string[] = []
+        for (const appliedWrite of [...applied].reverse()) {
+          const rollback = updateSettingsForSource(appliedWrite.source, {
+            remote: { defaultEnvironmentId: appliedWrite.previous },
+          })
+          if (rollback.error) {
+            logError(rollback.error)
+            rollbackErrors.push(
+              `${getSettingSourceName(appliedWrite.source)}: ${rollback.error.message}`,
+            )
+          }
+        }
+        setError(
+          `Failed to update ${getSettingSourceName(write.source)} settings: ${result.error.message}` +
+            (rollbackErrors.length > 0
+              ? `; rollback also failed for ${rollbackErrors.join(', ')}`
+              : ''),
+        )
+        setLoadingState(null)
+        return
+      }
+      applied.push(write)
+    }
+
+    const effective = resolveDefaultEnvironment()
+    const precedenceNote =
+      effective.id !== undefined &&
+      effective.id !== selectedEnv.environment_id &&
+      effective.source !== undefined
+        ? ` — note: ${getSettingSourceName(effective.source)} settings pin ${effective.id}, which takes precedence here`
+        : ''
     onDone(
-      `Set default remote environment to ${chalk.bold(selectedEnv.name)} (${selectedEnv.environment_id})`,
+      `Set default remote environment to ${chalk.bold(selectedEnv.name)} (${selectedEnv.environment_id})${precedenceNote}`,
     )
   }
 
@@ -110,6 +188,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
   if (!selectedEnvironment) {
     return (
       <Dialog title={DIALOG_TITLE} subtitle={SETUP_HINT} onCancel={onDone}>
+        <IgnoredEnvironmentWarning ignoredEnvironment={ignoredEnvironment} />
         <Text>No remote environments available.</Text>
       </Dialog>
     )
@@ -120,6 +199,7 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
     return (
       <SingleEnvironmentContent
         environment={selectedEnvironment}
+        ignoredEnvironment={ignoredEnvironment}
         onDone={onDone}
       />
     )
@@ -131,10 +211,26 @@ export function RemoteEnvironmentDialog({ onDone }: Props): React.ReactNode {
       environments={environments}
       selectedEnvironment={selectedEnvironment}
       selectedEnvironmentSource={selectedEnvironmentSource}
+      ignoredEnvironment={ignoredEnvironment}
       loadingState={loadingState}
       onSelect={handleSelect}
       onCancel={onDone}
     />
+  )
+}
+
+function IgnoredEnvironmentWarning({
+  ignoredEnvironment,
+}: {
+  ignoredEnvironment: IgnoredEnvironment | null
+}): React.ReactNode {
+  if (!ignoredEnvironment) return null
+  return (
+    <Text color="warning">
+      Ignoring self-hosted pool default {ignoredEnvironment.id} from{' '}
+      {getSettingSourceName(ignoredEnvironment.source)} settings; self-hosted
+      pools require user, managed, or --settings.
+    </Text>
   )
 }
 
@@ -153,9 +249,11 @@ function EnvironmentLabel({
 
 function SingleEnvironmentContent({
   environment,
+  ignoredEnvironment,
   onDone,
 }: {
   environment: EnvironmentResource
+  ignoredEnvironment: IgnoredEnvironment | null
   onDone: () => void
 }): React.ReactNode {
   // Handle Enter to continue
@@ -163,6 +261,7 @@ function SingleEnvironmentContent({
 
   return (
     <Dialog title={DIALOG_TITLE} subtitle={SETUP_HINT} onCancel={onDone}>
+      <IgnoredEnvironmentWarning ignoredEnvironment={ignoredEnvironment} />
       <EnvironmentLabel environment={environment} />
     </Dialog>
   )
@@ -172,6 +271,7 @@ function MultipleEnvironmentsContent({
   environments,
   selectedEnvironment,
   selectedEnvironmentSource,
+  ignoredEnvironment,
   loadingState,
   onSelect,
   onCancel,
@@ -179,6 +279,7 @@ function MultipleEnvironmentsContent({
   environments: EnvironmentResource[]
   selectedEnvironment: EnvironmentResource
   selectedEnvironmentSource: SettingSource | null
+  ignoredEnvironment: IgnoredEnvironment | null
   loadingState: LoadingState
   onSelect: (value: string) => void
   onCancel: () => void
@@ -202,6 +303,7 @@ function MultipleEnvironmentsContent({
       onCancel={onCancel}
       hideInputGuide
     >
+      <IgnoredEnvironmentWarning ignoredEnvironment={ignoredEnvironment} />
       <Text dimColor>{SETUP_HINT}</Text>
       {loadingState === 'updating' ? (
         <LoadingState message="Updating…" />

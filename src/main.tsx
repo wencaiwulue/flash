@@ -98,6 +98,7 @@ import {
 import {
   checkHasTrustDialogAccepted,
   getGlobalConfig,
+  getVerbose,
   getRemoteControlAtStartup,
   isAutoUpdaterDisabled,
   saveGlobalConfig,
@@ -249,9 +250,9 @@ import {
   getAutoModeEnabledStateIfCached,
   initializeToolPermissionContext,
   initialPermissionModeFromCLI,
-  isDefaultPermissionModeAuto,
   parseToolListFromCLI,
   removeDangerousPermissions,
+  shouldSetAutoModeFlagCli,
   stripDangerousPermissionsForAutoMode,
   verifyAutoModeGateAccess,
 } from './utils/permissions/permissionSetup.js'
@@ -1898,7 +1899,10 @@ async function run(): Promise<CommanderCommand> {
       // Extract these separately so they can be modified if needed
       let outputFormat = options.outputFormat
       let inputFormat = options.inputFormat
-      let verbose = options.verbose ?? getGlobalConfig().verbose
+      // Upstream 2.1.311 precedence: --verbose CLI flag, then the merged
+      // settings-file value, then the legacy ~/.claude.json value (default
+      // false). viewMode/sticky /focus overrides do not exist in flash.
+      let verbose = getVerbose(options.verbose)
       let print = options.print
       const init = options.init ?? false
       const initOnly = options.initOnly ?? false
@@ -2256,10 +2260,13 @@ async function run(): Promise<CommanderCommand> {
         // Used by verifyAutoModeGateAccess to decide whether to notify on
         // auto-unavailable, and by tengu_auto_mode_config opt-in carousel.
         if (
-          (options as { enableAutoMode?: boolean }).enableAutoMode ||
-          permissionModeCli === 'auto' ||
-          permissionMode === 'auto' ||
-          (!permissionModeCli && isDefaultPermissionModeAuto())
+          shouldSetAutoModeFlagCli({
+            enableAutoMode: Boolean(
+              (options as { enableAutoMode?: boolean }).enableAutoMode,
+            ),
+            permissionModeCli,
+            permissionMode,
+          })
         ) {
           autoModeStateModule?.setAutoModeFlagCli(true)
         }
