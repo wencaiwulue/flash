@@ -109,6 +109,8 @@ interface RectangleAnalysis {
 const HORIZONTAL = new Set(['─', '┬', '┴', '┼', '▼', '▲'])
 const LEFT_SIDE = new Set(['│', '├', '┼'])
 const RIGHT_SIDE = new Set(['│', '┤', '┼'])
+const FANOUT_SPLITS = new Set(['┴', '┼'])
+const MIXED_BLOCK_FANOUT_SPLITS = new Set(['┼'])
 
 function findBorders(
   line: DisplayLine,
@@ -238,9 +240,13 @@ function checkBoxInteriors(
   return diagnostics
 }
 
-function isFanoutTop(top: Border, lines: DisplayLine[]): boolean {
+function isFanoutTop(
+  top: Border,
+  lines: DisplayLine[],
+  splits: ReadonlySet<string> = FANOUT_SPLITS,
+): boolean {
   const hasSplit = [...top.line.cells.entries()].some(([column, segment]) =>
-    column > top.left && column < top.right && (segment === '┴' || segment === '┼'))
+    column > top.left && column < top.right && splits.has(segment))
   return hasSplit && connectorColumns(lines[top.index + 1] ?? { number: 0, text: '', cells: new Map(), width: 0 }).length > 1
 }
 
@@ -363,6 +369,11 @@ function textLabelCenters(line: DisplayLine): number[] {
 
 function checkFanoutConnections(path: string, lines: DisplayLine[], boxes: Box[]): TextDiagramDiagnostic[] {
   const diagnostics: TextDiagramDiagnostic[] = []
+  // In blocks that contain closed rectangles, a `┴` inside a `┌─┐` top is an
+  // edge merging into the box from above, not a fan-out split; only a `┼`
+  // (pass-through junction) may split there. Rectangle-free blocks keep
+  // treating both `┴` and `┼` as open fan-out splits.
+  const splits = boxes.length > 0 ? MIXED_BLOCK_FANOUT_SPLITS : FANOUT_SPLITS
   const connectorsOutsideBoxSides = (lineIndex: number): number[] => {
     const sideColumns = boxes
       .filter(box => box.top.index < lineIndex && lineIndex < box.bottom.index)
@@ -371,7 +382,7 @@ function checkFanoutConnections(path: string, lines: DisplayLine[], boxes: Box[]
   }
   for (let index = 0; index < lines.length; index++) {
     const tops = findBorders(lines[index], index, '┌', '┐')
-      .filter(top => isFanoutTop(top, lines))
+      .filter(top => isFanoutTop(top, lines, splits))
     for (const top of tops) {
       const arrowIndex = top.index + 1
       const childIndex = top.index + 2

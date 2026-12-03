@@ -328,7 +328,7 @@ test('uses geometric distance when neither corner aligns for a side-by-side bott
 test('checks fan-out arrows against child box centers', () => {
   const valid = [
     '┌─────────────────────────────────────────────────────────────────┐',
-    '│     ┌─────┴─────┐                                               │',
+    '│     ┌─────┼─────┐                                               │',
     '│      ▼           ▼                                              │',
     '│ ┌─────────┐ ┌─────────┐                                         │',
     '│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │',
@@ -394,6 +394,41 @@ test('checks fan-out arrows against text label centers when there are no child b
   expect(checkTextDiagram('labels.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
     expect.objectContaining({ expectedColumn: 19, actualColumn: 18 }),
     expect.objectContaining({ expectedColumn: 31, actualColumn: 27 }),
+  ])
+})
+
+test('treats a merge junction on a box top as an inbound edge in blocks with boxes', () => {
+  const source = [
+    '┌─┐',
+    '│ │',
+    '└─┘',
+    '┌─┴─┐',
+    '▼ ▼',
+    'left  right',
+  ].join('\n')
+  expect(checkTextDiagram('mixed-labels.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
+test('does not fan out from a merge junction on a nested box top', () => {
+  const source = [
+    '┌────────────────────────────────────┐',
+    '│        ┌─────┴─────┐               │',
+    '│        │           │         │     │',
+    '│      await      activeSpawn   misc │',
+    '│        └───────────┘               │',
+    '└────────────────────────────────────┘',
+  ].join('\n')
+  expect(checkTextDiagram('nested-merge.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
+test('still checks open ┴ fan-outs in blocks without rectangles', () => {
+  const source = [
+    '          ┌───────┴────────┐',
+    arrowsAt([10, 27]),
+    '        SPEC               PLAN',
+  ].join('\n')
+  expect(checkTextDiagram('open-fanout.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'CONNECTOR_COLUMN_MISMATCH', expectedColumn: 29, actualColumn: 27 }),
   ])
 })
 
