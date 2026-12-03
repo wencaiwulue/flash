@@ -1,0 +1,40 @@
+%% @diagram d001
+flowchart TD
+  LP["LOCAL PROCESS"] --> M["SSHSessionManager<br/>state: idle/init/…<br/>generation: 1+<br/>pendingPrompts<br/>permissions Map<br/>activeSessionId<br/>reconnect logic"]
+  LP --> AP["sshAuthProxy<br/>Unix socket (0o600)<br/>dev+ino identity validation<br/>upstream TLS pinned<br/>/v1/* only<br/>hop-by-hop header filter<br/>credential injection"]
+  AP -->|"permissions Map"| M
+  LP --> CS["createSSHSession"]
+  CS --> AP
+  CS --> MOD["argv.ts<br/>probe script<br/>build remote command<br/>---------<br/>artifact.ts<br/>load/verify<br/>deploy/cache<br/>sha256 check<br/>---------<br/>openSSH.ts<br/>runCommand<br/>classify failures<br/>redact stderr"]
+  M --> CS
+  MOD -->|"SSH spawn"| SSH["SYSTEM SSH PROCESS (ssh/scp)"]
+  SSH -->|"SSH tunnel"| RH["REMOTE LINUX HOST"]
+  RH --> RB["REMOTE BUN PROCESS (artifact)<br/>stream-json input/output<br/>uses forwarded Unix socket for API calls<br/>sees placeholder credentials only"]
+  RH --> RC["REMOTE CACHE: ~/.cache/claude-code/ssh/<version>-<digest>/"]
+  RH --> RS["REMOTE TEMP SOCKET: /tmp/claude-ssh-<uid>-<random>.sock"]
+
+%% @diagram d002
+flowchart TD
+  T1["SSH Session 创建（主流程）"] --> S1["validate platform & auth"]
+  S1 --> S2["probe remote env"]
+  S2 --> S3["verify artifact (cache?)"]
+  S3 --> S4["deploy artifact (if need)"]
+  S4 --> S5["start proxy & ssh"]
+  S5 --> S6["init session (wait for init)"]
+  S6 --> S7["connected (state)"]
+  T2["失败路径（Host Key 验证失败）"] --> F1["probe remote env"]
+  F1 --> F2["ssh fails (stderr)"]
+  F2 --> F3["classify failure"]
+  F3 --> F4["SSH_HOST_KEY_FAILED error thrown<br/>no retry, throw immediately"]
+  T3["失败路径（连接后网络断开）"] --> G1["ssh process closes"]
+  G1 --> G2["notify delivery unknown"]
+  G2 --> G3["invalidate permissions"]
+  G3 --> G4["schedule reconnect (exponen)"]
+  G4 --> G5["reconnect (3 max, exponential)"]
+  G5 --> G6["success? → reconnecting → connected (new gen)<br/>or fail → disconnected"]
+  T4["取消路径（用户调用 disconnect()）"] --> H1["state becomes disconnecting"]
+  H1 --> H2["send end_sess"]
+  H2 --> H3["graceful wait (2s)"]
+  H3 --> H4["sigkill after 5s"]
+  H4 --> H5["proxy stop"]
+  H5 --> H6["finish disconnected"]

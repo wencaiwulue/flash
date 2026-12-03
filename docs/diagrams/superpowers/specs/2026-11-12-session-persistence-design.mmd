@@ -1,0 +1,219 @@
+%% @diagram d001
+flowchart TD
+  CALL["调用方 (insertMessageChain / recordTranscript)"] --> AE["appendEntry(entry)"]
+  AE -->|sessionFile === null| PE["pendingEntries 暂存（惰性创建）"]
+  AE -->|需要去重| MS["检查 messageSet，已有 UUID 则跳过"]
+  AE --> EW["enqueueWrite(filePath, entry)<br/>创建 Promise，推入队列，scheduleDrain()"]
+  EW --> RP["返回 Promise"]
+  AE --> T["100ms timer 触发或显式 flush"]
+  T --> DW["drainWriteQueue()"]
+  DW --> DW1["遍历 writeQueues 中的所有文件"]
+  DW1 --> DW2["对每个文件，收集队列中的所有条目"]
+  DW2 --> DW3["batch 组装：将条目序列化为 JSONL 行<br/>jsonStringify(entry) + '\n'（lazy stringify，在 drain 时才执行）"]
+  DW3 --> DW4["大文件分块：检查 content 长度，超过 MAX_CHUNK_BYTES 则分片"]
+  DW4 --> AF["appendToFile(filePath, content)<br/>fsAppendFile(filePath, data, { mode: 0o600 })"]
+  AF -->|ENOENT| MK["mkdir 递归创建目录，重试"]
+  DW4 --> RV["resolve 批次中所有条目的 Promise"]
+  DW4 --> CL["清理空队列"]
+
+%% @diagram d002
+flowchart TD
+  T["显式调用 flush() 或 cleanup 时自动 flush"] --> F["flush()"]
+  T --> CH["cleanup handler（退出时）"]
+  CH --> F
+  F -->|flushTimer 存在| F1["clearTimeout 取消定时器"]
+  F -->|activeDrain 存在| F2["await activeDrain 等待完成"]
+  F --> F3["drainWriteQueue() → 排空队列中所有剩余条目"]
+  F -->|pendingWriteCount > 0| F4["返回 Promise，等待 pendingWriteCount 归零"]
+  F --> RM["reAppendSessionMetadata()"]
+  RM --> RM1["readFileTailSync(sessionFile) → 读取最后 64KB"]
+  RM1 --> RM2["提取 SDK 写入的最新 custom-title/tag → 刷新缓存"]
+  RM2 --> RM3["追加 last-prompt/custom-title/tag 等元数据到尾部"]
+  RM3 --> RM4["确保元数据在 LITE_READ_BUF_SIZE 窗口内"]
+
+%% @diagram d003
+flowchart TD
+  S["文件大小 ≤ 5MB"] --> R1["完整读取"]
+  R1 --> P1["parseJSONL → 无压缩边界跳过"]
+  L["文件大小 > 5MB"] --> R2["readTranscriptForLoad（分块前向读取）"]
+  R2 --> R2a["1MB 块迭代读取"]
+  R2a --> R2b["搜索 compact boundary 标记"]
+  R2b --> R2c["跳过边界前内容（保留 preserved segment）"]
+  R2c --> R2d["跳过 attribution-snapshot（仅保留最后一个）"]
+  R2d --> R2e["输出 postBoundaryBuf"]
+  R2e --> P2["parseJSONL(postBoundaryBuf)"]
+
+%% @diagram d004
+flowchart TD
+  A["loadTranscriptFile(filePath)"] --> B["stat(fileSize)"]
+  B -->|fileSize > 5MB| B1["readTranscriptForLoad（分块，跳压缩边界）"]
+  B -->|fileSize ≤ 5MB| B2["完整 readFile"]
+  B1 --> C["parseJSONL → 逐行解析，跳过无效 JSON"]
+  B2 --> C
+  C --> D["分类构建 Map<br/>messages: Map<UUID, TranscriptMessage><br/>customTitles/tags: 取每个 sessionId 的最后一个<br/>fileHistorySnapshots/attributionSnapshots<br/>contentReplacements: 按 sessionId 分组<br/>worktreeStates"]
+  D --> E["applyPreservedSegmentRelinks(messages)"]
+  E --> E1["定位最后一个 compact boundary"]
+  E1 --> E2["验证 tail→head 链完整"]
+  E2 --> E3["修改 preserved 消息的 parentUuid→anchor<br/>anchor 的其他子节点→tail"]
+  E --> E4["删除 boundary 前非 preserved 消息"]
+  E --> SN["applySnipRemovals(messages)"]
+  SN --> SN1["查找 snip boundary"]
+  SN1 --> SN2["删除指定 UUID"]
+  SN2 --> SN3["重链接跨过删除区的 parentUuid"]
+  SN --> FL["findLatestMessage(hasVisibleUserContent) → leaf"]
+  FL --> BC["buildConversationChain(messages, leaf)"]
+  BC --> BC1["从 leaf 沿 parentUuid 回溯到 root"]
+  BC1 --> BC2["反转得到 root→leaf 顺序"]
+  BC2 --> BC3["recoverOrphanedParallelToolResults"]
+  BC --> PB["progress bridge（旧会话兼容）"]
+  PB --> PB1["识别 legacy progress 条目"]
+  PB1 --> PB2["跨过它们重建 parentUuid 链"]
+
+%% @diagram d005
+flowchart TD
+  A["fileHistoryMakeSnapshot(updateState, messageId)"] --> B{"禁用?"}
+  B -->|是| B1["提前返回"]
+  B -->|否| C{"该 messageId 已有快照?"}
+  C -->|是| C1["去重跳过"]
+  C -->|否| D["Phase1: 无操作 updateState → capture 当前 state"]
+  D --> E["Phase2: async IO（外部 state）"]
+  E --> F["对每个 tracked file"]
+  F -->|上一版本未变| F1["重用备份"]
+  F -->|已变/新增| F2["createBackup(path, version+1)"]
+  F2 --> F2a["stat 原文件 → ENOENT 记录 null 备份"]
+  F2a --> F2b["copyFile 到备份路径（lazy mkdir）"]
+  F2b --> F2c["chmod 保留权限"]
+  E --> G["构建新 snapshot 对象"]
+  G --> H["Phase3: updateState 提交"]
+  H --> H1["继承 fileHistoryTrackEdit 在 Phase2 期间添加的备份"]
+  H1 --> H2["snapshots.push(新 snapshot)"]
+  H2 -->|snapshots > 100| H3["slice(-100)"]
+  H2 --> H4["snapshotSequence++"]
+  H4 --> H5["recordFileHistorySnapshot 写入 JSONL"]
+  H5 --> I["notifyVscodeSnapshotFilesUpdated（fire-and-forget）"]
+
+%% @diagram d006
+flowchart TD
+  A["fileHistoryRewind(updateState, messageId)"] --> B["capture state（无操作 update）"]
+  B --> C["findLast snapshot.messageId === messageId"]
+  C -->|未找到| C1["throw Error"]
+  C -->|找到| D["applySnapshot(state, targetSnapshot)"]
+  D --> E["对每个 tracked file"]
+  E -->|备份是 null| E1["unlink 原文件（ENOENT 忽略）"]
+  E -->|备份存在| E2["checkOriginFileChanged（mtime+content）"]
+  E2 -->|未变| E3["跳过"]
+  E2 -->|已变| E4["restoreBackup（lazy mkdir）"]
+  D --> D1["返回 changed files 列表"]
+  D1 --> LOG["logEvent（不修改 state）"]
+
+%% @diagram d007
+flowchart TD
+  A["fileHistoryHasAnyChanges（dry-run）"]
+  A --> A1["只做 stat/content 比较，不修改磁盘"]
+  A --> A2["早期退出：第一个变化就返回 true"]
+  A --> A3["不调用 diffLines（比 fileHistoryGetDiffStats 快）"]
+  ERR["错误分支"]
+  ERR --> E1["backup 文件缺失 → 跳过该文件，logEvent"]
+  ERR --> E2["copy/restore 失败 → 抛出，caller 处理"]
+  ERR --> E3["json 写入失败 → appendEntry 去重，下次重试"]
+
+%% @diagram d008
+flowchart TD
+  API["SDK API 层<br/>sdkQuerySessions.ts / fileCheckpoint.ts"] --> FMT["共享格式层<br/>JSONL schema<br/>sessionStoragePortable<br/>(纯函数，无状态)"]
+  FMT --> CLI["CLI 底层存储层<br/>sessionStorage.ts (Project 单例)<br/>fileHistory.ts"]
+
+%% @diagram d009
+flowchart TD
+  CALL["调用方（如 insertMessageChain）"] --> AE["appendEntry()"]
+  AE -->|sessionFile 为 null| PE["存入 pendingEntries（惰性创建）"]
+  AE -->|队列| EW["enqueueWrite(filePath, entry) → 返回 Promise"]
+  AE --> SD["scheduleDrain()"]
+  SD --> T["[timer] → setTimeout(FLUSH_INTERVAL_MS)"]
+  T --> DW["drainWriteQueue()"]
+  DW --> DW1["收集队列中所有条目"]
+  DW1 --> DW2["组装成 ≤ 100MB 的 chunk"]
+  DW2 --> DW3["fsAppendFile（mkdir 按需递归创建）"]
+  DW3 --> DW4["resolve 所有等待的 Promise"]
+
+%% @diagram d010
+flowchart TD
+  A["loadTranscriptFile()"] --> B["读取文件头尾 64KB（readHeadAndTail）"]
+  B --> B1["提取 customTitle、tag、last-prompt 等元数据"]
+  B --> B2["快速决定列表展示内容（不解析全文件）"]
+  B --> C["对 > 5MB 的大文件，执行分块前向读取（readTranscriptForLoad）"]
+  C --> C1["定位最后一个 compact_boundary"]
+  C1 --> C2["截断到 boundary 之后（除非有 preservedSegment）"]
+  C2 --> C3["跳过 attribution-snapshot（只保留最后一个）"]
+  C3 --> C4["输出 postBoundaryBuf（避免全量解析）"]
+  C --> D["解析所有消息，构建 Map<UUID, TranscriptMessage>"]
+  D --> E["应用 preservedSegment（如果有）"]
+  E --> E1["定位 anchor point"]
+  E1 --> E2["恢复保存的 segment"]
+  E2 --> E3["重新链接 parentUuid"]
+  E --> F["应用 snip removals（如果有）"]
+  F --> F1["删除指定 UUID 的消息"]
+  F1 --> F2["重链接跨过删除区域的 parentUuid"]
+  F --> G["找到叶子消息（最晚时间戳的可见消息）"]
+  G --> H["从叶子回溯 root，构建 chain"]
+  H --> I["运行 recoverOrphanedParallelToolResults() 恢复并行分支"]
+
+%% @diagram d011
+flowchart TD
+  P["Project (单例)<br/>writeQueues: Map<path, Array<{entry, resolve}>><br/>flushTimer: setTimeout (100ms)<br/>activeDrain: Promise<void> | null<br/>pendingEntries: Array<Entry> | null (惰性创建前缓存)<br/>sessionFile: string | null (JSONL 路径)"]
+  P --> FS["Filesystem Storage (实际 IO)"]
+  FS --> FS1["~/.claude/projects/<sanitized-path>/<session-id>.jsonl<br/>• 追加模式写入 (O_APPEND on POSIX, 'w' on Windows)<br/>• 权限 0o600 (仅用户可读/写)"]
+  FS --> FS2["~/.claude/file-history/<session-id>/<br/>• <hash>@v<version>: 文件备份 (硬链接共享 fork)"]
+  FS --> EXT["External Dependencies"]
+  EXT --> EXT1["SDK Query Sess (共享 JSONL)"]
+  EXT --> EXT2["File History (快照/rewind)"]
+  EXT --> EXT3["Settings (只读)"]
+
+%% @diagram d012
+flowchart TD
+  CALL["调用方 (insertMessageChain / recordTranscript)"] --> AE["appendEntry(entry)"]
+  AE --> Q{"sessionFile === null?"}
+  Q -->|是| PE["pendingEntries 缓存 (惰性创建)"]
+  Q -->|否| MS["检查 messageSet 去重"]
+  MS --> MS1{"有重复 UUID (非 Agent sidechain)?"}
+  MS1 -->|是| MS2["跳过"]
+  AE --> EW["enqueueWrite(filePath, entry)"]
+  EW --> EW1["推入 writeQueues[filePath]"]
+  EW --> EW2["Promise<void> 立即 resolve (队列化后)"]
+  EW --> EW3["scheduleDrain() (启动 100ms 定时器)"]
+  EW --> T["100ms 后或显式 flush"]
+  T --> DW["drainWriteQueue()"]
+  DW --> DW0["暂停定时器"]
+  DW0 --> DW1["遍历所有 file paths"]
+  DW1 --> DW2["对每个 path：<br/>收集队列所有 entries<br/>lazy jsonStringify (仅此时序列化)<br/>检查大小 > MAX_CHUNK_BYTES (100MB) → 分块<br/>appendToFile(): 尝试 fsAppendFile (0o600)<br/>ENOENT → mkdir -p 递归创建目录<br/>重试 fsAppendFile<br/>resolve 所有 Promise<br/>清空队列"]
+  DW2 --> CL["清理"]
+  CL --> CH["cleanup handler 退出时"]
+  CH --> F["flush() → reAppendSessionMetadata()"]
+  F --> F1["先 drain 所有队列"]
+  F1 --> F2["readFileTailSync (读最后 64KB)"]
+  F2 --> F3["提取 SDK 写入的最新 custom-title/tag"]
+  F3 --> F4["追加最新元数据 (确保在 tail 窗口内)"]
+  F4 --> F5["完成"]
+
+%% @diagram d013
+flowchart TD
+  A["loadTranscriptFile(filePath)"] --> B["stat(fileSize)"]
+  B -->|≤ 5MB| B1["完整 readFile"]
+  B -->|> 5MB| B2["readTranscriptForLoad()"]
+  B2 --> B2a["分块读取 1MB 前向扫描"]
+  B2a --> B2b["寻找最后一个 compact_boundary"]
+  B2b --> B2c["跳过边界前内容 (除非有 preservedSegment)"]
+  B2c --> B2d["输出 postBoundaryBuf"]
+  B2d --> C["parseJSONL(postBoundaryBuf)"]
+  B1 --> C
+  C --> C1["逐行解析 JSON<br/>跳过无效行 (JSON.parse 失败)<br/>分类构建 Map/集合"]
+  C1 --> D["applyPreservedSegmentRelinks() (如果有)"]
+  D --> D1["验证 tail → head 链完整"]
+  D1 --> D2["修改 preserved 消息 parentUuid → anchor<br/>anchor 其他子节点 → tail"]
+  D --> E["applySnipRemovals() (如果有)"]
+  E --> E1["查找 snip boundary"]
+  E1 --> E2["删除指定 UUID"]
+  E2 --> E3["重链接 parentUuid 跨过删除区域"]
+  E --> F["findLatestMessage() (有可见用户内容)"]
+  F --> G["buildConversationChain(messages, leaf)"]
+  G --> H["recoverOrphanedParallelToolResults()"]
+  H --> I["progress bridge (旧会话兼容)"]

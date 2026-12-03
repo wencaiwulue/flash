@@ -1,0 +1,143 @@
+%% @diagram d001
+flowchart TD
+  A["启动"] --> B["getSkillDirCommands(cwd)"]
+  B --> B1["并行加载:<br/>managed skills (policySettings)<br/>user skills (userSettings)<br/>project skills (从 cwd 向上遍历)<br/>additional dirs (--add-dir)<br/>legacy commands (commands 目录)"]
+  B1 --> B2["去重: realpath 获取规范路径，Map 记录已见"]
+  B2 --> B3["分离: unconditionalSkills + conditionalSkills"]
+  B3 --> B4["返回: unconditionalSkills"]
+  B4 --> C["getBundledSkills()"]
+  C --> D["getPluginSkills() + getBuiltinPluginSkillCommands()"]
+  D --> E["MCP 技能 (mcpSkills.ts)"]
+  E --> F["聚合 → getCommands() → 提供给 SkillTool"]
+
+%% @diagram d002
+flowchart TD
+  A["文件操作 (Read/Write/Edit)"] --> B["discoverSkillDirsForPaths([path1, path2], cwd)"]
+  B --> B1["对每个 path:<br/>向上遍历到 cwd (不含 cwd)<br/>检查 dir/.claude/skills 是否存在<br/>检查是否已在 dynamicSkillDirs (跳过重复)<br/>检查是否 gitignored (是则跳过)<br/>加入结果<br/>按深度排序 (深→浅)"]
+  B1 --> C["addSkillDirectories(dirs)"]
+  C --> C1["并行加载每个 dir 的技能<br/>按反向顺序 (浅→深) 加入 dynamicSkills (深覆盖浅)<br/>emit skillsLoaded signal"]
+  C1 --> D["clearCommandMemoizationCaches()"]
+  D --> E["技能对模型可见"]
+
+%% @diagram d003
+flowchart TD
+  A["文件操作 (或显式调用)"] --> B["activateConditionalSkillsForPaths(paths, cwd)"]
+  B --> B1["遍历 conditionalSkills"]
+  B1 --> B2["对每个技能:<br/>用 ignore 库创建匹配器<br/>检查 paths 中的每个相对路径"]
+  B2 -->|匹配则| B3["从 conditionalSkills 删除<br/>加入 dynamicSkills<br/>加入 activatedConditionalSkillNames<br/>记录到结果"]
+  B2 -->|不匹配| B4["保持在 conditionalSkills"]
+  B --> B5["emit skillsLoaded signal"]
+  B5 --> C["技能激活"]
+
+%% @diagram d004
+flowchart TD
+  A["Skill({skill: 'name', args: '...'})"] --> B["validateInput"]
+  B --> B1["去除前缀 /<br/>检查是否 _canonical_ 远程技能 (是则特殊处理)<br/>检查技能存在<br/>检查 disableModelInvocation (否)<br/>检查是 prompt 类型"]
+  B1 --> C["checkPermissions"]
+  C --> C1["检查 deny 规则 (匹配则 deny)<br/>检查 allow 规则 (匹配则 allow)<br/>检查是否仅 safe 属性 (是则 allow)<br/>否则 ask 用户"]
+  C1 --> D["call"]
+  D --> D1["recordSkillUsage"]
+  D1 --> D2["检查 context !== 'fork'"]
+  D2 --> D3["processPromptSlashCommand<br/>解析参数<br/>替换 ${CLAUDE_SKILL_DIR} 和 ${CLAUDE_SESSION_ID}<br/>执行 shell 注入 (!`...`) (非 MCP)<br/>addInvokedSkill<br/>返回处理后的消息"]
+  D3 --> D4["tag 消息 with toolUseId"]
+  D4 --> D5["返回 newMessages"]
+  D5 --> E["模型继续"]
+
+%% @diagram d005
+flowchart TD
+  A["Skill({skill: 'name', args: '...'})"] --> B["validateInput + checkPermissions (同 inline)"]
+  B --> C["call"]
+  C --> C1["recordSkillUsage"]
+  C1 --> C2["检查 context === 'fork'"]
+  C2 --> C3["prepareForkedCommandContext<br/>创建新 agentId"]
+  C3 --> C4["runAgent<br/>子代理独立执行<br/>有自己的 token 预算<br/>返回执行结果"]
+  C4 --> C5["extractResultText"]
+  C5 --> C6["clearInvokedSkillsForAgent"]
+  C6 --> C7["返回 tool_result with status 'forked'"]
+  C7 --> D["模型继续"]
+
+%% @diagram d006
+flowchart TD
+  A["Skill({skill: '_canonical_namespace/slug'})"] --> B["validateInput"]
+  B --> B1["stripCanonicalPrefix<br/>getDiscoveredRemoteSkill<br/>验证存在"]
+  B1 --> C["call"]
+  C --> C1["loadRemoteSkill(slug, url)<br/>检查缓存 (命中则直接返回)<br/>否则 SkillHubClient 下载 zip<br/>安全检查 (无 symlink，路径安全)<br/>解压到缓存目录<br/>返回 SKILL.md 内容"]
+  C1 --> C2["logRemoteSkillLoaded"]
+  C2 --> C3["parseFrontmatter (剥离 YAML frontmatter)"]
+  C3 --> C4["替换 ${CLAUDE_SKILL_DIR} 和 ${CLAUDE_SESSION_ID}"]
+  C4 --> C5["addInvokedSkill"]
+  C5 --> C6["包装为 user 消息"]
+  C6 --> C7["返回"]
+
+%% @diagram d007
+flowchart TD
+  A["用户输入 / 写入操作 / subagent spawn"] --> B["startSkillDiscoveryPrefetch"]
+  B --> B1["检查 isSkillSearchEnabled"]
+  B1 --> B2["确定 signal:<br/>input 不为 null → 'user_input'<br/>有 agentId 且无 discovery → 'subagent_spawn'<br/>write pivot 存在 → 'write_pivot'<br/>否则 null (不预取)"]
+  B2 --> B3["buildDiscoveryQuery<br/>有 input 用 input<br/>否则用 latestUserText + (write_pivot 时加 file_path 等)"]
+  B3 --> B4["返回 prefetch 对象 {attachments: Promise}"]
+  B4 --> C["collectSkillDiscoveryPrefetch"]
+  C --> C1["await prefetch.attachments<br/>返回 SkillDiscoveryAttachment[]"]
+  C1 --> D["附件加入消息，模型可看到发现的技能"]
+
+%% @diagram d008
+flowchart TD
+  SYS["Claude Code Skills System"] --> SRC["Skill Sources (Priority Order)"]
+  SRC --> S1["1. Policy Settings (HIGHEST) - policySkills from managed settings"]
+  SRC --> S2["2. User Settings - ~/.claude/skills/ directory"]
+  SRC --> S3["3. Project Settings - cwd/.claude/skills/ directory (scanned from cwd upwards at startup)"]
+  SRC --> S4["4. Additional Directories - --add-dir flag"]
+  SRC --> S5["5. Legacy Commands - ~/.claude/commands/, cwd/.claude/commands/"]
+  SRC --> S6["6. Bundled Skills - built-in, registered at startup"]
+  SRC --> S7["7. Plugin Skills - getPluginSkills(), getBuiltinPluginSkill()"]
+  SRC --> S8["8. MCP Skills - from MCP servers (mcp.ts)"]
+  SRC --> S9["9. Remote Skills (LOWEST) - SkillHub, _canonical_ prefix"]
+  SRC --> CORE["Core Skill Loading Layer (loadSkillsDir.ts)"]
+  CORE --> C1["Directory Scanning & Parsing<br/>loadSkillsFromSkillsDir() - scan dir/SKILL.md<br/>parseSkillFrontmatterFields() - YAML frontmatter<br/>createSkillCommand() - build PromptCommand object<br/>getFileIdentity() - realpath for deduplication"]
+  CORE --> C2["Skill Separation & Caching<br/>unconditionalSkills - available immediately<br/>conditionalSkills Map - paths match required<br/>dynamicSkills Map - activated conditionals + discovered<br/>memoize(getSkillDirCommands) - cwd as cache key ONLY<br/>activatedConditionalSkillNames Set - survives cache clear"]
+  CORE --> C3["Dynamic Discovery<br/>discoverSkillDirsForPaths() - scan upwards from file path<br/>isPathGitIgnored() - skip gitignored dirs<br/>addSkillDirectories() - load discovered skills<br/>dynamicSkillDirs Set - track already discovered"]
+  CORE --> C4["Conditional Activation<br/>parseSkillPaths() - process paths frontmatter<br/>ignore library for pattern matching<br/>activateConditionalSkillsForPaths() - move to dynamicSkills"]
+  CORE --> SRCH["Skill Search Layer (skillSearch/)"]
+  SRCH --> SE1["Local Search (localSearch.ts)<br/>Fuse.js fuzzy search (name:0.3, description:0.5, whenToUse:0.2)<br/>threshold: 0.4<br/>stopword removal fallback (remove about/after/before/check/could/from/have/into/please/should/that/this/with/would)<br/>getVisibleSkillNames() - avoid repeat recommendations<br/>indexCache Map - cwd → Promise<SkillIndexEntry[]>"]
+  SRCH --> SE2["Remote Search (remoteSearch.ts)<br/>SkillHubClient search<br/>_canonical_${namespace}/${slug} naming to avoid conflict<br/>discovered Map - track found remote skills"]
+  SRCH --> SE3["Prefetch (prefetch.ts)<br/>startSkillDiscoveryPrefetch() - signal: user_input/write_pivot/subagent_spawn<br/>buildDiscoveryQuery() - construct search query<br/>collectSkillDiscoveryPrefetch() - await and return attachment"]
+  CORE --> EXEC["Skill Execution Layer (SkillTool.ts)"]
+  EXEC --> X1["Input Validation (validateInput)<br/>Check skill exists<br/>Check disableModelInvocation is false<br/>Check is prompt-type skill"]
+  EXEC --> X2["Permission Check (checkPermissions)<br/>Check deny rules first<br/>Check allow rules<br/>SAFE_SKILL_PROPERTIES allowlist - auto-allow if safe<br/>Otherwise ask user"]
+  EXEC --> X3["Inline Execution (context !== 'fork')<br/>processPromptSlashCommand() - expand prompt<br/>Replace ${CLAUDE_SKILL_DIR}, ${CLAUDE_SESSION_ID}<br/>Execute shell !`...` injection (NOT for MCP skills!)<br/>addInvokedSkill() - track invoked skills"]
+  EXEC --> X4["Fork Execution (context === 'fork')<br/>prepareForkedCommandContext()<br/>Create new agentId<br/>runAgent() - isolated execution with own token budget<br/>extractResultText() - get output<br/>clearInvokedSkillsForAgent() - cleanup"]
+  CORE --> REM["Remote Skill Loading (remoteSkillLoader.ts)"]
+  REM --> R1["Caching & Deduplication<br/>SHA-256 hash of baseUrl + namespace + slug + version<br/>Cache dir: ~/.claude/skill-cache/${hash}/<br/>inFlight Map - dedupe concurrent requests for same skill"]
+  REM --> R2["ZIP Security Checks<br/>assertNoZipSymlinks() - no symlinks allowed<br/>assertSafePath() - no ../, no absolute, no backslashes<br/>Max 100 files, 5MB uncompressed"]
+  CORE --> CHG["Change Detection Layer (skillChangeDetector.ts)<br/>NOTE: Dynamic discovered directories are NOT watched!"]
+  CHG --> H1["File Watching<br/>chokidar watcher - ~/.claude/skills/, ~/.claude/commands/, cwd/.claude/skills/, cwd/.claude/commands/, additional dirs<br/>Bun: usePolling=true, 2s interval (avoids deadlock)<br/>awaitWriteFinish: 1000ms stability, 500ms poll"]
+  CHG --> H2["Debounce & Reload<br/>300ms debounce - batch multiple changes<br/>clearSkillCaches() - clear memoize, conditionalSkills<br/>clearCommandsCache() - clear commands cache<br/>skillsChanged signal - notify subscribers"]
+
+%% @diagram d009
+flowchart TD
+  T1["Startup Skill Loading Flow"] --> A0["Startup → getSkillDirCommands(cwd)"]
+  A0 --> A1["Check memoize cache (cwd as key ONLY) → HIT? Return cached"]
+  A1 --> A2["MISS: Load sources in parallel (Promise.all):<br/>Policy skills (policySettings)<br/>User skills (~/.claude/skills/)<br/>Project skills (cwd/.claude/skills/ + parent dirs up)<br/>Additional dirs (--add-dir)<br/>Legacy commands (~/.claude/commands/ + cwd/.claude/commands/)"]
+  A2 --> A3["For EACH source directory:<br/>loadSkillsFromSkillsDir(dir):<br/>Scan for SKILL.md files<br/>For EACH skill:<br/>Parse YAML frontmatter<br/>getFileIdentity(filePath) → realpath for dedupe<br/>parseSkillPaths() if paths frontmatter exists<br/>createSkillCommand() → PromptCommand object<br/>Separate:<br/>unconditionalSkills → available immediately<br/>conditionalSkills → stored in Map, needs activation"]
+  A3 --> A4["Deduplicate by realpath: higher priority source wins for same skill"]
+  A4 --> A5["Return unconditionalSkills"]
+  A5 --> A6["Store conditionalSkills in Map, activatedConditionalSkillNames persists"]
+  T2["Dynamic Skill Discovery Flow"] --> B0["Trigger: File operation (Read/Write/Edit) on file at path"]
+  B0 --> B1["discoverSkillDirsForPaths([path], cwd)<br/>For each path:<br/>Traverse UPWARDS from file's dir to cwd (EXCLUDE cwd, already loaded)<br/>For each ancestor dir:<br/>Check if dir/.claude/skills exists<br/>Check if already in dynamicSkillDirs Set → YES: Skip<br/>isPathGitIgnored(dir)? → YES: Skip<br/>Add to results<br/>Sort results by depth (DEEPER FIRST)"]
+  B1 --> B2["addSkillDirectories(dirs)<br/>Load each discovered directory (similar to startup loading)<br/>Add to dynamicSkills Map (reverse order: shallower dirs first, deeper can override)<br/>Add to dynamicSkillDirs Set<br/>emit skillsLoaded signal<br/>clearCommandMemoizationCaches()"]
+  B2 --> B3["Skills now visible to model"]
+  T3["Conditional Skill Activation Flow"] --> C0["Trigger: File operation OR explicit call"]
+  C0 --> C1["activateConditionalSkillsForPaths(paths, cwd)<br/>Iterate through conditionalSkills Map<br/>For EACH conditional skill:<br/>Get paths patterns from skill.paths<br/>For EACH pattern:<br/>Create ignore library matcher<br/>Test against relative paths from paths array<br/>ANY match? → ACTIVATE:<br/>Remove from conditionalSkills Map<br/>Add to dynamicSkills Map<br/>Add to activatedConditionalSkillNames Set<br/>Add to activation results<br/>NO match? → Stay in conditionalSkills<br/>Any activations? → emit skillsLoaded signal<br/>Return activated skill names<br/>NOTE: Activated skills NEVER auto-deactivate! They stay in dynamicSkills permanently.<br/>NOTE: activatedConditionalSkillNames Set survives clearSkillCaches()!"]
+  T4["Skill Execution Flow (Inline + Fork)"] --> D0["SkillTool.call({skill: name, args?: args}, context, canUseTool, parentMessage, onProgress)"]
+  D0 --> D1["validateInput()<br/>Strip leading '/' from skill name<br/>Check for _canonical_ prefix → remote skill handling<br/>Check skill exists in getAllCommands() → NO → Error, STOP<br/>Check skill.disableModelInvocation → true? → Error, STOP<br/>Check skill.type === 'prompt' → NO → Error, STOP"]
+  D1 --> D2["checkPermissions()<br/>Check deny rules first → match? → DENY, STOP<br/>Check allow rules → match? → ALLOW, continue<br/>Check if skill uses ONLY SAFE_SKILL_PROPERTIES → YES → ALLOW, continue<br/>Otherwise: ask user"]
+  D2 --> D3["recordSkillUsage()"]
+  D3 --> D4{"Check skill.context:"}
+  D4 -->|fork| D5["Execute Forked:<br/>prepareForkedCommandContext()<br/>Create new agentId<br/>runAgent() - isolated execution with own token budget<br/>SUCCESS/ERROR → Continue<br/>extractResultText()<br/>clearInvokedSkillsForAgent(agentId)<br/>Return tool result with status 'forked'"]
+  D4 -->|NOT 'fork'| D6["Execute Inline:<br/>processPromptSlashCommand(skill, args, context)<br/>Parse and validate arguments<br/>Replace ${CLAUDE_SKILL_DIR} and ${CLAUDE_SESSION_ID}<br/>Execute shell !`...` injection?<br/>skill.loadedFrom === 'mcp'? → SKIP (security!)<br/>Otherwise: execute and interpolate result<br/>addInvokedSkill(skill, context)<br/>Return processed prompt<br/>Tag message with toolUseId<br/>Return newMessages for model to continue"]
+  T5["Remote Skill Loading & Execution Flow"] --> E0["Skill({skill: '_canonical_namespace/slug', args: ...})"]
+  E0 --> E1["validateInput()<br/>stripCanonicalPrefix() → 'namespace/slug'<br/>getDiscoveredRemoteSkill(slug) → MUST exist in discovered Map<br/>Get SkillHub URL from discovered entry"]
+  E1 --> E2["loadRemoteSkill(slug, url)<br/>Compute SHA-256 hash of baseUrl + namespace + slug + version<br/>Check cache dir ~/.claude/skill-cache/${hash}/<br/>EXISTS and has SKILL.md → CACHE HIT → Return from cache<br/>NOT exists → DOWNLOAD:<br/>Check inFlight Map → same request pending? → Share promise<br/>SkillHubClient.downloadSkill(url)<br/>Security checks:<br/>assertNoZipSymlinks() - NO symlinks allowed! → FAIL? Throw, STOP<br/>assertSafePath() - NO ../, NO absolute, NO backslashes → FAIL? Throw, STOP<br/>Max 100 files → OVER? Throw, STOP<br/>Max 5MB uncompressed → OVER? Throw, STOP<br/>Extract to cache dir<br/>Return SKILL.md content<br/>logRemoteSkillLoaded()<br/>parseFrontmatter() - strip YAML frontmatter<br/>Replace ${CLAUDE_SKILL_DIR} and ${CLAUDE_SESSION_ID}<br/>addInvokedSkill()<br/>Wrap as user message, return"]
+  T6["Skill Change Detection & Reload Flow"] --> F0["skillChangeDetector.initialize()<br/>Collect watch targets:<br/>~/.claude/skills/<br/>~/.claude/commands/<br/>cwd/.claude/skills/<br/>cwd/.claude/commands/<br/>--add-dir directories<br/>Start chokidar:<br/>Bun: usePolling=true, interval=2000ms (avoids PathWatcherManager deadlock!)<br/>awaitWriteFinish: stabilityThreshold=1000ms, pollInterval=500ms<br/>Ready!"]
+  F0 --> F1["File change detected (chokidar 'change'/'add' event):<br/>Add path to pendingChangedPaths Set<br/>Start/Restart 300ms debounce timer<br/>After 300ms quiet:<br/>clearSkillCaches()<br/>Clear getSkillDirCommands memoize cache<br/>Clear loadMarkdownFilesForSubdir memoize cache<br/>Clear conditionalSkills Map<br/>NO: activatedConditionalSkillNames Set survives!<br/>clearCommandsCache()<br/>skillsChanged.emit() → notify subscribers to reload"]
+  F0 --> F2["Delete event ('unlink'):<br/>Special handling: vim etc. use delete-rebuild pattern<br/>Create pendingDeletion timer for 6.5s<br/>If 'add'/'change' arrives within window → Cancel timer, treat as normal change<br/>Timer expires → Treat as real deletion, reload"]

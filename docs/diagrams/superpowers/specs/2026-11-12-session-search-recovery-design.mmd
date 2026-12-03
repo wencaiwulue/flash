@@ -1,0 +1,158 @@
+%% @diagram d001
+flowchart TD
+  ROOT["会话发现与恢复架构"] --> D["会话发现 (Session Discovery)"]
+  D --> D1["本地会话列表 (listSessionsImpl)"]
+  D --> D2["助手会话发现 (discoverAssistantSessions)"]
+  D --> D3["工作树扫描 (getWorktreePathsPortable)"]
+  ROOT --> S["会话搜索 (Session Search)"]
+  S --> S1["基础过滤 (logContainsQuery)"]
+  S --> S2["智能排序 (agenticSessionSearch)"]
+  S --> S3["转录本提取 (extractTranscript)"]
+  ROOT --> R["会话恢复 (Session Recovery)"]
+  R --> R1["消息反序列化 (deserializeMessages)"]
+  R --> R2["中断检测 (detectTurnInterruption)"]
+  R --> R3["技能状态恢复 (restoreSkillStateFromMessages)"]
+  R --> R4["跨项目恢复 (checkCrossProjectResume)"]
+  ROOT --> C["并发会话 (Concurrent Sessions)"]
+  C --> C1["会话注册 (registerSession)"]
+  C --> C2["活动更新 (updateSessionActivity)"]
+  C --> C3["墓碑记录 (writeSessionTombstone)"]
+  ROOT --> B["历史回填 (Backfill)"]
+  B --> B1["元数据重建 (backfillSessionMetadata)"]
+  B --> B2["缓存管理 (saveSessionMeta/loadCachedSessionMeta)"]
+
+%% @diagram d002
+flowchart TD
+  U["Claude Code User Session"] --> CMD["User Commands<br/>/resume [sessionId|jsonl|ccshare]<br/>/session list [--limit N] [--all-projects]<br/>/session search [query] [--limit N]<br/>/backfill-sessions [--dry-run] [--force]"]
+  CMD --> DISC["Session Discovery Layer"]
+  DISC --> L1["listSessionsImpl(limit?)<br/>scan: ~/.claude/projects/{sanitized}/*.jsonl<br/>stat: all files first (O(1) syscall, mtime/ctime/size)<br/>sort: by mtime descending<br/>read: only top N (with limit) OR all (no limit)<br/>LITE READ: head 8KB + tail 8KB (not full file!)<br/>parse: parseSessionInfoFromLite()<br/>extract: custom-title, tag, branch, first-prompt<br/>extract: worktree-state (from tail)<br/>dedupe: by sessionId, keep latest"]
+  DISC --> L2["discoverAssistantSessions()<br/>remote API call (internal-only)"]
+  DISC --> L3["getWorktreePathsPortable()<br/>scan for other git worktrees in same repo"]
+  DISC --> SRCH["Session Search Layer"]
+  SRCH --> S1["logContainsQuery(log, query) [PRE-FILTER]<br/>checks: title, tags, branch, summary<br/>fast: no full transcript load"]
+  SRCH --> S2["agenticSessionSearch(query, logs) [AI RERANK]<br/>load: full transcript via loadFullLog()<br/>extract: transcript via extractTranscript()<br/>rerank: small model for relevance<br/>recall-over-precision: return more rather than less"]
+  SRCH --> REC["Session Recovery Layer"]
+  REC --> R1["loadConversationForResume()<br/>from: sessionId OR jsonl path OR recent<br/>deserialize: deserializeMessagesWithInterruptDetection()"]
+  REC --> R2["deserializeMessagesWithInterruptDetection()<br/>detect: interrupted_prompt / interrupted_turn<br/>restore: skill state, file history, todos, agent settings"]
+  REC --> R3["checkCrossProjectResume(log)<br/>compare: log.projectPath vs current cwd"]
+  REC --> R4["restoreWorktreeForResume(worktreeSession)<br/>try: chdir to worktreePath<br/>fail: set worktreeState = null, continue<br/>set: sessionProjectDir for transcript path resolution"]
+  REC --> R5["switchSession(sessionId, projectDirOverride?)<br/>update: bootstrap state<br/>set: sessionProjectDir<br/>adopt: transcript file via adoptResumedSessionFile()"]
+  REC --> CONC["Concurrent Sessions Layer"]
+  CONC --> K1["registerSession(sessionId)<br/>write: ~/.claude/sessions/active/{pid}.json [ATOMIC]<br/>contains: pid, sessionId, startTime, lastActivityTime"]
+  CONC --> K2["updateSessionActivity(sessionId)<br/>update: lastActivityTime in pid.json"]
+  CONC --> K3["writeSessionTombstone(sessionId) [background sessions]<br/>mark: session completed but not cleaned up"]
+  CONC --> K4["startSessionActivity(reason) / stopSessionActivity(reason)<br/>refcount: >0 means activity in progress<br/>heartbeat: 30s interval when active (remote mode only)<br/>idle: stop heartbeat when refcount reaches 0"]
+  CONC --> BACK["Historical Backfill Layer"]
+  BACK --> H1["backfillSessionMetadata({ dryRun, force }, deps?)<br/>lock: withMetadataLock() [single global lock]<br/>scan: all projects, all sessions<br/>check: loadCachedSessionMeta(sessionId)<br/>skip: if exists AND !force<br/>load: loadAllLogsFromSessionFile(path) [full file!]<br/>filter: hasValidDates()<br/>convert: logToSessionMeta(log)<br/>dedupe: deduplicateSessionBranches() [keep best]<br/>save: saveSessionMeta(meta) [atomic rename]<br/>report: { scanned, valid, rebuilt, wouldRebuild, ... }"]
+  U --> FS["File System Storage<br/>~/.claude/projects/{sanitized-git-root}/<br/>*.jsonl [session transcripts, JSONL format]<br/>~/.claude/usage-data/session-meta/<br/>{sessionId}.json [cached metadata, 0600 perms]<br/>~/.claude/sessions/active/<br/>{pid}.json [active session registrations, ATOMIC write]<br/>[other project dirs]/<br/>*.jsonl [cross-project sessions accessible via full path]"]
+  U --> CS["ccshare Shared Sessions<br/>parseCcshareId(input) → ccshare_xxxx OR full URL<br/>loadCcshare(id) → LogOption | null<br/>download: from remote service<br/>validate: size/line/timeout limits<br/>check: cross-domain redirects (user confirm)<br/>SET: projectPath = UNDEFINED (SAFETY FIRST!)<br/>NO auto chdir, NO auto hook execution"]
+  U --> EXT["External Integrations"]
+  EXT --> E1["Remote Assistant Sessions API<br/>(internal-only, gated access)"]
+  EXT --> E2["ccshare Remote Service<br/>(user-provided URLs/IDs)"]
+
+%% @diagram d003
+flowchart TD
+  A["/session list [--limit N] [--all-projects]"] --> B["listSessionsImpl(limit?)"]
+  B --> C["scan: ~/.claude/projects/{sanitized-git-root}/<br/>find all *.jsonl files"]
+  B -->|with worktree support| D["getWorktreePathsPortable()<br/>add sessions from other worktrees in same repo"]
+  B --> E["stat ALL files first (O(1) syscall per file)<br/>get mtime, ctime, size for each<br/>NO content read yet!"]
+  E --> F["sort ALL by mtime descending (newest first)"]
+  F --> G{"has limit?"}
+  G -->|YES| G1["READ ONLY TOP N files (not all!)<br/>LITE READ: head 8KB + tail 8KB per file"]
+  G -->|NO| G2["READ ALL files (still lite read head+tail)"]
+  G1 --> H
+  G2 --> H["for each read file:<br/>parseSessionInfoFromLite()"]
+  H --> H1["from head: createdAt, firstPrompt"]
+  H1 --> H2["from tail: custom-title, tag, branch, worktree-state"]
+  H2 -->|may fail| H3["skip file, continue"]
+  H --> I["dedupe by sessionId:<br/>multiple files with same sessionId → keep latest (mtime)"]
+  I --> J["return LogOption[] sorted by date"]
+
+%% @diagram d004
+flowchart TD
+  A["/session search [query] [--limit N]"] --> B["agenticSessionSearch(query, logs)"]
+  B --> C["PRE-FILTER: logContainsQuery(log, query)<br/>checks: title, tags, branch, summary<br/>fast: NO full transcript load<br/>reduces candidate set"]
+  C --> D["for pre-filtered logs:<br/>loadFullLog(log) → full transcript"]
+  D -->|may fail| D1["fall back to lite log"]
+  D --> E["EXTRACT: extractTranscript(fullLog) → text for AI"]
+  E --> F["AI RERANK: small model for relevance<br/>recall-over-precision: return more rather than less"]
+  F -->|may fail| F1["fall back to pre-filtered order"]
+  F --> G["return sorted results"]
+
+%% @diagram d005
+flowchart TD
+  A["/resume [sessionId|jsonl|ccshare|recent]"] --> B["loadConversationForResume(source)"]
+  B --> ST{"source type:"}
+  ST -->|sessionId| ST1["find via getTranscriptPathForSession()"]
+  ST -->|jsonl path| ST2["direct load"]
+  ST -->|ccshare| ST3["loadCcshare() → projectPath = undefined"]
+  ST -->|recent| ST4["find most recent"]
+  B --> C["deserializeMessagesWithInterruptDetection()<br/>deserialize messages from JSONL"]
+  C --> C1["detectTurnInterruption()<br/>interrupted_prompt (incomplete input)<br/>interrupted_turn (incomplete assistant turn)"]
+  C --> C2["skip: system/progress/API-error messages"]
+  B --> D["checkCrossProjectResume(log)"]
+  D --> D1{"compare: log.projectPath vs current cwd"}
+  D1 -->|mismatch| D2["prompt user OR auto-switch (config)"]
+  D1 --> D3["ccshare: projectPath = undefined → NO auto-chdir"]
+  B --> E{"restore worktree (if worktree-state exists)"}
+  E --> E1["restoreWorktreeForResume(worktreeSession)<br/>try: chdir to worktreePath"]
+  E1 --> E2{"chdir 结果?"}
+  E2 -->|FAIL| E3["set worktreeState = null, CONTINUE RESUME!"]
+  E2 -->|SUCCESS| E4["set cwd, clear caches"]
+  E --> F["adoptResumedSessionFile() → exit cleanup can append"]
+  B --> G["restore skill state, file history, todos, agent settings"]
+  B --> H["processSessionStartHooks('resume')"]
+  B --> I["return ResumeLoadResult"]
+
+%% @diagram d006
+flowchart TD
+  A["Session startup"] --> B["registerSession(sessionId)"]
+  B --> B1["write: ~/.claude/sessions/active/{pid}.json<br/>ATOMIC write: tmp file + rename<br/>uses proper-lockfile for coordination<br/>content: { pid, sessionId, startTime, lastActivityTime }"]
+  B1 -->|may fail| B2["log debug, CONTINUE EXECUTION!"]
+  C["Activity starts (API call / tool execution)"] --> D["startSessionActivity(reason)"]
+  D --> D1["refcount++"]
+  D1 --> D2{"refcount was 0 → now 1?"}
+  D2 -->|YES| D3["start heartbeat timer (30s interval)<br/>CLAUDE_CODE_REMOTE_SEND_KEEPALIVES only!"]
+  D --> D4["registerSessionActivityCallback() (if provided)"]
+  E["Activity stops"] --> F["stopSessionActivity(reason)"]
+  F --> F1["refcount--"]
+  F1 --> F2{"refcount now 0?"}
+  F2 -->|YES| F3["stop heartbeat timer, start idle logging"]
+  F --> F4["updateSessionActivity(sessionId) [updates lastActivityTime]"]
+  G["Session exit (background)"] --> H["writeSessionTombstone(sessionId)"]
+  H --> H1["mark: session completed but not cleaned up"]
+
+%% @diagram d007
+flowchart TD
+  A["/backfill-sessions [--dry-run] [--force]"] --> B["backfillSessionMetadata({ dryRun, force }, deps?)"]
+  B --> B1["withMetadataLock() [single GLOBAL lock]<br/>prevent concurrent backfills"]
+  B --> B2["listSessions() → all projects, all sessions"]
+  B2 --> B3["for each sessionId:"]
+  B3 --> B4["loadCachedSessionMeta(sessionId)"]
+  B4 -->|exists AND !force| B5["mark valid, SKIP"]
+  B4 -->|not exists OR force| B6["loadAllLogsFromSessionFile(path) → FULL transcript"]
+  B6 --> B7{"hasValidDates()?"}
+  B7 -->|NO| B8["mark failed, skip"]
+  B7 -->|YES| B9["logToSessionMeta(log) → SessionMeta<br/>counts: user messages, assistant messages, tool uses<br/>extract: languages, git commits/pushes, tokens<br/>detect: user interruptions, tool errors, response times<br/>identify: uses task agent? uses MCP? uses web search?"]
+  B9 --> B10["deduplicateSessionBranches(entries)<br/>same sessionId multiple branches → keep best:<br/>most user messages (tie-break: duration)"]
+  B10 -->|dryRun? YES| B11["mark wouldRebuild"]
+  B10 -->|NO| B12["saveSessionMeta(meta)<br/>ATOMIC: tmp file + rename, 0600 perms"]
+  B12 --> R["return BackfillReport { scanned, valid, rebuilt, wouldRebuild, duplicates, failed, dryRun }"]
+
+%% @diagram d008
+flowchart TD
+  A["/resume ccshare_xxxx OR /resume https://..."] --> B["parseCcshareId(input) → ccshareId | null"]
+  B -->|input is full URL| B1["extract ccshareId"]
+  B -->|invalid| B2["return null, prompt user"]
+  B --> C["loadCcshare(ccshareId) → LogOption | null"]
+  C --> D["download from remote service<br/>timeout: error, prompt retry<br/>size/line limits: reject, prompt user"]
+  D --> E{"check: cross-domain redirects?"}
+  E -->|是| E1["PAUSE, request user confirm"]
+  E -->|否| F["validate format"]
+  F -->|old format| F1["compatible parse, feature downgrade"]
+  F --> G["CRITICAL: set log.projectPath = UNDEFINED!<br/>SAFETY FIRST: NO auto-chdir, NO auto-hooks!"]
+  G --> H["NO local caching of ccshare sessions"]
+  H --> I["resume as normal (but projectPath = undefined)"]
+  I --> I1["NO auto worktree restore"]
+  I --> I2["NO auto hook execution"]
+  I --> I3["user may manually cd or confirm tool execution paths"]

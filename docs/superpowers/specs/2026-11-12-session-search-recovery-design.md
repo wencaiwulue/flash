@@ -79,28 +79,33 @@ Session Search & Recovery 面临以下核心问题与约束：
 
 ### 4.1 核心模块组成
 
-```
-会话发现与恢复架构
-├── 会话发现 (Session Discovery)
-│   ├── 本地会话列表 (listSessionsImpl)
-│   ├── 助手会话发现 (discoverAssistantSessions)
-│   └── 工作树扫描 (getWorktreePathsPortable)
-├── 会话搜索 (Session Search)
-│   ├── 基础过滤 (logContainsQuery)
-│   ├── 智能排序 (agenticSessionSearch)
-│   └── 转录本提取 (extractTranscript)
-├── 会话恢复 (Session Recovery)
-│   ├── 消息反序列化 (deserializeMessages)
-│   ├── 中断检测 (detectTurnInterruption)
-│   ├── 技能状态恢复 (restoreSkillStateFromMessages)
-│   └── 跨项目恢复 (checkCrossProjectResume)
-├── 并发会话 (Concurrent Sessions)
-│   ├── 会话注册 (registerSession)
-│   ├── 活动更新 (updateSessionActivity)
-│   └── 墓碑记录 (writeSessionTombstone)
-└── 历史回填 (Backfill)
-    ├── 元数据重建 (backfillSessionMetadata)
-    └── 缓存管理 (saveSessionMeta/loadCachedSessionMeta)
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d001 -->
+```text
+┌─────────────────────────────────┐
+│                                 │
+│        会话发现与恢复架构       ├─────┬─────────────────────┐
+│                                 │     │                     │
+└────────────────┬────────────────┘     └─────────────────────┼──────────────────────────────────────────────┬──────────────────────────────────────────┬──────────────────────────────────────┐
+                 │                                            │                                              │                                          │                                      │
+                 │                                            │                                              │                                          │                                      │
+                 │                                            │                                              │                                          │                                      │
+                 │                                            │                                              │                                          │                                      │
+                 ▼                                            ▼                                              ▼                                          ▼                                      ▼
+┌─────────────────────────────────┐     ┌──────────────────────────────────────────┐     ┌───────────────────────────────────────┐     ┌────────────────────────────────┐     ┌─────────────────────────────────┐
+│                                 │     │                                          │     │                                       │     │                                │     │                                 │
+│   会话发现 (Session Discovery)  ├──┐  │        会话搜索 (Session Search)         ├──┐  │      会话恢复 (Session Recovery)      ├──┐  │ 并发会话 (Concurrent Sessions) ├──┐  │       历史回填 (Backfill)       │
+│                                 │  │  │                                          │  │  │                                       │  │  │                                │  │  │                                 │
+└────────────────┬────────────────┘  │  └──────────────────────────────────────────┘  │  └───────────────────────────────────────┘  │  └────────────────────────────────┘  │  └────────────────┬────────────────┘
+                 │                   │                                                │                                             │                                      │                   │
+                 │                   │                                                │                                             │                                      │                   │
+                 │                   └────────────────────────┬───────────────────────┴──────────────────────┬──────────────────────┴───────────────────┬──────────────────┴───────────────────┼───────────────────────────────────────┬────────────────────────────────────────┬─────────────────────────────────────────┬───────────────────────────────────────────────┬────────────────────────────────────────────────┬───────────────────────────────────────┬─────────────────────────────────────┬────────────────────────────────────────┬───────────────────┬────────────────────────────────────────────┐
+                 │                                            │                                              │                                          │                                      │                                       │                                        │                                         │                                               │                                                │                                       │                                     │                                        │                   │                                            │
+                 ▼                                            ▼                                              ▼                                          ▼                                      ▼                                       ▼                                        ▼                                         ▼                                               ▼                                                ▼                                       ▼                                     ▼                                        ▼                   │                                            │
+┌─────────────────────────────────┐     ┌──────────────────────────────────────────┐     ┌───────────────────────────────────────┐     ┌────────────────────────────────┐     ┌─────────────────────────────────┐     ┌────────────────────────────────┐     ┌────────────────────────────────────┐     ┌───────────────────────────────────┐     ┌──────────────────────────────────────────────┐     ┌──────────────────────────────────────┐     ┌────────────────────────────┐     ┌──────────────────────────────────┐     ┌──────────────────────────────────┐  │  ┌──────────────────────────────────────┐  │  ┌──────────────────────────────────────────────────┐
+│                                 │     │                                          │     │                                       │     │                                │     │                                 │     │                                │     │                                    │     │                                   │     │                                              │     │                                      │     │                            │     │                                  │     │                                  │  │  │                                      │  │  │                                                  │
+│ 本地会话列表 (listSessionsImpl) │     │ 助手会话发现 (discoverAssistantSessions) │     │ 工作树扫描 (getWorktreePathsPortable) │     │  基础过滤 (logContainsQuery)   │     │ 智能排序 (agenticSessionSearch) │     │ 转录本提取 (extractTranscript) │     │ 消息反序列化 (deserializeMessages) │     │ 中断检测 (detectTurnInterruption) │     │ 技能状态恢复 (restoreSkillStateFromMessages) │     │ 跨项目恢复 (checkCrossProjectResume) │     │ 会话注册 (registerSession) │     │ 活动更新 (updateSessionActivity) │     │ 墓碑记录 (writeSessionTombstone) │  └─►│ 元数据重建 (backfillSessionMetadata) │  └─►│ 缓存管理 (saveSessionMeta/loadCachedSessionMeta) │
+│                                 │     │                                          │     │                                       │     │                                │     │                                 │     │                                │     │                                    │     │                                   │     │                                              │     │                                      │     │                            │     │                                  │     │                                  │     │                                      │     │                                                  │
+└─────────────────────────────────┘     └──────────────────────────────────────────┘     └───────────────────────────────────────┘     └────────────────────────────────┘     └─────────────────────────────────┘     └────────────────────────────────┘     └────────────────────────────────────┘     └───────────────────────────────────┘     └──────────────────────────────────────────────┘     └──────────────────────────────────────┘     └────────────────────────────┘     └──────────────────────────────────┘     └──────────────────────────────────┘     └──────────────────────────────────────┘     └──────────────────────────────────────────────────┘
 ```
 
 ---
@@ -672,211 +677,273 @@ async function loadCcshare(id: CcshareId): Promise<LogOption | null>
 
 ### 4.9 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         Claude Code User Session                            │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                        User Commands                                 │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ /resume [sessionId|jsonl|ccshare]                              │  │   │
-│  │  │ /session list [--limit N] [--all-projects]                     │  │   │
-│  │  │ /session search [query] [--limit N]                            │  │   │
-│  │  │ /backfill-sessions [--dry-run] [--force]                       │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                    │                                        │
-│                                    ▼                                        │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                    Session Discovery Layer                           │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ listSessionsImpl(limit?)                                       │  │   │
-│  │  │  ├─ scan: ~/.claude/projects/{sanitized}/*.jsonl               │  │   │
-│  │  │  ├─ stat: all files first (O(1) syscall, mtime/ctime/size)     │  │   │
-│  │  │  ├─ sort: by mtime descending                                  │  │   │
-│  │  │  ├─ read: only top N (with limit) OR all (no limit)            │  │   │
-│  │  │  │  └─ LITE READ: head 8KB + tail 8KB (not full file!)         │  │   │
-│  │  │  ├─ parse: parseSessionInfoFromLite()                          │  │   │
-│  │  │  │  ├─ extract: custom-title, tag, branch, first-prompt        │  │   │
-│  │  │  │  └─ extract: worktree-state (from tail)                     │  │   │
-│  │  │  └─ dedupe: by sessionId, keep latest                          │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ discoverAssistantSessions()                                    │  │   │
-│  │  │  └─ remote API call (internal-only)                            │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ getWorktreePathsPortable()                                     │  │   │
-│  │  │  └─ scan for other git worktrees in same repo                  │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                    │                                        │
-│                                    ▼                                        │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                      Session Search Layer                            │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ logContainsQuery(log, query) [PRE-FILTER]                      │  │   │
-│  │  │  ├─ checks: title, tags, branch, summary                       │  │   │
-│  │  │  └─ fast: no full transcript load                              │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ agenticSessionSearch(query, logs) [AI RERANK]                  │  │   │
-│  │  │  ├─ load: full transcript via loadFullLog()                    │  │   │
-│  │  │  ├─ extract: transcript via extractTranscript()                │  │   │
-│  │  │  ├─ rerank: small model for relevance                          │  │   │
-│  │  │  └─ recall-over-precision: return more rather than less        │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                    │                                        │
-│                                    ▼                                        │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                    Session Recovery Layer                            │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ loadConversationForResume()                                    │  │   │
-│  │  │  ├─ from: sessionId OR jsonl path OR recent                    │  │   │
-│  │  │  └─ deserialize: deserializeMessagesWithInterruptDetection()   │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ deserializeMessagesWithInterruptDetection()                    │  │   │
-│  │  │  ├─ detect: interrupted_prompt / interrupted_turn              │  │   │
-│  │  │  └─ restore: skill state, file history, todos, agent settings  │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ checkCrossProjectResume(log)                                   │  │   │
-│  │  │  └─ compare: log.projectPath vs current cwd                    │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ restoreWorktreeForResume(worktreeSession)                      │  │   │
-│  │  │  ├─ try: chdir to worktreePath                                 │  │   │
-│  │  │  ├─ fail: set worktreeState = null, continue                   │  │   │
-│  │  │  └─ set: sessionProjectDir for transcript path resolution      │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ switchSession(sessionId, projectDirOverride?)                  │  │   │
-│  │  │  ├─ update: bootstrap state                                    │  │   │
-│  │  │  ├─ set: sessionProjectDir                                     │  │   │
-│  │  │  └─ adopt: transcript file via adoptResumedSessionFile()       │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                    │                                        │
-│                                    ▼                                        │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                   Concurrent Sessions Layer                          │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ registerSession(sessionId)                                     │  │   │
-│  │  │  ├─ write: ~/.claude/sessions/active/{pid}.json [ATOMIC]       │  │   │
-│  │  │  └─ contains: pid, sessionId, startTime, lastActivityTime      │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ updateSessionActivity(sessionId)                               │  │   │
-│  │  │  └─ update: lastActivityTime in pid.json                       │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ writeSessionTombstone(sessionId) [background sessions]         │  │   │
-│  │  │  └─ mark: session completed but not cleaned up                 │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ startSessionActivity(reason) / stopSessionActivity(reason)     │  │   │
-│  │  │  ├─ refcount: >0 means activity in progress                    │  │   │
-│  │  │  ├─ heartbeat: 30s interval when active (remote mode only)     │  │   │
-│  │  │  └─ idle: stop heartbeat when refcount reaches 0               │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                    │                                        │
-│                                    ▼                                        │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │                  Historical Backfill Layer                           │   │
-│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
-│  │  │ backfillSessionMetadata({ dryRun, force }, deps?)              │  │   │
-│  │  │  ├─ lock: withMetadataLock() [single global lock]              │  │   │
-│  │  │  ├─ scan: all projects, all sessions                           │  │   │
-│  │  │  ├─ check: loadCachedSessionMeta(sessionId)                    │  │   │
-│  │  │  ├─ skip: if exists AND !force                                 │  │   │
-│  │  │  ├─ load: loadAllLogsFromSessionFile(path) [full file!]        │  │   │
-│  │  │  ├─ filter: hasValidDates()                                    │  │   │
-│  │  │  ├─ convert: logToSessionMeta(log)                             │  │   │
-│  │  │  ├─ dedupe: deduplicateSessionBranches() [keep best]           │  │   │
-│  │  │  ├─ save: saveSessionMeta(meta) [atomic rename]                │  │   │
-│  │  │  └─ report: { scanned, valid, rebuilt, wouldRebuild, ... }     │  │   │
-│  │  └────────────────────────────────────────────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                          File System Storage                                │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │  ~/.claude/projects/{sanitized-git-root}/                            │   │
-│  │    └── *.jsonl [session transcripts, JSONL format]                   │   │
-│  │                                                                      │   │
-│  │  ~/.claude/usage-data/session-meta/                                  │   │
-│  │    └── {sessionId}.json [cached metadata, 0600 perms]                │   │
-│  │                                                                      │   │
-│  │  ~/.claude/sessions/active/                                          │   │
-│  │    └── {pid}.json [active session registrations, ATOMIC write]       │   │
-│  │                                                                      │   │
-│  │  [other project dirs]/                                               │   │
-│  │    └── *.jsonl [cross-project sessions accessible via full path]     │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                          ccshare Shared Sessions                            │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │  parseCcshareId(input) → ccshare_xxxx OR full URL                    │   │
-│  │  loadCcshare(id) → LogOption | null                                  │   │
-│  │   ├─ download: from remote service                                   │   │
-│  │   ├─ validate: size/line/timeout limits                              │   │
-│  │   ├─ check: cross-domain redirects (user confirm)                    │   │
-│  │   └─ SET: projectPath = UNDEFINED (SAFETY FIRST!)                    │   │
-│  │      └─ NO auto chdir, NO auto hook execution                        │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                          External Integrations                              │
-│  ┌──────────────────────────────────┐  ┌───────────────────────────────┐    │
-│  │  Remote Assistant Sessions API   │  │  ccshare Remote Service       │    │
-│  │  (internal-only, gated access)   │  │  (user-provided URLs/IDs)     │    │
-│  └──────────────────────────────────┘  └───────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│                                                          │
+│                 Claude Code User Session                 ├─────┬─────────────────────────────┐
+│                                                          │     │                             │
+└─────────────────────────────┬────────────────────────────┘     └─────────────────────────────┼────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┐
+                              │                                                                │                                                                │                                                                │
+                              │                                                                │                                                                │                                                                │
+                              │                                                                │                                                                │                                                                │
+                              │                                                                │                                                                │                                                                │
+                              ▼                                                                ▼                                                                ▼                                                                ▼
+┌──────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                          │     │                                                           │     │                                                        │     │                                                            │
+│                                                          │     │                    File System Storage                    │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │                ccshare Shared Sessions                 │     │                                                            │
+│                                                          │     │          ~/.claude/projects/{sanitized-git-root}/         │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │    parseCcshareId(input) → ccshare_xxxx OR full URL    │     │                                                            │
+│                      User Commands                       │     │        *.jsonl [session transcripts, JSONL format]        │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │           loadCcshare(id) → LogOption | null           │     │                                                            │
+│            /resume [sessionId|jsonl|ccshare]             │     │             ~/.claude/usage-data/session-meta/            │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │             download: from remote service              │     │                                                            │
+│        /session list [--limit N] [--all-projects]        │     │       {sessionId}.json [cached metadata, 0600 perms]      │     │                                                        │  ┌──┤                   External Integrations                    │
+│                                                          │     │                                                           │     │           validate: size/line/timeout limits           │  │  │                                                            │
+│           /session search [query] [--limit N]            │     │                 ~/.claude/sessions/active/                │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │      check: cross-domain redirects (user confirm)      │  │  │                                                            │
+│         /backfill-sessions [--dry-run] [--force]         │     │  {pid}.json [active session registrations, ATOMIC write]  │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │      SET: projectPath = UNDEFINED (SAFETY FIRST!)      │  │  │                                                            │
+│                                                          │     │                   [other project dirs]/                   │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │         NO auto chdir, NO auto hook execution          │  │  │                                                            │
+│                                                          │     │ *.jsonl [cross-project sessions accessible via full path] │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │                                                        │  │  │                                                            │
+└─────────────────────────────┬────────────────────────────┘     └───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘  │  └──────────────────────────────┬─────────────────────────────┘
+                              │                                                                                                                                                                │                                 │
+                              │                                                                                                                                                                │                                 │
+                              │                                                                ┌───────────────────────────────────────────────────────────────────────────────────────────────┘                                 │
+                              │                                                                │                                                                                                                                 │
+                              ▼                                                                ▼                                                                                                                                 │
+┌──────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐                                    │
+│                                                          │     │                                                           │     │                                                        │                                    │
+│                                                          │     │               Remote Assistant Sessions API               │     │                 ccshare Remote Service                 │                                    │
+│                 Session Discovery Layer                  ├──┐  │                                                           │     │                                                        │◄───────────────────────────────────┘
+│                                                          │  │  │               (internal-only, gated access)               │     │                (user-provided URLs/IDs)                │
+│                                                          │  │  │                                                           │     │                                                        │
+└─────────────────────────────┬────────────────────────────┘  │  └───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘
+                              │                               │
+                              │                               │
+                              │                               └────────────────────────────────┬────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┐
+                              │                                                                │                                                                │                                                                │
+                              ▼                                                                ▼                                                                ▼                                                                ▼
+┌──────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                          │     │                                                           │     │                                                        │     │                                                            │
+│                 listSessionsImpl(limit?)                 │     │                                                           │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │
+│       scan: ~/.claude/projects/{sanitized}/*.jsonl       │     │                                                           │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │
+│  stat: all files first (O(1) syscall, mtime/ctime/size)  │     │                                                           │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │
+│                sort: by mtime descending                 │     │                                                           │     │                                                        │     │                                                            │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │
+│     read: only top N (with limit) OR all (no limit)      │     │                discoverAssistantSessions()                │     │               getWorktreePathsPortable()               │     │                                                            │
+│                                                          │     │                                                           │     │                                                        │  ┌──┤                    Session Search Layer                    │
+│     LITE READ: head 8KB + tail 8KB (not full file!)      │     │              remote API call (internal-only)              │     │       scan for other git worktrees in same repo        │  │  │                                                            │
+│                                                          │     │                                                           │     │                                                        │  │  │                                                            │
+│            parse: parseSessionInfoFromLite()             │     │                                                           │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │                                                        │  │  │                                                            │
+│     extract: custom-title, tag, branch, first-prompt     │     │                                                           │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │                                                        │  │  │                                                            │
+│           extract: worktree-state (from tail)            │     │                                                           │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │                                                        │  │  │                                                            │
+│            dedupe: by sessionId, keep latest             │     │                                                           │     │                                                        │  │  │                                                            │
+│                                                          │     │                                                           │     │                                                        │  │  │                                                            │
+└──────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘  │  └──────────────────────────────┬─────────────────────────────┘
+                                                                                                                                                                                               │                                 │
+                                                                                                                                                                                               │                                 │
+                              ┌────────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────┘                                 │
+                              │                                                                │                                                                                                                                 │
+                              ▼                                                                ▼                                                                                                                                 │
+┌──────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐                                    │
+│                                                          │     │                                                           │     │                                                        │                                    │
+│                                                          │     │       agenticSessionSearch(query, logs) [AI RERANK]       │     │                                                        │                                    │
+│                                                          │     │                                                           │     │                                                        │                                    │
+│        logContainsQuery(log, query) [PRE-FILTER]         │     │          load: full transcript via loadFullLog()          │     │                                                        │                                    │
+│                                                          │     │                                                           │     │                                                        │                                    │
+│           checks: title, tags, branch, summary           │     │        extract: transcript via extractTranscript()        │  ┌──┤                 Session Recovery Layer                 ├◄────┬──────────────────────────────┤
+│                                                          │     │                                                           │  │  │                                                        │     │                              │
+│              fast: no full transcript load               │     │             rerank: small model for relevance             │  │  │                                                        │     │                              │
+│                                                          │     │                                                           │  │  │                                                        │     │                              │
+│                                                          │     │    recall-over-precision: return more rather than less    │  │  │                                                        │     │                              │
+│                                                          │     │                                                           │  │  │                                                        │     │                              │
+└──────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────┘  │  └────────────────────────────┬───────────────────────────┘     └──────────────────────────────┼───────────────────────────────────────────────────────────────┬──────────────────────────────────────────────┐
+                                                                                                                                │                               │                                                                │                                                               │                                              │
+                                                                                                                                │                               │                                                                │                                                               │                                              │
+                              ┌────────────────────────────────────────────────────────────────┬────────────────────────────────┘                               │                                                                │                                                               │                                              │
+                              │                                                                │                                                                │                                                                │                                                               │                                              │
+                              ▼                                                                ▼                                                                ▼                                                                ▼                                                               ▼                                              ▼
+┌──────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────┐     ┌───────────────────────────┐
+│                                                          │     │                                                           │     │                                                        │     │                                                            │     │                                                      │     │                           │
+│                                                          │     │                                                           │     │                                                        │     │         restoreWorktreeForResume(worktreeSession)          │     │    switchSession(sessionId, projectDirOverride?)     │     │                           │
+│               loadConversationForResume()                │     │        deserializeMessagesWithInterruptDetection()        │     │                                                        │     │                                                            │     │                                                      │     │                           │
+│                                                          │     │                                                           │     │              checkCrossProjectResume(log)              │     │                 try: chdir to worktreePath                 │     │               update: bootstrap state                │     │                           │
+│         from: sessionId OR jsonl path OR recent          │     │       detect: interrupted_prompt / interrupted_turn       │     │                                                        │     │                                                            │     │                                                      │  ┌──┤ Concurrent Sessions Layer │
+│                                                          │     │                                                           │     │        compare: log.projectPath vs current cwd         │     │          fail: set worktreeState = null, continue          │     │                set: sessionProjectDir                │  │  │                           │
+│ deserialize: deserializeMessagesWithInterruptDetection() │     │ restore: skill state, file history, todos, agent settings │     │                                                        │     │                                                            │     │                                                      │  │  │                           │
+│                                                          │     │                                                           │     │                                                        │     │   set: sessionProjectDir for transcript path resolution    │     │ adopt: transcript file via adoptResumedSessionFile() │  │  │                           │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │     │                                                      │  │  │                           │
+└──────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────┘  │  └─────────────┬─────────────┘
+                                                                                                                                                                                                                                                                                                                               │                │
+                                                                                                                                                                                                                                                                                                                               │                │
+                              ┌────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────────────────────┘                │
+                              │                                                                │                                                                │                                                                │                                                                                                              │
+                              ▼                                                                ▼                                                                ▼                                                                ▼                                                                                                              │
+┌──────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────┐                   │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │     │                                                      │                   │
+│                                                          │     │                                                           │     │                                                        │     │ startSessionActivity(reason) / stopSessionActivity(reason) │     │                                                      │                   │
+│                registerSession(sessionId)                │     │                                                           │     │                                                        │     │                                                            │     │                                                      │                   │
+│                                                          │     │              updateSessionActivity(sessionId)             │     │ writeSessionTombstone(sessionId) [background sessions] │     │          refcount: >0 means activity in progress           │     │                                                      │                   │
+│   write: ~/.claude/sessions/active/{pid}.json [ATOMIC]   │     │                                                           │     │                                                        │     │                                                            │     │              Historical Backfill Layer               │◄──────────────────┘
+│                                                          │     │            update: lastActivityTime in pid.json           │     │       mark: session completed but not cleaned up       │     │   heartbeat: 30s interval when active (remote mode only)   │     │                                                      │
+│  contains: pid, sessionId, startTime, lastActivityTime   │     │                                                           │     │                                                        │     │                                                            │     │                                                      │
+│                                                          │     │                                                           │     │                                                        │     │        idle: stop heartbeat when refcount reaches 0        │     │                                                      │
+│                                                          │     │                                                           │     │                                                        │     │                                                            │     │                                                      │
+└──────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────┘     └───────────────────────────┬──────────────────────────┘
+                                                                                                                                                                                                                                                                                                 │
+                                                                                                                                                                                                                                                                                                 │
+                                                                                                                                                                                                                                                                                                 │
+                                                                                                                                                                                                                                                                                                 │
+                                                                                                                                                                                                                                                                                                 │
+┌──────────────────────────────────────────────────────────┐                                                                                                                                                                                                                                     │
+│                                                          │                                                                                                                                                                                                                                     │
+│    backfillSessionMetadata({ dryRun, force }, deps?)     │                                                                                                                                                                                                                                     │
+│                                                          │                                                                                                                                                                                                                                     │
+│      lock: withMetadataLock() [single global lock]       │                                                                                                                                                                                                                                     │
+│                                                          │                                                                                                                                                                                                                                     │
+│             scan: all projects, all sessions             │                                                                                                                                                                                                                                     │
+│                                                          │                                                                                                                                                                                                                                     │
+│         check: loadCachedSessionMeta(sessionId)          │                                                                                                                                                                                                                                     │
+│                                                          │                                                                                                                                                                                                                                     │
+│                skip: if exists AND !force                │                                                                                                                                                                                                                                     │
+│                                                          │                                                                                                                                                                                                                                     │
+│   load: loadAllLogsFromSessionFile(path) [full file!]    │◄────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                          │
+│                 filter: hasValidDates()                  │
+│                                                          │
+│              convert: logToSessionMeta(log)              │
+│                                                          │
+│     dedupe: deduplicateSessionBranches() [keep best]     │
+│                                                          │
+│       save: saveSessionMeta(meta) [atomic rename]        │
+│                                                          │
+│  report: { scanned, valid, rebuilt, wouldRebuild, ... }  │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
 ```
 
 ### 4.10 关键流程与失败路径
 
 #### 会话发现主流程（含 Lite 读取优化）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d003 -->
 ```text
-/session list [--limit N] [--all-projects]
-│
-▼
-listSessionsImpl(limit?)
-│
-├─ scan: ~/.claude/projects/{sanitized-git-root}/
-│   └─ find all *.jsonl files
-│
-├─ [with worktree support]
-│   └─ getWorktreePathsPortable()
-│       └─ add sessions from other worktrees in same repo
-│
-├─ stat ALL files first (O(1) syscall per file)
-│   ├─ get mtime, ctime, size for each
-│   └─ NO content read yet!
-│
-├─ sort ALL by mtime descending (newest first)
-│
-├─ has limit?
-│   ├─ YES:
-│   │   ├─ READ ONLY TOP N files (not all!)
-│   │   └─ LITE READ: head 8KB + tail 8KB per file
-│   │
-│   └─ NO:
-│       └─ READ ALL files (still lite read head+tail)
-│
-├─ for each read file:
-│   └─ parseSessionInfoFromLite()
-│       ├─ from head: createdAt, firstPrompt
-│       ├─ from tail: custom-title, tag, branch, worktree-state
-│       └─ [may fail: skip file, continue]
-│
-├─ dedupe by sessionId:
-│   └─ multiple files with same sessionId → keep latest (mtime)
-│
-└─ return LogOption[] sorted by date
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│      /session list [--limit N] [--all-projects]      │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│               listSessionsImpl(limit?)               │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            ├──────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────┐
+                            │                                                              │                                                          │
+                            │                                                    with worktree support                                                │
+                            │                                                              │                                                          │
+                            ▼                                                              ▼                                                          ▼
+┌──────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐
+│                                                      │     │                                                          │     │                                              │
+│                                                      │     │                                                          │     │ stat ALL files first (O(1) syscall per file) │
+│    scan: ~/.claude/projects/{sanitized-git-root}/    │     │                getWorktreePathsPortable()                │     │                                              │
+│                                                      │     │                                                          │     │       get mtime, ctime, size for each        │
+│                find all *.jsonl files                │     │      add sessions from other worktrees in same repo      │     │                                              │
+│                                                      │     │                                                          │     │             NO content read yet!             │
+│                                                      │     │                                                          │     │                                              │
+└──────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────┘     └───────────────────────┬──────────────────────┘
+                                                                                                                                                      │
+                                                                                                                                                      │
+                                                                                                                                                      │
+                                                                                                                                                      │
+                                                                                                                                                      │
+┌──────────────────────────────────────────────────────┐                                                                                              │
+│                                                      │                                                                                              │
+│     sort ALL by mtime descending (newest first)      │◄─────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                      has limit?                      │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            ├──────────────────────────────────────────────────────────────┐
+                            │                                                              │
+                           YES                                                            NO
+                            │                                                              │
+                            ▼                                                              ▼
+┌──────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                      │     │                                                          │
+│           READ ONLY TOP N files (not all!)           │     │                                                          │
+│                                                      │     │        READ ALL files (still lite read head+tail)        │
+│       LITE READ: head 8KB + tail 8KB per file        │     │                                                          │
+│                                                      │     │                                                          │
+└───────────────────────────┬──────────────────────────┘     └─────────────────────────────┬────────────────────────────┘
+                            │                                                              │
+                            │                                                              │
+                            │                                                              │
+                            │                                                              │
+                            ▼                                                              │
+┌──────────────────────────────────────────────────────┐                                   │
+│                                                      │                                   │
+│                 for each read file:                  │                                   │
+│                                                      ├◄──────────────────────────────────┤
+│              parseSessionInfoFromLite()              │                                   │
+│                                                      │                                   │
+└───────────────────────────┬──────────────────────────┘                                   │
+                            │                                                              │
+                            │                                                              │
+                            │                                                              │
+                            │                                                              │
+                            ▼                                                              ▼
+┌──────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                      │     │                                                          │
+│                                                      │     │                   dedupe by sessionId:                   │
+│          from head: createdAt, firstPrompt           │     │                                                          │
+│                                                      │     │ multiple files with same sessionId → keep latest (mtime) │
+│                                                      │     │                                                          │
+└───────────────────────────┬──────────────────────────┘     └─────────────────────────────┬────────────────────────────┘
+                            │                                                              │
+                            │                                                              │
+                            │                                                              │
+                            │                                                              │
+                            ▼                                                              ▼
+┌──────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                      │     │                                                          │
+│ from tail: custom-title, tag, branch, worktree-state │     │            return LogOption[] sorted by date             │
+│                                                      │     │                                                          │
+└───────────────────────────┬──────────────────────────┘     └──────────────────────────────────────────────────────────┘
+                            │
+                            │
+                        may fail
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                 skip file, continue                  │
+│                                                      │
+└──────────────────────────────────────────────────────┘
 ```
 
 **失败路径：**
@@ -889,28 +956,85 @@ listSessionsImpl(limit?)
 ---
 
 #### 会话搜索流程（含 AI 重排降级）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d004 -->
 ```text
-/session search [query] [--limit N]
-│
-▼
-agenticSessionSearch(query, logs)
-│
-├─ PRE-FILTER: logContainsQuery(log, query)
-│   ├─ checks: title, tags, branch, summary
-│   ├─ fast: NO full transcript load
-│   └─ reduces candidate set
-│
-├─ for pre-filtered logs:
-│   └─ loadFullLog(log) → full transcript
-│       └─ [may fail: fall back to lite log]
-│
-├─ EXTRACT: extractTranscript(fullLog) → text for AI
-│
-├─ AI RERANK: small model for relevance
-│   ├─ recall-over-precision: return more rather than less
-│   └─ [may fail: fall back to pre-filtered order]
-│
-└─ return sorted results
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│         /session search [query] [--limit N]         │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│          agenticSessionSearch(query, logs)          │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│       PRE-FILTER: logContainsQuery(log, query)      │
+│                                                     │
+│         checks: title, tags, branch, summary        │
+│                                                     │
+│            fast: NO full transcript load            │
+│                                                     │
+│                reduces candidate set                │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                for pre-filtered logs:               │
+│                                                     │
+│          loadFullLog(log) → full transcript         │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           ├──────────────────────────────────────────────────────────┐
+                           │                                                          │
+                       may fail                                                       │
+                           │                                                          │
+                           ▼                                                          ▼
+┌─────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐
+│                                                     │     │                                                   │
+│                fall back to lite log                │     │ EXTRACT: extractTranscript(fullLog) → text for AI │
+│                                                     │     │                                                   │
+└─────────────────────────────────────────────────────┘     └─────────────────────────┬─────────────────────────┘
+                                                                                      │
+                                                                                      │
+                                                                                      │
+                                                                                      │
+                                                                                      │
+┌─────────────────────────────────────────────────────┐                               │
+│                                                     │                               │
+│         AI RERANK: small model for relevance        │                               │
+│                                                     │◄──────────────────────────────┘
+│ recall-over-precision: return more rather than less │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           ├──────────────────────────────────────────────────────────┐
+                           │                                                          │
+                       may fail                                                       │
+                           │                                                          │
+                           ▼                                                          ▼
+┌─────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐
+│                                                     │     │                                                   │
+│           fall back to pre-filtered order           │     │               return sorted results               │
+│                                                     │     │                                                   │
+└─────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────┘
 ```
 
 **失败路径：**
@@ -922,42 +1046,70 @@ agenticSessionSearch(query, logs)
 ---
 
 #### 会话恢复流程（含跨项目/工作树）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d005 -->
 ```text
-/resume [sessionId|jsonl|ccshare|recent]
-│
-▼
-loadConversationForResume(source)
-│
-├─ source type:
-│   ├─ sessionId: find via getTranscriptPathForSession()
-│   ├─ jsonl path: direct load
-│   ├─ ccshare: loadCcshare() → projectPath = undefined
-│   └─ recent: find most recent
-│
-├─ deserializeMessagesWithInterruptDetection()
-│   ├─ deserialize messages from JSONL
-│   ├─ detectTurnInterruption()
-│   │   ├─ interrupted_prompt (incomplete input)
-│   │   └─ interrupted_turn (incomplete assistant turn)
-│   └─ skip: system/progress/API-error messages
-│
-├─ checkCrossProjectResume(log)
-│   ├─ compare: log.projectPath vs current cwd
-│   ├─ mismatch: prompt user OR auto-switch (config)
-│   └─ ccshare: projectPath = undefined → NO auto-chdir
-│
-├─ restore worktree (if worktree-state exists)
-│   ├─ restoreWorktreeForResume(worktreeSession)
-│   │   ├─ try: chdir to worktreePath
-│   │   ├─ FAIL: set worktreeState = null, CONTINUE RESUME!
-│   │   └─ SUCCESS: set cwd, clear caches
-│   └─ adoptResumedSessionFile() → exit cleanup can append
-│
-├─ restore skill state, file history, todos, agent settings
-│
-├─ processSessionStartHooks('resume')
-│
-└─ return ResumeLoadResult
+┌────────────────────────────────────────────┐
+│                                            │
+│  /resume [sessionId|jsonl|ccshare|recent]  │
+│                                            │
+└──────────────────────┬─────────────────────┘
+                       │
+                       │
+                       │
+                       │
+                       ▼
+┌────────────────────────────────────────────┐
+│                                            │
+│     loadConversationForResume(source)      ├─────┬─────────────────────────┐
+│                                            │     │                         │
+└──────────────────────┬─────────────────────┘     └─────────────────────────┼────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────┐
+                       │                                                     │                                                        │                                                     │                                                          │                                                        │
+                       │                                                     │                                                        │                                                     │                                                          │                                                        │
+                       ├─────────────────────────────────────────────────────┼────────────────────────────────────────────────────────┼─────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────┼────────────────────────────────────────────────────────┼──────────────────────────┐
+                       │                                                     │                                                        │                                                     │                                                          │                                                        │                          │
+                       ▼                                                     ▼                                                        ▼                                                     ▼                                                          ▼                                                        ▼                          │
+┌────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────┐          ┌─────────────────────────────────────────┐         ┌─────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────┐     │     ┌─────────────────────────────────────────┐
+│                                            │     │                                                  │          │                                         │         │                                             │     │                                                          │     │                                          │     │     │                                         │
+│                                            │     │   deserializeMessagesWithInterruptDetection()    │          │                                         │         │                                             │     │                                                          │     │                                          │     │     │                                         │
+│                source type:                ├──┐  │                                                  ├─────┐    │       checkCrossProjectResume(log)      ├────┐    │ restore worktree (if worktree-state exists) ├──┐  │ restore skill state, file history, todos, agent settings │     │    processSessionStartHooks('resume')    │     └────►│         return ResumeLoadResult         │
+│                                            │  │  │         deserialize messages from JSONL          │     │    │                                         │    │    │                                             │  │  │                                                          │     │                                          │           │                                         │
+│                                            │  │  │                                                  │     │    │                                         │    │    │                                             │  │  │                                                          │     │                                          │           │                                         │
+└──────────────────────┬─────────────────────┘  │  └──────────────────────────────────────────────────┘     │    └─────────────────────────────────────────┘    │    └─────────────────────────────────────────────┘  │  └──────────────────────────────────────────────────────────┘     └──────────────────────────────────────────┘           └─────────────────────────────────────────┘
+                       │                        │                                                           │                                                   │                                                     │
+                       │                        │                                                           │                                                   │                                                     │
+                   sessionId                    └────────────────────────────┬──────────────────────────ccshare───────────────────────┬──────────────────────recent─────────────────────────┬─────────────────────────┴────────────────────────────────┬────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┬────────────────────────────────────────────────┬──────────────────────────────────────────────────────┐
+                       │                                                jsonl│path                                                    │                                                     │                                                          │                                                        │                                                     │                                                │                                                      │
+                       ▼                                                     ▼                                                        ▼                                                     ▼                                                          ▼                                                        ▼                                                     ▼                                                ▼                                                      ▼
+┌────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────┐          ┌─────────────────────────────────────────┐         ┌─────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────┐           ┌─────────────────────────────────────────┐     ┌───────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────┐
+│                                            │     │                                                  │          │                                         │         │                                             │     │                                                          │     │                                          │           │                                         │     │                                           │     │                                                     │
+│                                            │     │                                                  │          │                                         │         │                                             │     │                 detectTurnInterruption()                 │     │                                          │           │                                         │     │                                           │     │                                                     │
+│                                            │     │                                                  │          │                                         │         │                                             │     │                                                          │     │                                          │           │                                         │     │ restoreWorktreeForResume(worktreeSession) │     │                                                     │
+│   find via getTranscriptPathForSession()   │     │                   direct load                    │          │ loadCcshare() → projectPath = undefined │         │               find most recent              │     │          interrupted_prompt (incomplete input)           │     │ skip: system/progress/API-error messages │     ┌─────┤ compare: log.projectPath vs current cwd │     │                                           │     │ adoptResumedSessionFile() → exit cleanup can append │
+│                                            │     │                                                  │          │                                         │         │                                             │     │                                                          │     │                                          │     │     │                                         │     │         try: chdir to worktreePath        │     │                                                     │
+│                                            │     │                                                  │          │                                         │         │                                             │     │       interrupted_turn (incomplete assistant turn)       │     │                                          │     │     │                                         │     │                                           │     │                                                     │
+│                                            │     │                                                  │          │                                         │         │                                             │     │                                                          │     │                                          │ mismatch  │                                         │     │                                           │     │                                                     │
+└────────────────────────────────────────────┘     └──────────────────────────────────────────────────┘          └─────────────────────────────────────────┘         └─────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────┘     └──────────────────────────────────────────┘     │     └─────────────────────────────────────────┘     └─────────────────────┬─────────────────────┘     └─────────────────────────────────────────────────────┘
+                                                                                                                                                                                                                                                                                                                                           │                                                                           │
+                                                                                                                                                                                                                                                                                                                                           │                                                                           │
+                       ┌─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                                                                           │
+                       │                                                     │                                                                                                                                                                                                                                                                                                                                         │
+                       ▼                                                     ▼                                                                                                                                                                                                                                                                                                                                         │
+┌────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────┐          ┌─────────────────────────────────────────┐                                                                                                                                                                                                                                                           │
+│                                            │     │                                                  │          │                                         │                                                                                                                                                                                                                                                           │
+│    prompt user OR auto-switch (config)     │     │ ccshare: projectPath = undefined → NO auto-chdir │          │               chdir 结果?               │◄──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                            │     │                                                  │          │                                         │
+└────────────────────────────────────────────┘     └──────────────────────────────────────────────────┘          └────────────────────┬────────────────────┘
+                                                                                                                                      │
+                       ┌─────────────────────────────────────────────────────┬────────────────────────────────────────────────────────┘
+                       │                                                     │
+                     FAIL                                                 SUCCESS
+                       │                                                     │
+                       ▼                                                     ▼
+┌────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────┐
+│                                            │     │                                                  │
+│ set worktreeState = null, CONTINUE RESUME! │     │              set cwd, clear caches               │
+│                                            │     │                                                  │
+└────────────────────────────────────────────┘     └──────────────────────────────────────────────────┘
 ```
 
 **失败路径：**
@@ -971,50 +1123,61 @@ loadConversationForResume(source)
 ---
 
 #### 并发会话注册与活动流程（含原子写入）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d006 -->
 ```text
-Session startup
-│
-▼
-registerSession(sessionId)
-│
-├─ write: ~/.claude/sessions/active/{pid}.json
-│   ├─ ATOMIC write: tmp file + rename
-│   ├─ uses proper-lockfile for coordination
-│   └─ content: { pid, sessionId, startTime, lastActivityTime }
-│
-└─ [may fail: log debug, CONTINUE EXECUTION!]
-
-Activity starts (API call / tool execution)
-│
-▼
-startSessionActivity(reason)
-│
-├─ refcount++
-│
-├─ refcount was 0 → now 1?
-│   └─ YES: start heartbeat timer (30s interval)
-│       └─ CLAUDE_CODE_REMOTE_SEND_KEEPALIVES only!
-│
-└─ registerSessionActivityCallback() (if provided)
-
-Activity stops
-│
-▼
-stopSessionActivity(reason)
-│
-├─ refcount--
-│
-├─ refcount now 0?
-│   └─ YES: stop heartbeat timer, start idle logging
-│
-└─ updateSessionActivity(sessionId) [updates lastActivityTime]
-
-Session exit (background)
-│
-▼
-writeSessionTombstone(sessionId)
-│
-└─ mark: session completed but not cleaned up
+┌──────────────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────┐     ┌──────────────────────────────────┐
+│                                                          │      │                                             │      │                                                 │     │                                  │
+│                     Session startup                      │      │ Activity starts (API call / tool execution) │      │                  Activity stops                 │     │    Session exit (background)     │
+│                                                          │      │                                             │      │                                                 │     │                                  │
+└─────────────────────────────┬────────────────────────────┘      └──────────────────────┬──────────────────────┘      └────────────────────────┬────────────────────────┘     └─────────────────┬────────────────┘
+                              │                                                          │                                                      │                                                │
+                              │                                                          │                                                      │                                                │
+                              │                                                          │                                                      │                                                │
+                              │                                                          │                                                      │                                                │
+                              ▼                                                          ▼                                                      ▼                                                ▼
+┌──────────────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────┐     ┌──────────────────────────────────┐
+│                                                          │      │                                             │      │                                                 │     │                                  │
+│                registerSession(sessionId)                │      │         startSessionActivity(reason)        ├───┐  │           stopSessionActivity(reason)           ├──┐  │ writeSessionTombstone(sessionId) ├─────┐
+│                                                          │      │                                             │   │  │                                                 │  │  │                                  │     │
+└─────────────────────────────┬────────────────────────────┘      └──────────────────────┬──────────────────────┘   │  └─────────────────────────────────────────────────┘  │  └──────────────────────────────────┘     └──────────────────────────────────────────────────────────────────────────────────────────┐
+                              │                                                          │                          │                                                       │                                                                                                                                      │
+                              │                                                          │                          │                                                       │                                                                                                                                      │
+                              │                                                          │                          └───────────────────────────┐                           └────────────────────┬─────────────────────────────────────────────────────┐                                                           │
+                              │                                                          │                                                      │                                                │                                                     │                                                           │
+                              ▼                                                          ▼                                                      ▼                                                ▼                                                     ▼                                                           ▼
+┌──────────────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────┐     ┌──────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────┐
+│                                                          │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│       write: ~/.claude/sessions/active/{pid}.json        │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│                                                          │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│             ATOMIC write: tmp file + rename              │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│                                                          │      │                  refcount++                 │      │ registerSessionActivityCallback() (if provided) │     │            refcount--            │     │ updateSessionActivity(sessionId) [updates lastActivityTime] │     │ mark: session completed but not cleaned up │
+│          uses proper-lockfile for coordination           │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│                                                          │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│ content: { pid, sessionId, startTime, lastActivityTime } │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+│                                                          │      │                                             │      │                                                 │     │                                  │     │                                                             │     │                                            │
+└─────────────────────────────┬────────────────────────────┘      └──────────────────────┬──────────────────────┘      └─────────────────────────────────────────────────┘     └─────────────────┬────────────────┘     └─────────────────────────────────────────────────────────────┘     └────────────────────────────────────────────┘
+                              │                                                          │                                                                                                       │
+                              │                                                          │                                                                                                       │
+                          may fail                                                       │                                                                                                       │
+                              │                                                          │                                                                                                       │
+                              ▼                                                          ▼                                                                                                       │
+┌──────────────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────┐                       │
+│                                                          │      │                                             │      │                                                 │                       │
+│              log debug, CONTINUE EXECUTION!              │   YES┤           refcount was 0 → now 1?           │      │                 refcount now 0?                 │◄──────────────────────┘
+│                                                          │   │  │                                             │      │                                                 │
+└──────────────────────────────────────────────────────────┘   │  └─────────────────────────────────────────────┘      └────────────────────────┬────────────────────────┘
+                                                               │                                                                                │
+                                                               │                                                                                │
+                              ┌────────────────────────────────┘                                                                                │
+                              │                                                                                                                 │
+                              ▼                                                                                                                 │
+┌──────────────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────┐                               │
+│                                                          │      │                                             │                               │
+│           start heartbeat timer (30s interval)           │      │                                             │                               │
+│                                                          │      │   stop heartbeat timer, start idle logging  │◄─────────────YES──────────────┘
+│         CLAUDE_CODE_REMOTE_SEND_KEEPALIVES only!         │      │                                             │
+│                                                          │      │                                             │
+└──────────────────────────────────────────────────────────┘      └─────────────────────────────────────────────┘
 ```
 
 **失败路径：**
@@ -1026,43 +1189,132 @@ writeSessionTombstone(sessionId)
 ---
 
 #### 历史回填流程（含去重与幂等）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d007 -->
 ```text
-/backfill-sessions [--dry-run] [--force]
-│
-▼
-backfillSessionMetadata({ dryRun, force }, deps?)
-│
-├─ withMetadataLock() [single GLOBAL lock]
-│   └─ prevent concurrent backfills
-│
-├─ listSessions() → all projects, all sessions
-│
-├─ for each sessionId:
-│   │
-│   ├─ loadCachedSessionMeta(sessionId)
-│   │   ├─ exists AND !force → mark valid, SKIP
-│   │   └─ not exists OR force → continue
-│   │
-│   ├─ loadAllLogsFromSessionFile(path) → FULL transcript
-│   │
-│   ├─ hasValidDates()? → NO: mark failed, skip
-│   │
-│   ├─ logToSessionMeta(log) → SessionMeta
-│   │   ├─ counts: user messages, assistant messages, tool uses
-│   │   ├─ extract: languages, git commits/pushes, tokens
-│   │   ├─ detect: user interruptions, tool errors, response times
-│   │   └─ identify: uses task agent? uses MCP? uses web search?
-│   │
-│   ├─ deduplicateSessionBranches(entries)
-│   │   └─ same sessionId multiple branches → keep best:
-│   │       └─ most user messages (tie-break: duration)
-│   │
-│   ├─ dryRun? → YES: mark wouldRebuild
-│   │
-│   └─ NO: saveSessionMeta(meta)
-│       └─ ATOMIC: tmp file + rename, 0600 perms
-│
-└─ return BackfillReport { scanned, valid, rebuilt, wouldRebuild, duplicates, failed, dryRun }
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                           /backfill-sessions [--dry-run] [--force]                          │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                      backfillSessionMetadata({ dryRun, force }, deps?)                      ├──────────────────────────────────┐
+│                                                                                             │                                  │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘                                  │
+                                               │                                                                                 │
+                                               │                                                                                 │
+                                               │                                                                                 │
+                                               │                                                                                 │
+                                               ▼                                                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐
+│                                                                                             │     │                                                         │
+│                           withMetadataLock() [single GLOBAL lock]                           │     │                                                         │
+│                                                                                             │     │       listSessions() → all projects, all sessions       │
+│                                 prevent concurrent backfills                                │     │                                                         │
+│                                                                                             │     │                                                         │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────┬────────────────────────────┘
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐                                  │
+│                                                                                             │                                  │
+│                                     for each sessionId:                                     │◄─────────────────────────────────┘
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               │
+                                               │
+                                               │
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                             │
+│                               loadCachedSessionMeta(sessionId)                              │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               ├─────────────────────────────────────────────────────────────────────────────────┐
+                                               │                                                                                 │
+                                       exists AND !force                                                                not exists OR force
+                                               │                                                                                 │
+                                               ▼                                                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐
+│                                                                                             │     │                                                         │
+│                                       mark valid, SKIP                                      │     │    loadAllLogsFromSessionFile(path) → FULL transcript   │
+│                                                                                             │     │                                                         │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────┬────────────────────────────┘
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐                                  │
+│                                                                                             │                                  │
+│                                       hasValidDates()?                                      │◄─────────────────────────────────┘
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               ├─────────────────────────────────────────────────────────────────────────────────┐
+                                               │                                                                                 │
+                                              NO                                                                                YES
+                                               │                                                                                 │
+                                               ▼                                                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐
+│                                                                                             │     │                                                         │
+│                                                                                             │     │           logToSessionMeta(log) → SessionMeta           │
+│                                                                                             │     │                                                         │
+│                                                                                             │     │   counts: user messages, assistant messages, tool uses  │
+│                                                                                             │     │                                                         │
+│                                      mark failed, skip                                      │     │      extract: languages, git commits/pushes, tokens     │
+│                                                                                             │     │                                                         │
+│                                                                                             │     │ detect: user interruptions, tool errors, response times │
+│                                                                                             │     │                                                         │
+│                                                                                             │     │  identify: uses task agent? uses MCP? uses web search?  │
+│                                                                                             │     │                                                         │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────┬────────────────────────────┘
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐                                  │
+│                                                                                             │                                  │
+│                             deduplicateSessionBranches(entries)                             │                                  │
+│                                                                                             │                                  │
+│                        same sessionId multiple branches → keep best:                        │◄─────────────────────────────────┘
+│                                                                                             │
+│                           most user messages (tie-break: duration)                          │
+│                                                                                             │
+└──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                               │
+                                               ├─────────────────────────────────────────────────────────────────────────────────┐
+                                               │                                                                                 │
+                                          dryRun? YES                                                                           NO
+                                               │                                                                                 │
+                                               ▼                                                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐
+│                                                                                             │     │                                                         │
+│                                                                                             │     │                  saveSessionMeta(meta)                  │
+│                                      mark wouldRebuild                                      │     │                                                         │
+│                                                                                             │     │          ATOMIC: tmp file + rename, 0600 perms          │
+│                                                                                             │     │                                                         │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────┬────────────────────────────┘
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+                                                                                                                                 │
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐                                  │
+│                                                                                             │                                  │
+│ return BackfillReport { scanned, valid, rebuilt, wouldRebuild, duplicates, failed, dryRun } │◄─────────────────────────────────┘
+│                                                                                             │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **失败路径：**
@@ -1075,39 +1327,112 @@ backfillSessionMetadata({ dryRun, force }, deps?)
 ---
 
 #### ccshare 恢复流程（含安全边界）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-search-recovery-design.mmd#d008 -->
 ```text
-/resume ccshare_xxxx OR /resume https://...
-│
-▼
-parseCcshareId(input) → ccshareId | null
-│
-├─ input is full URL? → extract ccshareId
-│
-└─ invalid? → return null, prompt user
-│
-▼
-loadCcshare(ccshareId) → LogOption | null
-│
-├─ download from remote service
-│   ├─ timeout: error, prompt retry
-│   └─ size/line limits: reject, prompt user
-│
-├─ check: cross-domain redirects? → PAUSE, request user confirm
-│
-├─ validate format
-│   └─ old format: compatible parse, feature downgrade
-│
-├─ CRITICAL: set log.projectPath = UNDEFINED!
-│   └─ SAFETY FIRST: NO auto-chdir, NO auto-hooks!
-│
-└─ NO local caching of ccshare sessions
-│
-▼
-resume as normal (but projectPath = undefined)
-│
-├─ NO auto worktree restore
-├─ NO auto hook execution
-└─ user may manually cd or confirm tool execution paths
+┌────────────────────────────────────────────────┐
+│                                                │
+│  /resume ccshare_xxxx OR /resume https://...   │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│    parseCcshareId(input) → ccshareId | null    │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         ├────────────────────────────────────────────────────┬────────────────────────────────────────────────────────┐
+                         │                                                    │                                                        │
+                 input is│full URL                                         invalid                                                     │
+                         │                                                    │                                                        │
+                         ▼                                                    ▼                                                        ▼
+┌────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────┐
+│                                                │     │                                             │     │                                                      │
+│               extract ccshareId                │     │           return null, prompt user          │     │      loadCcshare(ccshareId) → LogOption | null       │
+│                                                │     │                                             │     │                                                      │
+└────────────────────────────────────────────────┘     └─────────────────────────────────────────────┘     └───────────────────────────┬──────────────────────────┘
+                                                                                                                                       │
+                                                                                                                                       │
+                                                                                                                                       │
+                                                                                                                                       │
+                                                                                                                                       │
+┌────────────────────────────────────────────────┐                                                                                     │
+│                                                │                                                                                     │
+│          download from remote service          │                                                                                     │
+│                                                │                                                                                     │
+│          timeout: error, prompt retry          │◄────────────────────────────────────────────────────────────────────────────────────┘
+│                                                │
+│     size/line limits: reject, prompt user      │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│         check: cross-domain redirects?         │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         ├────────────────────────────────────────────────────┐
+                         │                                                    │
+                        是                                                   否
+                         │                                                    │
+                         ▼                                                    ▼
+┌────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────┐
+│                                                │     │                                             │
+│          PAUSE, request user confirm           │     │               validate format               │
+│                                                │     │                                             │
+└────────────────────────────────────────────────┘     └──────────────────────┬──────────────────────┘
+                                                                              │
+                         ┌────────────────────────────────────────────────────┤
+                         │                                                    │
+                    old format                                                │
+                         │                                                    │
+                         ▼                                                    ▼
+┌────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────┐
+│                                                │     │                                             │
+│                                                │     │  CRITICAL: set log.projectPath = UNDEFINED! │
+│      compatible parse, feature downgrade       │     │                                             │
+│                                                │     │ SAFETY FIRST: NO auto-chdir, NO auto-hooks! │
+│                                                │     │                                             │
+└────────────────────────────────────────────────┘     └──────────────────────┬──────────────────────┘
+                                                                              │
+                                                                              │
+                                                                              │
+                                                                              │
+                                                                              │
+┌────────────────────────────────────────────────┐                            │
+│                                                │                            │
+│      NO local caching of ccshare sessions      │◄───────────────────────────┘
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│ resume as normal (but projectPath = undefined) ├─────┬──────────────────────┐
+│                                                │     │                      │
+└────────────────────────┬───────────────────────┘     └──────────────────────┼────────────────────────────────────────────────────────┐
+                         │                                                    │                                                        │
+                         │                                                    │                                                        │
+                         │                                                    │                                                        │
+                         │                                                    │                                                        │
+                         ▼                                                    ▼                                                        ▼
+┌────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────┐
+│                                                │     │                                             │     │                                                      │
+│            NO auto worktree restore            │     │            NO auto hook execution           │     │ user may manually cd or confirm tool execution paths │
+│                                                │     │                                             │     │                                                      │
+└────────────────────────────────────────────────┘     └─────────────────────────────────────────────┘     └──────────────────────────────────────────────────────┘
 ```
 
 **失败路径：**

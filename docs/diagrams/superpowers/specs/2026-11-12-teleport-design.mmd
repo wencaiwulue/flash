@@ -1,0 +1,81 @@
+%% @diagram d001
+flowchart TD
+  L["LOCAL CLI INSTANCE"] --> CL["CLI Command Layer<br/>/teleport<br/>--teleport"]
+  L --> UI["UI Components Layer<br/>TeleportResumeWrapper<br/>TeleportError/TeleportProgress<br/>TeleportRepoMismatchDialog"]
+  CL --> HK["Hooks Layer (useTeleportResume, ResumeTask)"]
+  UI --> HK
+  HK --> CU["Core Utils Layer (teleport.tsx)<br/>teleportToRemote()  teleportResumeCodeSession()<br/>validateGitState()  checkOutTeleportedSessionBranch()"]
+  CU --> M1["teleport/gitBundle<br/>create bundle<br/>upload to Files API (_source_seed)"]
+  CU --> M2["teleport/environments<br/>fetchEnviron()<br/>select env"]
+  CU --> M3["teleport/api.ts<br/>fetchSession()<br/>sendEvent()<br/>axiosGetWithRetry"]
+  M1 --> GR["LOCAL GIT REPOSITORY<br/>Working directory<br/>Git objects/refs<br/>Temp bundle file<br/>refs/seed/stash (WIP)"]
+  M2 --> AN["ANTHROPIC CLAUDE.AI<br/>Sessions API<br/>Files API (bundle)<br/>Events API (logs)<br/>Archive endpoint"]
+  M3 --> GH["GITHUB API (if needed)<br/>Repo access<br/>App install check"]
+
+%% @diagram d002
+flowchart TD
+  T["Teleport 上云（主流程）"] --> A1["check OAuth (required)"]
+  A1 --> A2["detect repo"]
+  A2 --> A3["generate title/branch"]
+  A3 --> A4["GitHub pre-check"]
+  A4 --> A5["select env"]
+  A4 --> B1{"GitHub OK?"}
+  B1 -->|yes| B2["Git bundle?"]
+  B1 -->|no| B2
+  B2 -->|yes| B3["create/upload bundle"]
+  B2 -->|no| B4["Create session with source (if possible) or empty sandbox"]
+  B3 --> B4
+  B4 --> B5["POST /v1/sessions with initial control_request for permissionMode"]
+  B5 --> B6["Return sessionId + title"]
+  F1["失败路径（Git 脏状态）"] --> G1["validateGitState()"]
+  G1 --> G2["not clean (tracked)"]
+  G2 --> G3["block & throw"]
+  G3 --> G4["show TeleportStash UI (offer stash option)"]
+  F2["失败路径（Repo Mismatch on Resume）"] --> H1["validateSessionRepo()"]
+  H1 --> H2["mismatch (owner/host)"]
+  H2 --> H3["show Teleport Mismatch"]
+  H3 --> H4["user selects known path or cancels"]
+  F3["降级路径（GitHub App 未安装）"] --> I1["pre-check GitHub App"]
+  I1 --> I2["not installed"]
+  I2 --> I3{"bundle enabled?"}
+  I3 -->|yes| I4["create bundle"]
+  I4 --> I5["proceed with bundle mode"]
+  I3 -->|no| I6["Error: need GitHub or bundle disabled"]
+  F4["取消路径（AbortSignal）"] --> J1["user aborts (UI/Ctrl+C)"]
+  J1 --> J2["AbortSignal fires"]
+  J2 --> J3["cancel in-flight"]
+  J3 --> J4["cleanup temp bundle file & refs/seed/*"]
+  F5["分支检出失败（继续恢复）"] --> K1["checkout branch"]
+  K1 --> K2["fails locally"]
+  K2 --> K3["try fetch + -b"]
+  K3 --> K4["try --track"]
+  K4 --> K5["all fail, continue resume"]
+  K5 --> K6["return branchError processMessages() shows warning"]
+
+%% @diagram d003
+flowchart TD
+  CMD["命令层 (Command)<br/>/teleport (teleport.tsx) | --teleport (teleportWithProgress)"] --> COMP["UI 组件层 (Components)<br/>TeleportResumeWrapper | TeleportError | TeleportProgress<br/>TeleportStash | TeleportRepoMismatchDialog"]
+  COMP --> HOOK["Hook 层 (Hooks)<br/>useTeleportResume | ResumeTask"]
+  HOOK --> UTIL["核心逻辑层 (Utils)<br/>teleport.tsx | teleport/api.ts | teleport/gitBundle.ts<br/>teleport/environments.ts | teleport/environmentSelection.ts"]
+  UTIL --> API["API 层 (Services)<br/>Sessions API | Files API | OAuth | sessionIngress"]
+
+%% @diagram d004
+flowchart TD
+  A["本地会话"] --> B["生成标题和分支名（generateTitleAndBranchName）"]
+  B --> C["仓库源选择（GitHub 或 Git Bundle）"]
+  C -->|GitHub| C1["检测仓库并验证 GitHub App 安装"]
+  C -->|Bundle| C2["createAndUploadGitBundle → 上传到 Files API"]
+  C1 --> D["环境选择（fetchEnvironments）"]
+  C2 --> D
+  D --> E["创建远程会话（teleportToRemote → POST /v1/sessions）"]
+  E --> F["返回 sessionId 和标题"]
+
+%% @diagram d005
+flowchart TD
+  A["远程会话 ID"] --> B["验证仓库匹配（validateSessionRepository）"]
+  B --> C["拉取会话日志（getTeleportEvents / getSessionLogsViaOAuth）"]
+  C --> D["获取分支信息（getBranchFromSession）"]
+  D --> E["检查 Git 状态（validateGitState）"]
+  E --> F["检出分支（checkOutTeleportedSessionBranch）"]
+  F --> G["处理消息（processMessagesForTeleportResume）"]
+  G --> H["恢复到本地会话"]
