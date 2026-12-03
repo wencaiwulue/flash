@@ -18,6 +18,8 @@ import { accumulateUsage, updateUsage } from 'src/services/api/claude.js'
 import type { NonNullableUsage } from 'src/services/api/logging.js'
 import { EMPTY_USAGE } from 'src/services/api/logging.js'
 import stripAnsi from 'strip-ansi'
+import { ContextCollapseSession } from './services/contextCollapse/index.js'
+import { MicrocompactSession } from './services/compact/microCompact.js'
 import type { Command } from './commands.js'
 import { getSlashCommandToolSkills } from './commands.js'
 import {
@@ -40,6 +42,10 @@ import { type Tools, type ToolUseContext, toolMatchesName } from './Tool.js'
 import type { AgentDefinition } from './tools/AgentTool/loadAgentsDir.js'
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import type { Message } from './types/message.js'
+import type {
+  ContextCollapseCommitEntry,
+  ContextCollapseSnapshotEntry,
+} from './types/logs.js'
 import type { OrphanedPermission } from './types/textInputTypes.js'
 import { createAbortController } from './utils/abortController.js'
 import type { AttributionState } from './utils/commitAttribution.js'
@@ -109,12 +115,18 @@ import {
 
 // Dead code elimination: conditional import for coordinator mode
 /* eslint-disable @typescript-eslint/no-require-imports */
-const getCoordinatorUserContext: (
+async function getCoordinatorUserContext(
   mcpClients: ReadonlyArray<{ name: string }>,
   scratchpadDir?: string,
-) => { [k: string]: string } = feature('COORDINATOR_MODE')
-  ? require('./coordinator/coordinatorMode.js').getCoordinatorUserContext
-  : () => ({})
+): Promise<{ [k: string]: string }> {
+  if (!feature('COORDINATOR_MODE')) return {}
+  // Resolve lazily so coordinator initialization never affects QueryEngine's
+  // module graph or the external build's CommonJS interop.
+  const { getCoordinatorUserContext } = await import(
+    './coordinator/coordinatorMode.js'
+  )
+  return getCoordinatorUserContext(mcpClients, scratchpadDir)
+}
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 // Dead code elimination: conditional import for snip compaction
@@ -155,6 +167,12 @@ export type QueryEngineConfig = {
   setSDKStatus?: (status: SDKStatus) => void
   abortController?: AbortController
   orphanedPermission?: OrphanedPermission
+  contextCollapseSession?: ContextCollapseSession
+  contextCollapseRestore?: {
+    commits: ContextCollapseCommitEntry[]
+    snapshot?: ContextCollapseSnapshotEntry
+    sessionId?: string | null
+  }
   /**
    * Snip-boundary handler: receives each yielded system message plus the
    * current mutableMessages store. Returns undefined if the message is not a
@@ -196,6 +214,9 @@ export class QueryEngine {
   // many turns in SDK mode.
   private discoveredSkillNames = new Set<string>()
   private loadedNestedMemoryPaths = new Set<string>()
+  // Session-scoped state isolation
+  private readonly contextCollapseSession: ContextCollapseSession
+  private readonly microcompactSession: MicrocompactSession
 
   constructor(config: QueryEngineConfig) {
     this.config = config
@@ -204,6 +225,20 @@ export class QueryEngine {
     this.permissionDenials = []
     this.readFileState = config.readFileCache
     this.totalUsage = EMPTY_USAGE
+    this.contextCollapseSession =
+      config.contextCollapseSession ?? new ContextCollapseSession()
+    if (!config.contextCollapseSession && config.contextCollapseRestore) {
+      const restore = config.contextCollapseRestore
+      const sessionId = restore.sessionId
+      this.contextCollapseSession.restoreFromEntries(
+        restore.commits,
+        restore.snapshot,
+        sessionId === null
+          ? undefined
+          : { sessionId: sessionId ?? getSessionId() },
+      )
+    }
+    this.microcompactSession = new MicrocompactSession(config.userSpecifiedModel)
   }
 
   async *submitMessage(
@@ -301,10 +336,10 @@ export class QueryEngine {
     headlessProfilerCheckpoint('after_getSystemPrompt')
     const userContext = {
       ...baseUserContext,
-      ...getCoordinatorUserContext(
+      ...(await getCoordinatorUserContext(
         mcpClients,
         isScratchpadEnabled() ? getScratchpadDir() : undefined,
-      ),
+      )),
     }
 
     // When an SDK caller provides a custom system prompt AND has set
@@ -392,6 +427,8 @@ export class QueryEngine {
         })
       },
       setSDKStatus,
+      contextCollapseSession: this.contextCollapseSession,
+      microcompactSession: this.microcompactSession,
     }
 
     // Handle orphaned permission (only once per engine lifetime)
@@ -524,6 +561,8 @@ export class QueryEngine {
       updateFileHistoryState: processUserInputContext.updateFileHistoryState,
       updateAttributionState: processUserInputContext.updateAttributionState,
       setSDKStatus,
+      contextCollapseSession: this.contextCollapseSession,
+      microcompactSession: this.microcompactSession,
     }
 
     headlessProfilerCheckpoint('before_skills_plugins')
@@ -1167,6 +1206,10 @@ export class QueryEngine {
     return this.readFileState
   }
 
+  getContextCollapseSession(): ContextCollapseSession {
+    return this.contextCollapseSession
+  }
+
   getSessionId(): string {
     return getSessionId()
   }
@@ -1214,6 +1257,9 @@ export async function* ask({
   agents = [],
   setSDKStatus,
   orphanedPermission,
+  contextCollapseSession,
+  setContextCollapseSession,
+  contextCollapseRestore,
 }: {
   commands: Command[]
   prompt: string | Array<ContentBlockParam>
@@ -1245,6 +1291,9 @@ export async function* ask({
   agents?: AgentDefinition[]
   setSDKStatus?: (status: SDKStatus) => void
   orphanedPermission?: OrphanedPermission
+  contextCollapseSession?: ContextCollapseSession
+  setContextCollapseSession?: (session: ContextCollapseSession) => void
+  contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore']
 }): AsyncGenerator<SDKMessage, void, unknown> {
   const engine = new QueryEngine({
     cwd,
@@ -1273,6 +1322,8 @@ export async function* ask({
     setSDKStatus,
     abortController,
     orphanedPermission,
+    contextCollapseSession,
+    contextCollapseRestore,
     ...(feature('HISTORY_SNIP')
       ? {
           snipReplay: (yielded: Message, store: Message[]) => {
@@ -1290,6 +1341,7 @@ export async function* ask({
       isMeta,
     })
   } finally {
+    setContextCollapseSession?.(engine.getContextCollapseSession())
     setReadFileCache(engine.getReadFileState())
   }
 }

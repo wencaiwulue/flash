@@ -20,47 +20,51 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 - 内存文件层级注入（nested memory）需要去重和缓存
 - 相关记忆需要智能预取，与模型执行并发
 - 权限与隐私控制需要严格：文件路径需要权限检查，图片需要权限 0o600
-- 1 秒全局超时限制，避免阻塞用户交互
+- 1 秒 producer 级等待预算，避免阻塞用户交互并保留 fulfilled sibling
 - MCP 资源引用需要验证和处理
 - 日期变更需要作为附件追加（不修改已缓存前缀）
 
 ## 2. 设计理由与备选方案
 
-### 决策 2.1：单个附件类型失败不阻塞整体
+### 决策 2.1：单个附件类型失败不阻塞整体，但失败必须可观测
 
-**实际机制：** 每个附件类型在 `maybe()` 包装器中独立执行，捕获所有异常并返回空数组，不影响其他附件。`maybe()` 内部采样 5% 的遥测记录（成功/失败、耗时、附件大小）。
+**实际机制：** 每个附件类型在 `maybe()` 包装器中独立执行，捕获所有异常、调用 `logError()` 并返回空数组，不影响其他附件；`maybe()` 内部采样 5% 的遥测记录（成功/失败、耗时、附件大小）。对于发生在 `maybe()` 之外的等待层 rejection（主要是 `withTimeout` 超时），`settleAttachmentProducers()` 在 `Promise.allSettled` 后逐项检查 rejected result，以 `logForDebugging(..., { level: 'warn' })` 记录批内 producer index 与 rejection reason，并调用 `logError()`；fulfilled sibling 不记错误。日志不得包含附件 payload 或凭据内容。
 
 **为什么采用：**
 - 附件是增强而非核心功能，降级体验优于完全失败
-- 遥测可观测失败率，单独优化问题类型
-- 用户仍可获得其他有用上下文
+- 遥测与错误日志可观测失败率，单独优化问题类型
+- 用户仍可获得其他有用上下文，挂起 producer 不再无痕迹消失
 
 **备选方案及不采用原因：**
 - 任一附件失败则整体失败（抛错）：用户体验差
 - 区分关键/非关键附件，关键失败则整体失败：复杂度增加
+- 继续只取 fulfilled result 而不检查 rejection：超时无日志，违反可观测性目标
 
-**代价：** 部分上下文可能缺失而无显式反馈；需要依赖日志和遥测发现问题
+**代价：** 部分上下文仍可能缺失且用户界面无显式反馈；日志只提供批内 index 与 reason，不包含 payload，需要结合源码位置诊断
 
-**证据：** `src/utils/attachments.ts: maybe() 函数`
+**证据：** `src/utils/attachments.ts` 的 `maybe()` 与 `settleAttachmentProducers()`；`tests/attachmentProducerLogging.test.ts` 在动态 import 前 mock `logForDebugging`/`logError`，证明 stalled MCP producer 产生恰好一条 warn 和一条 error，fulfilled queued command 保留且不记为错误，日志不含测试 payload。关联 B2-attachments-05。
 
 ---
 
-### 决策 2.2：1 秒全局超时限制
+### 决策 2.2：1 秒 producer 级等待预算与 rejection 可观测性
 
-**实际机制：** `getAttachments()` 创建 `AbortController`，设置 1 秒超时，所有附件处理共享此超时。超时后放弃剩余未完成的附件。
+**实际机制：** `getAttachments()` 创建 `AbortController`，并在 user-input、thread 和 main-thread 三个聚合阶段调用 `settleAttachmentProducers`：每个 producer 独立经过共享 `withTimeout(1000ms)`，再由 `Promise.allSettled` 聚合。聚合后、返回 settled results 前，rejected 项按上述决策记录 warn/error，数组本身不变。单个 producer 超时只排除该项，已 fulfilled 的 sibling 附件保留；快速 queued command 和本地文件不因无关 MCP read 挂起而丢失。
 
 **为什么采用：**
 - 避免慢速附件阻塞主交互流程（用户可察觉延迟）
 - 快速失败让模型优先响应用户核心输入
 - 大多数附件类型可在 1 秒内完成
+- timeout 是**有界等待 + 可观测性**，不是底层 I/O 的取消保证；外层 `AbortController` 仍只向支持 signal 的处理传播取消
 
 **备选方案及不采用原因：**
 - 无超时，等待所有附件完成：用户体验差
-- 每个附件类型独立超时：复杂度高
+- 整批 `Promise.all` 无超时：一个挂起 producer 会永久阻塞
+- 批次级 `Promise.race(allSettled, timeout([]))`：会丢弃同批已 fulfilled 项（B2-attachments-04），不得恢复
+- 以新增日志为由改变 timeout、强制 kill MCP 或吞掉 rejection：超出本次 observability-only 整改，且会改变既有失败语义
 
-**代价：** 某些慢速附件（如大目录列表）可能偶尔缺失
+**代价：** 某些慢速附件（如大目录列表）可能偶尔缺失；等待返回后，不支持 signal 的底层工作仍可能继续
 
-**证据：** `src/utils/attachments.ts: AbortController + setTimeout(1000)`
+**证据：** 官方 [MCP](https://code.claude.com/docs/en/mcp.md) 的 tool timeout/idle timeout 与 [Interactive mode](https://code.claude.com/docs/en/interactive-mode.md) 的交互说明均未定义附件 producer 的 1 秒等待或日志契约。上游 2.1.212 `/opt/homebrew/bin/claude` `strings` 显示共享 `setTimeout(...,1000,AbortController)`，并以 `Promise.all` 聚合；`Ab()` per-producer catch 会记录错误并返回 `[]`，没有 flash 的 per-producer timeout race。flash 的 per-producer `withTimeout + allSettled` 是防御层，本次只让该层的 rejection 可观测，不冒充上游取消语义。`src/external-stubs/` 与 `docs/external-stubs/contracts/` 没有另一套附件聚合契约；`mcp-monitor.md` 同样区分放弃等待与远端取消。仓库 `tests/attachments.test.ts` 证明快速文件和 queued command 保留；`tests/attachmentProducerLogging.test.ts` 的真实 RED/GREEN 见第 11 节。回滚不得恢复静默 rejection、批次空数组 fallback 或仅 `Promise.all` 的无限等待；spec 保持 draft。
 
 ---
 
@@ -117,6 +121,20 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 **代价：** 复杂度增加（需要管理预取句柄生命周期）；若在完成前消费可能仍需等待
 
 **证据：** `src/utils/attachments.ts: startRelevantMemoryPrefetch()、MemoryPrefetch 类型`
+
+---
+
+### 决策 2.5a：相关记忆使用每次操作的 canonical key 去重
+
+**实际机制：** `canonicalMemoryPathKey(path)` 优先返回 `realpathSync(path)` 的 native form，不对结果做 NFC folding；单路径 realpath 失败才回退 `expandPath(path)`。`getRelevantMemoryAttachments()` 在 selector 完成后新建 canonical read-key Set，过滤 native scanner paths；`filterDuplicateMemoryAttachments()` 每次调用也新建 Set，survivor 以同一 helper 标记并加入本次 Set。没有进程级 realpath cache，不改变 FileReadTool、scanner 或 `alreadySurfaced` 的 key/path 派生。
+
+**为什么采用：** native scanner path 与 lexical FileReadTool alias 可能指向同一文件，单纯 `expandPath(m.path)` 会让 `/var`↔`/private/var` 或 symlink alias 双重注入；但对 realpath 结果再折叠 NFC 又会在 Linux 合并两个不同文件。每次操作重建集合既覆盖 alias，又避免删除/symlink 改指向后复用陈旧身份。
+
+**备选方案及不采用原因：** 全局修改 FileReadTool key 会影响权限/编辑等无关契约；进程级 realpath cache 会保留陈旧身份；upstream raw key 不处理 alias；对 I/O path 做 NFC 改写已被 Linux 回归否决。
+
+**代价：** 每次过滤需同步 realpath，单路径失败保留 lexical fallback；深审 uncached 测量约 `24–30µs/call`，lexical 约 `0.3µs/call`，网络挂载可能 stall。validation 与后续 I/O 的 TOCTOU race 不在本机制中消除。
+
+**证据：** 官方 [Memory](https://code.claude.com/docs/en/memory.md) 不公开 suppression key；上游 2.1.212 `strings` 为 raw `r.memories.filter((o)=>!t.has(o.path))`，canonical keys 是 flash 有意偏离；`src/external-stubs/` 与 `docs/external-stubs/contracts/` 无另一套 suppression 契约。`tests/attachments.test.ts` 覆盖 public prefetch 与最终 filter 两处 lexical alias RED/GREEN、native survivor 二次 suppression、macOS NFD/NFC 同文件、非 macOS 两个真实 NFC/NFD 文件的 distinct-key 分支及 missing-path fallback；prefetch 使用 mock selector/gate，不调用真实模型。spec 保持 draft；关联 B3-memory-10。
 
 ---
 
@@ -567,7 +585,7 @@ async function maybe<A>(
 - **快速路径**：`CLAUDE_CODE_DISABLE_ATTACHMENTS` 或 `SIMPLE` 环境变量 → 仅返回 queued_command 附件
 
 **附件与缓存状态：**
-- **全局超时**：1000ms 超时 AbortController
+- **外层取消与 producer 超时**：保留 1000ms 外层 `AbortController`，同时每个 producer 由 `withTimeout(1000ms)` 独立限时
 - **模块级状态**：无（每次调用独立）
 - **工具上下文依赖**：`toolUseContext.abortController`、`toolUseContext.readFileState`、`toolUseContext.loadedNestedMemoryPaths`、`toolUseContext.nestedMemoryAttachmentTriggers`
 
@@ -577,16 +595,19 @@ async function maybe<A>(
    └─ 是 → 仅返回 queued_command 附件
    └─ 否 → 继续
 
-2. 创建 AbortController，设置 1000ms 超时
+2. 创建外层 AbortController，设置 1000ms 超时
    └─ setTimeout(1000ms, ac.abort)
-   └─ 所有附件处理共享此 Controller
+   └─ 通过 context 向支持 signal 的附件处理传播取消
+   └─ 每个 producer 另由 settleAttachmentProducers 独立 withTimeout(1000ms)
 
 3. 步骤 1：处理用户输入附件（并行）
    ├─ maybe('at_mentioned_files') → processAtMentionedFiles()
    ├─ maybe('mcp_resources') → processMcpResourceAttachments()
    ├─ maybe('agent_mentions') → processAgentMentions()
    └─ maybe('skill_discovery') → getTurnZeroSkillDiscovery()
-   └─ Promise.all() 等待完成
+   └─ settleAttachmentProducers() 对每个 producer withTimeout 后 allSettled
+   └─ rejected/timed-out 项逐项记录批内 index + reason（warn）与 logError，再返回原 settled 数组
+   └─ fulfilled 项进入结果且不记错误；单项 rejected/timed-out 不清空 sibling
    └─ 触发 nestedMemoryAttachmentTriggers
 
 4. 步骤 2：处理线程安全附件（并行）
@@ -612,7 +633,8 @@ async function maybe<A>(
    ├─ maybe('critical_system_reminder') → getCriticalSystemReminderAttachment()
    ├─ maybe('compaction_reminder') → getCompactionReminderAttachment()
    └─ maybe('context_efficiency') → getContextEfficiencyAttachment()
-   └─ Promise.all() 并行执行
+   └─ Promise.all([settleAttachmentProducers(thread), settleAttachmentProducers(main)]) 并行执行
+   └─ 每个 producer 独立限时，allSettled 保留已完成 fulfilled sibling，并只记录 rejected 项
 
 5. 步骤 3：主线程专有附件（并行，仅 if isMainThread）
    ├─ maybe('ide_selection') → getSelectedLinesFromIDE()
@@ -626,13 +648,16 @@ async function maybe<A>(
    ├─ maybe('budget_usd') → getMaxBudgetUsdAttachment()
    ├─ maybe('output_token_usage') → getOutputTokenUsageAttachment()
    └─ maybe('verify_plan_reminder') → getVerifyPlanReminderAttachment()
-   └─ Promise.all() 并行执行
+   └─ 主线程 producer 列表与 thread 列表一起进入 Promise.all；每批内部由 settleAttachmentProducers 完成 per-producer withTimeout/allSettled
 
-6. 步骤 4：等待所有附件完成，clearTimeout
-   └─ 清除超时定时器
+6. 步骤 4：等待各批次 allSettled，记录 rejection，clearTimeout
+   └─ 所有 producer 均已 fulfilled/rejected，包含各自的 timeout rejection
+   └─ rejected 项在 settled 数组返回前产生 warn/error 日志，fulfilled 项不产生错误日志
+   └─ 清除外层 AbortController 超时定时器
 
 7. 步骤 5：合并并过滤结果
    └─ [...userAttachmentResults, ...threadAttachmentResults, ...mainThreadAttachmentResults]
+   └─ 仅取 fulfilled value 并 flatten；rejected/timed-out producer 不进入当前轮
    └─ filter(a => a !== undefined && a !== null)
 ```
 
@@ -640,19 +665,19 @@ async function maybe<A>(
 - **错误处理**：每个 maybe() 内部 try/catch，返回 []，不影响其他附件
 - **隐私**：通过 `isFileReadDenied()` 检查文件权限
 - **遥测采样**：5% 采样率记录 `tengu_attachment_compute_duration`
-- **超时处理**：AbortController 1000ms 后放弃剩余附件
+- **超时处理**：外层 AbortController 在 1000ms 后向支持 signal 的处理传播取消；`settleAttachmentProducers` 对每个 producer 独立 `withTimeout` 并以 `allSettled` 聚合，随后对 rejected 项记录批内 index/reason 的 warn 与 `logError`，fulfilled 项不记错误。单项超时只排除该项，已 fulfilled sibling 保留；日志不包含附件 payload，且不保证底层 I/O 被真正取消
 
 **设计取舍/备选：**
 | 取舍 | 当前选择 | 代价 | 收益 |
 |-----|---------|-----|-----|
-| 全局超时 vs 每个附件独立超时 | 全局 1000ms 超时 | 某些慢速附件可能缺失 | 用户体验一致，避免阻塞 |
+| 外层取消 + producer 级超时/日志 vs 批次空数组 fallback | 保留外层 1000ms AbortController；每 producer `withTimeout` + `allSettled`，rejected 项 warn + `logError` | 慢 producer 可能缺失，迟到底层工作仍可能运行；日志仅批内 index/reason | 单 producer 超时不丢弃 fulfilled sibling，等待有界、失败可观测且不伪造取消 |
 | maybe() 包装器 vs 抛出错误 | maybe() 返回 [] | 失败无声无息 | 单个附件失败不阻塞整体 |
 | 三步并行结构 vs 串行 | 三步并行（用户输入→线程安全→主线程） | 复杂度稍高 | 最大化并行度，减少总耗时 |
 
 **源码/测试证据：**
 - 源码：`src/utils/attachments.ts:748-1012`
-- 关键常量：无（内联 1000ms）
-- 测试：无独立测试，通过集成测试间接验证
+- 关键常量：`ATTACHMENT_PRODUCER_TIMEOUT_MS = 1000`；外层 AbortController 也使用 1000ms
+- 测试：`tests/attachments.test.ts` 独立覆盖 fast file + stalled MCP。原 B2-attachments-04 RED 命令 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/attachments.test.ts --timeout 6000` 退出 1（7 pass/1 fail，快速 file 被批次 fallback 丢弃）；修复后同命令退出 0（8 pass/0 fail，file 与 queued command 均保留）。B2-attachments-05 新增 `tests/attachmentProducerLogging.test.ts`，真实 RED/GREEN 与 mock 边界见第 11 节。
 
 ---
 
@@ -882,6 +907,8 @@ export async function readMemoriesForSurfacing(
 
 export function memoryHeader(path: string, mtimeMs: number): string
 
+export function canonicalMemoryPathKey(filePath: string): string
+
 export function filterDuplicateMemoryAttachments(
   attachments: Attachment[],
   readFileState: FileStateCache
@@ -924,7 +951,7 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
    ├─ 检查是否 @ 提到 agent → 是 → 搜索该 agent memory dir
    │  └─ 否 → 搜索 auto memory dir
    ├─ findRelevantMemories() 并行搜索所有 dir
-   ├─ 过滤已在 readFileState 或 alreadySurfaced 的路径
+   ├─ 每次操作新建 canonical read-key Set，过滤 readFileState 或 alreadySurfaced 的路径
    ├─ 取前 5 条
    └─ readMemoriesForSurfacing() 读取内容
 
@@ -936,7 +963,7 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
 
 5. 使用时（query.ts）
    ├─ await handle.promise（若需要）
-   ├─ filterDuplicateMemoryAttachments() 过滤并标记到 readFileState
+   ├─ filterDuplicateMemoryAttachments() 以每次操作的新 Set 过滤，并用 canonical key 标记到 readFileState
    └─ using 语句结束 → Symbol.dispose() → controller.abort()
    └─ 记录 tengu_memdir_prefetch_collected 事件
 ```
@@ -960,7 +987,7 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
 **源码/测试证据：**
 - 源码：`src/utils/attachments.ts:2204-2549`
 - 关键常量：`src/utils/attachments.ts:272-291`
-- 测试：无独立测试
+- 测试：`tests/attachments.test.ts` 的 relevant-memory canonical alias/survivor/Unicode/fallback 回归；未做真实模型 selector 或远程记忆 live
 
 ---
 
@@ -1608,7 +1635,7 @@ interface HistoryEntry {
 | 触发条件 | 检测位置 | 消息/异常如何传播 | 是否重试及上限 | 状态与资源清理 | 调用方可见结果 |
 |---------|---------|-----------------|--------------|--------------|--------------|
 | 单个附件类型失败 | `maybe()` 包装器 | 内部捕获，返回 [] | 否（下次重试） | 无 | 用户无感知，仅该附件缺失 |
-| 全局超时（1 秒） | `AbortController.abort()` | 内部捕获，放弃剩余 | 否（下次重试） | 无 | 用户无感知，仅超时附件缺失 |
+| producer 超时或其他等待层 rejection（1 秒 timeout 不变） | 各 producer 的 `withTimeout`；`allSettled` 后 rejected-only 检查；外层 `AbortController` 另行传播 signal | rejection 不清空其他 fulfilled 项；以批内 index + reason 调 `logForDebugging(..., {level:'warn'})` 和 `logError`，不重抛 | 否（下次重试） | 等待侧 timer 清理；不保证取消底层 I/O，迟到结果仍不进入当前轮 | 仅 rejected producer 缺失，快速文件/queued command 等 fulfilled sibling 保留；调试/错误日志可见且不含附件 payload |
 | 文件权限拒绝 | `isFileReadDenied()` | 内部跳过，返回 null | 否 | 无 | 该文件附件缺失 |
 | PDF 太大 | `tryGetPDFReference()` 超过阈值 | 返回引用而非内联 | 否 | 无 | 用户看到 PDF 引用，模型可选择读取 |
 | 图片太大超过 API 限制 | `validateImagesForAPI()` | 抛出 `ImageSizeError` | 否 | 无 | 调用方需处理错误 |
@@ -1623,7 +1650,7 @@ interface HistoryEntry {
 | 取舍 | 当前选择 | 代价 | 收益 |
 |-----|---------|-----|-----|
 | 单个失败 vs 整体失败 | 单个失败不阻塞整体 | 部分上下文可能缺失 | 降级体验优于完全失败 |
-| 1 秒全局超时 vs 无超时 | 1 秒全局超时 | 某些慢速附件可能偶尔缺失 | 避免阻塞用户交互 |
+| producer 级 1 秒超时 + fulfilled 保留 + rejected 日志 vs 无超时/批次 fallback | 每 producer `withTimeout` 后 `allSettled`，随后仅 rejected 项记录 warn/error，外层 AbortController 保留 | 慢速附件可能缺失；底层迟到工作不保证停止；增加每个 rejection 两条日志调用 | 等待有界，无关慢 producer 不会清空快速 sibling，挂起 producer 不再静默 |
 | 双重去重 vs 单一去重 | loadedNestedMemoryPaths + readFileState | 复杂度稍高 | 会话内一致性 + 跨回合去重 |
 | 仅 ENOENT 驱逐 vs 任何错误驱逐 | 仅 ENOENT 驱逐 | 极少见情况下可能错过变更 | 避免原子保存瞬时错误导致频繁驱逐 |
 | 异步预取 vs 同步检索 | 异步预取 | 复杂度增加，生命周期管理 | 利用模型推理空闲时间，零阻塞 |
@@ -1646,13 +1673,14 @@ interface HistoryEntry {
 8. **给定** 团队邮箱中的结构化协议消息，**当** `getTeammateMailboxAttachments()` 处理时，**不得** 标记为已读（留给专用处理器）。
 9. **给定** 用户输入 @file.txt#L10-20，**当** `extractAtMentionedFiles()` 处理时，**必须** 提取该文件并仅包含指定行范围。
 10. **给定** PDF 文件，**当** 超过阈值时，**必须** 返回 `PDFReferenceAttachment` 而非内联内容。
+11. **给定** 一个 producer 在 `settleAttachmentProducers` 中 rejected/timed out，**当** 其他 producer fulfilled 时，**必须** 保留 fulfilled 结果，只对该 rejection 记录含批内 index/reason 的 warn 与 `logError`，且日志不得包含附件 payload；不得借此宣称底层 I/O 已取消。
 
 ## 7. 代码与测试证据
 
 | 设计陈述 | 源码证据 | 测试场景与不变量 | 证据边界 |
 |---------|---------|----------------|---------|
 | 单个附件类型失败不阻塞整体 | `src/utils/attachments.ts: maybe() 函数` | 无专门测试 | 仅检查代码实现 |
-| 1 秒全局超时限制 | `src/utils/attachments.ts: AbortController + setTimeout(1000)` | 无专门测试 | 仅检查代码实现 |
+| 1 秒 producer 级超时、fulfilled 保留与 rejected 可观测 | `src/utils/attachments.ts: settleAttachmentProducers + withTimeout + allSettled + rejected-only logging` | `tests/attachments.test.ts`：挂起 MCP 不清空快速文件/queued command；`tests/attachmentProducerLogging.test.ts`：恰好一条 warn/error、index/reason、fulfilled sibling 无错误日志、无 payload；focused runner 14+1 pass | 本地 fake transport + 动态 import 前 module mocks，未执行真实 MCP；不声称底层取消或日志后端 live |
 | 双重缓存去重（nested memory） | `src/utils/attachments.ts: memoryFilesToAttachments() 检查` | 无专门测试 | 仅检查代码实现 |
 | 仅 ENOENT 从 readFileState 驱逐 | `src/utils/attachments.ts: getChangedFiles() 错误处理` | 无专门测试 | 仅检查代码实现 |
 | 相关记忆异步预取 | `src/utils/attachments.ts: startRelevantMemoryPrefetch()、MemoryPrefetch 类型` | 无专门测试 | 仅检查代码实现 |
@@ -1677,7 +1705,7 @@ interface HistoryEntry {
 
 - 附件系统无专门独立测试文件
 - 单个附件失败不阻塞整体的错误隔离测试缺失
-- 1 秒全局超时的边界测试缺失
+- 分层超时/后台续传仍需单独设计，当前仅保证 1 秒预算内返回已完成附件
 - 双重缓存去重的竞态条件测试缺失
 - 相关记忆异步预取的并发测试缺失
 - PDF 引用阈值的边界测试缺失
@@ -1713,10 +1741,62 @@ interface HistoryEntry {
 
 | 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
 |---|---|---|---|---|---|---|
-| P2 | 附件系统无专门测试覆盖（第 7 节） | 添加核心路径单元测试：maybe() 错误隔离、超时、去重、图片处理、PDF 引用、日期变更 | 低（新增测试） | 测试覆盖主要场景 | M | 已证实 |
-| P2 | 1 秒全局超时可能导致某些有用附件偶尔缺失 | 考虑分层超时：关键附件快速完成，非关键附件可后台续传并在下回合注入 | 中（需要管理状态跨回合） | 慢速附件不超时，在下回合成功注入 | M | 设计推断 |
+| P2 | `tests/attachments.test.ts` 已独立覆盖 fast file + stalled MCP、per-producer timeout 和 fulfilled sibling 保留；`tests/attachmentProducerLogging.test.ts` 覆盖 rejection 日志；其余核心路径仍有第 7.2 节所列缺口 | 继续补图片处理、PDF 引用边界等剩余测试，不重写已有超时/日志 RED/GREEN | 低（新增测试） | 在保留现有 14+1 个 focused 测试的同时覆盖其余主要场景 | M | 已证实（现有测试与剩余源码边界） |
+| P2 | 1 秒 producer 预算可能导致某些有用附件偶尔缺失 | 考虑分层超时：关键附件快速完成，非关键附件可后台续传并在下回合注入 | 中（需要管理状态跨回合） | 慢速附件不超时，在下回合成功注入 | M | 设计推断 |
 | P1 | 相关记忆预取无可见性，用户不知道是否在运行 | 考虑添加遥测或调试日志，记录预取是否启动、是否完成、是否被消费 | 低（仅新增日志） | 预取行为可观测 | S | 已证实 |
 | P2 | 失败事件可能有多个会话的重试延迟 | 添加失败事件文件过期机制：删除超过 N 天的失败事件文件 | 低（仅删除旧文件） | 旧文件被自动清理 | S | 设计推断 |
 | P2 | 图片路径长度限制（Unix socket 路径限制 ~100 字节） | 考虑使用更短的路径或随机值长度 | 低（仅路径格式） | 路径不超过系统限制 | S | 设计推断 |
 | P3 | 当前仅支持 Linux glibc 远程目标 | 考虑扩展到 musl libc（Alpine）或 BSD/macOS 远程目标 | 中（需要新增目标支持和测试） | 可以在 Alpine Linux 或 macOS 远程上运行 | L | 设计推断 |
 | P3 | 单次 scp 传输大文件在弱网下可能慢或失败 | 考虑使用 rsync 或分块传输与校验 | 中（需要额外依赖或更复杂部署） | 大文件在弱网下可以可靠部署 | M | 设计推断 |
+
+## 10. PR #20 恢复整改实录：B2-attachments-04（2026-11-30）
+
+### 10.1 实际决策、owner 与失败路径
+
+`getAttachments()` 仍是聚合 owner，但 1000ms deadline 下放到每个 producer。私有 `settleAttachmentProducers<T>` 对每个 producer 独立执行共享 `withTimeout`，再用 `Promise.allSettled` 聚合；user、thread、main-thread 三处共用该 helper，thread/main 仍由外层 `Promise.all` 并行。
+
+| 场景 | 必须行为 | 禁止行为 |
+|---|---|---|
+| 快文件与永不 settle 的 MCP producer 同批 | 快文件 fulfilled 结果保留，慢 producer 到时成为 rejected/排除项 | 批次级 timeout 返回 `[]`，清空 sibling fulfilled 结果 |
+| 多个 producer 混合完成/失败/超时 | flatten 已完成 fulfilled attachments，保持原有返回类型和顺序契约 | 因单个 rejection/timeout 丢弃整批 |
+| producer 超时后仍运行 | 当前调用停止等待并返回；`withTimeout` settle 后清理/unref 等待侧 timer | 声称已 abort/cancel 底层 MCP I/O，或让迟到结果进入当前轮 |
+
+公共 `getAttachments` 签名、外层 `abortController` 和 `clearTimeout(timeoutId)` 保持不变；本修复不是底层取消机制。实现见 `src/utils/attachments.ts`，提交 `4dc792e`。
+
+### 10.2 实际 RED → GREEN
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/attachments.test.ts --timeout 6000
+```
+
+生产代码未改时退出 1，7 pass / 1 fail；约 1005.66ms 后结果只有 `queued_command`，预期快速临时文件的 `type:'file'` 被批次空数组 fallback 丢弃。修复后同一命令退出 0，8 pass / 0 fail / 15 assertions，快文件和 queued command 均保留。
+
+Adjacent 命令 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/shell-tools.test.ts tests/tool-framework.test.ts --timeout 10000` 退出 0，61 + 30 pass。`bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` 退出 0；完整 `bun run test` 在该任务提交前执行一次，退出 0且无 `Failed test files`。
+
+**证据边界**：真实临时文件 + 永不 settle 的内存 MCP stub，未连接真实 MCP；只证明等待预算和部分结果保留，不证明 stalled producer 被终止。Finding 在合并前保持 in-review，不标 verified。
+
+## 11. PR #22 复审整改实录：B2-attachments-05（2026-12-02）
+
+`settleAttachmentProducers()` 仍是等待与聚合边界，1000ms producer timeout、外层 `AbortController`、公共 `getAttachments` 签名和 fulfilled-only merge 均不变。唯一行为增量是在 `Promise.allSettled` 完成后遍历结果：仅 rejected 项以批内 index 和 rejection reason 产生一条 `warn` debug 记录，并把原 rejection 交给 `logError()`；随后原样返回 settled 数组。不会序列化 fulfilled value 或附件 payload，也不新增底层 I/O 取消。
+
+### 11.1 实际 RED → GREEN
+
+生产代码保持 `0ad7ba2`、只新增测试时：
+
+```bash
+bun run test tests/attachmentProducerLogging.test.ts --timeout 20000
+```
+
+退出 1，0 pass / 1 fail；queued command 保留断言已通过，但约 1012.50ms 后 warn 记录实际为 0（预期 1），复现超时 rejection 静默丢失。
+
+实现 rejected-only 日志后：
+
+```bash
+bun run test tests/attachments.test.ts tests/attachmentProducerLogging.test.ts --timeout 20000
+```
+
+退出 0，逐文件 14 pass / 34 assertions 与 1 pass / 8 assertions，无 `Failed test files`。新测试同时验证 queued command 存活、批内 producer 1 与 `Attachment producer timed out` reason、恰好一条 warn 和一条 `logError`、fulfilled sibling 不作为错误记录，以及日志不含测试附件/凭据 sentinel 或 queued prompt。
+
+**证据边界**：测试在动态 import `attachments.ts` 前 mock `logForDebugging`/`logError`，使用永不 settle 的内存 MCP client；没有连接真实 MCP，也没有读取真实日志文件或凭据。该结果只证明有界等待、settled 结果保留和日志调用，不证明底层 producer 被取消。Finding 保持 `in-review`，spec 保持 `draft`。
+
+**Runtime 补充**：构建后的 `dist/main.js` 通过交互 CLI 接收 `@slow-server:slow://resource`，连接会 list resource 但不回应 `resources/read` 的本地 stdio fake MCP；真实 `--debug-file` 在 2026-12-02T15:00:13.728Z 写出 `[WARN] Attachment producer 1 rejected: Attachment producer timed out`，且 `RUNTIME_SENSITIVE_PAYLOAD_DO_NOT_LOG` sentinel 无匹配。API 仅指向本地 `127.0.0.1:9`，在连接失败重试期间主动终止；这不是外部 MCP、真实模型响应或底层取消的 live 证据。

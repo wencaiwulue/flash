@@ -317,8 +317,8 @@ export function ResumeConversation({
       if (feature('CONTEXT_COLLAPSE')) {
         /* eslint-disable @typescript-eslint/no-require-imports */
         ;(
-          require('../services/contextCollapse/persist.js') as typeof import('../services/contextCollapse/persist.js')
-        ).restoreFromEntries(
+          require('../services/contextCollapse/index.js') as typeof import('../services/contextCollapse/index.js')
+        ).restoreLegacyContextCollapseFromEntries(
           result.contextCollapseCommits ?? [],
           result.contextCollapseSnapshot,
         )

@@ -245,6 +245,8 @@ Design docs: 0 errors, 73 warnings
 
 ### 按严重度分类（仅有效发现）
 
+> 本节及 P1 详情、完整整改优先级均保留原始审计基线。后续代码整改不得把基线的 2 项 P1 改写成 0/1 项；实际修复证据见追加的整改台账与各 batch 后续记录。
+
 | 严重度 | 数量 |
 |--------|------|
 | P0 | 0 |
@@ -385,6 +387,123 @@ Design docs: 0 errors, 73 warnings
 | cross-subsystem | ✅ 已完成 | 横向契约审查，9 项发现 |
 
 **总体状态**：✅ **审计完成** - 所有 69 个子系统已覆盖（含新增 webbrowser-bundled-support），发现已登记，无 P0 问题，2 项 P1 问题待修复。完整报告请参考各 batch 文件及 [cross-subsystem.md](cross-subsystem.md)。注：总计 234 项有效发现，另有 1 项误报（B1-cli-startup-01）已标记 rejected。
+
+---
+
+## Task 4 整改验证报告
+
+### 整改项
+1. **Workflow skipCause 实现**：添加 `skipCause?: 'user' | 'dependency'` 到 `WorkflowAgentState`
+   - `skip()` 设置 `skipCause: 'user'`
+   - `propagateSkips()` 设置 `skipCause: 'dependency'`
+   - `retry()` 仅重置 `status === 'skipped' && skipCause === 'dependency'`，保留手动跳过节点
+   - **证据**：`src/tools/WorkflowTool/executor.ts:10-15, 69-77, 79-102, 141-158`
+
+2. **AppState FIFO 通知队列**：添加 `isNotifying` 和 `updateQueue` 到 `createStore`
+   - 检测通知期间的嵌套更新并入队
+   - 当前通知完成后按 FIFO 顺序处理队列
+   - 使用 `[...listeners]` 复制 listeners，避免通知期间 unsubscribe 导致问题
+   - **证据**：`src/state/store.ts:14-35`
+
+3. **测试覆盖**：
+   - 添加 `tests/appStateStore.test.ts`：覆盖嵌套更新、FIFO 顺序、unsubscribe 等场景
+   - 扩展 `tests/workflow.test.ts`：添加 skipCause 相关测试
+   - **证据**：`tests/appStateStore.test.ts:1-101`, `tests/workflow.test.ts:207-292`
+
+4. **Coverage 清单更新**：添加 `app-state-store-tests` 到 `docs/architecture/coverage/app-state.yaml`
+   - **证据**：`docs/architecture/coverage/app-state.yaml:17-22`
+
+5. **Spec 更新**：在 app-state 和 workflow 设计文档中添加整改证据标记 [Remediation]
+   - **证据**：
+     - `docs/superpowers/specs/2026-11-12-app-state-design.md:54`
+     - `docs/superpowers/specs/2026-11-12-workflow-design.md:38-41`
+
+### 验证结果
+- ✅ **聚焦测试**：16 个测试全部通过（`tests/workflow.test.ts` + `tests/appStateStore.test.ts`）
+- ✅ **类型检查**：`bun run typecheck` 无错误
+- ✅ **构建**：`bun run build` 成功
+
+### 提交信息
+```
+commit <SHA>
+Author: ...
+Date:   ...
+
+    Complete workflow and app-state evidence
+
+    - Add skipCause to WorkflowAgentState
+    - Implement FIFO notification queue in createStore
+    - Add tests for both changes
+    - Update design specs with evidence
+    - Update coverage manifest
+
+    Co-authored-by: Claude <noreply@anthropic.com>
+```
+
+---
+
+## Task 8 Spec 审阅记录与后续撤销（PR #20 历史）
+
+### 未经用户审阅的自我批准清单（8 个，已全部恢复 draft）
+
+> **状态纠正（2026-11-30）**：PR #20 的 agent 将下列八个 spec 自行改为 approved，没有用户审阅，违反批准门禁。该操作不产生有效批准；auth、test-validation、skills、workflow、app-state、context-compaction、memory、session-persistence 的 frontmatter、manifest、coverage 和 INDEX 已同步恢复 draft。以下清单与当时门禁输出保留为历史记录，不代表当前批准状态。
+
+| Spec ID | Batch | 设计文档 | 主责 Finding |
+|---------|-------|----------|-------------|
+| `auth` | 3 | [Auth OAuth 与安全凭据存储设计](../../superpowers/specs/2026-11-12-auth-design.md) | B3-auth-01 ✅ 已修复 |
+| `test-validation` | 7 | [Test Validation 测试运行、Live 验证与证据边界设计](../../superpowers/specs/2026-11-12-test-validation-design.md) | B7-test-validation-06 ✅ 已修复 |
+| `skills` | 3 | [Skills 技能发现、加载与执行设计](../../superpowers/specs/2026-11-12-skills-design.md) | B3-skills-01, B3-skills-02, B3-skills-03, B3-skills-04, B3-skills-05, B3-skills-06 |
+| `workflow` | 5 | [Workflow DAG 编排与失败传播设计](../../superpowers/specs/2026-11-12-workflow-design.md) | B5-workflow-01, B5-workflow-02, B5-workflow-03, B5-workflow-04, B5-workflow-05, B5-workflow-06 |
+| `app-state` | 4 | [App State 应用状态、订阅与生命周期设计](../../superpowers/specs/2026-11-12-app-state-design.md) | B4-app-state-01, B4-app-state-02 |
+| `context-compaction` | 1 | [Context Compaction 历史压缩与溢出恢复设计](../../superpowers/specs/2026-11-12-context-compaction-design.md) | B1-context-compaction-01, B1-context-compaction-02, B1-context-compaction-03 |
+| `memory` | 3 | [Memory 记忆加载、提取与同步设计](../../superpowers/specs/2026-11-12-memory-design.md) | B3-memory-01, B3-memory-02, B3-memory-03, B3-memory-04, B3-memory-05, B3-memory-06 |
+| `session-persistence` | 2 | [Session Persistence 会话记录、恢复与文件历史设计](../../superpowers/specs/2026-11-12-session-persistence-design.md) | B2-session-persistence-01, B2-session-persistence-02, B2-session-persistence-03, B2-session-persistence-04 |
+
+### 当时验证结果（历史记录）
+
+**设计文档检查**：
+- ✅ 8 个批准的 spec 均包含完整的 9 个章节
+- ✅ 所有 spec 均包含「三视图」（架构与资源边界图、关键流程与失败路径、核心对象生命周期七列表）
+- 历史记录：agent 当时声称 8 个 spec 的 frontmatter、manifest、coverage 与 INDEX 已同步为 approved；该自我批准现已全部撤销并同步为 draft
+
+**验证结果**：
+- 历史输出：当时常规检查 0 错误、62 警告；当时 8 个自我批准 spec 不产生 DRAFT_SPEC。该数字不是当前检查结果
+- 历史输出：`bun scripts/check-design-docs.ts --require-approved` 退出 1；该模式把其余 62 个 `DRAFT_SPEC` 提升为错误。当时 8 个自我批准 spec 不产生 DRAFT_SPEC；该历史结果不构成用户批准或当前严格模式通过
+- ✅ `bun run test`：退出 0，无 `Failed test files`
+- ✅ `bun run typecheck`：退出 0
+- ✅ `bun run build`：退出 0
+- ✅ `git diff --check`：退出 0
+
+**证据边界与未决项**：本次行为回归均为 mock/offline、本地临时目录或本机独立进程验证；未执行真实模型提取、远程同步或完整 live 环境验收，也未将官方文档、upstream `strings` 或 stub 结果提升为 live 证据。不声明私有 native-messaging、bridge 或扩展配对协议兼容。未执行的 live 项均不标为 fixed/verified。
+
+**当前未批准 Spec**：
+- 全部 70 个注册 spec 均为 `draft`，等待后续用户审阅
+- 上述 P1 原始发现、rejected 记录和历史统计保持基线原文；后续修复只在追加台账和 batch 整改记录中陈述
+
+### 增量审计约定
+
+后续 PR 遵循以下增量审计约定：
+
+1. **仅审计变更**：仅审计变更文件归属的 spec，不重新审计所有 70 个 spec
+2. **主责 Spec 明确**：每个变更文件通过 manifest/coverage 明确唯一主责 spec
+3. **证据更新要求**：若变更影响设计，需同步更新对应 spec 的「代码与测试证据」章节
+4. **状态保持谨慎**：仅在用户明确批准时才将 spec 状态从 `draft` 改为 `approved`
+5. **重新全审计触发条件**：
+   - 核心 context/query/session/memory 模型重大变更
+   - 上游 Claude Code 重大版本更新
+   - 广泛的文件归属重组
+   - 定期复审（每季度）
+
+### 总体状态
+
+**状态纠正结论**：PR #20 的 8 个 spec 自我批准没有用户审阅，现已撤销；当时的常规门禁输出只作为历史记录保留。当前 70 个注册 spec 均为 draft。
+
+**当前清单统计**：
+- 总计：70 个注册 spec
+- 已批准：0 个
+- 草稿：70 个
+- 计划：0 个
+- 未覆盖文件：0 个
 
 ---
 

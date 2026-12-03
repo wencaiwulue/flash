@@ -21,6 +21,7 @@ import { countCharInString } from './stringUtils.js'
 import { count, uniq } from './array.js'
 import { getFsImplementation } from './fsOperations.js'
 import { readdir, stat } from 'fs/promises'
+import { realpathSync } from 'fs'
 import type { IDESelection } from '../hooks/useIdeSelection.js'
 import { TODO_WRITE_TOOL_NAME } from '../tools/TodoWriteTool/constants.js'
 import { TASK_CREATE_TOOL_NAME } from '../tools/TaskCreateTool/constants.js'
@@ -115,6 +116,7 @@ import {
   createChildAbortController,
 } from './abortController.js'
 import { isAbortError } from './errors.js'
+import { withTimeout } from './sleep.js'
 import {
   getFileModificationTimeAsync,
   isFileWithinReadSizeLimit,
@@ -745,6 +747,31 @@ export type TeamContextAttachment = {
   taskListPath: string
 }
 
+const ATTACHMENT_PRODUCER_TIMEOUT_MS = 1000
+
+async function settleAttachmentProducers<T>(
+  producers: Promise<T>[],
+): Promise<PromiseSettledResult<T>[]> {
+  const results = await Promise.allSettled(
+    producers.map(producer => withTimeout(
+      producer,
+      ATTACHMENT_PRODUCER_TIMEOUT_MS,
+      'Attachment producer timed out',
+    )),
+  )
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      const reason = toError(result.reason)
+      logForDebugging(
+        `Attachment producer ${index} rejected: ${reason.message}`,
+        { level: 'warn' },
+      )
+      logError(result.reason)
+    }
+  })
+  return results
+}
+
 /**
  * This is janky
  * TODO: Generate attachments when we create messages
@@ -825,7 +852,7 @@ export async function getAttachments(
 
   // Process user input attachments first (includes @mentioned files)
   // This ensures files are added to nestedMemoryAttachmentTriggers before nested_memory processes them
-  const userAttachmentResults = await Promise.all(userInputAttachments)
+  const userAttachmentResults = await settleAttachmentProducers(userInputAttachments)
 
   // Thread-safe attachments available in sub-agents
   // NOTE: These must be created AFTER userInputAttachments completes to ensure
@@ -996,18 +1023,25 @@ export async function getAttachments(
     : []
 
   // Process thread and main thread attachments in parallel (no dependencies between them)
+  // Bound each producer independently so slow work does not discard fulfilled peers.
   const [threadAttachmentResults, mainThreadAttachmentResults] =
     await Promise.all([
-      Promise.all(allThreadAttachments),
-      Promise.all(mainThreadAttachments),
+      settleAttachmentProducers(allThreadAttachments),
+      settleAttachmentProducers(mainThreadAttachments),
     ])
 
   clearTimeout(timeoutId)
   // Defensive: a getter leaking [undefined] crashes .map(a => a.type) below.
   return [
-    ...userAttachmentResults.flat(),
-    ...threadAttachmentResults.flat(),
-    ...mainThreadAttachmentResults.flat(),
+    ...userAttachmentResults
+      .filter(result => result.status === 'fulfilled')
+      .flatMap(result => result.status === 'fulfilled' ? result.value : []),
+    ...threadAttachmentResults
+      .filter(result => result.status === 'fulfilled')
+      .flatMap(result => result.status === 'fulfilled' ? result.value : []),
+    ...mainThreadAttachmentResults
+      .filter(result => result.status === 'fulfilled')
+      .flatMap(result => result.status === 'fulfilled' ? result.value : []),
   ].filter((a): a is Attachment => a !== undefined && a !== null)
 }
 
@@ -2201,6 +2235,25 @@ async function getNestedMemoryAttachments(
   return attachments
 }
 
+/**
+ * Return the native realpath used by memory scanners, preserving its Unicode
+ * form. If the path cannot be resolved, retain the lexical cache-key behavior
+ * for that path only (for example, after a file is deleted).
+ */
+export function canonicalMemoryPathKey(filePath: string): string {
+  try {
+    return realpathSync(filePath)
+  } catch {
+    return expandPath(filePath)
+  }
+}
+
+function canonicalReadPathKeys(readFileState: FileStateCache): Set<string> {
+  return new Set(
+    Array.from(readFileState.keys(), key => canonicalMemoryPathKey(key)),
+  )
+}
+
 async function getRelevantMemoryAttachments(
   input: string,
   agents: AgentDefinition[],
@@ -2236,9 +2289,10 @@ async function getRelevantMemoryAttachments(
   // model read via FileReadTool. The redundant alreadySurfaced check here
   // is a belt-and-suspenders guard (multi-dir results may re-introduce a
   // path the selector filtered in a different dir).
+  const readPaths = canonicalReadPathKeys(readFileState)
   const selected = allResults
     .flat()
-    .filter(m => !readFileState.has(m.path) && !alreadySurfaced.has(m.path))
+    .filter(m => !readPaths.has(canonicalMemoryPathKey(m.path)) && !alreadySurfaced.has(m.path))
     .slice(0, 5)
 
   const memories = await readMemoriesForSurfacing(selected, signal)
@@ -2529,19 +2583,22 @@ export function filterDuplicateMemoryAttachments(
   attachments: Attachment[],
   readFileState: FileStateCache,
 ): Attachment[] {
+  const readPaths = canonicalReadPathKeys(readFileState)
   return attachments
     .map(attachment => {
       if (attachment.type !== 'relevant_memories') return attachment
       const filtered = attachment.memories.filter(
-        m => !readFileState.has(m.path),
+        m => !readPaths.has(canonicalMemoryPathKey(m.path)),
       )
       for (const m of filtered) {
-        readFileState.set(m.path, {
+        const key = canonicalMemoryPathKey(m.path)
+        readFileState.set(key, {
           content: m.content,
           timestamp: m.mtimeMs,
           offset: undefined,
           limit: m.limit,
         })
+        readPaths.add(key)
       }
       return filtered.length > 0 ? { ...attachment, memories: filtered } : null
     })

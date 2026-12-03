@@ -61,7 +61,11 @@ groups:
   - id: compact-test
     kind: test
     section: 7
-    summary: 专门测试 - contextCollapse.test.ts/reactiveCompact.test.ts
+    summary: 专门测试 - context collapse/reactive/session isolation/print restore/microcompact
     files:
       - tests/contextCollapse.test.ts
       - tests/reactiveCompact.test.ts
+      - tests/compactionSessionIsolation.test.ts
+      - tests/contextCollapsePrintRestore.test.ts
+      - tests/contextCompaction.test.ts
+      - tests/microcompactRecovery.test.ts

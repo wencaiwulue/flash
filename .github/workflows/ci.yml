@@ -33,6 +33,12 @@ jobs:
         run: bun run build
       - name: Test
         run: bun run test
+        env:
+          ANTHROPIC_API_KEY: offline-test-placeholder
+      - name: Cached microcompact recovery tests
+        run: bun --feature=CACHED_MICROCOMPACT test tests/microcompactRecovery.test.ts --timeout 20000
+        env:
+          ANTHROPIC_API_KEY: offline-test-placeholder
       - name: Integration tests
         run: bun run test:integration
       - name: CLI smoke test
