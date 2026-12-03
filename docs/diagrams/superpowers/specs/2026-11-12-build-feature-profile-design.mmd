@@ -1,0 +1,46 @@
+%% @diagram d001
+flowchart TD
+  A["node cli.js <args>"] --> B["cli.tsx 模块加载（顶部副作用执行）<br/>- COREPACK_ENABLE_AUTO_PIN = '0'<br/>- CCR 环境：NODE_OPTIONS += --max-old-space-size=8192<br/>- ABLATION_BASELINE（如启用）"]
+  B --> C["void main() 调用"]
+  C --> D["快速路径判断（从上到下优先级）"]
+  D -->|匹配路径| E["动态 import 对应处理器 → 执行 → return/process.exit"]
+  D -->|不匹配| F["--bare 检查<br/>如匹配设置 CLAUDE_CODE_SIMPLE=1"]
+  F --> G["startCapturingEarlyInput()"]
+  G --> H["profileCheckpoint('cli_before_main_import')"]
+  H --> I["动态 import('../main.js')<br/>此时才加载 main.tsx 及其依赖树"]
+  I --> J["profileCheckpoint('cli_after_main_import')"]
+  J --> K["await cliMain()<br/>调用 main.tsx 的 main()"]
+  K --> L["profileCheckpoint('cli_after_main_complete')"]
+  L --> M["自然退出（Node.js 事件循环清空）"]
+
+%% @diagram d002
+flowchart TD
+  A["EXTERNAL_FEATURES（同一列表）"] --> B["验收 fixture 构建（feature-check.ts）"]
+  B --> C["独立子进程加载 bundle"]
+  C --> D["验证工具注册表、命令、状态、worker 行为"]
+
+%% @diagram d003
+flowchart TD
+  S["Schema 源文件<br/>coreSchemas.ts / controlSchemas.ts"] --> G["generateSdkTypes()"]
+  G --> T["生成的类型文件<br/>coreTypes.generated.ts / controlTypes.ts"]
+  T --> C["CLI 入口<br/>cli.tsx"]
+  T --> K["SDK 入口<br/>agentSdkTypes.ts"]
+  C --> B["Bun.build（createBuildOptions）<br/>features: [...EXTERNAL_FEATURES]<br/>define: MACRO.* + USER_TYPE<br/>loader: .md/.txt 为 text"]
+  K --> B
+  B --> O["构建输出<br/>dist/main.js（CLI，chmod 0o755）<br/>dist/sdk.mjs（SDK）<br/>dist/types/..."]
+  O --> F["EXTERNAL_FEATURES（唯一源）"]
+  F --> A["验收测试（Acceptance Tests）<br/>使用相同的 EXTERNAL_FEATURES + USER_TYPE=external<br/>构建 feature-check.ts fixture<br/>在独立子进程中导入<br/>验证工具注册表、命令可用性等"]
+
+%% @diagram d004
+flowchart TD
+  A["1. generateSdkTypes()"] -->|成功：类型文件写入| B["2. Bun.build CLI<br/>src/entrypoints/cli.tsx → dist/main.js"]
+  A -->|失败：抛出错误| X["process.exit(1)"]
+  B -->|成功：dist/main.js 创建，含 shebang| C["3. Bun.build SDK<br/>src/entrypoints/agentSdkTypes.ts → dist/sdk.mjs"]
+  B -->|失败：打印日志| X
+  C -->|成功：dist/sdk.mjs 创建| D["4. chmod 0o755 dist/main.js<br/>构建成功后总是执行"]
+  C -->|失败：打印日志| X
+  D --> E["验收流程"]
+  E --> F["1. 使用 EXTERNAL_FEATURES + USER_TYPE=external 构建 feature-check.ts"]
+  F --> G["2. 在子进程中导入 fixture"]
+  G --> H["3. 验证：<br/>工具数量匹配<br/>无 null 工具<br/>特定工具存在/不存在<br/>Sleep 初始禁用 → proactive 激活 → 启用<br/>Worker 后台状态<br/>Reactive compact 状态<br/>Skill 注册<br/>命令可用性"]
+  H --> I["失败路径边界：<br/>Schema 无匹配导出 → generateSdkTypes() 抛出<br/>构建配置错误 → Bun.build 失败<br/>工具注册表不匹配 → 验收测试失败<br/>功能不在 EXTERNAL_FEATURES 中 → DCE 移除代码<br/>USER_TYPE=external → 内部代码路径移除<br/>外层环境变化 → 子进程隔离防止 profile 漂移"]

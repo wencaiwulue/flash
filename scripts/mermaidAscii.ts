@@ -75,7 +75,8 @@ export async function renderMermaidToText(source: string, binary?: string): Prom
     child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
   ])
   if (exitCode !== 0) throw new Error(`renderer exited ${exitCode}: ${stderr.trim()}`)
-  const output = stdout.replace(/\r\n/g, '\n').replace(/\s+$/, '')
+  const output = stdout.replace(/\r\n/g, '\n')
+    .split('\n').map(line => line.trimEnd()).join('\n').trim()
   if (!output) throw new Error('renderer produced empty output')
   return output
 }

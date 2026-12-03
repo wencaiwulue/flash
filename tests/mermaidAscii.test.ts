@@ -30,7 +30,7 @@ test('accepts only the official checksum for the selected asset', () => {
 })
 
 test('renders through stdin and rejects renderer failures', async () => {
-  const script = `#!/bin/sh\ncat >/dev/null\nprintf '┌─┐\\n│A│\\n└─┘\\n'\n`
+  const script = `#!/bin/sh\ncat >/dev/null\nprintf '┌─┐   \\n│A│  \\n└─┘\\n'\n`
   const root = mkdtempSync(join(tmpdir(), 'mermaid-ascii-render-'))
   try {
     const binary = join(root, 'renderer')

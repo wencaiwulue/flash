@@ -202,35 +202,132 @@ void main()
   18. 完整 CLI 路径（动态 import main.tsx）
 
 #### 完整启动/执行/退出流程
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-cli-startup-design.mmd#d001 -->
 ```text
-node cli.js <args>
-  ↓
-cli.tsx 模块加载（顶部副作用执行）
-  ├─ COREPACK_ENABLE_AUTO_PIN = '0'
-  ├─ CCR 环境：NODE_OPTIONS += --max-old-space-size=8192
-  └─ ABLATION_BASELINE（如启用）
-  ↓
-void main() 调用
-  ↓
-快速路径判断（从上到下优先级）
-  ├─ 匹配路径 → 动态 import 对应处理器 → 执行 → return/process.exit
-  └─ 不匹配 → 继续
-  ↓
---bare 检查 → 如匹配设置 CLAUDE_CODE_SIMPLE=1
-  ↓
-startCapturingEarlyInput()
-  ↓
-profileCheckpoint('cli_before_main_import')
-  ↓
-动态 import('../main.js')  // 此时才加载 main.tsx 及其依赖树
-  ↓
-profileCheckpoint('cli_after_main_import')
-  ↓
-await cliMain()  // 调用 main.tsx 的 main()
-  ↓
-profileCheckpoint('cli_after_main_complete')
-  ↓
-自然退出（Node.js 事件循环清空）
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                  node cli.js <args>                 │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│          cli.tsx 模块加载（顶部副作用执行）         │
+│                                                     │
+│            COREPACK_ENABLE_AUTO_PIN = '0'           │
+│                                                     │
+│ CCR 环境：NODE_OPTIONS += --max-old-space-size=8192 │
+│                                                     │
+│             ABLATION_BASELINE（如启用）             │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                   void main() 调用                  │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│            快速路径判断（从上到下优先级）           │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           ├────────────────────────────────────────────────────────┐
+                           │                                                        │
+                       匹配路径                                                  不匹配
+                           │                                                        │
+                           ▼                                                        ▼
+┌─────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────┐
+│                                                     │     │                                               │
+│ 动态 import 对应处理器 → 执行 → return/process.exit │     │ --bare 检查 → 如匹配设置 CLAUDE_CODE_SIMPLE=1 │
+│                                                     │     │                                               │
+└─────────────────────────────────────────────────────┘     └───────────────────────┬───────────────────────┘
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+                                                                                    │
+┌─────────────────────────────────────────────────────┐                             │
+│                                                     │                             │
+│              startCapturingEarlyInput()             │◄────────────────────────────┘
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│     profileCheckpoint('cli_before_main_import')     │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│              动态 import('../main.js')              │
+│                                                     │
+│            此时才加载 main.tsx 及其依赖树           │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│      profileCheckpoint('cli_after_main_import')     │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│      await cliMain()（调用 main.tsx 的 main()）     │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│     profileCheckpoint('cli_after_main_complete')    │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│           自然退出（Node.js 事件循环清空）          │
+│                                                     │
+└─────────────────────────────────────────────────────┘
 ```
 
 #### 错误与降级
@@ -308,25 +405,81 @@ const memorySnapshots: NodeJS.MemoryUsage[]  // 仅详细模式
   4. 退出时调用 `profileReport()`（由 gracefulShutdown 触发）
 
 #### 完整启动/执行/退出流程
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-cli-startup-design.mmd#d002 -->
 ```text
-模块加载（main.tsx 或 cli.tsx import 时）
-  ↓
-DETAILED_PROFILING = isEnvTruthy(CLAUDE_CODE_PROFILE_STARTUP)
-STATSIG_LOGGING_SAMPLED = (USER_TYPE=ant) || (Math.random() < 0.005)
-SHOULD_PROFILE = DETAILED_PROFILING || STATSIG_LOGGING_SAMPLED
-  ↓
-if (SHOULD_PROFILE): profileCheckpoint('profiler_initialized')
-  ↓
-其他模块调用 profileCheckpoint(name)
-  ├─ perf.mark(name)
-  └─ 如详细模式：memorySnapshots.push(process.memoryUsage())
-  ↓
-退出时调用 profileReport()
-  ├─ 防止重复：if (reported) return
-  ├─ logStartupPerf() → 如采样，记录到 Statsig
-  └─ 如详细模式：
-     ├─ 写入文件 ~/.claude/startup-perf/<sessionId>.txt
-     └─ logForDebugging() 打印报告
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│              模块加载（main.tsx 或 cli.tsx import 时）               │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│    DETAILED_PROFILING = isEnvTruthy(CLAUDE_CODE_PROFILE_STARTUP)     │
+│                                                                      │
+│ STATSIG_LOGGING_SAMPLED = (USER_TYPE=ant) || (Math.random() < 0.005) │
+│                                                                      │
+│    SHOULD_PROFILE = DETAILED_PROFILING || STATSIG_LOGGING_SAMPLED    │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│    if (SHOULD_PROFILE): profileCheckpoint('profiler_initialized')    │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│                 其他模块调用 profileCheckpoint(name)                 ├──────────────────────────────────┐
+│                                                                      │                                  │
+└───────────────────────────────────┬──────────────────────────────────┘                                  │
+                                    │                                                                     │
+                                    │                                                                     │
+                                    │                                                                     │
+                                    │                                                                     │
+                                    ▼                                                                     ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                         │
+│                           perf.mark(name)                            │     │ 如详细模式：memorySnapshots.push(process.memoryUsage()) │
+│                                                                      │     │                                                         │
+└───────────────────────────────────┬──────────────────────────────────┘     └────────────────────────────┬────────────────────────────┘
+                                    │                                                                     │
+                                    │                                                                     │
+                                    │                                                                     │
+                                    │                                                                     │
+                                    ▼                                                                     │
+┌──────────────────────────────────────────────────────────────────────┐                                  │
+│                                                                      │                                  │
+│                      退出时调用 profileReport()                      ├◄────┬────────────────────────────┤
+│                                                                      │     │                            │
+└───────────────────────────────────┬──────────────────────────────────┘     └────────────────────────────┼───────────────────────────────────────────────────────────┐
+                                    │                                                                     │                                                           │
+                                    │                                                                     │                                                           │
+                                    │                                                                     │                                                           │
+                                    │                                                                     │                                                           │
+                                    ▼                                                                     ▼                                                           ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────┐
+│                                                                      │     │                                                         │     │                                                 │
+│                                                                      │     │                                                         │     │                   如详细模式：                  │
+│                                                                      │     │                                                         │     │                                                 │
+│                    防止重复：if (reported) return                    │     │        logStartupPerf() → 如采样，记录到 Statsig        │     │ 写入文件 ~/.claude/startup-perf/<sessionId>.txt │
+│                                                                      │     │                                                         │     │                                                 │
+│                                                                      │     │                                                         │     │            logForDebugging() 打印报告           │
+│                                                                      │     │                                                         │     │                                                 │
+└──────────────────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────┘
 ```
 
 #### 错误与降级
@@ -409,76 +562,190 @@ let resumeHintPrinted: boolean = false
   5. 如 TTY 且非 Windows：启动 orphan check（每 30s，unref）
 
 #### 完整启动/执行/退出流程
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-cli-startup-design.mmd#d003 -->
 ```text
-init() 调用 setupGracefulShutdown()（memoized）
-  ↓
-onExit(() => {})  // 固定 Bun 信号处理 bug
-  ↓
-process.on('SIGINT', () => {
-  if (--print/--print: return  // 让 print 模式自己处理
-  logForDiagnosticsNoPII('shutdown_signal', {signal: 'SIGINT'})
-  void gracefulShutdown(0)
-})
-process.on('SIGTERM', () => void gracefulShutdown(143))
-process.on('SIGHUP', () => void gracefulShutdown(129))  // 非 Windows
-  ↓
-if (TTY 且非 Windows):
-  orphanCheckInterval = setInterval(30s) {
-    if (!stdout.writable || !stdin.readable):
-      clearInterval(orphanCheckInterval)
-      logForDiagnosticsNoPII('shutdown_signal', {signal: 'orphan_detected'})
-      void gracefulShutdown(129)
-  }.unref()
-  ↓
-process.on('uncaughtException', err => log error + event)
-process.on('unhandledRejection', reason => log error + event)
-  ↓
-触发退出（用户 Ctrl+C、信号、显式调用 gracefulShutdown）
-  ↓
-gracefulShutdown(exitCode, reason, options)
-  ├─ 防止重入：if (shutdownInProgress) return
-  ├─ shutdownInProgress = true
-  ├─ 计算 failsafe 超时 = max(5s, SessionEnd hook 超时 + 3.5s)
-  ├─ failsafeTimer = setTimeout(failsafe 退出, 超时).unref()
-  ├─ process.exitCode = exitCode
-  ├─ cleanupTerminalModes()  // 同步！
-  │   ├─ writeSync(1, DISABLE_MOUSE_TRACKING)
-  │   ├─ 如 alt screen 活跃：inkInstance.unmount()
-  │   ├─ drainStdin()
-  │   ├─ detachForShutdown()
-  │   ├─ writeSync(1, DISABLE_MODIFY_OTHER_KEYS)
-  │   ├─ writeSync(1, DISABLE_KITTY_KEYBOARD)
-  │   ├─ writeSync(1, DFE)  // disable focus events
-  │   ├─ writeSync(1, DBP)  // disable bracketed paste
-  │   ├─ writeSync(1, SHOW_CURSOR)
-  │   ├─ writeSync(1, CLEAR_ITERM2_PROGRESS)
-  │   ├─ writeSync(1, CLEAR_TAB_STATUS)  // 如支持
-  │   └─ writeSync(1, CLEAR_TERMINAL_TITLE)  // 如未禁用
-  ├─ printResumeHint()  // 同步！
-  │   ├─ 仅 TTY 且 interactive 且 session persistence 启用
-  │   └─ chalk.dim('Resume this session with:\nclaude --resume <id>\n')
-  ├─ Promise.race([
-  │     runCleanupFunctions(),  // 2s 超时
-  │     setTimeout(2s)
-  │   ])
-  ├─ await executeSessionEndHooks(reason, options)  // 超时由 hook budget 控制
-  ├─ profileReport()  // 忽略错误
-  ├─ 如 lastMainRequestId：logEvent('tengu_cache_eviction_hint')
-  ├─ Promise.race([
-  │     Promise.all([shutdown1PEventLogging(), shutdownDatadog()]),
-  │     sleep(500ms)
-  │   ])
-  ├─ 如 options.finalMessage：writeSync(2, finalMessage + '\n')
-  └─ forceExit(exitCode)
-      ├─ clearTimeout(failsafeTimer)
-      ├─ 如非测试：instances.get(stdout)?.drainStdin()
-      ├─ process.exit(exitCode)  // 可能抛 EIO
-      └─ 如抛错且非测试：process.kill(process.pid, 'SIGKILL')
-  ↓
-failsafe 触发（如正常流程超时）
-  ├─ cleanupTerminalModes()
-  ├─ printResumeHint()
-  └─ forceExit(exitCode)
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                         init() 调用 setupGracefulShutdown()（memoized）                         │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                            onExit(() => {})（固定 Bun 信号处理 bug）                            │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                           注册 SIGINT / SIGTERM / SIGHUP（非 Windows）                          │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 ├────────────────────────────────────────────────────────────────────────────────────────┐
+                                                 │                                                                                        │
+                                                 │                                                                            SIGINT 且 --print/--print
+                                                 │                                                                                        │
+                                                 ▼                                                                                        ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────┐
+│                                                                                                 │     │                                                                  │
+│                 TTY 且非 Windows：orphanCheckInterval = setInterval(30s).unref()                │     │                  return：让 print 模式自己处理                   │
+│                                                                                                 │     │                                                                  │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────┘
+                                                 │
+                                                 ├────────────────────────────────────────────────────────────────────────────────────────┐
+                                                 │                                                                                        │
+                                                 │                                                                          stdout 不可写或 stdin 不可读
+                                                 │                                                                                        │
+                                                 ▼                                                                                        ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────┐
+│                                                                                                 │     │                                                                  │
+│            process.on('uncaughtException') 与 unhandledRejection：记录 error + event            │     │   clearInterval → 记录 orphan_detected → gracefulShutdown(129)   │
+│                                                                                                 │     │                                                                  │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                     触发退出（用户 Ctrl+C、信号、显式调用 gracefulShutdown）                    │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                           gracefulShutdown(exitCode, reason, options)                           │
+│                                                                                                 │
+│                             防止重入：if (shutdownInProgress) return                            │
+│                                                                                                 │
+│                                    shutdownInProgress = true                                    │
+│                                                                                                 │
+│                    计算 failsafe 超时 = max(5s, SessionEnd hook 超时 + 3.5s)                    │
+│                                                                                                 │
+│                        failsafeTimer = setTimeout(failsafe 退出).unref()                        │
+│                                                                                                 │
+│                                   process.exitCode = exitCode                                   │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 ├────────────────────────────────────────────────────────────────────────────────────────┐
+                                                 │                                                                                        │
+                                                 │                                                                                  正常流程超时
+                                                 │                                                                                        │
+                                                 ▼                                                                                        ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────┐
+│                                                                                                 │     │                                                                  │
+│                                  cleanupTerminalModes()（同步）                                 │     │                          failsafe 触发                           │
+│                                                                                                 │     │                                                                  │
+│ 禁用鼠标、alt screen、stdin、键盘、焦点、bracketed paste、光标、iTerm2 进度、tab 状态和终端标题 │     │ cleanupTerminalModes() → printResumeHint() → forceExit(exitCode) │
+│                                                                                                 │     │                                                                  │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                                    printResumeHint()（同步）                                    │
+│                                                                                                 │
+│                        仅 TTY 且 interactive 且 session persistence 启用                        │
+│                                                                                                 │
+│                                    显示 claude --resume <id>                                    │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                      Promise.race([runCleanupFunctions(), setTimeout(2s)])                      │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│             await executeSessionEndHooks(reason, options)（超时由 hook budget 控制）            │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                                   profileReport()（忽略错误）                                   │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                   如 lastMainRequestId：logEvent('tengu_cache_eviction_hint')                   │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│     Promise.race([Promise.all([shutdown1PEventLogging(), shutdownDatadog()]), sleep(500ms)])    │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                       如 options.finalMessage：writeSync(2, finalMessage)                       │
+│                                                                                                 │
+└────────────────────────────────────────────────┬────────────────────────────────────────────────┘
+                                                 │
+                                                 │
+                                                 │
+                                                 │
+                                                 ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                 │
+│                                       forceExit(exitCode)                                       │
+│                                                                                                 │
+│                                   clearTimeout(failsafeTimer)                                   │
+│                                                                                                 │
+│                          如非测试：instances.get(stdout)?.drainStdin()                          │
+│                                                                                                 │
+│                                process.exit(exitCode) 可能抛 EIO                                │
+│                                                                                                 │
+│                       如抛错且非测试：process.kill(process.pid, 'SIGKILL')                      │
+│                                                                                                 │
+└─────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 #### 错误与降级
@@ -1669,320 +1936,1099 @@ export function isNonInteractiveSession(): boolean
 
 完整 CLI 启动流（端到端，交互式 REPL 路径）：
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-cli-startup-design.mmd#d004 -->
 ```text
-node cli.js
-  ↓
-cli.tsx 顶部副作用
-  ├─ 设置 COREPACK_ENABLE_AUTO_PIN=0
-  ├─ CCR 环境设置 NODE_OPTIONS=--max-old-space-size=8192
-  └─ 初始化 ablation baseline（如果启用）
-  ↓
-cli.tsx main() 开始
-  ↓
-快速路径判断（按优先级）
-  ├─ --internal-prepare-commit-msg-attribution → 处理后 exit
-  ├─ --version/-v/-V → 输出版本后 exit
-  ├─ --dump-system-prompt → 输出后 exit
-  ├─ --claude-in-chrome-mcp → 启动后 exit
-  ├─ --chrome-native-mcp → 错误提示 exit
-  ├─ --computer-use-mcp → 启动后 exit
-  ├─ --daemon-worker → 启动后 exit
-  ├─ --remote-control/--remote/--sync/--bridge → 启动后 exit
-  ├─ --daemon → 启动后 exit
-  ├─ ps/logs/attach/kill 或 --bg/--background → 处理后 exit
-  ├─ --template-job-supervisor → 启动后 exit
-  ├─ new/list/reply（模板） → 启动后 exit
-  ├─ --open-runner/--open-runner-server → 启动后 exit
-  ├─ --environment-runner → 启动后 exit
-  ├─ --self-hosted-runner → 启动后 exit
-  ├─ --worktree + --tmux → exec tmux 后 exit（如果 handled）
-  └─ 其他 → 继续
-  ↓
-profileCheckpoint('cli_before_main_import')
-  ↓
-动态 import('../main.js')
-  ↓
-profileCheckpoint('cli_after_main_import')
-  ↓
-main.tsx 顶部副作用
-  ├─ profileCheckpoint('main_tsx_entry')
-  ├─ startMdmRawRead()  // 并行启动
-  ├─ startKeychainPrefetch()  // 并行启动
-  └─ 其他 import（React、commander、chalk 等）
-  ↓
-profileCheckpoint('main_tsx_imports_loaded')
-  ↓
-检查是否被调试（NODE_OPTIONS 或 inspector.url()）→ 如果是且非内部用户则 exit 1
-  ↓
-main.tsx main() 开始
-  ↓
-设置 process.env.NoDefaultCurrentDirectoryInExePath=1（Windows 安全）
-  ↓
-initializeWarningHandler()
-  ↓
-设置 process.on('exit') 和 SIGINT 监听
-  ↓
-处理 cc:// 深度链接（如果有）
-  ↓
-处理 --handle-uri（如果有）→ 处理后 exit
-  ↓
-处理 macOS URL handler（如果有）→ 处理后 exit
-  ↓
-处理 --assistant（如果有）→ stash pendingAssistantChat
-  ↓
-处理 ssh 命令（如果有）→ stash pendingSSH，rewrite argv
-  ↓
-判断 isNonInteractive
-  ├─ 检查 --print
-  ├─ 检查 --init-only
-  ├─ 检查 --sdk-url
-  └─ 检查 !process.stdout.isTTY
-  ↓
-如果 non-interactive → stopCapturingEarlyInput()
-  ↓
-setIsInteractive()、setClientType()、setQuestionPreviewFormat()
-  ↓
-如果是 bridge → setSessionSource('remote-control')
-  ↓
-profileCheckpoint('main_client_type_determined')
-  ↓
-eagerLoadSettings()
-  ├─ eagerParseCliFlag('--settings')
-  ├─ 如果有 → loadSettingsFromFlag()
-  ├─ eagerParseCliFlag('--setting-sources')
-  ├─ 如果有 → loadSettingSourcesFromFlag()
-  └─ profileCheckpoint('eagerLoadSettings_end')
-  ↓
-profileCheckpoint('main_before_run')
-  ↓
-调用 run()
-  ↓
-run() 开始
-  ↓
-profileCheckpoint('run_function_start')
-  ↓
-创建 commander program，configure help，enable positional options
-  ↓
-profileCheckpoint('run_commander_initialized')
-  ↓
-设置 program.preAction hook
-  ↓
-定义所有命令和选项（篇幅所限不展开）
-  ↓
-program.parseAsync(process.argv)
-  ↓
-preAction hook 触发
-  ├─ profileCheckpoint('preAction_start')
-  ├─ await Promise.all([
-  │     ensureMdmSettingsLoaded(),  // 等待并行预取
-  │     ensureKeychainPrefetchCompleted()
-  │   ])
-  ├─ profileCheckpoint('preAction_after_mdm')
-  ├─ await init()  // 调用初始化，memoized 只执行一次
-  ├─ profileCheckpoint('preAction_after_init')
-  ├─ 设置 process.title（如果允许）
-  ├─ initSinks()  // 初始化 analytics sinks
-  ├─ profileCheckpoint('preAction_after_sinks')
-  ├─ 处理 --plugin-dir → setInlinePlugins() + clearPluginCache()
-  ├─ runMigrations()
-  ├─ profileCheckpoint('preAction_after_migrations')
-  ├─ void loadRemoteManagedSettings()  // 后台加载
-  ├─ void loadPolicyLimits()  // 后台加载
-  └─ profileCheckpoint('preAction_after_remote_settings')
-  ↓
-action handler 触发（以默认 interactive REPL 为例）
-  ├─ profileCheckpoint('action_handler_start')
-  ├─ 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1
-  ├─ 处理 prompt='code' → 忽略，提示用户
-  ├─ 处理 --assistant → kairosEnabled，stash assistantTeamContext
-  ├─ 提取各种 options（debug、permissionMode、addDir、model、worktree 等）
-  ├─ 处理 --prefill → seedEarlyInput()
-  ├─ 启动 fileDownloadPromise（如果有 --file）
-  ├─ 验证 fallback model != main model
-  ├─ 处理 --system-prompt/--system-prompt-file
-  ├─ 处理 --append-system-prompt/--append-system-prompt-file
-  ├─ 处理 teammate system prompt addendum（如果有）
-  ├─ 处理 permission mode，setSessionBypassPermissionsMode()
-  ├─ 处理 --enable-auto-mode（如果有）
-  ├─ 解析 --mcp-config → dynamicMcpConfig
-  ├─ 处理 --chrome → setupClaudeInChrome()
-  ├─ 处理 auto-enable Claude in Chrome（如果符合条件）
-  ├─ 处理 --strict-mcp-config（如果有 enterprise MCP config）
-  ├─ 处理 --computer-use-mcp（如果启用且符合条件）
-  ├─ setAdditionalDirectoriesForClaudeMd(addDir)
-  ├─ 处理 --channels/--dangerously-load-development-channels（如果有）
-  ├─ 如果 non-interactive
-  │   ├─ 记录会话 telemetry
-  │   ├─ 记录 startup telemetry
-  │   └─ 执行 headless 命令（print/init-only 等）→ 后续流程本文不展开
-  └─ 否则（interactive）→ 继续
-  ↓
-检查 --continue/--resume/--from-pr → loadConversationForResume() 或 showResumeChooser()
-  ↓
-检查 --rewind-files（如果有）→ rewind 后 exit
-  ↓
-检查 --teleport → teleport 后继续
-  ↓
-检查 --remote → showRemoteChooser() 后继续
-  ↓
-await setup(cwd, permissionMode, ...)  // 调用 setup
-  ↓
-setup() 内流程
-  ├─ logForDiagnosticsNoPII('info', 'setup_started')
-  ├─ 检查 Node.js 版本 >= 18 → 不满足则 exit 1
-  ├─ 如果有 customSessionId → switchSession()
-  ├─ 如果不是 bare 或有 --messaging-socket-path → startUdsMessaging()
-  ├─ 如果不是 bare 且 isAgentSwarmsEnabled() → captureTeammateModeSnapshot()
-  ├─ 如果 interactive → 检查并恢复 iTerm2/Terminal.app 备份（如果有中断）
-  ├─ setCwd(cwd)
-  ├─ captureHooksConfigSnapshot()
-  ├─ initializeFileChangedWatcher(cwd)
-  ├─ 如果 worktreeEnabled
-  │   ├─ 检查 hasWorktreeCreateHook() 或 inGit
-  │   ├─ 如果 inGit
-  │   │   ├─ findCanonicalGitRoot()
-  │   │   ├─ 如果在 worktree 中 → chdir 到 main repo
-  │   │   └─ 如果 tmuxEnabled → 生成 tmux session name
-  │   └─ await createWorktreeForSession()
-  │       ├─ 如果 tmuxEnabled → await createTmuxSessionForWorktree()
-  │       ├─ chdir 到 worktree
-  │       ├─ setCwd(worktreePath)
-  │       ├─ setOriginalCwd(worktreePath)
-  │       ├─ setProjectRoot(worktreePath)
-  │       ├─ saveWorktreeState()
-  │       ├─ clearMemoryFileCaches()
-  │       └─ updateHooksConfigSnapshot()
-  ├─ 如果不是 bare → initSessionMemory()、initContextCollapse()（如果有）
-  ├─ void lockCurrentVersion()
-  ├─ logForDiagnosticsNoPII('info', 'setup_background_jobs_launched')
-  ├─ profileCheckpoint('setup_before_prefetch')
-  ├─ 如果不是 skipPluginPrefetch → void getCommands()
-  ├─ void import('loadPluginHooks') → loadPluginHooks() + setupPluginHookHotReload()
-  ├─ 如果不是 bare
-  │   ├─ 如果 USER_TYPE=ant → void import('commitAttribution') 预取
-  │   ├─ 如果 feature('COMMIT_ATTRIBUTION') → setImmediate register attribution hooks
-  │   ├─ void import('sessionFileAccessHooks') 注册 hooks
-  │   └─ 如果 feature('TEAMMEM') → void import('teamMemorySync/watcher') 启动 watcher
-  ├─ initSinks()
-  ├─ logEvent('tengu_started', {})  // 会话成功率 beacon
-  ├─ void prefetchApiKeyFromApiKeyHelperIfSafe(isNonInteractiveSession)
-  ├─ profileCheckpoint('setup_after_prefetch')
-  ├─ 如果不是 bare → await checkForReleaseNotes() + await getRecentActivity()
-  ├─ 如果 permissionMode 是 bypassPermissions 或 allowDangerouslySkipPermissions
-  │   ├─ 检查 root/sudo → 如果是且非 sandbox 则 exit 1
-  │   └─ 如果 USER_TYPE=ant 且非 local-agent/desktop
-  │       ├─ await Promise.all([envDynamic.getIsDocker(), env.hasInternetAccess()])
-  │       └─ 如果不是 sandbox 或有 internet → exit 1
-  └─ 如果 process.env.NODE_ENV === 'test' → return
-  ↓
-setup() 完成，回到 action handler
-  ↓
-如果 interactive
-  ├─ 检查 pendingConnect → showConnectDirectModal()
-  ├─ 检查 pendingSSH → showSshModal()
-  ├─ 检查 pendingAssistantChat → showAssistantModal()
-  ├─ 如果有 fileDownloadPromise → await fileDownloadPromise
-  ├─ 如果有 assistantTeamContext → 应用它
-  ├─ 如果有 resumeConversation → processResumedConversation()
-  ├─ 确保 scratchpad dir（如果启用且不是 bare）
-  ├─ initializeTelemetryAfterTrust()
-  ├─ void ensureClaudeAiAuthTokensRefreshed()
-  ├─ 如果不是 bare → applyConfigEnvironmentVariables()（full env，非 safe）
-  ├─ void refreshModelCapabilities()
-  ├─ 处理 --continue/--resume → 恢复会话
-  ├─ initializeLspServerManager()（如果不是 bare）
-  ├─ initializeVersionedPlugins()（如果不是 bare）
-  ├─ getInitialSettings() 读取 settings
-  ├─ initializeToolPermissionContext()
-  ├─ 如果有 --dangerously-skip-permissions → verifyBypassPermissionsAccess()
-  ├─ 如果 autoMode 相关 → verifyAutoModeGateAccess()
-  ├─ checkAndDisableBypassPermissions()
-  ├─ 如果有 --model → setMainLoopModelOverride()
-  ├─ 如果有 --effort → 验证并设置
-  ├─ 如果有 --advisor → 检查权限
-  ├─ 如果有 --task/--todotxt → 初始化任务模式
-  ├─ 如果有 --name → updateSessionName()
-  ├─ 如果有 --agent → 验证 agent
-  ├─ 如果有 --agents-json → parseAgentsFromJson()
-  ├─ 如果不是 bare → initializePluginBackgroundJobs()
-  ├─ 如果不是 bare → cleanupOrphanedPluginVersionsInBackground()
-  ├─ 如果不是 bare → refreshExampleCommandsInBackground()
-  ├─ 如果不是 bare → void fetchBootstrapData()
-  ├─ 如果不是 bare → void prefetchPassesEligibility()
-  ├─ 如果不是 bare → void prefetchOfficialMcpUrls()
-  ├─ 如果不是 bare → void fetchClaudeAiMcpConfigsIfEligible()
-  ├─ 如果不是 bare → void prefetchAwsCredentialsAndBedRockInfoIfSafe()
-  ├─ 如果不是 bare → void prefetchGcpCredentialsIfSafe()
-  ├─ void prefetchFastModeStatus()
-  ├─ 如果是 bare → processSessionStartHooks('bare')
-  ├─ 否则如果有 --init → processSetupHooks('init') + processSessionStartHooks('init')
-  ├─ 否则如果有 --maintenance → processSetupHooks('maintenance')
-  ├─ 否则 → processSetupHooks('startup') + processSessionStartHooks('startup')
-  ├─ initializeWarningHandler()
-  ├─ 如果有 permissionModeNotification → 显示通知
-  ├─ 如果有 model deprecation warning → 显示警告
-  ├─ 如果 --ide → 自动连接 IDE
-  ├─ 如果有 --deep-link-origin → 初始化 DeepLinkPrompt
-  ├─ 如果有 --chrome → 初始化 ChromePromptAddendum
-  ├─ 如果 auto-enable Claude in Chrome → 初始化 ChromePromptAddendum
-  ├─ 如果有 custom system prompt → 初始化 SystemPromptOverride
-  ├─ 如果有 append system prompt → 初始化 AppendSystemPrompt
-  ├─ 如果有 --no-session-persistence → setSessionPersistenceDisabled()
-  ├─ 如果有 --disable-slash-commands → 禁用
-  ├─ 如果 remote control → 检查并启动
-  ├─ 如果有 --no-chrome → 禁用
-  ├─ 如果有 --settings/--setting-sources → 设置 allowed setting sources
-  ├─ 如果有 --allowed-tools/--tools/--disallowed-tools → 设置 allowed tools
-  ├─ 如果有 --mcp-config → 设置 dynamic mcp config
-  ├─ 如果有 --strict-mcp-config → 设置
-  ├─ 如果有 --allowed-channels/--dangerously-load-development-channels → 设置
-  ├─ 如果有 --chrome/--no-chrome → 设置 chrome flag override
-  ├─ create store（AppState）
-  ├─ 如果有 --no-session-persistence → set session.persistence = 'none'
-  ├─ 计算 initial state（model、effort、advisor、fast mode 等）
-  ├─ 如果有 resume conversation → 恢复 messages、context、stats 等
-  ├─ 如果有 prompt → createUserMessage()
-  ├─ 如果有 --file → add resources to state
-  ├─ 如果有 --agent → select agent
-  ├─ 如果有 --prefill → set prefill state
-  ├─ 如果有 --task → 切换到任务模式
-  ├─ 如果有 --resume-session-at → 截断消息
-  ├─ register cleanup for LSP manager shutdown
-  ├─ 初始化 BuiltinSkills、initBuiltinPlugins
-  ├─ await getRenderContext()
-  ├─ profileCheckpoint('action_handler_before_show_setup')
-  ├─ await showSetupScreens()  // 信任对话框、welcome、release notes 等
-  ├─ profileCheckpoint('action_handler_after_show_setup')
-  ├─ 如果有 --prefill → seedEarlyInput()
-  ├─ 处理 pendingDeepLinkResume（如果有）
-  ├─ 如果有 teleport → teleportWithProgress()
-  ├─ 如果有 --remote-control → 启动 remote control
-  ├─ 记录会话 telemetry（skills、plugins）
-  ├─ 记录 startup telemetry
-  ├─ profileCheckpoint('action_handler_before_deferred_prefetches')
-  ├─ startDeferredPrefetches()  // 不阻塞，后台启动
-  ├─ profileCheckpoint('action_handler_after_deferred_prefetches')
-  ├─ 应用 initial cwd state
-  ├─ 设置 user msg opt-in（如果有）
-  ├─ 如果有 session ingress auth token → 设置
-  ├─ 如果有 teleported session info → 设置
-  ├─ 如果有 main thread agent type → 设置
-  ├─ 如果有 additional directories for claude.md → 设置
-  ├─ 计算 initial team context（如果有）
-  ├─ initializeColorScheme()
-  ├─ 如果有 --name → set session name in state
-  ├─ 如果有 --prefill → set prefill in state
-  ├─ 如果不是 bare → settingsChangeDetector.initialize()
-  ├─ 如果不是 bare → processSessionStartHooks('ready')
-  ├─ 如果有 --init-only → gracefulShutdown(0)
-  ├─ 如果有 prompt → add message and maybe auto-send
-  ├─ 如果有 --continue/--resume 且有 --prefill → auto-send
-  ├─ profileCheckpoint('action_handler_before_repl')
-  └─ await launchRepl()
-      ├─ import('./components/App.js')
-      ├─ import('./screens/REPL.js')
-      ├─ await renderAndRun()
-      └─ profileCheckpoint('cli_after_main_complete')
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                                 node cli.js                                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                              cli.tsx 顶部副作用                                                              │
+│                                                                                                                                              │
+│                                                          COREPACK_ENABLE_AUTO_PIN=0                                                          │
+│                                                                                                                                              │
+│                                               CCR 设置 NODE_OPTIONS=--max-old-space-size=8192                                                │
+│                                                                                                                                              │
+│                                                     初始化 ablation baseline（如果启用）                                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                             cli.tsx main() 开始                                                              │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                           快速路径判断（按优先级）                                                           │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        ├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬─────────────────────────────────────────┬─────────────────────────────────────┬─────────────────────────────────────────────────────────┐
+                                                                        │                                                                                                                         │                                                                     │                                                                    │                                                                    │                                                     │                                                               │                                                                  │                                         │                                     │                                                         │
+                                                                        │                                                                                                                         │                                                                     │                                                                    │                                                                    │                                                     │                                                               │                                                                  │                                         │                                     │                                                       其他
+                                                                        │                                                                                                                         │                                                                     │                                                                    │                                                                    │                                                     │                                                               │                                                                  │                                         │                                     │                                                         │
+                                                                        ▼                                                                                                                         ▼                                                                     ▼                                                                    ▼                                                                    ▼                                                     ▼                                                               ▼                                                                  ▼                                         ▼                                     ▼                                                         ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────┐     ┌─────┐     ┌─────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────┐
+│                                                                                                                                              │     │                                                                                         │     │                                    │     │                                                                                        │     │                                     │     │                                                         │     │                                                        │     │                                                                 │     │     │     │                                                         │     │                                             │
+│                                           --internal-prepare-commit-msg-attribution → 处理后 exit                                            │     │                            --version/-v/-V → 输出版本后 exit                            │     │ --dump-system-prompt → 输出后 exit │     │ --claude-in-chrome-mcp / --computer-use-mcp / --daemon-worker / --daemon → 启动后 exit │     │ --chrome-native-mcp → 错误提示 exit │     │ --remote-control/--remote/--sync/--bridge → 启动后 exit │     │ ps/logs/attach/kill 或 --bg/--background → 处理后 exit │     │ --template-job-supervisor / new/list/reply（模板）→ 启动后 exit │  ┌──┤ M[" │     │ --worktree + --tmux → exec tmux 后 exit（如果 handled） │     │ profileCheckpoint('cli_before_main_import') │
+│                                                                                                                                              │     │                                                                                         │     │                                    │     │                                                                                        │     │                                     │     │                                                         │     │                                                        │     │                                                                 │  │  │     │     │                                                         │     │                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────────────┘     └────────────────────────────────────────────────────────────────────────────────────────┘     └─────────────────────────────────────┘     └─────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────────────────────┘  │  └─────┘     └─────────────────────────────────────────────────────────┘     └──────────────────────┬──────────────────────┘
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               │                                                                                                     │
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               │                                                                                                     │
+                                                                        ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                                                                                                     │
+                                                                        │                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            │
+                                                                        ●                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            │
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────────────────────┐                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     │
+│                                                                                                                                              │     │                                                                                         │                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     │
+│                                                                 pen-runner/                                                                  │     │                                动态 import('../main.js')                                │◄────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                                                                                                              │     │                                                                                         │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘     └────────────────────────────────────────────┬────────────────────────────────────────────┘
+                                                                        │                                                                                                                         │
+                                                                        │                                                                                                                         │
+                                                                        │                                                                                                                         │
+                                                                        │                                                                                                                         │
+                                                                        ●                                                                                                                         ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │     │                                                                                         │
+│                               pen-runner-server / --environment-runner / --self-hosted-runner → 启动后 exit"]                                │     │                        profileCheckpoint('cli_after_main_import')                       │
+│                                                                                                                                              │     │                                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────────────────────┬────────────────────────────────────────────┘
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                                  │
+│                                                                                                                                              │                                                  │
+│                                                             main.tsx 顶部副作用                                                              │                                                  │
+│                                                                                                                                              │                                                  │
+│                                                     profileCheckpoint('main_tsx_entry')                                                      │                                                  │
+│                                                                                                                                              │◄─────────────────────────────────────────────────┘
+│                                               并行 startMdmRawRead() + startKeychainPrefetch()                                               │
+│                                                                                                                                              │
+│                                                  其他 import（React、commander、chalk 等）                                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                 profileCheckpoint('main_tsx_imports_loaded')                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                              检查是否被调试（NODE_OPTIONS 或 inspector.url()）                                               │
+│                                                                                                                                              │
+│                                                         如果是且非内部用户则 exit 1                                                          │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                             main.tsx main() 开始                                                             │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                    设置 process.env.NoDefaultCurrentDirectoryInExePath=1（Windows 安全）                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                          initializeWarningHandler()                                                          │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                    设置 process.on('exit') 和 SIGINT 监听                                                    │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                        处理 cc:// 深度链接（如果有）                                                         │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                   处理 --handle-uri（如果有）→ 处理后 exit                                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                处理 macOS URL handler（如果有）→ 处理后 exit                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                            处理 --assistant（如果有）→ stash pendingAssistantChat                                            │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                           处理 ssh 命令（如果有）→ stash pendingSSH，rewrite argv                                            │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                            判断 isNonInteractive                                                             │
+│                                                                                                                                              │
+│                                          --print / --init-only / --sdk-url / !process.stdout.isTTY                                           │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                               如果 non-interactive → stopCapturingEarlyInput()                                               │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                       setIsInteractive()、setClientType()、setQuestionPreviewFormat()                                        │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                              如果是 bridge → setSessionSource('remote-control')                                              │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                               profileCheckpoint('main_client_type_determined')                                               │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                             eagerLoadSettings()                                                              │
+│                                                                                                                                              │
+│                                      eagerParseCliFlag('--settings') → loadSettingsFromFlag()（如果有）                                      │
+│                                                                                                                                              │
+│                               eagerParseCliFlag('--setting-sources') → loadSettingSourcesFromFlag()（如果有）                                │
+│                                                                                                                                              │
+│                                                  profileCheckpoint('eagerLoadSettings_end')                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                     profileCheckpoint('main_before_run')                                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                                  调用 run()                                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                                  run() 开始                                                                  │
+│                                                                                                                                              │
+│                                                   profileCheckpoint('run_function_start')                                                    │
+│                                                                                                                                              │
+│                                      创建 commander program，configure help，enable positional options                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                profileCheckpoint('run_commander_initialized')                                                │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                         设置 program.preAction hook                                                          │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                              定义所有命令和选项                                                              │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                       program.parseAsync(process.argv)                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                             preAction hook 触发                                                              │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                     profileCheckpoint('preAction_start')                                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                              await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])                               │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                   profileCheckpoint('preAction_after_mdm')                                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                     await init()（memoized 只执行一次）                                                      │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                  profileCheckpoint('preAction_after_init')                                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                        设置 process.title（如果允许）                                                        │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                    initSinks()（初始化 analytics sinks）                                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                  profileCheckpoint('preAction_after_sinks')                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                         处理 --plugin-dir → setInlinePlugins() + clearPluginCache()                                          │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                               runMigrations()                                                                │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                               profileCheckpoint('preAction_after_migrations')                                                │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                      void loadRemoteManagedSettings() + void loadPolicyLimits()（后台）                                      │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                             profileCheckpoint('preAction_after_remote_settings')                                             │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                 action handler 触发（默认 interactive REPL）                                                 │
+│                                                                                                                                              │
+│                                                  profileCheckpoint('action_handler_start')                                                   │
+│                                                                                                                                              │
+│                                                  处理 --bare / prompt='code' / --assistant                                                   │
+│                                                                                                                                              │
+│                                        提取 debug、permissionMode、addDir、model、worktree 等 options                                        │
+│                                                                                                                                              │
+│                                                      处理 --prefill → seedEarlyInput()                                                       │
+│                                                                                                                                              │
+│                                                  启动 fileDownloadPromise（如果有 --file）                                                   │
+│                                                                                                                                              │
+│                                                      验证 fallback model != main model                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                        处理 system prompt / append system prompt / teammate addendum                                         │
+│                                                                                                                                              │
+│                                 处理 permission mode、auto mode、MCP config、Chrome、computer-use、channels                                  │
+│                                                                                                                                              │
+│                                                 setAdditionalDirectoriesForClaudeMd(addDir)                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        ├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+                                                                        │                                                                                                                         │
+                                                                 non-interactive                                                                                                             interactive
+                                                                        │                                                                                                                         │
+                                                                        ▼                                                                                                                         ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │     │                                                                                         │
+│                                                         记录会话和 startup telemetry                                                         │     │                                                                                         │
+│                                                                                                                                              │     │ 检查 --continue/--resume/--from-pr → loadConversationForResume() 或 showResumeChooser() │
+│                                                   执行 headless 命令（print/init-only 等）                                                   │     │                                                                                         │
+│                                                                                                                                              │     │                                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘     └────────────────────────────────────────────┬────────────────────────────────────────────┘
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+                                                                                                                                                                                                  │
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                                  │
+│                                                                                                                                              │                                                  │
+│                                                检查 --rewind-files（如果有）→ rewind 后 exit                                                 │◄─────────────────────────────────────────────────┘
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                      检查 --teleport → teleport 后继续                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                  检查 --remote → showRemoteChooser() 后继续                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                    await setup(cwd, permissionMode, ...)                                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                                setup() 内流程                                                                │
+│                                                                                                                                              │
+│                                               logForDiagnosticsNoPII('info', 'setup_started')                                                │
+│                                                                                                                                              │
+│                                                   检查 Node.js 版本 >= 18，不满足则 exit 1                                                   │
+│                                                                                                                                              │
+│                                                   如果有 customSessionId → switchSession()                                                   │
+│                                                                                                                                              │
+│                                          如果不是 bare 或有 messaging socket → startUdsMessaging()                                           │
+│                                                                                                                                              │
+│                                   如果不是 bare 且 isAgentSwarmsEnabled() → captureTeammateModeSnapshot()                                    │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                              interactive 时检查并恢复 iTerm2/Terminal.app 备份                                               │
+│                                                                                                                                              │
+│                                                                 setCwd(cwd)                                                                  │
+│                                                                                                                                              │
+│                                                         captureHooksConfigSnapshot()                                                         │
+│                                                                                                                                              │
+│                                                      initializeFileChangedWatcher(cwd)                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                             worktreeEnabled 时：                                                             │
+│                                                                                                                                              │
+│                                                    检查 hasWorktreeCreateHook() 或 inGit                                                     │
+│                                                                                                                                              │
+│                                          inGit 时 findCanonicalGitRoot()，必要时 chdir 到 main repo                                          │
+│                                                                                                                                              │
+│                                                     tmuxEnabled 时生成 tmux session name                                                     │
+│                                                                                                                                              │
+│                                                       await createWorktreeForSession()                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                           如果 tmuxEnabled → await createTmuxSessionForWorktree()                                            │
+│                                                                                                                                              │
+│                                           chdir/setCwd/setOriginalCwd/setProjectRoot(worktreePath)                                           │
+│                                                                                                                                              │
+│                                                             saveWorktreeState()                                                              │
+│                                                                                                                                              │
+│                                                           clearMemoryFileCaches()                                                            │
+│                                                                                                                                              │
+│                                                         updateHooksConfigSnapshot()                                                          │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                     如果不是 bare → initSessionMemory()、initContextCollapse()（如果有）                                     │
+│                                                                                                                                              │
+│                                                          void lockCurrentVersion()                                                           │
+│                                                                                                                                              │
+│                                       logForDiagnosticsNoPII('info', 'setup_background_jobs_launched')                                       │
+│                                                                                                                                              │
+│                                                  profileCheckpoint('setup_before_prefetch')                                                  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                               如果不是 skipPluginPrefetch → void getCommands()                                               │
+│                                                                                                                                              │
+│                               void import('loadPluginHooks') → loadPluginHooks() + setupPluginHookHotReload()                                │
+│                                                                                                                                              │
+│                               如果不是 bare：按 USER_TYPE/feature 预取归因、session hooks、team memory watcher                               │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                                 initSinks()                                                                  │
+│                                                                                                                                              │
+│                                                        logEvent('tengu_started', {})                                                         │
+│                                                                                                                                              │
+│                                      void prefetchApiKeyFromApiKeyHelperIfSafe(isNonInteractiveSession)                                      │
+│                                                                                                                                              │
+│                                                  profileCheckpoint('setup_after_prefetch')                                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                   如果不是 bare → await checkForReleaseNotes() + await getRecentActivity()                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                 permissionMode 为 bypassPermissions 或 allowDangerouslySkipPermissions 时：                                  │
+│                                                                                                                                              │
+│                                                 检查 root/sudo，如果是且非 sandbox 则 exit 1                                                 │
+│                                                                                                                                              │
+│                                     如果 USER_TYPE=ant 且非 local-agent/desktop，检查 Docker 和 internet                                     │
+│                                                                                                                                              │
+│                                                   如果不是 sandbox 或有 internet → exit 1                                                    │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                如果 process.env.NODE_ENV === 'test' → return                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                      setup() 完成，回到 action handler                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                               interactive 时：                                                               │
+│                                                                                                                                              │
+│                                                  pendingConnect → showConnectDirectModal()                                                   │
+│                                                                                                                                              │
+│                                                         pendingSSH → showSshModal()                                                          │
+│                                                                                                                                              │
+│                                                 pendingAssistantChat → showAssistantModal()                                                  │
+│                                                                                                                                              │
+│                                                     await fileDownloadPromise（如果有）                                                      │
+│                                                                                                                                              │
+│                                                     应用 assistantTeamContext（如果有）                                                      │
+│                                                                                                                                              │
+│                                                    processResumedConversation()（如果有）                                                    │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                  确保 scratchpad dir（如果启用且不是 bare）                                                  │
+│                                                                                                                                              │
+│                                                       initializeTelemetryAfterTrust()                                                        │
+│                                                                                                                                              │
+│                                                   void ensureClaudeAiAuthTokensRefreshed()                                                   │
+│                                                                                                                                              │
+│                                    如果不是 bare → applyConfigEnvironmentVariables()（full env，非 safe）                                    │
+│                                                                                                                                              │
+│                                                       void refreshModelCapabilities()                                                        │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                     处理 --continue/--resume → 恢复会话                                                      │
+│                                                                                                                                              │
+│                                 initializeLspServerManager()、initializeVersionedPlugins()（如果不是 bare）                                  │
+│                                                                                                                                              │
+│                                                      getInitialSettings() 读取 settings                                                      │
+│                                                                                                                                              │
+│                                                      initializeToolPermissionContext()                                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                         验证 bypass / autoMode 权限                                                          │
+│                                                                                                                                              │
+│                                                      checkAndDisableBypassPermissions()                                                      │
+│                                                                                                                                              │
+│                                                 如果有 --model → setMainLoopModelOverride()                                                  │
+│                                                                                                                                              │
+│                                                         如果有 --effort → 验证并设置                                                         │
+│                                                                                                                                              │
+│                                                         如果有 --advisor → 检查权限                                                          │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                   如果有 --task/--todotxt → 初始化任务模式                                                   │
+│                                                                                                                                              │
+│                                                     如果有 --name → updateSessionName()                                                      │
+│                                                                                                                                              │
+│                                                         如果有 --agent → 验证 agent                                                          │
+│                                                                                                                                              │
+│                                                 如果有 --agents-json → parseAgentsFromJson()                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                         如果不是 bare：初始化插件后台任务、清理旧版本、刷新示例命令                                          │
+│                                                                                                                                              │
+│                                                          void fetchBootstrapData()                                                           │
+│                                                                                                                                              │
+│                                                       void prefetchPassesEligibility()                                                       │
+│                                                                                                                                              │
+│                                                        void prefetchOfficialMcpUrls()                                                        │
+│                                                                                                                                              │
+│                                                   void fetchClaudeAiMcpConfigsIfEligible()                                                   │
+│                                                                                                                                              │
+│                                              void prefetchAwsCredentialsAndBedRockInfoIfSafe()                                               │
+│                                                                                                                                              │
+│                                                     void prefetchGcpCredentialsIfSafe()                                                      │
+│                                                                                                                                              │
+│                                                        void prefetchFastModeStatus()                                                         │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                   bare → processSessionStartHooks('bare')                                                    │
+│                                                                                                                                              │
+│                                    --init → processSetupHooks('init') + processSessionStartHooks('init')                                     │
+│                                                                                                                                              │
+│                                               --maintenance → processSetupHooks('maintenance')                                               │
+│                                                                                                                                              │
+│                                  否则 → processSetupHooks('startup') + processSessionStartHooks('startup')                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                          initializeWarningHandler()                                                          │
+│                                                                                                                                              │
+│                                         显示 permissionModeNotification / model deprecation warning                                          │
+│                                                                                                                                              │
+│                                                             --ide → 自动连接 IDE                                                             │
+│                                                                                                                                              │
+│                                                  --deep-link-origin → 初始化 DeepLinkPrompt                                                  │
+│                                                                                                                                              │
+│                                             --chrome / auto-enable → 初始化 ChromePromptAddendum                                             │
+│                                                                                                                                              │
+│                                                 custom/append system prompt → 初始化对应覆盖                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│ 处理 session persistence、slash commands、remote control、Chrome、settings sources、allowed/disallowed tools、MCP config、channels 等 flags  │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                           create store（AppState）                                                           │
+│                                                                                                                                              │
+│                                          计算 initial state（model、effort、advisor、fast mode 等）                                          │
+│                                                                                                                                              │
+│                                                   恢复 messages、context、stats（如果有）                                                    │
+│                                                                                                                                              │
+│                                                     如果有 prompt → createUserMessage()                                                      │
+│                                                                                                                                              │
+│                                                    如果有 --file → add resources to state                                                    │
+│                                                                                                                                              │
+│                                                        如果有 --agent → select agent                                                         │
+│                                                                                                                                              │
+│                                                     如果有 --prefill → set prefill state                                                     │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                        如果有 --task → 切换到任务模式                                                        │
+│                                                                                                                                              │
+│                                                    如果有 --resume-session-at → 截断消息                                                     │
+│                                                                                                                                              │
+│                                                  register cleanup for LSP manager shutdown                                                   │
+│                                                                                                                                              │
+│                                                   初始化 BuiltinSkills、initBuiltinPlugins                                                   │
+│                                                                                                                                              │
+│                                                           await getRenderContext()                                                           │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                            profileCheckpoint('action_handler_before_show_setup')                                             │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                      await showSetupScreens()（信任对话框、welcome、release notes 等）                                       │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                             profileCheckpoint('action_handler_after_show_setup')                                             │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                     如果有 --prefill → seedEarlyInput()                                                      │
+│                                                                                                                                              │
+│                                                     处理 pendingDeepLinkResume（如果有）                                                     │
+│                                                                                                                                              │
+│                                                   如果有 teleport → teleportWithProgress()                                                   │
+│                                                                                                                                              │
+│                                                如果有 --remote-control → 启动 remote control                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                          记录会话 telemetry（skills、plugins）和 startup telemetry                                           │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                        profileCheckpoint('action_handler_before_deferred_prefetches')                                        │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                startDeferredPrefetches()（不阻塞，后台启动）                                                 │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                        profileCheckpoint('action_handler_after_deferred_prefetches')                                         │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                            应用 initial cwd state                                                            │
+│                                                                                                                                              │
+│ 设置 user msg opt-in、session ingress token、teleported session info、main thread agent type、additional directories、team context（如果有） │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                           initializeColorScheme()                                                            │
+│                                                                                                                                              │
+│                                                      如果有 --name/--prefill → 设置状态                                                      │
+│                                                                                                                                              │
+│                                             如果不是 bare → settingsChangeDetector.initialize()                                              │
+│                                                                                                                                              │
+│                                              如果不是 bare → processSessionStartHooks('ready')                                               │
+│                                                                                                                                              │
+│                                                   如果有 --init-only → gracefulShutdown(0)                                                   │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                               如果有 prompt → add message and maybe auto-send                                                │
+│                                                                                                                                              │
+│                                            如果有 --continue/--resume 且有 --prefill → auto-send                                             │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                               profileCheckpoint('action_handler_before_repl')                                                │
+│                                                                                                                                              │
+└───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        │
+                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                              │
+│                                                              await launchRepl()                                                              │
+│                                                                                                                                              │
+│                                                        import('./components/App.js')                                                         │
+│                                                                                                                                              │
+│                                                         import('./screens/REPL.js')                                                          │
+│                                                                                                                                              │
+│                                                             await renderAndRun()                                                             │
+│                                                                                                                                              │
+│                                                 profileCheckpoint('cli_after_main_complete')                                                 │
+│                                                                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.4 快速路径详览
@@ -2261,96 +3307,173 @@ type CleanupFunction = () => void | Promise<void>
 
 ### 4.9 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-cli-startup-design.mmd#d005 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         进程入口点                                      │
-│                    node cli.js (process.argv)                           │
-└──────────────────────────────────┬──────────────────────────────────────┘
-                                   │
-                                   ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  src/entrypoints/cli.tsx (单一入口)                                     │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  顶部副作用：设置 COREPACK_ENABLE_AUTO_PIN=0，应用环境变量        │  │
-│  │  (仅环境准备，无 I/O)                                             │  │
-│  ├───────────────────────────────────────────────────────────────────┤  │
-│  │  快速路径判断（优先级从高到低）：                                 │  │
-│  │  --internal-prepare-commit-msg-attribution → --version → ...      │  │
-│  │  (匹配则直接处理/动态 import 并 exit，不加载 main.tsx)            │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-└────────────────────┬────────────────────────────────────────────────────┘
-                     │  快速路径
-                     │  不匹配
-                     ▼
-┌───────────────────────────────────────────────────────────────────────────────────────┐
-│  startCapturingEarlyInput() 启动早期输入捕获                                          │
-│  profileCheckpoint() 记录 checkpoint                                                  │
-│  动态 import('../main.js') (首次加载 heavy 模块)                                      │
-└────────────────────┬──────────────────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌──────────────────────────────────────────────────────────────────────────────────────┐
-│  src/main.tsx (主运行逻辑)                                                           │
-│  ┌────────────────────────────────────────────────────────────────────┐              │
-│  │  顶部预取启动（并行）：startMdmRawRead() + startKeychainPrefetch() │              │
-│  ├─────────────────────────────────────────────────────────────────── ┤              │
-│  │  main() → 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1                  │              │
-│  │  → 设置 graceful shutdown 监听 → 处理深度链接 → 判断交互式/非交互式│              │
-│  │  → setIsInteractive() + setClientType()                            │              │
-│  ├─────────────────────────────────────────────────────────────────── ┤              │
-│  │  run() → 创建 commander program → 定义命令 → program.parseAsync()  │              │
-│  │  → preAction hook 触发                                             │              │
-│  └────────────────────────────────────────────────────────────────────┘              │
-└────────────────────┬─────────────────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌───────────────────────────────────────────────────────────────────────────────────────┐
-│  preAction hook                                                                       │
-│  ┌───────────────────────────────────────────────────────────────────────────────────┐│
-│  │  await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])││
-│  │  → await init() (memoized，仅执行一次)                                            ││
-│  └───────────────────────────────────────────────────────────────────────────────────┘│
-└────────────────────┬──────────────────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  src/entrypoints/init.ts (初始化序列)                                   │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  1. enableConfigs() (配置系统启用)                                │  │
-│  │  2. applySafeConfigEnvironmentVariables() (安全 env)              │  │
-│  │  3. setupGracefulShutdown() (优雅关闭监听)                        │  │
-│  │  4. 并行 fire-and-forget：1P 日志 + OAuth + JetBrains + GitHub    │  │
-│  │  5. configureGlobalMTLS() → configureGlobalAgents()               │  │
-│  │  6. preconnectAnthropicApi() (fire-and-forget)                    │  │
-│  │  7. 其他步骤：Windows shell、cleanup 注册、scratchpad             │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-└────────────────────┬────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  回到 preAction → runMigrations() → initSinks()                         │
-└────────────────────┬────────────────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  action handler (默认 interactive REPL 路径)                            │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  → await setup() (src/setup.ts)                                   │  │
-│  │  → startDeferredPrefetches() (REPL 渲染后启动，不 await)          │  │
-│  │  → await launchRepl() (Ink UI 渲染)                               │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────┘
-
-────────────────────────────────────────────────────────────────────────────
-
-模块级状态持有者（非传入状态）：
-├─ startupProfiler.ts: checkpoints[] (模块级数组)
-├─ gracefulShutdown.ts: shutdownInProgress, failsafeTimer, orphanCheckInterval
-├─ cleanupRegistry.ts: cleanupFunctions Set (模块级)
-├─ earlyInput.ts: capturedInput, isCapturing (模块级)
-├─ bootstrap/state.ts: STATE (模块级全局对象)
-├─ settings/mdm/rawRead.ts: rawReadPromise (模块级)
-└─ secureStorage/keychainPrefetch.ts: prefetchPromise, legacyApiKeyPrefetch (模块级)
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                                     进程入口点                                    │
+│                                                                                   │
+│                             node cli.js (process.argv)                            │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                        src/entrypoints/cli.tsx（单一入口）                        │
+│                                                                                   │
+│  顶部副作用：设置 COREPACK_ENABLE_AUTO_PIN=0，应用环境变量（仅环境准备，无 I/O）  │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                           快速路径判断（优先级从高到低）                          │
+│                                                                                   │
+│            --internal-prepare-commit-msg-attribution → --version → ...            │
+│                                                                                   │
+│                匹配则直接处理/动态 import 并 exit，不加载 main.tsx                │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                快速路径不匹配
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                    startCapturingEarlyInput() 启动早期输入捕获                    │
+│                                                                                   │
+│                        profileCheckpoint() 记录 checkpoint                        │
+│                                                                                   │
+│                  动态 import('../main.js')（首次加载 heavy 模块）                 │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                             src/main.tsx（主运行逻辑）                            │
+│                                                                                   │
+│             顶部预取并行：startMdmRawRead() + startKeychainPrefetch()             │
+│                                                                                   │
+│                  main() → 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1                 │
+│                                                                                   │
+│          设置 graceful shutdown 监听 → 处理深度链接 → 判断交互式/非交互式         │
+│                                                                                   │
+│                        setIsInteractive() + setClientType()                       │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│          run() → 创建 commander program → 定义命令 → program.parseAsync()         │
+│                                                                                   │
+│                                preAction hook 触发                                │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                                   preAction hook                                  │
+│                                                                                   │
+│ await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()]) │
+│                                                                                   │
+│                        await init()（memoized，仅执行一次）                       │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                       src/entrypoints/init.ts（初始化序列）                       │
+│                                                                                   │
+│                                 1. enableConfigs()                                │
+│                                                                                   │
+│                      2. applySafeConfigEnvironmentVariables()                     │
+│                                                                                   │
+│                             3. setupGracefulShutdown()                            │
+│                                                                                   │
+│           4. 并行 fire-and-forget：1P 日志 + OAuth + JetBrains + GitHub           │
+│                                                                                   │
+│                 5. configureGlobalMTLS() → configureGlobalAgents()                │
+│                                                                                   │
+│                            6. preconnectAnthropicApi()                            │
+│                                                                                   │
+│               7. Windows shell、cleanup 注册、scratchpad 等其他步骤               │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                   回到 preAction → runMigrations() → initSinks()                  │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                    action handler（默认 interactive REPL 路径）                   │
+│                                                                                   │
+│                           await setup()（src/setup.ts）                           │
+│                                                                                   │
+│               startDeferredPrefetches()（REPL 渲染后启动，不 await）              │
+│                                                                                   │
+│                         await launchRepl()（Ink UI 渲染）                         │
+│                                                                                   │
+└─────────────────────────────────────────┬─────────────────────────────────────────┘
+                                          │
+                                          │
+                                          │
+                                          │
+                                          ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                   │
+│                                  模块级状态持有者                                 │
+│                                                                                   │
+│                         startupProfiler.ts: checkpoints[]                         │
+│                                                                                   │
+│    gracefulShutdown.ts: shutdownInProgress, failsafeTimer, orphanCheckInterval    │
+│                                                                                   │
+│                      cleanupRegistry.ts: cleanupFunctions Set                     │
+│                                                                                   │
+│                     earlyInput.ts: capturedInput, isCapturing                     │
+│                                                                                   │
+│                             bootstrap/state.ts: STATE                             │
+│                                                                                   │
+│                      settings/mdm/rawRead.ts: rawReadPromise                      │
+│                                                                                   │
+│      secureStorage/keychainPrefetch.ts: prefetchPromise, legacyApiKeyPrefetch     │
+│                                                                                   │
+└───────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 边界说明：
@@ -2362,88 +3485,196 @@ type CleanupFunction = () => void | Promise<void>
 
 ### 4.10 关键流程与失败路径
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-cli-startup-design.mmd#d006 -->
 ```text
-完整 CLI 启动流程（交互式 REPL 路径）
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│  node cli.js → cli.tsx 模块加载 → 顶部环境变量设置                               │
-│  → void main() 调用                                                              │
-└──────────────────────────────────┬───────────────────────────────────────────────┘
-                                   │
-                                   ├─ 快速路径匹配（见 4.8 节）
-                                   │   ├─ 匹配 --version → 直接输出，return exit ✅
-                                   │   ├─ 匹配 --internal-prepare-commit-msg-attribution → 处理后 return ✅
-                                   │   ├─ 匹配其他快速路径 → 动态 import + 处理后 return ✅
-                                   │   └─ 快速路径中动态 import 失败 → 抛出异常，Node 默认打印堆栈 ❌
-                                   │
-                                   ▼ 不匹配
-┌────────────────────────────────────────────────────────────────────────┐
-│  --bare 检查 → 匹配则设置 CLAUDE_CODE_SIMPLE=1                         │
-│  startCapturingEarlyInput() 启动早期输入捕获                           │
-│  profileCheckpoint('cli_before_main_import')                           │
-│  动态 import('../main.js') → profileCheckpoint('cli_after_main_import')│
-│  (动态 import 失败 → 抛出异常 ❌)                                      │
-└──────────────────────────────────┬─────────────────────────────────────┘
-                                   │
-                                   ▼
-┌────────────────────────────────────────────────────────────────────────────────────┐
-│  main.tsx 模块加载 → 顶部预取启动：startMdmRawRead() + startKeychainPrefetch()     │
-│  main() 开始 → 设置 process.env.NoDefaultCurrentDirectoryInExePath=1               │
-│  → initializeWarningHandler() → process.on('exit', ...) + SIGINT/SIGTERM 监听      │
-│  → 处理深度链接 → 处理 --assistant → 处理 ssh 命令 → 判断 isNonInteractiveSession()│
-│  → 非交互式则 stopCapturingEarlyInput() → setIsInteractive() + setClientType()     │
-│  → eagerLoadSettings() → profileCheckpoint('main_before_run') → 调用 run()         │
-└──────────────────────────────────┬─────────────────────────────────────────────────┘
-                                   │
-                                   ▼
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│  run() → 创建 commander program → 配置 help → 定义命令 → program.parseAsync()          │
-│  → preAction hook 触发：                                                               │
-│    ├─ profileCheckpoint('preAction_start')                                             │
-│    ├─ await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])│
-│    │  (预取失败 → 抛出异常 ❌)                                                         │
-│    ├─ await init() (memoized，仅执行一次)                                              │
-│    │  └─ init() 内部见 4.7 节                                                          │
-│    │     ├─ ConfigParseError → 捕获 → non-interactive: gracefulShutdownSync(1) ❌      │
-│    │     │                              interactive: 显示 InvalidConfigDialog ✅       │
-│    │     └─ 其他错误 → 重新抛出 ❌                                                     │
-│    ├─ profileCheckpoint('preAction_after_init')                                        │
-│    ├─ initSinks() → profileCheckpoint('preAction_after_sinks')                         │
-│    ├─ 处理 --plugin-dir → setInlinePlugins() + clearPluginCache()                      │
-│    ├─ runMigrations() → profileCheckpoint('preAction_after_migrations')                │
-│    └─ void loadRemoteManagedSettings() + void loadPolicyLimits() (后台)                │
-└──────────────────────────────────┬─────────────────────────────────────────────────────┘
-                                   │
-                                   ▼
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│  action handler (默认 interactive REPL)：                                       │
-│  ├─ 处理 --bare → 设置 CLAUDE_CODE_SIMPLE=1 (重复)                              │
-│  ├─ 处理 --assistant → kairosEnabled, stash assistantTeamContext                │
-│  ├─ 提取各种 options                                                            │
-│  ├─ await setup() (见 4.7 节)                                                   │
-│  │  ├─ 检查 Node.js 版本 >= 18 → 不满足则 process.exit(1) ❌                    │
-│  │  ├─ 检查 --dangerously-skip-permissions → root/sudo 且非 sandbox → exit(1) ❌│
-│  │  ├─ ... (其他 setup 步骤)                                                    │
-│  │  └─ process.env.NODE_ENV === 'test' → 提前 return ✅                         │
-│  ├─ startDeferredPrefetches() (不 await，后台启动)                              │
-│  ├─ await launchRepl() → profileCheckpoint('cli_after_main_complete')           │
-│  └─ REPL 渲染前出错 → 抛出异常，已 register 的 cleanup 执行 ❌                  │
-└──────────────────────────────────┬──────────────────────────────────────────────┘
-                                   │
-                                   ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  用户使用 REPL → 正常对话 → 退出（SIGINT/SIGTERM/正常 exit）            │
-│  → gracefulShutdown() 触发 → 清理终端模式 → printResumeHint() (如果适用)│
-│  → await runCleanupFunctions() (注册逆序) → executeSessionEndHooks()    │
-│  → profileReport() → flush analytics → forceExit() ✅                   │
-└─────────────────────────────────────────────────────────────────────────┘
-
-────────────────────────────────────────────────────────────────────────────
-
-关键分支：
-- --bare 模式：禁用 prefetch、hooks、LSP、plugin sync、归因、自动记忆、钥匙串读取等
-- 非交互式：不显示 Ink UI，不启动 REPL，不启动 deferred prefetches
-- test 环境：setup() 在权限检查前提前返回
-- graceful shutdown 可被 SIGINT/SIGTERM/process.exit() 触发
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                       ┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │                                   关键分支                                   │
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │ --bare：禁用 prefetch、hooks、LSP、plugin sync、归因、自动记忆、钥匙串读取等 │
+│                                   完整 CLI 启动流程（交互式 REPL 路径）                                   │                       │                                                                              │
+│                                                                                                           │                       │       非交互式：不显示 Ink UI，不启动 REPL，不启动 deferred prefetches       │
+│                    node cli.js → cli.tsx 模块加载 → 顶部环境变量设置 → void main() 调用                   │                       │                                                                              │
+│                                                                                                           │                       │                   test 环境：setup() 在权限检查前提前返回                    │
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │          graceful shutdown 可被 SIGINT/SIGTERM/process.exit() 触发           │
+│                                                                                                           │                       │                                                                              │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘                       └──────────────────────────────────────────────────────────────────────────────┘
+                                                      │
+                                                      │
+                                                      │
+                                                      │
+                                                      ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                           │
+│                                                快速路径匹配                                               │
+│                                                                                                           │
+│                                    --version → 直接输出，return exit ✅                                   │
+│                                                                                                           ├───────────────────────────不匹配──────────────────────────────┐
+│                        --internal-prepare-commit-msg-attribution → 处理后 return ✅                       │                                                               │
+│                                                                                                           │                                                               │
+│                               其他快速路径 → 动态 import + 处理后 return ✅                               │                                                               │
+│                                                                                                           │                                                               │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘                                                               │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                            动态 import 失败                                                                                                                │
+                                                      │                                                                                                                     │
+                                                      ▼                                                                                                                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                       ┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │                --bare 检查 → 匹配则设置 CLAUDE_CODE_SIMPLE=1                 │
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │                          startCapturingEarlyInput()                          │
+│                                       抛出异常，Node 默认打印堆栈 ❌                                      │◄动态─import─失败──────┤                                                                              │
+│                                                                                                           │           │           │                 profileCheckpoint('cli_before_main_import')                  │
+│                                                                                                           │           │           │                                                                              │
+│                                                                                                           │           │           │    动态 import('../main.js') → profileCheckpoint('cli_after_main_import')    │
+│                                                                                                           │           │           │                                                                              │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘           │           └───────────────────────────────────────┬──────────────────────────────────────┘
+                                                                                                                        │                                                   │
+                                                                                                                        │                                                   │
+                                                                                                                        │                                                   │
+                                                                                                                        │                                                   │
+                                                                                                                        │                                                   │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐           │                                                   │
+│                                                                                                           │           │                                                   │
+│                  main.tsx 模块加载 → 顶部预取 startMdmRawRead() + startKeychainPrefetch()                 │           │                                                   │
+│                                                                                                           │           │                                                   │
+│                          main() 开始 → 设置 NoDefaultCurrentDirectoryInExePath=1                          │           │                                                   │
+│                                                                                                           │◄──────────┼───────────────────────────────────────────────────┘
+│                   initializeWarningHandler() → process.on('exit') + SIGINT/SIGTERM 监听                   │           │
+│                                                                                                           │           │
+│                    处理深度链接、--assistant、ssh 命令 → 判断 isNonInteractiveSession()                   │           │
+│                                                                                                           │           │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘           │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      ▼                                                                 │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐           │
+│                                                                                                           │     预取失败
+│                                    非交互式则 stopCapturingEarlyInput()                                   │           │
+│                                                                                                           │           │
+│                                    setIsInteractive() + setClientType()                                   │           │
+│                                                                                                           │           │
+│                  eagerLoadSettings() → profileCheckpoint('main_before_run') → 调用 run()                  │           │
+│                                                                                                           │           │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘           │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      ▼                                                                 │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐           │
+│                                                                                                           │           │
+│                run() → 创建 commander program → 配置 help → 定义命令 → program.parseAsync()               │           │
+│                                                                                                           │           │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘           │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      │                                                                 │
+                                                      ▼                                                                 │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐           │
+│                                                                                                           │           │
+│                                               preAction hook                                              │           │
+│                                                                                                           │           │
+│                                    profileCheckpoint('preAction_start')                                   │           │
+│                                                                                                           ├───────────┴───────────────────────────────────────────────────┐
+│             await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])             │                                                               │
+│                                                                                                           │                                                               │
+│                                    await init()（memoized，仅执行一次）                                   │                                                               │
+│                                                                                                           │                                                               │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘                                                               │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                                      ▼                                                                                                                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                       ┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │                  profileCheckpoint('preAction_after_init')                   │
+│                                                                                                           │                       │                                                                              │
+│                                                init() 内部                                                │                       │           initSinks() → profileCheckpoint('preAction_after_sinks')           │
+│                                                                                                           │                       │                                                                              │
+│ ConfigParseError → non-interactive: gracefulShutdownSync(1) ❌ / interactive: 显示 InvalidConfigDialog ✅ │                       │         处理 --plugin-dir → setInlinePlugins() + clearPluginCache()          │
+│                                                                                                           │                       │                                                                              │
+│                                           其他错误 → 重新抛出 ❌                                          │                       │      runMigrations() → profileCheckpoint('preAction_after_migrations')       │
+│                                                                                                           │                       │                                                                              │
+│                                                                                                           │                       │      void loadRemoteManagedSettings() + void loadPolicyLimits()（后台）      │
+│                                                                                                           │                       │                                                                              │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘                       └───────────────────────────────────────┬──────────────────────────────────────┘
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                                               │
+│                                                                                                           │                                                               │
+│                                  action handler（默认 interactive REPL）                                  │                                                               │
+│                                                                                                           │                                                               │
+│                                         处理 --bare / --assistant                                         │                                                               │
+│                                                                                                           ├◄──────────────────────────────────────────────────────────────┤
+│                                              提取各种 options                                             │                                                               │
+│                                                                                                           │                                                               │
+│                                               await setup()                                               │                                                               │
+│                                                                                                           │                                                               │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘                                                               │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                                      │                                                                                                                     │
+                                                      ▼                                                                                                                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                       ┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                           │                       │                                                                              │
+│                                                  setup()                                                  │                       │                                                                              │
+│                                                                                                           │                       │                                                                              │
+│                            检查 Node.js 版本 >= 18，不满足则 process.exit(1) ❌                           │                       │                                                                              │
+│                                                                                                           │                       │               startDeferredPrefetches()（不 await，后台启动）                │
+│                  检查 --dangerously-skip-permissions：root/sudo 且非 sandbox → exit(1) ❌                 │                       │                                                                              │
+│                                                                                                           │                       │                                                                              │
+│                              process.env.NODE_ENV === 'test' → 提前 return ✅                             │                       │                                                                              │
+│                                                                                                           │                       │                                                                              │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘                       └───────────────────────────────────────┬──────────────────────────────────────┘
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                                               │
+│                                                                                                           │                                                               │
+│                     await launchRepl() → profileCheckpoint('cli_after_main_complete')                     │◄──────────────────────────────────────────────────────────────┘
+│                                                                                                           │
+└─────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┘
+                                                      │
+                                                      ├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+                                                      │                                                                                                                     │
+                                               REPL 渲染前出错                                                                                                              │
+                                                      │                                                                                                                     │
+                                                      ▼                                                                                                                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                       ┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                           │                       │                                                                              │
+│                                  抛出异常，已 register 的 cleanup 执行 ❌                                 │                       │         用户使用 REPL → 正常对话 → 退出（SIGINT/SIGTERM/正常 exit）          │
+│                                                                                                           │                       │                                                                              │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘                       └───────────────────────────────────────┬──────────────────────────────────────┘
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+                                                                                                                                                                            │
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                                               │
+│                                                                                                           │                                                               │
+│                                             gracefulShutdown()                                            │                                                               │
+│                                                                                                           │                                                               │
+│                                清理终端模式 → printResumeHint()（如果适用）                               │                                                               │
+│                                                                                                           │◄──────────────────────────────────────────────────────────────┘
+│                     await runCleanupFunctions()（注册逆序）→ executeSessionEndHooks()                     │
+│                                                                                                           │
+│                             profileReport() → flush analytics → forceExit() ✅                            │
+│                                                                                                           │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 失败/取消/禁用路径总结：
