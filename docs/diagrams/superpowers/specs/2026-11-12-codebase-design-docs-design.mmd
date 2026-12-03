@@ -1,0 +1,57 @@
+%% @diagram d001
+flowchart TD
+  A["loadManifest(cwd)"] --> B{"files 参数存在？"}
+  B -->|是| B1["使用注入的文件全集"]
+  B -->|否| B2["git ls-files --cached --others --exclude-standard -z -- src tests scripts"]
+  B1 --> C["checkOwnership()"]
+  B2 --> C
+  C --> C1["注册表、状态和 coverage 检查"]
+  C --> C2["covered / excluded 集合检查"]
+  C --> C3["未覆盖文件报告"]
+  C --> D["读取 INDEX；缺失时记录 MISSING_INDEX，但以空字符串继续"]
+  D --> E["逐个检查非 planned spec"]
+  E --> E1["frontmatter"]
+  E --> E2["九章与非空正文"]
+  E --> E3["占位符"]
+  E --> E4["spec → coverage 回链"]
+  E --> E5["INDEX → spec 链接"]
+  E --> E6["本地 Markdown 链接"]
+  E --> F["返回 { errors, warnings }"]
+
+%% @diagram d002
+flowchart TD
+  U["调用方 (CLI/SDK)"] --> M["scripts/check-design-docs.ts (主入口)"]
+  M --> F1["loadManifest() ──► 解析 manifest.yaml<br/>loadCoverage() ──► 解析 coverage.yaml<br/>listRepositoryFiles() ──► git ls-files<br/>checkOwnership() ──► 所有权计算与验证<br/>checkSpecDocument() ──► spec 文档验证"]
+  F1 --> D1["docs/<br/>architecture/<br/>manifest.yaml<br/>coverage/*.yaml"]
+  F1 --> D2["src/<br/>(源码根)"]
+  F1 --> D3["tests/<br/>(测试根)"]
+  D2 --> Z["node_modules/zod<br/>(schema 验证)"]
+  D1 --> O["输出：Diagnostic (errors/warnings)<br/>退出码：0=通过, 1=校验失败, 2=异常"]
+  D2 --> O
+  D3 --> O
+
+%% @diagram d003
+flowchart TD
+  A["启动 check-design-docs.ts"] --> B["loadManifest()"]
+  B -->|成功| B1["解析 manifest.yaml"]
+  B -->|失败：文件不存在/YAML 无效| X["抛异常，退出码 2"]
+  B1 --> C["listRepositoryFiles()"]
+  C -->|成功| C1["获取 git ls-files"]
+  C -->|失败：git 命令失败| X
+  C1 --> D["checkOwnership()"]
+  D -->|重复文件归属| D1["errors: DUPLICATE_FILE"]
+  D -->|排除无匹配| D2["errors: STALE_EXCLUSION"]
+  D -->|排除与覆盖冲突| D3["errors: EXCLUSION_COVERED"]
+  D -->|coverage 元数据不匹配| D4["errors: COVERAGE_METADATA"]
+  D -->|未覆盖文件| D5["warnings: UNCOVERED_FILE"]
+  D --> E["遍历非 planned spec"]
+  E -->|spec 不存在| E1["errors: MISSING_SPEC"]
+  E -->|frontmatter 错误| E2["errors: SPEC_METADATA"]
+  E -->|章节缺失| E3["errors: MISSING_SECTION"]
+  E -->|章节空| E4["errors: EMPTY_SECTION"]
+  E -->|占位符| E5["errors: PLACEHOLDER"]
+  E -->|coverage 回链错误| E6["errors: SPEC_COVERAGE_LINK"]
+  E -->|INDEX 链接错误| E7["errors: INDEX_SPEC_LINK"]
+  E -->|Markdown 链接断裂| E8["errors: BROKEN_LINK"]
+  E -->|第 9 章推荐表错误| E9["errors: RECOMMENDATIONS_TABLE"]
+  E --> F["输出结果（stderr/stdout）<br/>退出码：0=无 error, 1=有 error"]

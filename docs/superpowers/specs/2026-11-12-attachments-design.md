@@ -264,142 +264,250 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 
 ### 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d001 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         Claude Code Main Process                            │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │                         getAttachments()                              │  │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                 │  │
-│  │  │ User Input   │  │Thread-safe   │  │Main Thread   │                 │  │
-│  │  │Attachments   │  │Attachments   │  │Only Attachmen│ts               │  │
-│  │  │              │  │              │  │              │                 │  │
-│  │  │ - @file      │  │ - queued cmd │  │ - IDE select │                 │  │
-│  │  │ - @mcp       │  │ - date change│  │ - diagnostics│                 │  │
-│  │  │ - @agent     │  │ - memories   │  │ - clipboard  │                 │  │
-│  │  │ - skill disc │  │ - skills     │  │ - unified tas│ks               │  │
-│  │  │              │  │ - plan/auto  │  │ - token usage│                 │  │
-│  │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘                 │  │
-│  │         │                  │                 │                        │  │
-│  │         └────────────┬─────┴─────────────────┘                        │  │
-│  │                      ↓                                                │  │
-│  │         ┌────────────────────────────┐                                │  │
-│  │         │    maybe() Wrapper         │                                │  │
-│  │         │  - try/catch per type      │                                │  │
-│  │         │  - 5% sampling telemetry   │                                │  │
-│  │         └─────────────┬──────────────┘                                │  │
-│  │                       ↓                                               │  │
-│  └───────────────────────┼───────────────────────────────────────────────┘  │
-└──────────────────────────┼──────────────────────────────────────────────────┘
-                           ↓
-┌──────────────────────────┼─────────────────────────────────────────────────┐
-│           External Dependencies & State                                    │
-│  ┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐       │
-│  │  File System      │  │  Git Repository   │  │  MCP Servers      │       │
-│  │  (read, pwd)      │  │  (gitignore, diff)│  │  (readResource)   │       │
-│  └─────────┬─────────┘  └─────────┬─────────┘  └─────────┬─────────┘       │
-│            ↓                     ↓                    ↓                    │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                         Shared State                                 │  │
-│  │  ┌──────────────────────────────────────────────────────────────────┐│  │
-│  │  │ readFileState (LRU Cache)       │  - file content                ││  │
-│  │  │ sentSkillNames (Map)            │  - skill transmission state    ││  │
-│  │  │ loadedNestedMemoryPaths (Set)   │  - deduplication               ││  │
-│  │  │ lastEmittedDate (string)        │  - date change tracking        ││  │
-│  │  └──────────────────────────────────────────────────────────────────┘│  │
-│  │                                                                      │  │
-│  │  ┌──────────────────┐   ┌──────────────────────────┐                 │  │
-│  │  │   Paste Cache    │   │   Image Cache            │                 │  │
-│  │  │ ~/.claude/       │   │ ~/.claude/image-cache/   │                 │  │
-│  │  │ paste-cache/     │   │   (session isolated)     │                 │  │
-│  │  │   (cross-session)│   │   0o600 permissions      │                 │  │
-│  │  └──────────────────┘   └──────────────────────────┘                 │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────┐     ┌─────────────────────────┐     ┌──────────────────────────────┐     ┌────────────────────────┐     ┌────────────────────────┐
+│                                                 │     │                         │     │                              │     │                        │     │                        │
+│                                                 │     │ Thread-safe Attachments │     │ Main Thread Only Attachments │     │                        │     │                        │
+│              User Input Attachments             │     │                         │     │                              │     │                        │     │                        │
+│                                                 │     │       - queued cmd      │     │         - IDE select         │     │                        │     │      Image Cache       │
+│                     - @file                     │     │                         │     │                              │     │      Paste Cache       │     │                        │
+│                                                 │     │      - date change      │     │        - diagnostics         │     │                        │     │ ~/.claude/image-cache/ │
+│                      - @mcp                     │     │                         │     │                              │     │ ~/.claude/paste-cache/ │     │                        │
+│                                                 │     │        - memories       │     │         - clipboard          │     │                        │     │   (session isolated)   │
+│                     - @agent                    │     │                         │     │                              │     │    (cross-session)     │     │                        │
+│                                                 │     │         - skills        │     │       - unified tasks        │     │                        │     │   0o600 permissions    │
+│                   - skill disc                  │     │                         │     │                              │     │                        │     │                        │
+│                                                 │     │       - plan/auto       │     │        - token usage         │     │                        │     │                        │
+│                                                 │     │                         │     │                              │     │                        │     │                        │
+└────────────────────────┬────────────────────────┘     └────────────┬────────────┘     └───────────────┬──────────────┘     └────────────────────────┘     └────────────────────────┘
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         ▼                                           │                                  │
+┌─────────────────────────────────────────────────┐                  │                                  │
+│                                                 │                  │                                  │
+│             Claude Code Main Process            │                  │                                  │
+│                                                 │                  │                                  │
+│                 getAttachments()                │                  │                                  │
+│                                                 │                  │                                  │
+│                 maybe() Wrapper                 ├◄────┬────────────┼──────────────────────────────────┘
+│                                                 │     │            │
+│               - try/catch per type              │     │            │
+│                                                 │     │            │
+│             - 5% sampling telemetry             │     │            │
+│                                                 │     │            │
+└────────────────────────┬────────────────────────┘     └────────────┼──────────────────────────────────┐
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         ▼                                           ▼                                  ▼
+┌─────────────────────────────────────────────────┐     ┌─────────────────────────┐     ┌──────────────────────────────┐
+│                                                 │     │                         │     │                              │
+│                   File System                   │     │      Git Repository     │     │         MCP Servers          │
+│                                                 │     │                         │     │                              │
+│                   (read, pwd)                   │     │    (gitignore, diff)    │     │        (readResource)        │
+│                                                 │     │                         │     │                              │
+└────────────────────────┬────────────────────────┘     └────────────┬────────────┘     └───────────────┬──────────────┘
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         │                                           │                                  │
+                         ▼                                           │                                  │
+┌─────────────────────────────────────────────────┐                  │                                  │
+│                                                 │                  │                                  │
+│          External Dependencies & State          │                  │                                  │
+│                                                 │                  │                                  │
+│                   Shared State                  │                  │                                  │
+│                                                 │                  │                                  │
+│     readFileState (LRU Cache) - file content    │                  │                                  │
+│                                                 │◄─────────────────┴──────────────────────────────────┘
+│ sentSkillNames (Map) - skill transmission state │
+│                                                 │
+│  loadedNestedMemoryPaths (Set) - deduplication  │
+│                                                 │
+│ lastEmittedDate (string) - date change tracking │
+│                                                 │
+└─────────────────────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        getAttachments() Main Flow                           │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │ 1. Quick Path Check                          ┌─────────────────────┐  │  │
-│  │    CLAUDE_CODE_DISABLE_ATTACHMENTS=1         │   Return only       │  │  │
-│  │    OR SIMPLE=1                               │  queued-commands    │  │  │
-│  │    ├─→ Yes →──────────────────────────────→  │                     │  │  │
-│  │    └─→ No → Continue                         └─────────────────────┘  │  │
-│  │                                            ┌──────────────────────┐   │  │
-│  │ 2. Create AbortController                  │   1s Global Timeout  │   │  │
-│  │    setTimeout(1000, ac.abort) →──────────→ │  ┌──────────────────┐│   │  │
-│  │                                            │  │ Abort when done  ││   │  │
-│  │  3. Step 1: User Input Attachments         │  │                  ││   │  │
-│  │     (Parallel)                             │  │ clearTimeout()   ││   │  │
-│  │    ├─ maybe(at-mentioned-files)            │  └──────────────────┘│   │  │
-│  │    ├─ maybe(mcp-resources)                 └──────────────────────┘   │  │
-│  │    ├─ maybe(agent-mentions)                                           │  │
-│  │    └─ maybe(skill-discovery)                                          │  │
-│  │         └─→ triggers nestedMemoryAttachmentTriggers                   │  │
-│  │                                                                       │  │
-│  │ 4. Step 2: Thread-safe Attachments (Parallel)                         │  │
-│  │    ├─ maybe(queued-commands)         ┌──────────────────────────┐     │  │
-│  │    ├─ maybe(date-change)             │ Individual failure       │     │  │
-│  │    ├─ maybe(ultrathink-effort)       │ returns []; doesn't      │     │  │
-│  │    ├─ maybe(deferred-tools-delta)    │ block other types        │     │  │
-│  │    ├─ maybe(agent-listing-delta)     └──────────────────────────┘     │  │
-│  │    ├─ maybe(mcp-instructions-delta)                                   │  │
-│  │    ├─ maybe(companion-intro)                                          │  │
-│  │    ├─ maybe(changed-files)                                            │  │
-│  │    ├─ maybe(nested-memory)     ┌──────────────────────────────────┐   │  │
-│  │    ├─ maybe(dynamic-skills)    │ 5% Sampling Telemetry            │   │  │
-│  │    ├─ maybe(skill-listing)     │ tengu_attachment_compute_duration│   │  │
-│  │    ├─ maybe(plan-mode)         │ success/failure + duration       │   │  │
-│  │    ├─ maybe(plan-mode-exit)    └──────────────────────────────────┘   │  │
-│  │    ├─ maybe(auto-mode)                                                │  │
-│  │    ├─ maybe(auto-mode-exit)                                           │  │
-│  │    ├─ maybe(todo-reminders)                                           │  │
-│  │    ├─ maybe(teammate-mailbox)                                         │  │
-│  │    ├─ maybe(team-context)                                             │  │
-│  │    ├─ maybe(agent-pending-messages)                                   │  │
-│  │    ├─ maybe(critical-system-reminder)                                 │  │
-│  │    ├─ maybe(compaction-reminder)                                      │  │
-│  │    └─ maybe(context-efficiency)                                       │  │
-│  │                                                                       │  │
-│  │ 5. Step 3: Main Thread Only (Parallel, if isMainThread)               │  │
-│  │    ├─ maybe(ide-selection)                                            │  │
-│  │    ├─ maybe(ide-opened-file)                                          │  │
-│  │    ├─ maybe(output-style)                                             │  │
-│  │    ├─ maybe(diagnostics)                                              │  │
-│  │    ├─ maybe(lsp-diagnostics)                                          │  │
-│  │    ├─ maybe(unified-tasks)                                            │  │
-│  │    ├─ maybe(async-hook-responses)                                     │  │
-│  │    ├─ maybe(token-usage)                                              │  │
-│  │    ├─ maybe(budget-usd)                                               │  │
-│  │    ├─ maybe(output-token-usage)                                       │  │
-│  │    └─ maybe(verify-plan-reminder)                                     │  │
-│  │                                                                       │  │
-│  │ 6. Step 4: Wait for all + Clear Timeout                               │  │
-│  │ 7. Step 5: Merge + Filter (remove undefined/null)                     │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│          └─→ Return Attachment[]                                            │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      maybe() Failure & Recovery Path                        │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │ maybe(label, fn)                                                      │  │
-│  │  ├─→ const startTime = Date.now()                                     │  │
-│  │  ├─→ try { await fn() }                                               │  │
-│  │  ├─→ ├─→ Success: duration, 5% sample → logEvent(...)                 │  │
-│  │  ├─→ └─→ Error:   duration, 5% sample → logEvent(...) + logError()    │  │
-│  │  └─→ return [] (ALWAYS, never rethrow)                                │  │
-│  │                                                                       │  │
-│  │ Key Failure Guarantees:                                               │  │
-│  │  ├─→ Single attachment type never blocks others                       │  │
-│  │  ├─→ 1s timeout abandons slow attachments                             │  │
-│  │  ├─→ No user-visible error (only debug logs)                          │  │
-│  │  └─→ Other attachment types continue to work                          │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────┐
+│                                                         │     │                                              │     │                                              │     │                                                           │
+│                                                         │     │                                              │     │                                              │     │              maybe() Failure & Recovery Path              │
+│                                                         │     │                                              │     │                                              │     │                                                           │
+│                                                         │     │                                              │     │                                              │     │                      maybe(label, fn)                     │
+│                                                         │     │                                              │     │                                              │     │                                                           │
+│                   1. Quick Path Check                   │     │              Individual failure              │     │            5% Sampling Telemetry             │     │               - const startTime = Date.now()              │
+│                                                         │     │                                              │     │                                              │     │                                                           │
+│            CLAUDE_CODE_DISABLE_ATTACHMENTS=1            ├──┐  │             returns []; doesn't              │     │      tengu_attachment_compute_duration       │     │                    - try { await fn() }                   │
+│                                                         │  │  │                                              │     │                                              │     │                                                           │
+│                       OR SIMPLE=1                       │  │  │              block other types               │     │          success/failure + duration          │     │       - Success: duration, 5% sample → logEvent(...)      │
+│                                                         │  │  │                                              │     │                                              │     │                                                           │
+│                                                         │  │  │                                              │     │                                              │     │ - Error: duration, 5% sample → logEvent(...) + logError() │
+│                                                         │ No  │                                              │     │                                              │     │                                                           │
+│                                                         │  │  │                                              │     │                                              │     │            - return [] (ALWAYS, never rethrow)            │
+│                                                         │  │  │                                              │     │                                              │     │                                                           │
+└────────────────────────────┬────────────────────────────┘  │  └──────────────────────────────────────────────┘     └──────────────────────────────────────────────┘     └─────────────────────────────┬─────────────────────────────┘
+                             │                               │                                                                                                                                          │
+                             │                               │                                                                                                                                          │
+                            Yes                              └──────────────────────────┐                                                                                                               │
+                             │                                                          │                                                                                                               │
+                             ▼                                                          ▼                                                                                                               │
+┌─────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐                                   │
+│                                                         │     │                                              │     │                                              │                                   │
+│                                                         │     │                                              │     │           Key Failure Guarantees:            │                                   │
+│                                                         │     │                                              │     │                                              │                                   │
+│                                                         │     │                                              │     │ - Single attachment type never blocks others │                                   │
+│                                                         │     │          2. Create AbortController           │     │                                              │                                   │
+│               Return only queued-commands               │  ┌──┤                                              │     │    - 1s timeout abandons slow attachments    │◄──────────────────────────────────┘
+│                                                         │  │  │          setTimeout(1000, ac.abort)          │     │                                              │
+│                                                         │  │  │                                              │     │  - No user-visible error (only debug logs)   │
+│                                                         │  │  │                                              │     │                                              │
+│                                                         │  │  │                                              │     │  - Other attachment types continue to work   │
+│                                                         │  │  │                                              │     │                                              │
+└─────────────────────────────────────────────────────────┘  │  └───────────────────────┬──────────────────────┘     └──────────────────────────────────────────────┘
+                                                             │                          │
+                                                             │                          │
+                             ┌───────────────────────────────┘                          │
+                             │                                                          │
+                             ▼                                                          ▼
+┌─────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐
+│                                                         │     │                                              │
+│                                                         │     │ 3. Step 1: User Input Attachments (Parallel) │
+│                                                         │     │                                              │
+│                                                         │     │          maybe(at-mentioned-files)           │
+│                    1s Global Timeout                    │     │                                              │
+│                                                         │     │             maybe(mcp-resources)             │
+│                     Abort when done                     │     │                                              │
+│                                                         │     │            maybe(agent-mentions)             │
+│                      clearTimeout()                     │     │                                              │
+│                                                         │     │            maybe(skill-discovery)            │
+│                                                         │     │                                              │
+│                                                         │     │   triggers nestedMemoryAttachmentTriggers    │
+│                                                         │     │                                              │
+└─────────────────────────────────────────────────────────┘     └───────────────────────┬──────────────────────┘
+                                                                                        │
+                                                                                        │
+                                                                                        │
+                                                                                        │
+                                                                                        │
+┌─────────────────────────────────────────────────────────┐                             │
+│                                                         │                             │
+│      4. Step 2: Thread-safe Attachments (Parallel)      │                             │
+│                                                         │                             │
+│                  maybe(queued-commands)                 │                             │
+│                                                         │                             │
+│                    maybe(date-change)                   │                             │
+│                                                         │                             │
+│                 maybe(ultrathink-effort)                │                             │
+│                                                         │                             │
+│               maybe(deferred-tools-delta)               │                             │
+│                                                         │                             │
+│                maybe(agent-listing-delta)               │                             │
+│                                                         │                             │
+│              maybe(mcp-instructions-delta)              │                             │
+│                                                         │                             │
+│                  maybe(companion-intro)                 │                             │
+│                                                         │                             │
+│                   maybe(changed-files)                  │                             │
+│                                                         │                             │
+│                   maybe(nested-memory)                  │                             │
+│                                                         │                             │
+│                  maybe(dynamic-skills)                  │                             │
+│                                                         │                             │
+│                   maybe(skill-listing)                  │◄────────────────────────────┘
+│                                                         │
+│                     maybe(plan-mode)                    │
+│                                                         │
+│                  maybe(plan-mode-exit)                  │
+│                                                         │
+│                     maybe(auto-mode)                    │
+│                                                         │
+│                  maybe(auto-mode-exit)                  │
+│                                                         │
+│                  maybe(todo-reminders)                  │
+│                                                         │
+│                 maybe(teammate-mailbox)                 │
+│                                                         │
+│                   maybe(team-context)                   │
+│                                                         │
+│              maybe(agent-pending-messages)              │
+│                                                         │
+│             maybe(critical-system-reminder)             │
+│                                                         │
+│                maybe(compaction-reminder)               │
+│                                                         │
+│                maybe(context-efficiency)                │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│ 5. Step 3: Main Thread Only (Parallel, if isMainThread) │
+│                                                         │
+│                   maybe(ide-selection)                  │
+│                                                         │
+│                  maybe(ide-opened-file)                 │
+│                                                         │
+│                   maybe(output-style)                   │
+│                                                         │
+│                    maybe(diagnostics)                   │
+│                                                         │
+│                  maybe(lsp-diagnostics)                 │
+│                                                         │
+│                   maybe(unified-tasks)                  │
+│                                                         │
+│               maybe(async-hook-responses)               │
+│                                                         │
+│                    maybe(token-usage)                   │
+│                                                         │
+│                    maybe(budget-usd)                    │
+│                                                         │
+│                maybe(output-token-usage)                │
+│                                                         │
+│               maybe(verify-plan-reminder)               │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│         6. Step 4: Wait for all + Clear Timeout         │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│    7. Step 5: Merge + Filter (remove undefined/null)    │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│                   Return Attachment[]                   │
+│                                                         │
+└─────────────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
@@ -573,68 +681,246 @@ async function maybe<A>(
 - **工具上下文依赖**：`toolUseContext.abortController`、`toolUseContext.readFileState`、`toolUseContext.loadedNestedMemoryPaths`、`toolUseContext.nestedMemoryAttachmentTriggers`
 
 **解析/并行处理/注入/失效流程：**
-```
-1. 快速路径检查（禁用附件环境变量）
-   └─ 是 → 仅返回 queued_command 附件
-   └─ 否 → 继续
-
-2. 创建 AbortController，设置 1000ms 超时
-   └─ setTimeout(1000ms, ac.abort)
-   └─ 所有附件处理共享此 Controller
-
-3. 步骤 1：处理用户输入附件（并行）
-   ├─ maybe('at_mentioned_files') → processAtMentionedFiles()
-   ├─ maybe('mcp_resources') → processMcpResourceAttachments()
-   ├─ maybe('agent_mentions') → processAgentMentions()
-   └─ maybe('skill_discovery') → getTurnZeroSkillDiscovery()
-   └─ Promise.all() 等待完成
-   └─ 触发 nestedMemoryAttachmentTriggers
-
-4. 步骤 2：处理线程安全附件（并行）
-   ├─ maybe('queued_commands') → getQueuedCommandAttachments()
-   ├─ maybe('date_change') → getDateChangeAttachments()
-   ├─ maybe('ultrathink_effort') → getUltrathinkEffortAttachment()
-   ├─ maybe('deferred_tools_delta') → getDeferredToolsDeltaAttachment()
-   ├─ maybe('agent_listing_delta') → getAgentListingDeltaAttachment()
-   ├─ maybe('mcp_instructions_delta') → getMcpInstructionsDeltaAttachment()
-   ├─ maybe('companion_intro') → getCompanionIntroAttachment()
-   ├─ maybe('changed_files') → getChangedFiles()
-   ├─ maybe('nested_memory') → getNestedMemoryAttachments()
-   ├─ maybe('dynamic_skill') → getDynamicSkillAttachments()
-   ├─ maybe('skill_listing') → getSkillListingAttachments()
-   ├─ maybe('plan_mode') → getPlanModeAttachments()
-   ├─ maybe('plan_mode_exit') → getPlanModeExitAttachment()
-   ├─ maybe('auto_mode') → getAutoModeAttachments()
-   ├─ maybe('auto_mode_exit') → getAutoModeExitAttachment()
-   ├─ maybe('todo_reminders') → getTodoReminderAttachments()
-   ├─ maybe('teammate_mailbox') → getTeammateMailboxAttachments()
-   ├─ maybe('team_context') → getTeamContextAttachment()
-   ├─ maybe('agent_pending_messages') → getAgentPendingMessageAttachments()
-   ├─ maybe('critical_system_reminder') → getCriticalSystemReminderAttachment()
-   ├─ maybe('compaction_reminder') → getCompactionReminderAttachment()
-   └─ maybe('context_efficiency') → getContextEfficiencyAttachment()
-   └─ Promise.all() 并行执行
-
-5. 步骤 3：主线程专有附件（并行，仅 if isMainThread）
-   ├─ maybe('ide_selection') → getSelectedLinesFromIDE()
-   ├─ maybe('ide_opened_file') → getOpenedFileFromIDE()
-   ├─ maybe('output_style') → getOutputStyleAttachment()
-   ├─ maybe('diagnostics') → getDiagnosticAttachments()
-   ├─ maybe('lsp_diagnostics') → getLSPDiagnosticAttachments()
-   ├─ maybe('unified_tasks') → getUnifiedTaskAttachments()
-   ├─ maybe('async_hook_responses') → getAsyncHookResponseAttachments()
-   ├─ maybe('token_usage') → getTokenUsageAttachment()
-   ├─ maybe('budget_usd') → getMaxBudgetUsdAttachment()
-   ├─ maybe('output_token_usage') → getOutputTokenUsageAttachment()
-   └─ maybe('verify_plan_reminder') → getVerifyPlanReminderAttachment()
-   └─ Promise.all() 并行执行
-
-6. 步骤 4：等待所有附件完成，clearTimeout
-   └─ 清除超时定时器
-
-7. 步骤 5：合并并过滤结果
-   └─ [...userAttachmentResults, ...threadAttachmentResults, ...mainThreadAttachmentResults]
-   └─ filter(a => a !== undefined && a !== null)
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d003 -->
+```text
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                          1. 快速路径检查（禁用附件环境变量）                           │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             ├───────────────────────────────────────────────────────────────────────────────┐
+                                             │                                                                               │
+                                            是                                                                              否
+                                             │                                                                               │
+                                             ▼                                                                               ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                                                        │     │                                                          │
+│                               仅返回 queued_command 附件                               │     │        2. 创建 AbortController，设置 1000ms 超时         │
+│                                                                                        │     │                                                          │
+└────────────────────────────────────────────────────────────────────────────────────────┘     └─────────────────────────────┬────────────────────────────┘
+                                                                                                                             │
+                                                                                                                             │
+                                                                                                                             │
+                                                                                                                             │
+                                                                                                                             │
+┌────────────────────────────────────────────────────────────────────────────────────────┐                                   │
+│                                                                                        │                                   │
+│                              setTimeout(1000ms, ac.abort)                              │◄──────────────────────────────────┘
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                             所有附件处理共享此 Controller                              │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                          3. 步骤 1：处理用户输入附件（并行）                           ├─────┬─────────────────────────────┐
+│                                                                                        │     │                             │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘     └─────────────────────────────┼────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────┬──────────────────────────────────────────────┐
+                                             │                                                                               │                                                            │                                                           │                                              │
+                                             │                                                                               │                                                            │                                                           │                                              │
+                                             │                                                                               │                                                            │                                                           │                                              │
+                                             │                                                                               │                                                            │                                                           │                                              │
+                                             ▼                                                                               ▼                                                            ▼                                                           ▼                                              ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────┐     ┌────────────────────────┐
+│                                                                                        │     │                                                          │     │                                                  │     │                                                        │     │                        │
+│                maybe('at_mentioned_files') → processAtMentionedFiles()                 │     │ maybe('mcp_resources') → processMcpResourceAttachments() │     │ maybe('agent_mentions') → processAgentMentions() │     │ maybe('skill_discovery') → getTurnZeroSkillDiscovery() │     │ Promise.all() 等待完成 │
+│                                                                                        │     │                                                          │     │                                                  │     │                                                        │     │                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────┘     └────────────┬───────────┘
+                                                                                                                                                                                                                                                                                                     │
+                                                                                                                                                                                                                                                                                                     │
+                                                                                                                                                                                                                                                                                                     │
+                                                                                                                                                                                                                                                                                                     │
+                                                                                                                                                                                                                                                                                                     │
+┌────────────────────────────────────────────────────────────────────────────────────────┐                                                                                                                                                                                                           │
+│                                                                                        │                                                                                                                                                                                                           │
+│                          触发 nestedMemoryAttachmentTriggers                           │◄──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                          4. 步骤 2：处理线程安全附件（并行）                           │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                maybe('queued_commands') → getQueuedCommandAttachments()                │
+│                                                                                        │
+│                   maybe('date_change') → getDateChangeAttachments()                    │
+│                                                                                        │
+│              maybe('ultrathink_effort') → getUltrathinkEffortAttachment()              │
+│                                                                                        │
+│           maybe('deferred_tools_delta') → getDeferredToolsDeltaAttachment()            │
+│                                                                                        │
+│            maybe('agent_listing_delta') → getAgentListingDeltaAttachment()             │
+│                                                                                        │
+│         maybe('mcp_instructions_delta') → getMcpInstructionsDeltaAttachment()          │
+│                                                                                        │
+│                maybe('companion_intro') → getCompanionIntroAttachment()                │
+│                                                                                        │
+│                       maybe('changed_files') → getChangedFiles()                       │
+│                                                                                        │
+│                 maybe('nested_memory') → getNestedMemoryAttachments()                  │
+│                                                                                        │
+│                 maybe('dynamic_skill') → getDynamicSkillAttachments()                  │
+│                                                                                        │
+│                 maybe('skill_listing') → getSkillListingAttachments()                  │
+│                                                                                        │
+│                     maybe('plan_mode') → getPlanModeAttachments()                      │
+│                                                                                        │
+│                 maybe('plan_mode_exit') → getPlanModeExitAttachment()                  │
+│                                                                                        │
+│                     maybe('auto_mode') → getAutoModeAttachments()                      │
+│                                                                                        │
+│                 maybe('auto_mode_exit') → getAutoModeExitAttachment()                  │
+│                                                                                        │
+│                 maybe('todo_reminders') → getTodoReminderAttachments()                 │
+│                                                                                        │
+│              maybe('teammate_mailbox') → getTeammateMailboxAttachments()               │
+│                                                                                        │
+│                   maybe('team_context') → getTeamContextAttachment()                   │
+│                                                                                        │
+│         maybe('agent_pending_messages') → getAgentPendingMessageAttachments()          │
+│                                                                                        │
+│       maybe('critical_system_reminder') → getCriticalSystemReminderAttachment()        │
+│                                                                                        │
+│            maybe('compaction_reminder') → getCompactionReminderAttachment()            │
+│                                                                                        │
+│             maybe('context_efficiency') → getContextEfficiencyAttachment()             │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                                 Promise.all() 并行执行                                 │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                 5. 步骤 3：主线程专有附件（并行，仅 if isMainThread）                  │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                   maybe('ide_selection') → getSelectedLinesFromIDE()                   │
+│                                                                                        │
+│                   maybe('ide_opened_file') → getOpenedFileFromIDE()                    │
+│                                                                                        │
+│                   maybe('output_style') → getOutputStyleAttachment()                   │
+│                                                                                        │
+│                   maybe('diagnostics') → getDiagnosticAttachments()                    │
+│                                                                                        │
+│                maybe('lsp_diagnostics') → getLSPDiagnosticAttachments()                │
+│                                                                                        │
+│                  maybe('unified_tasks') → getUnifiedTaskAttachments()                  │
+│                                                                                        │
+│           maybe('async_hook_responses') → getAsyncHookResponseAttachments()            │
+│                                                                                        │
+│                    maybe('token_usage') → getTokenUsageAttachment()                    │
+│                                                                                        │
+│                   maybe('budget_usd') → getMaxBudgetUsdAttachment()                    │
+│                                                                                        │
+│             maybe('output_token_usage') → getOutputTokenUsageAttachment()              │
+│                                                                                        │
+│           maybe('verify_plan_reminder') → getVerifyPlanReminderAttachment()            │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                                 Promise.all() 并行执行                                 │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                       6. 步骤 4：等待所有附件完成，clearTimeout                        │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                                     清除超时定时器                                     │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                               7. 步骤 5：合并并过滤结果                                │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│ [...userAttachmentResults, ...threadAttachmentResults, ...mainThreadAttachmentResults] │
+│                                                                                        │
+└────────────────────────────────────────────┬───────────────────────────────────────────┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             ▼
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                        │
+│                       filter(a => a !== undefined && a !== null)                       │
+│                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -696,34 +982,145 @@ async function generateFileAttachment(
 - **已读缓存**：`toolUseContext.readFileState` → AlreadyReadFileAttachment
 
 **解析/并行处理/注入/失效流程：**
-```
-1. extractAtMentionedFiles(input)
-   ├─ 匹配正则：/(^|\s)@"([^"]+)"/g 和 /(^|\s)@([^\s]+)\b/g
-   ├─ 跳过 agent 引用（如 @"code-reviewer (agent)")
-   ├─ 去重
-   └─ 返回文件名数组
-
-2. 并行 processAtMentionedFiles()
-   └─ Promise.all(files.map(async file => ...))
-
-3. 每个文件处理流程
-   ├─ parseAtMentionedFileLines() 解析行范围
-   ├─ expandPath() → 绝对路径
-   ├─ isFileReadDenied() 权限检查
-   │  └─ 是 → 返回 null
-   │  └─ 否 → 继续
-   ├─ stat() 检查是目录还是文件
-   │  ├─ 目录 → readdir()，MAX_DIR_ENTRIES=1000 截断
-   │  │  └─ 返回 { type: 'directory', path, content, displayPath }
-   │  └─ 文件 → generateFileAttachment()
-   │     ├─ PDF 检查（仅 at-mention 模式）
-   │     │  ├─ getPDFPageCount() 获取页数
-   │     │  └─ 超过阈值 → PDFReferenceAttachment
-   │     ├─ 已读缓存检查（仅 at-mention 模式）
-   │     │  └─ 未修改 → AlreadyReadFileAttachment
-   │     ├─ FileReadTool 读取文件
-   │     └─ 出错时尝试截断版本
-   └─ 返回 Attachment 或 null
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d004 -->
+```text
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│             1. extractAtMentionedFiles(input)             ├─────┬────────────────────────┐
+│                                                           │     │                        │
+└─────────────────────────────┬─────────────────────────────┘     └────────────────────────┼───────────────────────────────────────────────────────┐
+                              │                                                            │                                                       │
+                              │                                                            │                                                       │
+                              │                                                            │                                                       │
+                              │                                                            │                                                       │
+                              ▼                                                            ▼                                                       ▼
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────┐            ┌────────────────────────────────────┐
+│                                                           │     │                                                │            │                                    │
+│ 匹配正则：/(^|\\s)@“([^”]+)”/g 和 /(^|\\s)@([^\\s]+)\\b/g │     │ 跳过 agent 引用（如 @“code-reviewer (agent)”） │            │                去重                │
+│                                                           │     │                                                │            │                                    │
+└───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────┘            └──────────────────┬─────────────────┘
+                                                                                                                                                   │
+                                                                                                                                                   │
+                                                                                                                                                   │
+                                                                                                                                                   │
+                                                                                                                                                   │
+┌───────────────────────────────────────────────────────────┐                                                                                      │
+│                                                           │                                                                                      │
+│                       返回文件名数组                      │◄─────────────────────────────────────────────────────────────────────────────────────┘
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│             2. 并行 processAtMentionedFiles()             │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│         Promise.all(files.map(async file => ...))         │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                    3. 每个文件处理流程                    │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│           parseAtMentionedFileLines() 解析行范围          │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                  expandPath() → 绝对路径                  │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                isFileReadDenied() 权限检查                │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              ├────────────────────────────────────────────────────────────┐
+                              │                                                            │
+                             是                                                           否
+                              │                                                            │
+                              ▼                                                            ▼
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────┐
+│                                                           │     │                                                │
+│                         返回 null                         │     │           stat() 检查是目录还是文件            │
+│                                                           │     │                                                │
+└───────────────────────────────────────────────────────────┘     └────────────────────────┬───────────────────────┘
+                                                                                           │
+                              ┌────────────────────────────────────────────────────────────┤
+                              │                                                            │
+                            目录                                                         文件
+                              │                                                            │
+                              ▼                                                            ▼
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────┐
+│                                                           │     │                                                │
+│            readdir()，MAX_DIR_ENTRIES=1000 截断           │     │            generateFileAttachment()            ├────────────┬──────────────────┐
+│                                                           │     │                                                │            │                  │
+└─────────────────────────────┬─────────────────────────────┘     └────────────────────────┬───────────────────────┘            └──────────────────┼───────────────────────────────────┐
+                              │                                                            │                                                       │                                   │
+                              │                                                            │                                                       │                                   │
+                              │                                                            │                                                       │                                   │
+                              │                                                            │                                                       │                                   │
+                              ▼                                                            ▼                                                       ▼                                   ▼
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────┐            ┌────────────────────────────────────┐     ┌───────────────────────┐
+│                                                           │     │                                                │            │                                    │     │                       │
+│   返回 { type: 'directory', path, content, displayPath }  │  ┌──┤         PDF 检查（仅 at-mention 模式）         │     未修改─┤ 已读缓存检查（仅 at-mention 模式） │     │ FileReadTool 读取文件 │
+│                                                           │  │  │                                                │      │     │                                    │     │                       │
+└───────────────────────────────────────────────────────────┘  │  └────────────────────────────────────────────────┘      │     └────────────────────────────────────┘     └───────────┬───────────┘
+                                                               │                                                          │                                                            │
+                                                               │                                                          │                                                            │
+                              ┌────────────────────────────────┘                           ┌──────────────────────────────┘                                                            │
+                              │                                                            │                                                                                           │
+                              ▼                                                            ▼                                                                                           │
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────┐            ┌────────────────────────────────────┐                 │
+│                                                           │     │                                                │            │                                    │                 │
+│                 getPDFPageCount() 获取页数                │     │           AlreadyReadFileAttachment            │            │         出错时尝试截断版本         │◄────────────────┘
+│                                                           │     │                                                │            │                                    │
+└─────────────────────────────┬─────────────────────────────┘     └────────────────────────────────────────────────┘            └──────────────────┬─────────────────┘
+                              │                                                                                                                    │
+                              │                                                                                                                    │
+                        超过阈值                                                                                                                   │
+                              │                                                                                                                    │
+                              ▼                                                                                                                    │
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────┐                               │
+│                                                           │     │                                                │                               │
+│                   PDFReferenceAttachment                  │     │            返回 Attachment 或 null             │◄──────────────────────────────┘
+│                                                           │     │                                                │
+└───────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -787,36 +1184,146 @@ API_IMAGE_MAX_BASE64_SIZE = 5242880  // 5MB base64
 - **PastedContent**：`{ id, type, content, mediaType?, filename?, dimensions?, sourcePath? }`
 
 **解析/并行处理/注入/失效流程：**
-```
-1. 剪贴板检测
-   ├─ macOS 优先：原生 NSPasteboard（~0.03ms 检查，~5ms 读取）
-   │  ├─ feature('NATIVE_CLIPBOARD_IMAGE') + tengu_collage_kaleidoscope gate
-   │  └─ image-processor-napi 模块
-   └─ 回退：osascript / xclip / wl-paste / PowerShell
-
-2. 图片读取
-   ├─ macOS：原生读取 PNG 字节，CoreGraphics 缩放到 IMAGE_MAX_WIDTH/HEIGHT
-   ├─ 其他平台：临时文件 → 读取 → 删除
-   └─ BMP 检测 → Sharp 转换为 PNG
-
-3. 缩放处理（maybeResizeAndDownsampleImageBuffer）
-   ├─ Sharp 读取 metadata 获取尺寸
-   ├─ 检查：raw size ≤ 3.75MB && width ≤ 2000 && height ≤ 2000
-   │  └─ 满足 → 直接返回
-   ├─ 尺寸超限 → 等比例缩放到 ≤ 2000×2000
-   ├─ 大小超限：
-   │  ├─ PNG 先尝试 PNG 压缩（compressionLevel:9, palette:true）
-   │  └─ 仍超限 → JPEG 压缩（80→60→40→20 质量梯度）
-   └─ 返回 ResizeResult：{ buffer, mediaType, dimensions? }
-
-4. API 边界验证（validateImagesForAPI）
-   ├─ 检查 base64 长度 ≤ 5MB
-   └─ 超限 → 抛出 ImageSizeError
-
-5. 队列命令构建（buildImageContentBlocks）
-   ├─ 过滤 isValidImagePaste()
-   ├─ maybeResizeAndDownsampleImageBlock() 再次确保大小
-   └─ 构建 ImageBlockParam 数组
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d005 -->
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│                            1. 剪贴板检测                             │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    ├──────────────────────────────────────────────────────────────────────┐
+                                    │                                                                      │
+                                    │                                                                    回退
+                                    │                                                                      │
+                                    ▼                                                                      ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                          │
+│       macOS 优先：原生 NSPasteboard（~0.03ms 检查，~5ms 读取）       ├──┐  │        osascript / xclip / wl-paste / PowerShell         ├─────────────────────────────────────────┐
+│                                                                      │  │  │                                                          │                                         │
+└───────────────────────────────────┬──────────────────────────────────┘  │  └──────────────────────────────────────────────────────────┘                                         │
+                                    │                                     │                                                                                                       │
+                                    │                                     │                                                                                                       │
+                                    │                                     └────────────────────────────────┐                                                                      │
+                                    │                                                                      │                                                                      │
+                                    ▼                                                                      ▼                                                                      ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐            ┌─────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                          │            │                                                         │
+│ feature('NATIVE_CLIPBOARD_IMAGE') + tengu_collage_kaleidoscope gate  │     │                image-processor-napi 模块                 │      ┌─────┤                       2. 图片读取                       │
+│                                                                      │     │                                                          │      │     │                                                         │
+└──────────────────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────┘      │     └────────────────────────────┬────────────────────────────┘
+                                                                                                                                               │                                  │
+                                                                                                                                               │                                  │
+                                    ┌──────────────────────────────────────────────────────────────────────┬───────────────────────────────────┘                                  │
+                                    │                                                                      │                                                                      │
+                                    ▼                                                                      ▼                                                                      ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐            ┌─────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                          │            │                                                         │
+│ macOS：原生读取 PNG 字节，CoreGraphics 缩放到 IMAGE_MAX_WIDTH/HEIGHT │     │             其他平台：临时文件 → 读取 → 删除             │            │               BMP 检测 → Sharp 转换为 PNG               │
+│                                                                      │     │                                                          │            │                                                         │
+└──────────────────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────┘            └────────────────────────────┬────────────────────────────┘
+                                                                                                                                                                                  │
+                                                                                                                                                                                  │
+                                                                                                                                                                                  │
+                                                                                                                                                                                  │
+                                                                                                                                                                                  │
+┌──────────────────────────────────────────────────────────────────────┐                                                                                                          │
+│                                                                      │                                                                                                          │
+│          3. 缩放处理（maybeResizeAndDownsampleImageBuffer）          ├◄──────────────────────────────────┬──────────────────────────────────────────────────────────────────────┘
+│                                                                      │                                   │
+└───────────────────────────────────┬──────────────────────────────────┘                                   │
+                                    │                                                                      │
+                                    │                                                                      │
+                                    │                                                                      │
+                                    │                                                                      │
+                                    ▼                                                                      ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                          │
+│                     Sharp 读取 metadata 获取尺寸                     │     │ 检查：raw size ≤ 3.75MB && width ≤ 2000 && height ≤ 2000 │
+│                                                                      │     │                                                          │
+└──────────────────────────────────────────────────────────────────────┘     └─────────────────────────────┬────────────────────────────┘
+                                                                                                           │
+                                    ┌──────────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────┐
+                                    │                                                                      │                                                                      │
+                                  满足                                                                 尺寸超限                                                               大小超限
+                                    │                                                                      │                                                                      │
+                                    ▼                                                                      ▼                                                                      ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐            ┌─────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                          │            │                                                         │
+│                               直接返回                               │  ┌──┤                 等比例缩放到 ≤ 2000×2000                 │            │ PNG 先尝试 PNG 压缩（compressionLevel:9, palette:true） │
+│                                                                      │  │  │                                                          │            │                                                         │
+└───────────────────────────────────┬──────────────────────────────────┘  │  └──────────────────────────────────────────────────────────┘            └────────────────────────────┬────────────────────────────┘
+                                    │                                     │                                                                                                       │
+                                    │                                     │                                                                                                       │
+                                    ├─────────────────────────────────────┘                                                                                                       │
+                                    │                                                                                                                                             │
+                                    ▼                                                                                                                                             │
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐                                         │
+│                                                                      │     │                                                          │                                         │
+│        返回 ResizeResult：{ buffer, mediaType, dimensions? }         │◄────┤            JPEG 压缩（80→60→40→20 质量梯度）             │◄───────────────仍超限───────────────────┘
+│                                                                      │     │                                                          │
+└───────────────────────────────────┬──────────────────────────────────┘     └──────────────────────────────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│               4. API 边界验证（validateImagesForAPI）                │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│                        检查 base64 长度 ≤ 5MB                        │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    ├──────────────────────────────────────────────────────────────────────┐
+                                    │                                                                      │
+                                  超限                                                                     │
+                                    │                                                                      │
+                                    ▼                                                                      ▼
+┌──────────────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                                      │     │                                                          │
+│                         抛出 ImageSizeError                          │     │        5. 队列命令构建（buildImageContentBlocks）        │
+│                                                                      │     │                                                          │
+└──────────────────────────────────────────────────────────────────────┘     └─────────────────────────────┬────────────────────────────┘
+                                                                                                           │
+                                                                                                           │
+                                                                                                           │
+                                                                                                           │
+                                                                                                           │
+┌──────────────────────────────────────────────────────────────────────┐                                   │
+│                                                                      │                                   │
+│                       过滤 isValidImagePaste()                       │◄──────────────────────────────────┘
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│          maybeResizeAndDownsampleImageBlock() 再次确保大小           │
+│                                                                      │
+└───────────────────────────────────┬──────────────────────────────────┘
+                                    │
+                                    │
+                                    │
+                                    │
+                                    ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│                                                                      │
+│                      构建 ImageBlockParam 数组                       │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -906,40 +1413,155 @@ const RELEVANT_MEMORIES_CONFIG = { MAX_SESSION_BYTES: 60 * 1024 }
 - **注入后标记**：`filterDuplicateMemoryAttachments()` 将路径写入 `readFileState` 去重
 
 **解析/并行处理/注入/失效流程：**
-```
-1. startRelevantMemoryPrefetch() gate 检查
-   ├─ isAutoMemoryEnabled() → false → 返回 undefined
-   ├─ tengu_moth_copse → false → 返回 undefined
-   ├─ 找最后一条非 meta 用户消息 → 无 → 返回 undefined
-   ├─ 提取用户消息文本 → 单字提示（无空格）→ 返回 undefined
-   ├─ collectSurfacedMemories() → totalBytes ≥ 60KB → 返回 undefined
-   └─ 全部通过 → 继续
-
-2. 创建预取句柄
-   ├─ createChildAbortController(toolUseContext.abortController)
-   ├─ 启动 getRelevantMemoryAttachments()（不 await）
-   ├─ 返回 MemoryPrefetch：{ promise, settledAt: null, consumedOnIteration: -1, [Symbol.dispose] }
-   └─ promise.finally() 设置 settledAt = Date.now()
-
-3. getRelevantMemoryAttachments() 执行
-   ├─ 检查是否 @ 提到 agent → 是 → 搜索该 agent memory dir
-   │  └─ 否 → 搜索 auto memory dir
-   ├─ findRelevantMemories() 并行搜索所有 dir
-   ├─ 过滤已在 readFileState 或 alreadySurfaced 的路径
-   ├─ 取前 5 条
-   └─ readMemoriesForSurfacing() 读取内容
-
-4. readMemoriesForSurfacing() 处理
-   ├─ readFileInRange(0, MAX_MEMORY_LINES, MAX_MEMORY_BYTES, { truncateOnByteLimit: true })
-   ├─ 截断 → 添加提示："This memory file was truncated..."
-   ├─ memoryHeader() 构建 header（预计算，避免 prompt cache 失效）
-   └─ 返回 { path, content, mtimeMs, header, limit? }
-
-5. 使用时（query.ts）
-   ├─ await handle.promise（若需要）
-   ├─ filterDuplicateMemoryAttachments() 过滤并标记到 readFileState
-   └─ using 语句结束 → Symbol.dispose() → controller.abort()
-   └─ 记录 tengu_memdir_prefetch_collected 事件
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d006 -->
+```text
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                       │
+│                       1. startRelevantMemoryPrefetch() gate 检查                      │
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            ├─────────────────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────┐
+                                            │                                                                                 │                                                                                     │                                                                                │                                                                  │                                              │
+                                            │                                                                                 │                                                                                     │                                                                                │                                                                  │                                          全部通过
+                                            │                                                                                 │                                                                                     │                                                                                │                                                                  │                                              │
+                                            ▼                                                                                 ▼                                                                                     ▼                                                                                ▼                                                                  ▼                                              ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────────┐     ┌─────────────────┐
+│                                                                                       │     │                                                               │     │                                                                                              │     │                                                       │     │                                                                │     │                 │
+│                     isAutoMemoryEnabled() → false → 返回 undefined                    │     │           tengu_moth_copse → false → 返回 undefined           │     │                       找最后一条非 meta 用户消息 → 无 → 返回 undefined                       │     │ 提取用户消息文本 → 单字提示（无空格）→ 返回 undefined │     │ collectSurfacedMemories() → totalBytes ≥ 60KB → 返回 undefined │  ┌──┤ 2. 创建预取句柄 │
+│                                                                                       │     │                                                               │     │                                                                                              │     │                                                       │     │                                                                │  │  │                 │
+└───────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────────┘  │  └────────┬────────┘
+                                                                                                                                                                                                                                                                                                                                                                                                           │           │
+                                                                                                                                                                                                                                                                                                                                                                                                           │           │
+                                            ┌─────────────────────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘           │
+                                            │                                                                                 │                                                                                                                                                                                                                                                                                        │
+                                            ▼                                                                                 ▼                                                                                                                                                                                                                                                                                        │
+┌───────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────────────────────────────┐                                                                                                                                                   │
+│                                                                                       │     │                                                               │     │                                                                                              │                                                                                                                                                   │
+│               createChildAbortController(toolUseContext.abortController)              │     │        启动 getRelevantMemoryAttachments()（不 await）        │     │ 返回 MemoryPrefetch：{ promise, settledAt: null, consumedOnIteration: -1, [Symbol.dispose] } │◄──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                                                       │     │                                                               │     │                                                                                              │
+└───────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────┬──────────────────────────────────────────────┘
+                                                                                                                                                                                                                    │
+                                                                                                                                                                                                                    │
+                                                                                                                                                                                                                    │
+                                                                                                                                                                                                                    │
+                                                                                                                                                                                                                    │
+┌───────────────────────────────────────────────────────────────────────────────────────┐                                                                                                                           │
+│                                                                                       │                                                                                                                           │
+│                     promise.finally() 设置 settledAt = Date.now()                     │◄──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            │
+                                            │
+                                            │
+                                            ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                       │
+│                         3. getRelevantMemoryAttachments() 执行                        │
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            ├─────────────────────────────────────────────────────────────────────────────────┐
+                                            │                                                                                 │
+                                     是 @ 提到 agent                                                                         否
+                                            │                                                                                 │
+                                            ▼                                                                                 ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐
+│                                                                                       │     │                                                               │
+│                                搜索该 agent memory dir                                │     │                      搜索 auto memory dir                     │
+│                                                                                       │     │                                                               │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘     └───────────────────────────────┬───────────────────────────────┘
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                            ▼                                                                                 │
+┌───────────────────────────────────────────────────────────────────────────────────────┐                                     │
+│                                                                                       │                                     │
+│                        findRelevantMemories() 并行搜索所有 dir                        │◄────────────────────────────────────┘
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            │
+                                            │
+                                            │
+                                            ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                       │
+│                    过滤已在 readFileState 或 alreadySurfaced 的路径                   │
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            │
+                                            │
+                                            │
+                                            ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                       │
+│                                       取前 5 条                                       │
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            │
+                                            │
+                                            │
+                                            ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                       │
+│                          readMemoriesForSurfacing() 读取内容                          │
+│                                                                                       │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘
+                                            │
+                                            │
+                                            │
+                                            │
+                                            ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                       │
+│                           4. readMemoriesForSurfacing() 处理                          ├─────────────────────────────────────┐
+│                                                                                       │                                     │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘                                     │
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                            ▼                                                                                 ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐
+│                                                                                       │     │                                                               │
+│ readFileInRange(0, MAX_MEMORY_LINES, MAX_MEMORY_BYTES, { truncateOnByteLimit: true }) │     │  memoryHeader() 构建 header（预计算，避免 prompt cache 失效） │
+│                                                                                       │     │                                                               │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘     └───────────────────────────────┬───────────────────────────────┘
+                                            │                                                                                 │
+                                            │                                                                                 │
+                                         截断                                                                                 │
+                                            │                                                                                 │
+                                            ▼                                                                                 ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐
+│                                                                                       │     │                                                               │
+│                     添加提示：“This memory file was truncated...”                     │     │        返回 { path, content, mtimeMs, header, limit? }        │
+│                                                                                       │     │                                                               │
+└───────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────────┬───────────────────────────────┘
+                                                                                                                              │
+                                                                                                                              │
+                                                                                                                              │
+                                                                                                                              │
+                                                                                                                              │
+┌───────────────────────────────────────────────────────────────────────────────────────┐                                     │
+│                                                                                       │                                     │
+│                                 5. 使用时（query.ts）                                 ├◄────┬───────────────────────────────┤
+│                                                                                       │     │                               │
+└───────────────────────────────────────────┬───────────────────────────────────────────┘     └───────────────────────────────┼─────────────────────────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────────────────┐
+                                            │                                                                                 │                                                                                     │                                                                                │
+                                            │                                                                                 │                                                                                     │                                                                                │
+                                            │                                                                                 │                                                                                     │                                                                                │
+                                            │                                                                                 │                                                                                     │                                                                                │
+                                            ▼                                                                                 ▼                                                                                     ▼                                                                                ▼
+┌───────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────┐
+│                                                                                       │     │                                                               │     │                                                                                              │     │                                                       │
+│                             await handle.promise（若需要）                            │     │ filterDuplicateMemoryAttachments() 过滤并标记到 readFileState │     │                    using 语句结束 → Symbol.dispose() → controller.abort()                    │     │       记录 tengu_memdir_prefetch_collected 事件       │
+│                                                                                       │     │                                                               │     │                                                                                              │     │                                                       │
+└───────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -1007,32 +1629,105 @@ toolUseContext.nestedMemoryAttachmentTriggers: Set<string>  // 触发路径
 - **部分内容标记**：`contentDiffersFromDisk` → `readFileState` 标记 `isPartialView: true`
 
 **解析/并行处理/注入/失效流程：**
-```
-1. getNestedMemoryAttachments() 检查触发器
-   ├─ nestedMemoryAttachmentTriggers 为空 → 返回 []
-   └─ 否则，对每个 trigger 路径调用 getNestedMemoryAttachmentsForFile()
-
-2. getNestedMemoryAttachmentsForFile() 处理单个路径
-   ├─ pathInAllowedWorkingPath() 权限检查 → 否 → 返回 []
-   ├─ Phase 1：getManagedAndUserConditionalRules() 处理条件规则
-   ├─ Phase 2：getDirectoriesToProcess() 获取目录列表
-   │  ├─ nestedDirs：CWD → targetPath 之间的目录（CLAUDE.md + 无条件 + 条件）
-   │  └─ cwdLevelDirs：根 → CWD 的目录（仅条件）
-   ├─ Phase 3：getMemoryFilesForNestedDirectory() 处理 nestedDirs
-   │  └─ 可选跳过 Project/Local（tengu_paper_halyard gate）
-   ├─ Phase 4：getConditionalRulesForCwdLevelDirectory() 处理 cwdLevelDirs
-   └─ 每阶段后调用 memoryFilesToAttachments()
-
-3. memoryFilesToAttachments() 转换并去重
-   ├─ for each memoryFile
-   │  ├─ loadedNestedMemoryPaths.has() → 已加载 → 跳过
-   │  ├─ readFileState.has() → 已读取 → 跳过
-   │  ├─ 创建 nested_memory 附件
-   │  ├─ loadedNestedMemoryPaths.add(path)
-   │  ├─ readFileState.set(path, { content, timestamp, isPartialView })
-   │  │  └─ contentDiffersFromDisk → 缓存 rawContent
-   │  └─ hasInstructionsLoadedHook() → 执行 InstructionsLoaded 钩子
-   └─ 返回 Attachment[]
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d007 -->
+```text
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│      1. getNestedMemoryAttachments() 检查触发器     │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           ├────────────────────────────────────────────────────────────────────┐
+                           │                                                                    │
+          nestedMemoryAttachmentTriggers 为空                                                 否则
+                           │                                                                    │
+                           ▼                                                                    ▼
+┌─────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐
+│                                                     │     │                                                                      │
+│                       返回 []                       │     │     对每个 trigger 路径调用 getNestedMemoryAttachmentsForFile()      │
+│                                                     │     │                                                                      │
+└─────────────────────────────────────────────────────┘     └───────────────────────────────────┬──────────────────────────────────┘
+                                                                                                │
+                                                                                                │
+                                                                                                │
+                                                                                                │
+                                                                                                │
+┌─────────────────────────────────────────────────────┐                                         │
+│                                                     │                                         │
+│ 2. getNestedMemoryAttachmentsForFile() 处理单个路径 │◄────────────────────────────────────────┘
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           ├────────────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────────┐
+                           │                                                                    │                                                                       │                                                                  │                                                                        │
+       pathInAllowedWorkingPath() 权限检查 → 否                                                 │                                                                       │                                                                  │                                                                        │
+                           │                                                                    │                                                                       │                                                                  │                                                                        │
+                           ▼                                                                    ▼                                                                       ▼                                                                  ▼                                                                        ▼
+┌─────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐
+│                                                     │     │                                                                      │     │                                                            │     │                                                             │     │                                                                      │
+│                       返回 []                       │  ┌──┤      Phase 1：getManagedAndUserConditionalRules() 处理条件规则       │  ┌──┤      Phase 2：getDirectoriesToProcess() 获取目录列表       │     │ Phase 3：getMemoryFilesForNestedDirectory() 处理 nestedDirs │  ┌──┤ Phase 4：getConditionalRulesForCwdLevelDirectory() 处理 cwdLevelDirs │
+│                                                     │  │  │                                                                      │  │  │                                                            │     │                                                             │  │  │                                                                      │
+└─────────────────────────────────────────────────────┘  │  └──────────────────────────────────────────────────────────────────────┘  │  └──────────────────────────────┬─────────────────────────────┘     └──────────────────────────────┬──────────────────────────────┘  │  └──────────────────────────────────────────────────────────────────────┘
+                                                         │                                                                            │                                 │                                                                  │                                 │
+                                                         │                                                                            │                                 │                                                                  │                                 │
+                           ┌─────────────────────────────┴──────────────────────────────────────┬─────────────────────────────────────┴─────────────────────────────────┼──────────────────────────────────────────────────────────────────┼─────────────────────────────────┘
+                           │                                                                    │                                                                       │                                                                  │
+                           ▼                                                                    ▼                                                                       ▼                                                                  ▼
+┌─────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────┐
+│                                                     │     │                                                                      │     │                                                            │     │                                                             │
+│       每阶段后调用 memoryFilesToAttachments()       │     │ nestedDirs：CWD → targetPath 之间的目录（CLAUDE.md + 无条件 + 条件） │     │          cwdLevelDirs：根 → CWD 的目录（仅条件）           │     │      可选跳过 Project/Local（tengu_paper_halyard gate）     │
+│                                                     │     │                                                                      │     │                                                            │     │                                                             │
+└──────────────────────────┬──────────────────────────┘     └──────────────────────────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│       3. memoryFilesToAttachments() 转换并去重      │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                 for each memoryFile                 ├─────┬───────────────────────────────────┐
+│                                                     │     │                                   │
+└──────────────────────────┬──────────────────────────┘     └───────────────────────────────────┼───────────────────────────────────────────────────────────────────────┐
+                           │                                                                    │                                                                       │
+                           │                                                                    │                                                                       │
+                           │                                                                    │                                                                       │
+                           │                                                                    │                                                                       │
+                           ▼                                                                    ▼                                                                       ▼
+┌─────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                     │     │                                                                      │     │                                                            │
+│    loadedNestedMemoryPaths.has() → 已加载 → 跳过    │     │                 readFileState.has() → 已读取 → 跳过                  │  ┌──┤               否则：创建 nested_memory 附件                │
+│                                                     │     │                                                                      │  │  │                                                            │
+└─────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────────┘  │  └──────────────────────────────┬─────────────────────────────┘
+                                                                                                                                      │                                 │
+                                                                                                                                      │                                 │
+                           ┌────────────────────────────────────────────────────────────────────┬─────────────────────────────────────┘                                 │
+                           │                                                                    │                                                                       │
+                           ▼                                                                    ▼                                                                       ▼
+┌─────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                     │     │                                                                      │     │                                                            │
+│          loadedNestedMemoryPaths.add(path)          │  ┌──┤    readFileState.set(path, { content, timestamp, isPartialView })    │     │ hasInstructionsLoadedHook() → 执行 InstructionsLoaded 钩子 │
+│                                                     │  │  │                                                                      │     │                                                            │
+└─────────────────────────────────────────────────────┘  │  └──────────────────────────────────────────────────────────────────────┘     └──────────────────────────────┬─────────────────────────────┘
+                                                         │                                                                                                              │
+                                                         │                                                                                                              │
+                           ┌─────────────────────────────┘                                                                                                              │
+                           │                                                                                                                                            │
+                           ▼                                                                                                                                            │
+┌─────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────────────┐                                    │
+│                                                     │     │                                                                      │                                    │
+│       contentDiffersFromDisk → 缓存 rawContent      │     │                          返回 Attachment[]                           │◄───────────────────────────────────┘
+│                                                     │     │                                                                      │
+└─────────────────────────────────────────────────────┘     └──────────────────────────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -1081,34 +1776,124 @@ toolUseContext.readFileState: FileStateCache  // { path → { content, timestamp
 - **部分文件跳过**：`readFileState.limit` 存在 → 不检测变更（避免误导性 diff）
 
 **解析/并行处理/注入/失效流程：**
-```
-1. getChangedFiles() 获取 readFileState 中所有路径
-   ├─ cacheKeys(readFileState) → 空 → 返回 []
-   └─ 否则，Promise.all(filePaths.map(async path => ...))
-
-2. 每个路径并行处理
-   ├─ normalizedPath = expandPath(path)
-   ├─ isFileReadDenied() → 是 → 返回 null
-   ├─ getFileModificationTimeAsync() → mtime
-   ├─ mtime ≤ fileState.timestamp → 未变更 → 返回 null
-   ├─ FileReadTool.validateInput() → 否 → 返回 null
-   └─ FileReadTool.call() 重新读取
-
-3. 文本文件处理
-   ├─ result.data.type === 'text'
-   ├─ getSnippetForTwoFileDiff(oldContent, newContent) → snippet
-   ├─ snippet === ''（无实际变更）→ 返回 null
-   └─ 返回 { type: 'edited_text_file', filename, snippet }
-
-4. 图片文件处理
-   ├─ result.data.type === 'image'
-   ├─ readImageWithTokenBudget() 重新读取
-   └─ 返回 { type: 'edited_image_file', filename, content }
-
-5. 错误处理
-   ├─ catch (error)
-   ├─ isENOENT(error) → readFileState.delete(path) → 返回 null
-   └─ 其他错误 → 返回 null（保留缓存）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d008 -->
+```text
+┌────────────────────────────────────────────────────────────┐
+│                                                            │
+│     1. getChangedFiles() 获取 readFileState 中所有路径     │
+│                                                            │
+└──────────────────────────────┬─────────────────────────────┘
+                               │
+                               ├────────────────────────────────────────────────────────────────────────────────────────────────────┐
+                               │                                                                                                    │
+                 cacheKeys(readFileState) → 空                                                                                    否则
+                               │                                                                                                    │
+                               ▼                                                                                                    ▼
+┌────────────────────────────────────────────────────────────┐                                          ┌───────────────────────────────────────────────────────┐
+│                                                            │                                          │                                                       │
+│                          返回 []                           │                                          │     Promise.all(filePaths.map(async path => ...))     │
+│                                                            │                                          │                                                       │
+└────────────────────────────────────────────────────────────┘                                          └───────────────────────────┬───────────────────────────┘
+                                                                                                                                    │
+                                                                                                                                    │
+                                                                                                                                    │
+                                                                                                                                    │
+                                                                                                                                    │
+┌────────────────────────────────────────────────────────────┐                                                                      │
+│                                                            │                                                                      │
+│                    2. 每个路径并行处理                     │◄─────────────────────────────────────────────────────────────────────┘
+│                                                            │
+└──────────────────────────────┬─────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌────────────────────────────────────────────────────────────┐
+│                                                            │
+│             normalizedPath = expandPath(path)              │
+│                                                            │
+└──────────────────────────────┬─────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌────────────────────────────────────────────────────────────┐
+│                                                            │
+│                     isFileReadDenied()                     ├─────────────────────────────────否───────────────────────────────────┐
+│                                                            │                                                                      │
+└──────────────────────────────┬─────────────────────────────┘                                                                      │
+                               │                                                                                                    │
+                               │                                                                                                    │
+                              是                                                                                                    │
+                               │                                                                                                    │
+                               ▼                                                                                                    ▼
+┌────────────────────────────────────────────────────────────┐                                          ┌───────────────────────────────────────────────────────┐
+│                                                            │                                          │                                                       │
+│                         返回 null                          │◄mtime─≤─fileState.timestamp─未变更───────┤         getFileModificationTimeAsync() → mtime        │
+│                                                            │                     │                    │                                                       │
+└────────────────────────────────────────────────────────────┘                     │                    └───────────────────────────┬───────────────────────────┘
+                               ▲                                                   │                                                │
+                               │                                                   │                                                │
+                              否                                                   │                                                │
+                               │                                                   │                                                │
+                               │                                                   │                                                │
+┌──────────────────────────────┴─────────────────────────────┐                     │                                                │
+│                                                            │                     │                                                │
+│                FileReadTool.validateInput()                │◄────────────────────┼────────────────────────────────────────────────┘
+│                                                            │                     │
+└──────────────────────────────┬─────────────────────────────┘                     │
+                               │                                                   │
+                               │                                                   │
+                               │                                                   │
+                               │                                                   │
+                               ▼                                                   │
+┌────────────────────────────────────────────────────────────┐                     │
+│                                                            │                     │
+│                FileReadTool.call() 重新读取                ├─────────────────────┼────────────────────┬───────────────────────────┐
+│                                                            │                     │                    │                           │
+└──────────────────────────────┬─────────────────────────────┘                     │                    └───────────────────────────┼──────────────────────────────────────────────────────┐
+                               │                                                   │                                                │                                                      │
+                               │                                                   │                                                │                                                      │
+                               │                                  snippet === ''（无实际变更）                                      │                                                      │
+                               │                                                   │                                                │                                                      │
+                               ▼                                                   │                                                ▼                                                      ▼
+┌────────────────────────────────────────────────────────────┐                     │                    ┌───────────────────────────────────────────────────────┐     ┌────────────────────────────────────────┐
+│                                                            │                     │                    │                                                       │     │                                        │
+│                      3. 文本文件处理                       │                     │                    │                    4. 图片文件处理                    │     │              5. 错误处理               │
+│                                                            │                     │                    │                                                       │     │                                        │
+└──────────────────────────────┬─────────────────────────────┘                     │                    └───────────────────────────┬───────────────────────────┘     └────────────────────┬───────────────────┘
+                               │                                                   │                                                │                                                      │
+                               │                                                   │                                                │                                                      │
+                               │                                                   │                                                │                                                      │
+                               │                                                   │                                                │                                                      │
+                               ▼                                                   │                                                ▼                                                      ▼
+┌────────────────────────────────────────────────────────────┐                     │                    ┌───────────────────────────────────────────────────────┐     ┌────────────────────────────────────────┐
+│                                                            │                     │                    │                                                       │     │                                        │
+│                result.data.type === 'text'                 │                     │                    │              result.data.type === 'image'             │     │             catch (error)              ├───────其他错误────────────┐
+│                                                            │                     │                    │                                                       │     │                                        │                           │
+└──────────────────────────────┬─────────────────────────────┘                     │                    └───────────────────────────┬───────────────────────────┘     └────────────────────┬───────────────────┘                           │
+                               │                                                   │                                                │                                                      │                                               │
+                               │                                                   │                                                │                                                      │                                               │
+                               │                                                   │                                                │                                               isENOENT(error)                                        │
+                               │                                                   │                                                │                                                      │                                               │
+                               ▼                                                   │                                                ▼                                                      ▼                                               ▼
+┌────────────────────────────────────────────────────────────┐                     │                    ┌───────────────────────────────────────────────────────┐     ┌────────────────────────────────────────┐               ┌───────────────────────┐
+│                                                            │                     │                    │                                                       │     │                                        │               │                       │
+│ getSnippetForTwoFileDiff(oldContent, newContent) → snippet ├─────────────────────┘                    │          readImageWithTokenBudget() 重新读取          │     │ readFileState.delete(path) → 返回 null │               │ 返回 null（保留缓存） │
+│                                                            │                                          │                                                       │     │                                        │               │                       │
+└──────────────────────────────┬─────────────────────────────┘                                          └───────────────────────────┬───────────────────────────┘     └────────────────────────────────────────┘               └───────────────────────┘
+                               │                                                                                                    │
+                               │                                                                                                    │
+                           有变更                                                                                                   │
+                               │                                                                                                    │
+                               ▼                                                                                                    ▼
+┌────────────────────────────────────────────────────────────┐                                          ┌───────────────────────────────────────────────────────┐
+│                                                            │                                          │                                                       │
+│    返回 { type: 'edited_text_file', filename, snippet }    │                                          │ 返回 { type: 'edited_image_file', filename, content } │
+│                                                            │                                          │                                                       │
+└────────────────────────────────────────────────────────────┘                                          └───────────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -1157,24 +1942,113 @@ async function processMcpResourceAttachments(
 - **无缓存**：每次都重新读取资源
 
 **解析/并行处理/注入/失效流程：**
-```
-1. extractMcpResourceMentions(input)
-   ├─ 匹配 @server:uri 格式
-   ├─ 去重
-   └─ 返回 mention 数组
-
-2. processMcpResourceAttachments() 并行处理
-   └─ Promise.all(mentions.map(async mention => ...))
-
-3. 单个 mention 处理
-   ├─ split(':') → serverName + uri
-   ├─ 找 mcpClients.find(c => c.name === serverName)
-   │  └─ 未找到或未连接 → 记录事件 → 返回 null
-   ├─ 找 mcpResources[serverName]?.find(r => r.uri === uri)
-   │  └─ 未找到 → 记录事件 → 返回 null
-   ├─ client.client.readResource({ uri })
-   │  └─ 出错 → 记录事件 → 返回 null
-   └─ 返回 { type: 'mcp_resource', server, uri, name, description?, content }
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d009 -->
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│                   1. extractMcpResourceMentions(input)                  ├────────────────────────────────────────┐
+│                                                                         │                                        │
+└────────────────────────────────────┬────────────────────────────────────┘                                        │
+                                     │                                                                             │
+                                     │                                                                             │
+                                     │                                                                             │
+                                     │                                                                             │
+                                     ▼                                                                             ▼
+┌─────────────────────────────────────────────────────────────────────────┐            ┌───────────────────────────────────────────────────────┐
+│                                                                         │            │                                                       │
+│                          匹配 @server:uri 格式                          │            │                          去重                         │
+│                                                                         │            │                                                       │
+└─────────────────────────────────────────────────────────────────────────┘            └───────────────────────────┬───────────────────────────┘
+                                                                                                                   │
+                                                                                                                   │
+                                                                                                                   │
+                                                                                                                   │
+                                                                                                                   │
+┌─────────────────────────────────────────────────────────────────────────┐                                        │
+│                                                                         │                                        │
+│                            返回 mention 数组                            │◄───────────────────────────────────────┘
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│               2. processMcpResourceAttachments() 并行处理               │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│             Promise.all(mentions.map(async mention => ...))             │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│                           3. 单个 mention 处理                          │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│                      split(':') → serverName + uri                      │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│              找 mcpClients.find(c => c.name === serverName)             ├────────────────────────────────────────┐
+│                                                                         │                                        │
+└────────────────────────────────────┬────────────────────────────────────┘                                        │
+                                     │                                                                             │
+                                     │                                                                             │
+                           未找到或未连接                                                                          │
+                                     │                                                                             │
+                                     ▼                                                                             ▼
+┌─────────────────────────────────────────────────────────────────────────┐            ┌───────────────────────────────────────────────────────┐
+│                                                                         │            │                                                       │
+│                           记录事件 → 返回 null                          │◄未找到─────┤ 找 mcpResources[serverName]?.find(r => r.uri === uri) │
+│                                                                         │            │                                                       │
+└─────────────────────────────────────────────────────────────────────────┘            └───────────────────────────┬───────────────────────────┘
+                                     ▲                                                                             │
+                                     │                                                                             │
+                                  出错                                                                             │
+                                     │                                                                             │
+                                     │                                                                             │
+┌────────────────────────────────────┴────────────────────────────────────┐                                        │
+│                                                                         │                                        │
+│                   client.client.readResource({ uri })                   │◄───────────────────────────────────────┘
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                  成功
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│ 返回 { type: 'mcp_resource', server, uri, name, description?, content } │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -1236,33 +2110,87 @@ const FILTERED_LISTING_MAX = 30
 - **动态技能触发器**：`toolUseContext.dynamicSkillDirTriggers`（由文件操作写入）
 
 **解析/并行处理/注入/失效流程：**
-```
-1. getSkillListingAttachments() 处理
-   ├─ 检查是否有 SkillTool → 无 → 返回 []
-   ├─ getSkillToolCommands(cwd) 获取本地技能
-   ├─ getMcpSkillCommands() 获取 MCP 技能
-   ├─ uniqBy 合并去重
-   ├─ feature('EXPERIMENTAL_SKILL_SEARCH') → filterToBundledAndMcp()
-   │  ├─ 仅保留 bundled + MCP
-   │  └─ 超过 FILTERED_LISTING_MAX → 仅保留 bundled
-   ├─ agentId 获取/创建 sentSkillNames Set
-   ├─ suppressNext → 标记所有为已发送 → 返回 []
-   ├─ 过滤已发送技能 → newSkills
-   ├─ newSkills 为空 → 返回 []
-   ├─ 标记 newSkills 为已发送
-   ├─ formatCommandsWithinBudget(newSkills, contextWindowTokens) 格式化
-   └─ 返回 { type: 'skill_listing', content, skillCount, isInitial }
-
-2. getDynamicSkillAttachments() 处理
-   ├─ dynamicSkillDirTriggers 为空 → 返回 []
-   ├─ Promise.all(triggers.map(async skillDir => ...))
-   │  ├─ readdir(skillDir) 获取目录项
-   │  ├─ 过滤目录/符号链接
-   │  ├─ Promise.all(candidates.map(async name => stat(skillDir/name/SKILL.md)))
-   │  └─ 返回 { skillDir, skillNames: names that exist }
-   ├─ 对每个结果，skillNames 非空 → 创建 dynamic_skill 附件
-   ├─ dynamicSkillDirTriggers.clear()
-   └─ 返回附件数组
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d010 -->
+```text
+┌───────────────────────────────────────────────────────────────────┐                   ┌─────────────────────────────────────────────────┐
+│                                                                   │                   │                                                 │
+│                1. getSkillListingAttachments() 处理               ├─────────┐         │       2. getDynamicSkillAttachments() 处理      ├─dynamicSkillDirTriggers─为空────┐
+│                                                                   │         │         │                                                 │                                 │
+└─────────────────────────────────┬─────────────────────────────────┘         │         └─────────────────────────────────────────────────┘                                 └────────────────────────────────────────────────────────────────────────────────────────────────────────────┬────────────────────────────────────┐
+                                  │                                           │                                                                                                                                                                                                          │                                    │
+                                  │                                           │                                                                                                                                                                                                          │                                    │
+                  检查是否有 SkillTool → 无                                   └──────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────┐                   │                                    │
+                                  │                                                                              │                                                                                               │                                                   │                   │                                    │
+                                  ▼                                                                              ▼                                                                                               ▼                                                   ▼                   ▼                                    ▼
+┌───────────────────────────────────────────────────────────────────┐                   ┌─────────────────────────────────────────────────┐                                 ┌─────────────────────────────────────────────────────────────────────────┐     ┌─────────────────┐     ┌─────────┐     ┌──────────────────────────────────────────────────┐
+│                                                                   │                   │                                                 │                                 │                                                                         │     │                 │     │         │     │                                                  │
+│                              返回 []                              │◄────────┐         │      getSkillToolCommands(cwd) 获取本地技能     │                                 │                   getMcpSkillCommands() 获取 MCP 技能                   │  ┌──┤ uniqBy 合并去重 │     │ 返回 [] │     │ Promise.all(triggers.map(async skillDir => ...)) │
+│                                                                   │         │         │                                                 │                                 │                                                                         │  │  │                 │     │         │     │                                                  │
+└───────────────────────────────────────────────────────────────────┘         │         └─────────────────────────────────────────────────┘                                 └─────────────────────────────────────────────────────────────────────────┘  │  └─────────────────┘     └─────────┘     └─────────────────────────┬────────────────────────┘
+                                                                              │                                                                                                                                                                          │                                                                    │
+                                                                              │                                                                                                                                                                          │                                                                    │
+                                  ┌───────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                                                                    │
+                                  │                                           │                                                                                                                                                                                                                                               │
+                                  ▼                                           │                                                                                                                                                                                                                                               │
+┌───────────────────────────────────────────────────────────────────┐         │         ┌─────────────────────────────────────────────────┐                                                                                                                                                                                   │
+│                                                                   │         │         │                                                 │                                                                                                                                                                                   │
+│                feature('EXPERIMENTAL_SKILL_SEARCH')               ├─────────┤         │           readdir(skillDir) 获取目录项          ├◄─────────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                                   │         │         │                                                 │                                                                      │
+└─────────────────────────────────┬─────────────────────────────────┘         │         └─────────────────────────────────────────────────┘                                                                      │
+                                  │                                           │                                                                                                                                  │
+                                  │                                   newSkills 为空                                                                                                                             │
+                               启用                                           ├──────────────────────────────────┐                                                                                               │
+                                  │                                           │                                  │                                                                                               │
+                                  ▼                                           │                                  ▼                                                                                               ▼
+┌───────────────────────────────────────────────────────────────────┐         │         ┌─────────────────────────────────────────────────┐                                 ┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                   │         │         │                                                 │                                 │                                                                         │
+│                      filterToBundledAndMcp()                      │         │         │                                                 │                                 │                                                                         │
+│                                                                   │         │         │                                                 │                                 │                                                                         │
+│                        仅保留 bundled + MCP                       ├─────────┼────────►┤       agentId 获取/创建 sentSkillNames Set      │                                 │                            过滤目录/符号链接                            │
+│                                                                   │         │         │                                                 │                                 │                                                                         │
+│             超过 FILTERED_LISTING_MAX → 仅保留 bundled            │         │         │                                                 │                                 │                                                                         │
+│                                                                   │   suppressNext    │                                                 │                                 │                                                                         │
+└───────────────────────────────────────────────────────────────────┘         │         └────────────────────────┬────────────────────────┘                                 └────────────────────────────────────┬────────────────────────────────────┘
+                                                                              │                                  │                                                                                               │
+                                                                              │                                  │                                                                                               │
+                                  ┌───────────────────────────────────────────┴──────────────────────────────────┤                                                                                               │
+                                  │                                                                              │                                                                                               │
+                                  ▼                                                                              ▼                                                                                               ▼
+┌───────────────────────────────────────────────────────────────────┐                   ┌────────────────────────┴────────────────────────┐                                 ┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                   │                   │                                                 │                                 │                                                                         │
+│                     标记所有为已发送 → 返回 []                    │         ┌─────────┤            过滤已发送技能 → newSkills           │                                 │ Promise.all(candidates.map(async name => stat(skillDir/name/SKILL.md))) │
+│                                                                   │         │         │                                                 │                                 │                                                                         │
+└───────────────────────────────────────────────────────────────────┘         │         └─────────────────────────────────────────────────┘                                 └────────────────────────────────────┬────────────────────────────────────┘
+                                                                              │                                                                                                                                  │
+                                                                              │                                                                                                                                  │
+                                  ┌───────────────────────────────────────────┘                                                                                                                                  │
+                                  │                                                                                                                                                                              │
+                                  ▼                                                                                                                                                                              │
+┌───────────────────────────────────────────────────────────────────┐                   ┌─────────────────────────────────────────────────┐                                                                      │
+│                                                                   │                   │                                                 │                                                                      │
+│                      标记 newSkills 为已发送                      │                   │ 返回 { skillDir, skillNames: names that exist } ├◄─────────────────────────────────────────────────────────────────────┤
+│                                                                   │                   │                                                 │                                                                      │
+└─────────────────────────────────┬─────────────────────────────────┘                   └────────────────────────┬────────────────────────┘                                                                      │
+                                  │                                                                              │                                                                                               │
+                                  │                                                                              │                                                                                               │
+                                  │                                                                      skillNames 非空                                                                                         │
+                                  │                                                                              │                                                                                               │
+                                  ▼                                                                              ▼                                                                                               ▼
+┌───────────────────────────────────────────────────────────────────┐                   ┌─────────────────────────────────────────────────┐                                 ┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                   │                   │                                                 │                                 │                                                                         │
+│ formatCommandsWithinBudget(newSkills, contextWindowTokens) 格式化 │                   │             创建 dynamic_skill 附件             │                                 │                     dynamicSkillDirTriggers.clear()                     │
+│                                                                   │                   │                                                 │                                 │                                                                         │
+└─────────────────────────────────┬─────────────────────────────────┘                   └────────────────────────┬────────────────────────┘                                 └────────────────────────────────────┬────────────────────────────────────┘
+                                  │                                                                              │                                                                                               │
+                                  │                                                                              │                                                                                               │
+                                  │                                                                              │                                                                                               │
+                                  │                                                                              │                                                                                               │
+                                  ▼                                                                              ▼                                                                                               │
+┌───────────────────────────────────────────────────────────────────┐                   ┌─────────────────────────────────────────────────┐                                                                      │
+│                                                                   │                   │                                                 │                                                                      │
+│   返回 { type: 'skill_listing', content, skillCount, isInitial }  │                   │                   返回附件数组                  │◄─────────────────────────────────────────────────────────────────────┘
+│                                                                   │                   │                                                 │
+└───────────────────────────────────────────────────────────────────┘                   └─────────────────────────────────────────────────┘
 ```
 
 **错误与隐私：**
@@ -1311,65 +2239,196 @@ const FILTERED_LISTING_MAX = 30
 
 #### getAttachments 主流程
 
-```
-getAttachments(input, toolUseContext, ideSelection, queuedCommands, messages, querySource, options)
-  ↓
-快速禁用路径检查（CLAUDE_CODE_DISABLE_ATTACHMENTS 或 SIMPLE）
-  ├─ 是 → 仅返回 queued_command 附件
-  └─ 否 → 继续
-  ↓
-创建 AbortController（1 秒超时）
-  ↓
-步骤 1：处理用户输入附件（并行）
-  ├─ maybe(at_mentioned_files): processAtMentionedFiles()
-  ├─ maybe(mcp_resources): processMcpResourceAttachments()
-  ├─ maybe(agent_mentions): processAgentMentions()
-  └─ maybe(skill_discovery): skillSearchModules.prefetch.getTurnZeroSkillDiscovery()
-  ↓
-等待用户输入附件完成（用于 nested_memory 触发器）
-  ↓
-步骤 2：处理线程安全附件（并行）
-  ├─ maybe(queued_commands)
-  ├─ maybe(date_change)
-  ├─ maybe(ultrathink_effort)
-  ├─ maybe(deferred_tools_delta)
-  ├─ maybe(agent_listing_delta)
-  ├─ maybe(mcp_instructions_delta)
-  ├─ maybe(companion_intro)
-  ├─ maybe(changed_files)
-  ├─ maybe(nested_memory)
-  ├─ maybe(dynamic_skill)
-  ├─ maybe(skill_listing)
-  ├─ maybe(plan_mode)
-  ├─ maybe(plan_mode_exit)
-  ├─ maybe(auto_mode)
-  ├─ maybe(auto_mode_exit)
-  ├─ maybe(todo_reminder)
-  ├─ maybe(teammate_mailbox)
-  ├─ maybe(team_context)
-  ├─ maybe(agent_pending_messages)
-  ├─ maybe(critical_system_reminder)
-  ├─ maybe(compaction_reminder)
-  └─ maybe(context_efficiency)
-  ↓
-步骤 3：主线程专有附件（并行，if isMainThread）
-  ├─ maybe(ide_selection)
-  ├─ maybe(ide_opened_file)
-  ├─ maybe(output_style)
-  ├─ maybe(diagnostics)
-  ├─ maybe(lsp_diagnostics)
-  ├─ maybe(unified_tasks)
-  ├─ maybe(async_hook_responses)
-  ├─ maybe(token_usage)
-  ├─ maybe(budget_usd)
-  ├─ maybe(output_token_usage)
-  └─ maybe(verify_plan_reminder)
-  ↓
-步骤 4：等待所有附件完成
-  ↓
-步骤 5：合并并过滤结果（移除 undefined/null）
-  ↓
-返回 Attachment[]
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d011 -->
+```text
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│ getAttachments(input, toolUseContext, ideSelection, queuedCommands, messages, querySource, options) │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                    快速禁用路径检查（CLAUDE_CODE_DISABLE_ATTACHMENTS 或 SIMPLE）                    │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   ├────────────────────────────────────────────────────────────────────────────────────┐
+                                                   │                                                                                    │
+                                                  是                                                                                   否
+                                                   │                                                                                    │
+                                                   ▼                                                                                    ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────┐
+│                                                                                                     │     │                                                       │
+│                                      仅返回 queued_command 附件                                     │     │            创建 AbortController（1 秒超时）           │
+│                                                                                                     │     │                                                       │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────┘     └───────────────────────────┬───────────────────────────┘
+                                                                                                                                        │
+                                                                                                                                        │
+                                                                                                                                        │
+                                                                                                                                        │
+                                                                                                                                        │
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐                                 │
+│                                                                                                     │                                 │
+│                                   步骤 1：处理用户输入附件（并行）                                  ├◄────┬───────────────────────────┤
+│                                                                                                     │     │                           │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘     └───────────────────────────┼─────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────┐
+                                                   │                                                                                    │                                                         │                                                                      │
+                                                   │                                                                                    │                                                         │                                                                      │
+                                                   │                                                                                    │                                                         │                                                                      │
+                                                   │                                                                                    │                                                         │                                                                      │
+                                                   ▼                                                                                    ▼                                                         ▼                                                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │     │                                                       │     │                                               │     │                                                                                 │
+│                         maybe(at_mentioned_files): processAtMentionedFiles()                        │     │ maybe(mcp_resources): processMcpResourceAttachments() │     │ maybe(agent_mentions): processAgentMentions() │     │ maybe(skill_discovery): skillSearchModules.prefetch.getTurnZeroSkillDiscovery() │
+│                                                                                                     │     │                                                       │     │                                               │     │                                                                                 │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────┘     └───────────────────────────────────────────────┘     └─────────────────────────────────────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                          等待用户输入附件完成（用于 nested_memory 触发器）                          │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                                   步骤 2：处理线程安全附件（并行）                                  │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                                        maybe(queued_commands)                                       │
+│                                                                                                     │
+│                                          maybe(date_change)                                         │
+│                                                                                                     │
+│                                       maybe(ultrathink_effort)                                      │
+│                                                                                                     │
+│                                     maybe(deferred_tools_delta)                                     │
+│                                                                                                     │
+│                                      maybe(agent_listing_delta)                                     │
+│                                                                                                     │
+│                                    maybe(mcp_instructions_delta)                                    │
+│                                                                                                     │
+│                                        maybe(companion_intro)                                       │
+│                                                                                                     │
+│                                         maybe(changed_files)                                        │
+│                                                                                                     │
+│                                         maybe(nested_memory)                                        │
+│                                                                                                     │
+│                                         maybe(dynamic_skill)                                        │
+│                                                                                                     │
+│                                         maybe(skill_listing)                                        │
+│                                                                                                     │
+│                                           maybe(plan_mode)                                          │
+│                                                                                                     │
+│                                        maybe(plan_mode_exit)                                        │
+│                                                                                                     │
+│                                           maybe(auto_mode)                                          │
+│                                                                                                     │
+│                                        maybe(auto_mode_exit)                                        │
+│                                                                                                     │
+│                                         maybe(todo_reminder)                                        │
+│                                                                                                     │
+│                                       maybe(teammate_mailbox)                                       │
+│                                                                                                     │
+│                                         maybe(team_context)                                         │
+│                                                                                                     │
+│                                    maybe(agent_pending_messages)                                    │
+│                                                                                                     │
+│                                   maybe(critical_system_reminder)                                   │
+│                                                                                                     │
+│                                      maybe(compaction_reminder)                                     │
+│                                                                                                     │
+│                                      maybe(context_efficiency)                                      │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                           步骤 3：主线程专有附件（并行，if isMainThread）                           │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                                         maybe(ide_selection)                                        │
+│                                                                                                     │
+│                                        maybe(ide_opened_file)                                       │
+│                                                                                                     │
+│                                         maybe(output_style)                                         │
+│                                                                                                     │
+│                                          maybe(diagnostics)                                         │
+│                                                                                                     │
+│                                        maybe(lsp_diagnostics)                                       │
+│                                                                                                     │
+│                                         maybe(unified_tasks)                                        │
+│                                                                                                     │
+│                                     maybe(async_hook_responses)                                     │
+│                                                                                                     │
+│                                          maybe(token_usage)                                         │
+│                                                                                                     │
+│                                          maybe(budget_usd)                                          │
+│                                                                                                     │
+│                                      maybe(output_token_usage)                                      │
+│                                                                                                     │
+│                                     maybe(verify_plan_reminder)                                     │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                                       步骤 4：等待所有附件完成                                      │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                            步骤 5：合并并过滤结果（移除 undefined/null）                            │
+│                                                                                                     │
+└──────────────────────────────────────────────────┬──────────────────────────────────────────────────┘
+                                                   │
+                                                   │
+                                                   │
+                                                   │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                     │
+│                                          返回 Attachment[]                                          │
+│                                                                                                     │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 #### maybe() 包装器流程
@@ -1400,159 +2459,603 @@ try {
 
 #### 图片粘贴处理流程
 
-```
-用户粘贴图片
-  ↓
-检测剪贴板内容（hasImageInClipboard）
-  ↓
-读取剪贴板图片（getImageFromClipboard）
-  ├─ macOS 原生路径（NSPasteboard）
-  ├─ macOS AppleScript 回退
-  ├─ Linux xclip/wl-paste
-  └─ Windows PowerShell
-  ↓
-BMP 检测 → 转换为 PNG
-  ↓
-获取图片尺寸
-  ↓
-调整大小与下采样（maybeResizeAndDownsampleImageBuffer）
-  ├─ 检查宽高限制（IMAGE_MAX_WIDTH/HEIGHT）
-  ├─ 检查原始大小（IMAGE_TARGET_RAW_SIZE）
-  └─ 必要时转换为 JPEG 压缩
-  ↓
-Base64 编码
-  ↓
-创建 PastedContent（分配 id）
-  ↓
-存储到 pasteStore（可选持久化）
-  ↓
-存储到 imageStore（会话级缓存）
-  ↓
-构建 ImageBlockParam
-  ↓
-附加到 queued_command 附件
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d012 -->
+```text
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│                       用户粘贴图片                      │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│          检测剪贴板内容（hasImageInClipboard）          │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│         读取剪贴板图片（getImageFromClipboard）         ├─────┬───────────────────┐
+│                                                         │     │                   │
+└────────────────────────────┬────────────────────────────┘     └───────────────────┼──────────────────────────────────────┬────────────────────────────┐
+                             │                                                      │                                      │                            │
+                             │                                                      │                                      │                            │
+                             │                                                      │                                      │                            │
+                             │                                                      │                                      │                            │
+                             ▼                                                      ▼                                      ▼                            ▼
+┌─────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────┐     ┌────────────────────────┐     ┌────────────────────┐
+│                                                         │     │                                       │     │                        │     │                    │
+│              macOS 原生路径（NSPasteboard）             │     │         macOS AppleScript 回退        │     │  Linux xclip/wl-paste  │     │ Windows PowerShell │
+│                                                         │     │                                       │     │                        │     │                    │
+└────────────────────────────┬────────────────────────────┘     └───────────────────┬───────────────────┘     └────────────┬───────────┘     └──────────┬─────────┘
+                             │                                                      │                                      │                            │
+                             │                                                      │                                      │                            │
+                             │                                                      │                                      │                            │
+                             │                                                      │                                      │                            │
+                             ▼                                                      │                                      │                            │
+┌─────────────────────────────────────────────────────────┐                         │                                      │                            │
+│                                                         │                         │                                      │                            │
+│                  BMP 检测 → 转换为 PNG                  │◄────────────────────────┴──────────────────────────────────────┴────────────────────────────┘
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│                       获取图片尺寸                      │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│ 调整大小与下采样（maybeResizeAndDownsampleImageBuffer） ├─────┬───────────────────┐
+│                                                         │     │                   │
+└────────────────────────────┬────────────────────────────┘     └───────────────────┼──────────────────────────────────────┐
+                             │                                                      │                                      │
+                             │                                                      │                                      │
+                             │                                                      │                                      │
+                             │                                                      │                                      │
+                             ▼                                                      ▼                                      ▼
+┌─────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────┐     ┌────────────────────────┐
+│                                                         │     │                                       │     │                        │
+│          检查宽高限制（IMAGE_MAX_WIDTH/HEIGHT）         │     │ 检查原始大小（IMAGE_TARGET_RAW_SIZE） │     │ 必要时转换为 JPEG 压缩 │
+│                                                         │     │                                       │     │                        │
+└────────────────────────────┬────────────────────────────┘     └───────────────────┬───────────────────┘     └────────────┬───────────┘
+                             │                                                      │                                      │
+                             │                                                      │                                      │
+                             │                                                      │                                      │
+                             │                                                      │                                      │
+                             ▼                                                      │                                      │
+┌─────────────────────────────────────────────────────────┐                         │                                      │
+│                                                         │                         │                                      │
+│                       Base64 编码                       │◄────────────────────────┴──────────────────────────────────────┘
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│              创建 PastedContent（分配 id）              │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│             存储到 pasteStore（可选持久化）             │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│             存储到 imageStore（会话级缓存）             │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│                   构建 ImageBlockParam                  │
+│                                                         │
+└────────────────────────────┬────────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌─────────────────────────────────────────────────────────┐
+│                                                         │
+│                附加到 queued_command 附件               │
+│                                                         │
+└─────────────────────────────────────────────────────────┘
 ```
 
 #### @文件引用处理流程
 
-```
-processAtMentionedFiles(input, toolUseContext)
-  ↓
-extractAtMentionedFiles(input)
-  ├─ 提取两种格式：@"path with spaces.txt" 和 @path.txt
-  ├─ 支持行范围语法：@file.txt#L10-20
-  └─ 去重
-  ↓
-for each file（并行）
-  ↓
-parseAtMentionedFileLines(mention)
-  ↓
-absoluteFilename = expandPath(filename)
-  ↓
-权限检查：isFileReadDenied(absoluteFilename)
-  ├─ 是 → 返回 null
-  └─ 否 → 继续
-  ↓
-stats = await stat(absoluteFilename)
-  ├─ 是目录 → 读取目录列表（限制 MAX_DIR_ENTRIES）
-  └─ 是文件 → generateFileAttachment()
-  ↓
-generateFileAttachment()
-  ├─ 权限检查（再次）
-  ├─ 大文件预检查（仅 at-mention 模式）
-  ├─ PDF 引用检测（仅 at-mention 模式）
-  ├─ 已读缓存检查（仅 at-mention 模式）
-  ├─ 验证并读取文件（FileReadTool）
-  └─ 出错时尝试截断版本
-  ↓
-返回 Attachment[]
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d013 -->
+```text
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│   processAtMentionedFiles(input, toolUseContext)   │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│           extractAtMentionedFiles(input)           ├─────┬───────────────────┐
+│                                                    │     │                   │
+└──────────────────────────┬─────────────────────────┘     └───────────────────┼───────────────────────────────────────────┐
+                           │                                                   │                                           │
+                           │                                                   │                                           │
+                           │                                                   │                                           │
+                           │                                                   │                                           │
+                           ▼                                                   ▼                                           ▼
+┌────────────────────────────────────────────────────┐     ┌──────────────────────────────────────┐     ┌────────────────────────────────────┐
+│                                                    │     │                                      │     │                                    │
+│ 提取两种格式：@“path with spaces.txt” 和 @path.txt │     │   支持行范围语法：@file.txt#L10-20   │     │                去重                │
+│                                                    │     │                                      │     │                                    │
+└────────────────────────────────────────────────────┘     └──────────────────────────────────────┘     └──────────────────┬─────────────────┘
+                                                                                                                           │
+                                                                                                                           │
+                                                                                                                           │
+                                                                                                                           │
+                                                                                                                           │
+┌────────────────────────────────────────────────────┐                                                                     │
+│                                                    │                                                                     │
+│               for each file（并行）                │◄────────────────────────────────────────────────────────────────────┘
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│         parseAtMentionedFileLines(mention)         │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│      absoluteFilename = expandPath(filename)       │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌────────────────────────────────────────────────────┐
+│                                                    │
+│    权限检查：isFileReadDenied(absoluteFilename)    │
+│                                                    │
+└──────────────────────────┬─────────────────────────┘
+                           │
+                           ├───────────────────────────────────────────────────┐
+                           │                                                   │
+                          是                                                  否
+                           │                                                   │
+                           ▼                                                   ▼
+┌────────────────────────────────────────────────────┐     ┌──────────────────────────────────────┐
+│                                                    │     │                                      │
+│                     返回 null                      │     │ stats = await stat(absoluteFilename) │
+│                                                    │     │                                      │
+└────────────────────────────────────────────────────┘     └───────────────────┬──────────────────┘
+                                                                               │
+                           ┌───────────────────────────────────────────────────┤
+                           │                                                   │
+                        是目录                                              是文件
+                           │                                                   │
+                           ▼                                                   ▼
+┌────────────────────────────────────────────────────┐     ┌──────────────────────────────────────┐
+│                                                    │     │                                      │
+│        读取目录列表（限制 MAX_DIR_ENTRIES）        │     │       generateFileAttachment()       ├─────┬──────────────────┐
+│                                                    │     │                                      │     │                  │
+└──────────────────────────┬─────────────────────────┘     └───────────────────┬──────────────────┘     └──────────────────┼──────────────────────────────────────────┬──────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────┐
+                           │                                                   │                                           │                                          │                                          │                                        │                                │
+                           │                                                   │                                           │                                          │                                          │                                        │                                │
+                           │                                                   │                                           │                                          │                                          │                                        │                                │
+                           │                                                   │                                           │                                          │                                          │                                        │                                │
+                           ▼                                                   ▼                                           ▼                                          ▼                                          ▼                                        ▼                                ▼
+┌────────────────────────────────────────────────────┐     ┌──────────────────────────────────────┐     ┌────────────────────────────────────┐     ┌────────────────────────────────────┐     ┌────────────────────────────────────┐     ┌────────────────────────────────┐     ┌────────────────────┐
+│                                                    │     │                                      │     │                                    │     │                                    │     │                                    │     │                                │     │                    │
+│                 返回 Attachment[]                  │◄─┐  │           权限检查（再次）           │     │ 大文件预检查（仅 at-mention 模式） │     │ PDF 引用检测（仅 at-mention 模式） │     │ 已读缓存检查（仅 at-mention 模式） │     │ 验证并读取文件（FileReadTool） │  ┌──┤ 出错时尝试截断版本 │
+│                                                    │  │  │                                      │     │                                    │     │                                    │     │                                    │     │                                │  │  │                    │
+└────────────────────────────────────────────────────┘  │  └──────────────────────────────────────┘     └────────────────────────────────────┘     └────────────────────────────────────┘     └────────────────────────────────────┘     └────────────────────────────────┘  │  └────────────────────┘
+                                                        │                                                                                                                                                                                                                    │
+                                                        └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 #### 相关记忆预取流程
 
-```
-startRelevantMemoryPrefetch(messages, toolUseContext)
-  ↓
-检查 gate：isAutoMemoryEnabled()、tengu_moth_copse
-  └─ 任一 false → 返回 undefined
-  ↓
-lastUserMessage = messages.findLast(m => m.type === 'user' && !m.isMeta)
-  └─ 无 → 返回 undefined
-  ↓
-input = getUserMessageText(lastUserMessage)
-  └─ 单字提示 → 返回 undefined
-  ↓
-surfaced = collectSurfacedMemories(messages)
-  └─ totalBytes >= MAX_SESSION_BYTES → 返回 undefined
-  ↓
-controller = createChildAbortController(toolUseContext.abortController)
-  ↓
-promise = getRelevantMemoryAttachments(...).catch(e => ...)
-  ↓
-handle = {
-  promise,
-  settledAt: null,
-  consumedOnIteration: -1,
-  [Symbol.dispose](): void
-}
-  ↓
-promise.finally(() => { handle.settledAt = Date.now() })
-  ↓
-返回 handle
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d014 -->
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│          startRelevantMemoryPrefetch(messages, toolUseContext)          │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│            检查 gate：isAutoMemoryEnabled()、tengu_moth_copse           │                ├────────────────────────────────────────────────────────────┐
+│                                                                         │                                                                             │
+└────────────────────────────────────┬────────────────────────────────────┘                                                                             │
+                                     │                                                                                                                  │
+                                     │                                                                                                                  │
+                               任一 false                                                                                                               │
+                                     │                                                                                                                  │
+                                     ▼                                                                                                                  ▼
+┌─────────────────────────────────────────────────────────────────────────┐                                       ┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                         │                                       │                                                                          │
+│                              返回 undefined                             │                 ◄────────无────────┬──┤ lastUserMessage = messages.findLast(m => m.type === 'user' && !m.isMeta) │
+│                                                                         │                                    │  │                                                                          │
+└─────────────────────────────────────────────────────────────────────────┘                                    │  └─────────────────────────────────────┬────────────────────────────────────┘
+                                     ▲                                                                         │                                        │
+                                     │                                                                         │                                        │
+                               单字提示                                                                        │                                        │
+                                     │                                                                         │                                        │
+                                     │                                                                         │                                        │
+┌────────────────────────────────────┴────────────────────────────────────┐                                    │                                        │
+│                                                                         │                                    │                                        │
+│               input = getUserMessageText(lastUserMessage)               │                 ◄──────────────────┼────────────────────────────────────────┘
+│                                                                         │                                    │
+└────────────────────────────────────┬────────────────────────────────────┘                                    │
+                                     │                                                                         │
+                                     │                                                                         │
+                                     │                                                                         │
+                                     │                                                                         │
+                                     ▼                                                                         │
+┌─────────────────────────────────────────────────────────────────────────┐                                    │
+│                                                                         │                                    │
+│               surfaced = collectSurfacedMemories(messages)              │           totalBytes─>=─MAX_SESSION_BYTES
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│ controller = createChildAbortController(toolUseContext.abortController) │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│       promise = getRelevantMemoryAttachments(...).catch(e => ...)       │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│                                handle = {                               │
+│                                                                         │
+│                                  promise,                               │
+│                                                                         │
+│                              settledAt: null,                           │
+│                                                                         │
+│                          consumedOnIteration: -1,                       │
+│                                                                         │
+│                          [Symbol.dispose](): void                       │
+│                                                                         │
+│                                    }                                    │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│         promise.finally(() => { handle.settledAt = Date.now() })        │
+│                                                                         │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                                                                         │
+│                               返回 handle                               │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 #### 嵌套记忆注入流程
 
-```
-getNestedMemoryAttachments(toolUseContext, triggerFilePath)
-  ↓
-权限检查：pathInAllowedWorkingPath(triggerFilePath)
-  └─ 否 → 返回 []
-  ↓
-处理 Managed/User 条件规则
-  ↓
-处理 nested 目录（CWD → target）：CLAUDE.md + 无条件 + 条件规则
-  ↓
-处理 CWD 级目录（根 → CWD）：仅条件规则
-  ↓
-memoryFilesToAttachments(memoryFiles, toolUseContext, triggerFilePath)
-  ├─ for each memoryFile
-  │  ├─ 双重去重检查：loadedNestedMemoryPaths、readFileState
-  │  ├─ 创建 nested_memory 附件
-  │  ├─ 缓存原始内容（区别于注入的处理后内容）
-  │  └─ 触发 InstructionsLoaded 钩子（审计/可观测）
-  └─ 返回 Attachment[]
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d015 -->
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│      getNestedMemoryAttachments(toolUseContext, triggerFilePath)       │
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│          权限检查：pathInAllowedWorkingPath(triggerFilePath)           │
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     ├────────────────────────────────────────────────────────┐
+                                     │                                                        │
+                                    否                                                       是
+                                     │                                                        │
+                                     ▼                                                        ▼
+┌────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────┐
+│                                                                        │     │                            │
+│                                返回 []                                 │     │ 处理 Managed/User 条件规则 │
+│                                                                        │     │                            │
+└────────────────────────────────────────────────────────────────────────┘     └──────────────┬─────────────┘
+                                                                                              │
+                                                                                              │
+                                                                                              │
+                                                                                              │
+                                                                                              │
+┌────────────────────────────────────────────────────────────────────────┐                    │
+│                                                                        │                    │
+│    处理 nested 目录（CWD → target）：CLAUDE.md + 无条件 + 条件规则     │◄───────────────────┘
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│                处理 CWD 级目录（根 → CWD）：仅条件规则                 │
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│ memoryFilesToAttachments(memoryFiles, toolUseContext, triggerFilePath) │
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│                          for each memoryFile                           ├────────────────────┐
+│                                                                        │                    │
+└────────────────────────────────────┬───────────────────────────────────┘                    │
+                                     │                                                        │
+                                     │                                                        │
+                                     │                                                        │
+                                     │                                                        │
+                                     ▼                                                        ▼
+┌────────────────────────────────────────────────────────────────────────┐     ┌────────────────────────────┐
+│                                                                        │     │                            │
+│          双重去重检查：loadedNestedMemoryPaths、readFileState          │     │  创建 nested_memory 附件   │
+│                                                                        │     │                            │
+└────────────────────────────────────────────────────────────────────────┘     └──────────────┬─────────────┘
+                                                                                              │
+                                                                                              │
+                                                                                              │
+                                                                                              │
+                                                                                              │
+┌────────────────────────────────────────────────────────────────────────┐                    │
+│                                                                        │                    │
+│                 缓存原始内容（区别于注入的处理后内容）                 │◄───────────────────┘
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│              触发 InstructionsLoaded 钩子（审计/可观测）               │
+│                                                                        │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     │
+                                     │
+                                     │
+                                     │
+                                     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│                                                                        │
+│                           返回 Attachment[]                            │
+│                                                                        │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 #### 团队邮箱附件流程
 
-```
-getTeammateMailboxAttachments(toolUseContext)
-  ↓
-检查：isAgentSwarmsEnabled()、USER_TYPE === 'ant'
-  └─ 否 → 返回 []
-  ↓
-viewedTeammate = getViewedTeammateTask(appState)
-  ↓
-解析 agentName
-  ↓
-步骤 1：读取文件邮箱，过滤结构化协议消息
-  ↓
-步骤 2：读取 AppState.inbox（仅在主线程查看领导时）
-  ↓
-步骤 3：合并并去重（使用 from+timestamp+text 前缀作为 key）
-  ↓
-步骤 4：折叠每个代理的多个 idle 通知（仅保留最新）
-  ↓
-步骤 5：构建附件后再标记已读（防止消息丢失）
-  ↓
-步骤 6：仅标记非结构化邮箱消息为已读
-  ↓
-步骤 7：处理 shutdown_approval 消息（团队领导）
-  ↓
-步骤 8：标记 AppState.inbox 消息为已处理
-  ↓
-返回 Attachment[]
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-attachments-design.mmd#d016 -->
+```text
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│        getTeammateMailboxAttachments(toolUseContext)        │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│      检查：isAgentSwarmsEnabled()、USER_TYPE === 'ant'      │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               ├──────────────────────────────────────────────────────────────┐
+                               │                                                              │
+                              否                                                             是
+                               │                                                              │
+                               ▼                                                              ▼
+┌─────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────┐
+│                                                             │     │                                                  │
+│                           返回 []                           │     │ viewedTeammate = getViewedTeammateTask(appState) │
+│                                                             │     │                                                  │
+└─────────────────────────────────────────────────────────────┘     └─────────────────────────┬────────────────────────┘
+                                                                                              │
+                                                                                              │
+                                                                                              │
+                                                                                              │
+                                                                                              │
+┌─────────────────────────────────────────────────────────────┐                               │
+│                                                             │                               │
+│                        解析 agentName                       │◄──────────────────────────────┘
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│           步骤 1：读取文件邮箱，过滤结构化协议消息          │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│     步骤 2：读取 AppState.inbox（仅在主线程查看领导时）     │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│ 步骤 3：合并并去重（使用 from+timestamp+text 前缀作为 key） │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│      步骤 4：折叠每个代理的多个 idle 通知（仅保留最新）     │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│         步骤 5：构建附件后再标记已读（防止消息丢失）        │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│             步骤 6：仅标记非结构化邮箱消息为已读            │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│       步骤 7：处理 shutdown_approval 消息（团队领导）       │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│           步骤 8：标记 AppState.inbox 消息为已处理          │
+│                                                             │
+└──────────────────────────────┬──────────────────────────────┘
+                               │
+                               │
+                               │
+                               │
+                               ▼
+┌─────────────────────────────────────────────────────────────┐
+│                                                             │
+│                      返回 Attachment[]                      │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.4 数据结构与持久化

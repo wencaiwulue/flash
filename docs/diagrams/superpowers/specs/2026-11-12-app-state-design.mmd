@@ -1,0 +1,58 @@
+%% @diagram d001
+flowchart TD
+  A["用户操作或系统事件"] --> B["调用 setAppState(updater)"]
+  B --> C["Store.setState(updater)"]
+  C --> D["执行 updater(prevState) → nextState"]
+  D --> E{"Object.is(prevState, nextState)"}
+  E -->|相同| F["直接返回，无通知"]
+  E -->|不同| G["内部 state 变量更新为 nextState<br/>调用 onChangeAppState({ oldState, newState })<br/>遍历 listeners 调用每个 listener()  [*]"]
+  G --> H1["检查权限模式变更 → 通知 CCR 和 SDK"]
+  G --> H2["检查模型变更 → 更新全局配置"]
+  G --> H3["检查展开视图变更 → 更新全局配置"]
+  G --> H4["检查 verbose 变更 → 更新全局配置"]
+  G --> H5["检查设置变更 → 清除 auth 缓存、重新应用环境变量"]
+  G --> H6["… 其他同步逻辑"]
+  G --> I["返回"]
+  G --> J["React useSyncExternalStore 收到 listener 通知"]
+  J --> K["调用 selector(store.getState()) → selectedValue"]
+  K --> L{"Object.is(prevSelectedValue, selectedValue)"}
+  L -->|相同| M["不渲染"]
+  L -->|不同| N["重新渲染组件"]
+
+%% @diagram d002
+flowchart TD
+  A["外部编辑器修改 settings.json"] --> B["settingsChangeDetector 检测到变更"]
+  B --> C["useSettingsChange 回调被调用"]
+  C --> D["applySettingsChange(source, store.setState)"]
+  D --> E["AppState 更新"]
+  E --> F["onChangeAppState 检测到 settings 变更"]
+  F --> G1["clearApiKeyHelperCache()"]
+  F --> G2["clearAwsCredentialsCache()"]
+  F --> G3["clearGcpCredentialsCache()"]
+  F -->|新 settings.env 不同| G4["applyConfigEnvironmentVariables()"]
+
+%% @diagram d003
+flowchart TD
+  EXT["External Callers<br/>React Components: useAppState(selector), useSetAppState()<br/>Non-React Code (commands, utils): getState() / setState(updater)"]
+  EXT --> P["AppState Module (Internal)<br/>AppStateProvider (React Context)<br/>- HasAppStateContext (prevents nesting)<br/>- AppStoreContext (provides store)<br/>- Initializes store via useState(() => createStore(...))<br/>- Registers useSettingsChange listener"]
+  P --> S["AppStateStore (store instance)<br/>- Implements Store interface: getState(), setState(), subscribe()<br/>- Holds: state (DeepImmutable + mutable fields), listeners Set<br/>- Calls onChangeAppState on state changes"]
+  S --> OC["onChangeAppState handlers:<br/>- sync to CCR<br/>- update global config<br/>- clear auth cache<br/>- apply env vars"]
+  S --> SD["settingsChangeDetector (external)<br/>- watches settings.json<br/>- fan-out on change"]
+  S --> SL["selectors.ts<br/>- getViewedTeammateTask<br/>- getActiveAgentForInput"]
+  S --> BS["Bootstrap State (Separate)<br/>- Global STATE variable in bootstrap/state.ts<br/>- Independent from AppState, for pre-React init (sessionId, totalCostUSD)<br/>- No React subscription support"]
+
+%% @diagram d004
+flowchart TD
+  A["─── 主流程：React 组件更新 AppState ───<br/>用户操作（例如切换详细模式）"]
+  A --> B["React 组件调用 useSetAppState() → 获取稳定的 setState 函数"]
+  B --> C["setState(updater) 被调用：updater(prevState) 返回 newState"]
+  C --> D["Store.setState()：<br/>Object.is(prevState, newState) 相同：直接返回，无通知<br/>不同：<br/>- 更新内部 state 变量<br/>- 调用 onChangeAppState({ oldState, newState })<br/>- 遍历 listeners Set → 调用每个 listener()"]
+  C --> E["onChangeAppState 内部：<br/>- 同步到 CCR（如果相关）<br/>- 更新全局配置（saveGlobalConfig）<br/>- 清除 auth 缓存（如果设置改变）<br/>- 应用环境变量（如果 settings.env 改变）<br/>- ... 其他处理"]
+  C --> F["React useSyncExternalStore 收到 listener 通知<br/>调用 selector(store.getState()) → selectedValue<br/>Object.is(prevSelectedValue, selectedValue) 相同：不重新渲染<br/>不同：重新渲染组件"]
+  F --> G["用户看到 UI 更新"]
+  X["─── 失败路径：Selector 返回不稳定引用 ───<br/>React 组件使用错误的 selector：<br/>const { verbose, settings } = useAppState(s => ({<br/>verbose: s.verbose,<br/>settings: s.settings<br/>})); // 每次返回新对象！"]
+  X --> Y1["任何 AppState 更改触发 listener 通知"]
+  Y1 --> Y2["useSyncExternalStore 调用 selector → 新对象引用"]
+  Y2 --> Y3["Object.is(prev, new) → false → 组件重新渲染"]
+  Y3 --> Y4["每次 AppState 更改都会重复 → 过度渲染，性能下降"]
+  Y4 --> Y5["没有错误抛出，但用户体验到 UI 缓慢"]
