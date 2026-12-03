@@ -8,6 +8,12 @@ import {
   toDisplayLine,
 } from '../scripts/textDiagramChecker.ts'
 
+function arrowsAt(columns: number[]): string {
+  let line = ''
+  for (const column of columns) line += ' '.repeat(column - line.length) + '▼'
+  return line
+}
+
 test('extracts backtick and tilde blocks with absolute source lines', () => {
   const blocks = extractFencedBlocks([
     'before',
@@ -201,14 +207,14 @@ test('resets tree state when the main flow continues after a closed tree', () =>
 test('accepts a fan-out bordered by corners but without vertical box sides', () => {
   const source = [
     '          ┌───────┼────────┐',
-    '          ▼       ▼        ▼',
+    arrowsAt([10, 19, 31]),
     '        SPEC     PLAN    INDEX + JSON',
     '          └───────┼────────┘',
   ].join('\n')
   expect(checkTextDiagram('fanout.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
   const openFanout = [
     '          ┌───────┴────────┐',
-    '          ▼                ▼',
+    arrowsAt([10, 29]),
     '        SPEC               PLAN',
   ].join('\n')
   expect(checkTextDiagram('fanout.md', `\`\`\`text\n${openFanout}\n\`\`\`\n`)).toEqual([])
@@ -231,7 +237,7 @@ test('does not treat horizontal flow branches or Unicode down arrows as trees', 
     '              │                         └───────────┐',
     '              ▼                                     ▼',
     '   ┌────┴────┐',
-    '   ↓         ↓',
+    arrowsAt([7, 21]),
     ' dist/main.js  dist/sdk.mjs',
   ].join('\n')
   expect(checkTextDiagram('flow-branches.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
@@ -370,6 +376,24 @@ test('checks fan-in endpoints against the outermost child connectors', () => {
     expect.objectContaining({
       code: 'CONNECTOR_COLUMN_MISMATCH', line: 9, expectedColumn: 19, actualColumn: 18,
     }),
+  ])
+})
+
+test('checks fan-out arrows against text label centers when there are no child boxes', () => {
+  const source = [
+    '          ┌───────┼────────┐',
+    '          ▼       ▼        ▼',
+    '        SPEC     PLAN    INDEX + JSON',
+    '          └───────┼────────┘',
+  ].join('\n')
+  const valid = source.replace(
+    '          ▼       ▼        ▼',
+    arrowsAt([10, 19, 31]),
+  )
+  expect(checkTextDiagram('labels-valid.md', `\`\`\`text\n${valid}\n\`\`\`\n`)).toEqual([])
+  expect(checkTextDiagram('labels.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ expectedColumn: 19, actualColumn: 18 }),
+    expect.objectContaining({ expectedColumn: 31, actualColumn: 27 }),
   ])
 })
 

@@ -70,7 +70,7 @@ Schema 定义 (coreSchemas.ts / controlSchemas.ts)
    类型声明 (coreTypes.generated.ts / controlTypes.ts)
          ↓
    ┌────┴────┐
-   ↓         ↓
+    ↓          ↓
 CLI 入口   SDK 入口
 (cli.tsx) (agentSdkTypes.ts)
    ↓         ↓
@@ -81,7 +81,7 @@ CLI 入口   SDK 入口
    (define: { USER_TYPE: 'external', ...MACRO.*... })
          ↓
    ┌────┴────┐
-   ↓         ↓
+      ↓             ↓
 dist/main.js  dist/sdk.mjs
 (可执行)     (可导入)
    ↓

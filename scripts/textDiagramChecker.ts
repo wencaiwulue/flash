@@ -353,6 +353,14 @@ function firstDifference(expected: number[], actual: number[]): { expected?: num
   return {}
 }
 
+function textLabelCenters(line: DisplayLine): number[] {
+  return [...line.text.matchAll(/[^\s│]+(?: [^\s│]+)*/g)].map(match => {
+    const start = stringWidth(line.text.slice(0, match.index))
+    const end = start + stringWidth(match[0]) - 1
+    return Math.round((start + end) / 2)
+  })
+}
+
 function checkFanoutConnections(path: string, lines: DisplayLine[], boxes: Box[]): TextDiagramDiagnostic[] {
   const diagnostics: TextDiagramDiagnostic[] = []
   const connectorsOutsideBoxSides = (lineIndex: number): number[] => {
@@ -370,14 +378,19 @@ function checkFanoutConnections(path: string, lines: DisplayLine[], boxes: Box[]
       if (childIndex >= lines.length) continue
       const arrows = connectorsOutsideBoxSides(arrowIndex)
       const children = findBorders(lines[childIndex], childIndex, '┌', '┐')
-      if (arrows.length < 2 || arrows.length !== children.length) continue
-      for (let child = 0; child < children.length; child++) {
-        const expectedColumn = Math.round((children[child].left + children[child].right) / 2)
+      const centers = children.length > 0
+        ? children.map(child => Math.round((child.left + child.right) / 2))
+        : textLabelCenters(lines[childIndex])
+      if (arrows.length < 2 || arrows.length !== centers.length) continue
+      for (let child = 0; child < centers.length; child++) {
+        const expectedColumn = centers[child]
         const actualColumn = arrows[child]
         if (actualColumn === expectedColumn) continue
         diagnostics.push({
           path, line: lines[arrowIndex].number, code: 'CONNECTOR_COLUMN_MISMATCH',
-          message: 'fan-out arrow does not meet child box center',
+          message: children.length > 0
+            ? 'fan-out arrow does not meet child box center'
+            : 'fan-out arrow does not meet child label center',
           expectedColumn, actualColumn,
         })
       }
