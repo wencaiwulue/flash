@@ -138,352 +138,209 @@ Claude Code 需要一个可靠的消息路由系统来处理多种通信场景�
 
 ### 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-messaging-primitives-design.mmd#d001 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           flash 进程内消息路由                              │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────┐        │
-│  │  ADDRESS RESOLUTION                                             │        │
-│  └─────────────────────────────────────────────────────────────────┘        │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │  parseAddress(input)          │                              │
-│              └───────────────────────────────┘                              │
-│                  │           │           │                                  │
-│         ┌────────┴─────┬─────┴─────┬─────┴───────┐                          │
-│        ▼              ▼             ▼             ▼                         │
-│  ┌───────────┐  ┌───────────┐ ┌───────────┐ ┌───────────┐                   │
-│  │ uds:      │  │ bridge:   │ │ /path     │ │ teammate  │                   │
-│  │ scheme    │  │ scheme    │ │ (legacy)  │ │ name      │                   │
-│  └───────────┘  └───────────┘ └───────────┘ └───────────┘                   │
-│         │              │           │             │                          │
-│         └───────┬──────┴───────────┴─────────────┘                          │
-│                 ▼                                                           │
-│     ┌───────────────────────┐                                               │
-│     │ { scheme, target }    │                                               │
-│     └───────────────────────┘                                               │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────┐        │
-│  │  COMMAND QUEUE (single queue, 3 priorities)                     │        │
-│  └─────────────────────────────────────────────────────────────────┘        │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │  commandQueue: QueuedCommand[]│                              │
-│              │  (module-level single array)  │                              │
-│              └───────────────────────────────┘                              │
-│                              │                                              │
-│              ┌───────────────┼───────────────┐                              │
-│             │               │              │                                │
-│         enqueue()       dequeue()       peek()                              │
-│              │               │               │                              │
-│              ▼               ▼               ▼                              │
-│  ┌───────────────────────┐ ┌───────────────────┐ ┌───────────────────┐      │
-│  │ priority: 'now'       │ │ scan for highest  │ │ scan for highest  │      │
-│  │ priority: 'next'      │ │ priority (0>1>2), │ │ priority (0>1>2), │      │
-│  │ priority: 'later'     │ │ same priority:    │ │ same priority:    │      │
-│  │ (default: 'next')     │ │ FIFO (index order)│ │ FIFO (index order)│      │
-│  │ notifications: 'later'│ │ return command    │ │ return noop       │      │
-│  └───────────────────────┘ └───────────────────┘ └───────────────────┘      │
-│              │               │               │                              │
-│              └───────┬───────┴───────────────┘                              │
-│                      ▼                                                      │
-│          ┌───────────────────────────┐                                      │
-│          │ snapshot: readonly        │                                      │
-│          │ Object.freeze([...])      │                                      │
-│          │ React useSyncExternalStore│                                      │
-│          └───────────────────────────┘                                      │
-│                      │                                                      │
-│                      ▼                                                      │
-│          ┌──────────────────────────┐                                       │
-│          │ subscribeToCommandQueue()│                                       │
-│          │ (notify React on change) │                                       │
-│          └──────────────────────────┘                                       │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────┐        │
-│  │  MAILBOX (message storage + waiters)                            │        │
-│  └─────────────────────────────────────────────────────────────────┘        │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │  Mailbox class:               │                              │
-│              │  - queue: Message[]           │                              │
-│              │  - waiters: Waiter[]          │                              │
-│              │  - changed: Signal            │                              │
-│              │  - _revision: number          │                              │
-│              └───────────────────────────────┘                              │
-│                  │           │           │                                  │
-│         ┌────────┴─────┬─────┴─────┬─────┴───────┐                          │
-│        ▼              ▼             ▼             ▼                         │
-│  ┌───────────┐  ┌───────────┐ ┌───────────┐ ┌───────────┐                   │
-│  │ send(msg) │  │ poll(fn)  │ │receive(fn)│ │subscribe()│                   │
-│  └───────────┘  └───────────┘ └───────────┘ └───────────┘                   │
-│         │              │           │             │                          │
-│         ▼              │           │             │                          │
-│  ┌────────────────────┐ │           │             │                         │
-│  │ match waiters first│ │           │             │                         │
-│  │ fn(msg) === true? ││           │             │                           │
-│  └─────────┬──────────┘ │           │             │                         │
-│            │           │           │             │                          │
-│        Yes │       No  │           │             │                          │
-│            ▼           ▼           │             │                          │
-│  ┌───────────────────┐ ┌────────────┐ │             │                       │
-│  │ resolve(waiter)   │ │queue.push ││             │                         │
-│  │ emit changed      │ │(msg)      ││             │                         │
-│  │ _revision++       │ │emit changed│ │             │                       │
-│  └───────────────────┘ └────────────┘ │             │                       │
-│                                    │             │                          │
-│                                    ▼             │                          │
-│                          ┌───────────────────┐  │                           │
-│                          │ receive(fn):      │  │                           │
-│                          │ first poll(fn),   │  │                           │
-│                          │ if no match: add  │  │                           │
-│                          │ to waiters list   │  │                           │
-│                          └───────────────────┘  │                           │
-│                                                   │                         │
-│                                                   ▼                         │
-│                                          ┌────────────────────┐             │
-│                                          │ subscribe(callback)│             │
-│                                          │ returns unsubscribe│             │
-│                                          └────────────────────┘             │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────┐        │
-│  │  CONTROL MESSAGE COMPAT (receive-side normalization)            │        │
-│  └─────────────────────────────────────────────────────────────────┘        │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │ normalizeControlMessageKeys() │                              │
-│              └───────────────────────────────┘                              │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │ check: 'requestId' in obj     │                              │
-│              │   AND NOT 'request_id' in obj?│                              │
-│              └───────────────────────────────┘                              │
-│                              │                                              │
-│              ┌───────────────┴───────────────┐                              │
-│             │                                │                              │
-│            Yes                              No                              │
-│              │                               │                              │
-│              ▼                               │                              │
-│  ┌───────────────────────────────┐                  │                       │
-│  │ obj.request_id = obj.requestId│                                          │
-│  │ delete obj.requestId          │                                          │
-│  └───────────────────────────────┘                  │                       │
-│              │                               │                              │
-│              └───────────────┬───────────────┘                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │ recursively check obj.response│                              │
-│              │ (if exists, not null, object) │                              │
-│              └───────────────────────────────┘                              │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌──────────────────────────────────┐                           │
-│              │ snake_case key takes priority    │                           │
-│              │ (never overwrite if both present)│                           │
-│              └──────────────────────────────────┘                           │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                           │
-│  • messageQueueManager.ts: commandQueue (array), snapshot (frozen array),   │
-│                         queueChanged (signal)                               │
-│  • mailbox.ts: queue (Message[]), waiters (Waiter[]), changed (signal),     │
-│               _revision (number)                                            │
-│  • peerAddress.ts: no state (pure parseAddress())                           │
-│  • directMemberMessage.ts: no state (pure functions)                        │
-│  • controlMessageCompat.ts: no state (pure normalize())                     │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────┐
+│                      │
+│ flash 进程内消息路由 ├─────────────────────────────────┐
+│                      │                                 │
+└───────────┬──────────┘                                 │
+            │                                            │
+            │                                            │
+            │                                            │
+            │                                            │
+            ▼                                            ▼
+┌──────────────────────┐     ┌──────────────────────────────────────────────────────┐
+│                      │     │                                                      │
+│  ADDRESS RESOLUTION  │     │ controlMessageCompat.ts: no state (pure normalize()) │
+│                      │     │                                                      │
+└───────────┬──────────┘     └──────────────────────────────────────────────────────┘
+            │
+            │
+            │
+            │
+            ▼
+┌──────────────────────┐
+│                      │
+│ parseAddress(input)  ├─────┬───────────────────────────┐
+│                      │     │                           │
+└───────────┬──────────┘     └───────────────────────────┼──────────────────────────────────────┬────────────────┐
+            │                                            │                                      │                │
+            │                                            │                                      │                │
+            │                                            │                                      │                │
+            │                                            │                                      │                │
+            ▼                                            ▼                                      ▼                ▼
+┌──────────────────────┐     ┌──────────────────────────────────────────────────────┐     ┌──────────┐     ┌──────────┐
+│                      │     │                                                      │     │          │     │          │
+│         uds:         │     │                       bridge:                        │     │  /path   │     │ teammate │
+│                      │     │                                                      │     │          │     │          │
+│        scheme        │     │                        scheme                        │     │ (legacy) │     │   name   │
+│                      │     │                                                      │     │          │     │          │
+└──────────────────────┘     └──────────────────────────────────────────────────────┘     └──────────┘     └──────────┘
 ```
 
 ### 关键流程与失败路径
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-messaging-primitives-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Address Resolution Flow (Main + Legacy)                                    │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  parseAddress(input: string)
-          │
-          ▼
-  input starts with 'uds:'?
-          │
-          ├─ Yes → return { scheme: 'uds', target: input.slice(4) }
-          │
-          ▼ No
-  input starts with 'bridge:'?
-          │
-          ├─ Yes → return { scheme: 'bridge', target: input.slice(7) }
-          │
-          ▼ No
-  input starts with '/'?
-          │
-          ├─ Yes → return { scheme: 'uds', target: input } (LEGACY COMPAT)
-          │
-          ▼ No
-  return { scheme: 'other', target: input } (teammate name)
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Command Queue Enqueue Flow (Priority + FIFO)                               │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  enqueue(command: QueuedCommand, priority?: QueuePriority)
-          │
-          ▼
-  const finalPriority = priority ?? 'next'
-          │
-          ▼
-  const clonedCommand = { ...command, priority: finalPriority }
-          │
-          ▼
-  commandQueue.push(clonedCommand) → NO SORT, INSERT AT END (preserves FIFO)
-          │
-          ▼
-  logOperation('enqueue', command.content) → write to session storage
-          │
-          ▼
-  notifySubscribers():
-          │
-          ├─ snapshot = Object.freeze([...commandQueue]) → NEW ARRAY EVERY TIME
-          └─ queueChanged.emit() → notify React subscribers
-          │
-          ▼
-  Done (FIFO within same priority, dequeue will scan for highest priority)
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Command Queue Dequeue Flow (Priority Scan + FIFO)                          │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  dequeue(filter?: (cmd: QueuedCommand) => boolean)
-          │
-          ▼
-  let bestIndex: number | undefined = undefined
-  let bestPriority: number = Infinity
-          │
-          ▼
-  for i from 0 to commandQueue.length - 1:
-          │
-          ├─ cmd = commandQueue[i]
-          │
-          ├─ filter provided AND filter(cmd) === false? → skip
-          │
-          ├─ priorityNum = PRIORITY_ORDER[cmd.priority]
-          │       ('now' → 0, 'next' → 1, 'later' → 2)
-          │
-          └─ priorityNum < bestPriority?
-                  │
-                  ├─ Yes → bestPriority = priorityNum, bestIndex = i
-                  │
-                  └─ No (same priority) → keep earlier index (FIFO)
-          │
-          ▼
-  bestIndex === undefined?
-          │
-          ├─ Yes → return undefined (no match)
-          │
-          ▼ No
-  const [removedCmd] = commandQueue.splice(bestIndex, 1)
-          │
-          ▼
-  logOperation('dequeue', removedCmd.content)
-          │
-          ▼
-  notifySubscribers() → new snapshot, emit signal
-          │
-          ▼
-  return removedCmd
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Mailbox Send Flow (Waiters First, No Priority)                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  mailbox.send(msg: Message)
-          │
-          ▼
-  _revision++
-          │
-          ▼
-  for waiter in waiters (in registration order):
-          │
-          ├─ waiter.fn(msg) === true? → MATCH
-          │      │
-          │      ▼
-          │  remove waiter from waiters array
-          │      │
-          │      ▼
-          │  waiter.resolve(msg)
-          │      │
-          │      ▼
-          │  changed.emit()
-          │      │
-          │      ▼
-          │  RETURN (no queueing, no further waiters checked)
-          │
-          └─ No match → continue to next waiter
-          │
-          ▼ (no waiter matched)
-  queue.push(msg)
-          │
-          ▼
-  changed.emit()
-          │
-          ▼
-  Done
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Control Message Normalization Flow (Receive-Side Only)                     │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  normalizeControlMessageKeys(obj: unknown)
-          │
-          ▼
-  obj === null OR typeof obj !== 'object'?
-          │
-          ├─ Yes → return obj (no change)
-          │
-          ▼ No (it's an object)
-  const record = obj as Record<string, unknown>
-          │
-          ▼
-  'requestId' in record AND NOT 'request_id' in record?
-          │
-          ├─ Yes → record.request_id = record.requestId
-          │           delete record.requestId
-          │
-          ▼ (check nested response regardless)
-  'response' in record AND record.response !== null AND typeof record.response === 'object'?
-          │
-          ├─ Yes → normalizeControlMessageKeys(record.response) (RECURSION)
-          │
-          ▼
-  return obj (mutated in place, or same reference if no change)
-          │
-          ▼
-  NOTE: snake_case key takes precedence — if both 'request_id' AND 'requestId'
-        are present, do nothing (keeps snake_case, ignores camelCase)
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Failure Modes (No Persistence, Best Effort)                                │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  • Command queue: no size limit → can grow unbounded
-  • Command queue: no persistence → process crash → queue lost
-  • Mailbox: no persistence → process crash → queue/waiters lost
-  • Mailbox receive(): no timeout → Promise can hang forever
-  • Address parseAddress(): no validation → bad path/name fails later at send time
-  • Control message normalize(): only handles 'requestId' → other keys may need future fixes
-  • React snapshot: new array every mutation → small GC pressure but safe
-  • Priority starvation: 'later' may never run if constant 'next' messages
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐                      ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                Failure Modes (No Persistence, Best Effort)                                                 │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                            • Command queue: no size limit → can grow unbounded                                             │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                        • Command queue: no persistence → process crash → queue lost                                        │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                       • Mailbox: no persistence → process crash → queue/waiters lost                                       │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                 Address Resolution Flow (Main + Legacy)                  │      │        Command Queue Enqueue Flow (Priority + FIFO)       │      │             Command Queue Dequeue Flow (Priority Scan + FIFO)              │     │   Mailbox Send Flow (Waiters First, No Priority)  │     │  Control Message Normalization Flow (Receive-Side Only)  │                      │                                         • Mailbox receive(): no timeout → Promise can hang forever                                         │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                              • Address parseAddress(): no validation → bad path/name fails later at send time                              │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                         • Control message normalize(): only handles 'requestId' → other keys may need future fixes                         │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                  • React snapshot: new array every mutation → small GC pressure but safe                                   │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                  • Priority starvation: 'later' may never run if constant 'next' messages                                  │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+└─────────────────────────────────────┬────────────────────────────────────┘      └─────────────────────────────┬─────────────────────────────┘      └──────────────────────────────────────┬─────────────────────────────────────┘     └─────────────────────────┬─────────────────────────┘     └─────────────────────────────┬────────────────────────────┘                      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │
+│                       parseAddress(input: string)                        │      │ enqueue(command: QueuedCommand, priority?: QueuePriority) │      │             dequeue(filter?: (cmd: QueuedCommand) => boolean)              │     │             mailbox.send(msg: Message)            │     │        normalizeControlMessageKeys(obj: unknown)         │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘      └─────────────────────────────┬─────────────────────────────┘      └──────────────────────────────────────┬─────────────────────────────────────┘     └─────────────────────────┬─────────────────────────┘     └─────────────────────────────┬────────────────────────────┘
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │
+│                                                                          │      │                                                           │      │               let bestIndex: number | undefined = undefined                │     │                                                   │     │                                                          │
+│                         input starts with 'uds'?                         ├───┐  │          const finalPriority = priority ?? 'next'         ├───┐  │                                                                            ├──┐  │                    _revision++                    ├──┐  │         obj === null OR typeof obj !== 'object'?         ├─No─(it's─an─object)──┬──────────────────────Yes─────────────────────────────────────────────┐
+│                                                                          │   │  │                                                           │   │  │                    let bestPriority: number = Infinity                     │  │  │                                                   │  │  │                                                          │                      │                                                                      │
+│                                                                          │   │  │                                                           │   │  │                                                                            │  │  │                                                   │  │  │                                                          │                      │                                                                      │
+└─────────────────────────────────────┬────────────────────────────────────┘  No  └───────────────────────────────────────────────────────────┘   │  └────────────────────────────────────────────────────────────────────────────┘  │  └───────────────────────────────────────────────────┘  │  └──────────────────────────────────────────────────────────┘                      └──────────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+                                      │                                        │                                                                  │                                                                                  │                                                         │                                                                                                                                                           │                                                                                                                  │
+                                      │                                        │                                                                  │                                                                                  │                                                         │                                                                                                                                                           │                                                                                                                  │
+                                     Yes                                       └────────────────────────────────┐                                 └─────────────────────────────────────────┐                                        └────────────────────────────┐                            └────────────────────────────────┐                                                                                                                          │                                                                                                                  │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │                                                                                                                          │                                                                                                                  │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼                                                                                                                          ▼                                                                                                                  ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐                      ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐                    ┌───────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │                    │                                               │
+│             return { scheme: 'uds', target: input.slice(4) }             │   Yes┤                input starts with 'bridge'?                │      │       const clonedCommand = { ...command, priority: finalPriority }        │     │      for i from 0 to commandQueue.length - 1      │     │      for waiter in waiters (in registration order)       │◄──────────┐          │                                                           return obj (no change)                                                           │                    │ const record = obj as Record<string, unknown> │
+│                                                                          │   │  │                                                           │      │                                                                            │     │                                                   │     │                                                          │           │          │                                                                                                                                            │                    │                                               │
+└──────────────────────────────────────────────────────────────────────────┘   │  └─────────────────────────────┬─────────────────────────────┘      └──────────────────────────────────────┬─────────────────────────────────────┘     └─────────────────────────┬─────────────────────────┘     └─────────────────────────────┬────────────────────────────┘           │          └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                    └───────────────────────┬───────────────────────┘
+                                                                               │                                │                                                                           │                                                                     │                                                             │                                        │                                                                                                                                                                                                    │
+                                                                               │                                │                                                                           │                                                                     │                                                             │                                        │                                                                                                                                                                                                    │
+                                      ┌────────────────────────────────────────┘                               No                                                                           │                                                                     │                                                             │                                        │                                                                                                                                                                                                    │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │                                        │                                                                                                                                                                                                    │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼                                        │                                                                                                                                                                                                    │
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐           │          ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │           │          │                                                                                                                                            │                                            │
+│           return { scheme: 'bridge', target: input.slice(7) }            │   Yes┤                   input starts with '/'?                  │      │ commandQueue.push(clonedCommand) → NO SORT, INSERT AT END (preserves FIFO) │     │               cmd = commandQueue[i]               │     │             waiter.fn(msg) === true? → MATCH             ├───────────┤          │                                           'requestId' in record AND NOT 'request_id' in record?                                            ├◄───────Yes─────────┬───────────────────────┘
+│                                                                          │   │  │                                                           │      │                                                                            │     │                                                   │     │                                                          │           │          │                                                                                                                                            │                    │
+└──────────────────────────────────────────────────────────────────────────┘   │  └─────────────────────────────┬─────────────────────────────┘      └──────────────────────────────────────┬─────────────────────────────────────┘     └─────────────────────────┬─────────────────────────┘     └─────────────────────────────┬────────────────────────────┘           │          └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                    └─────────────────────────────────────────────────check─nested─response─regardless──────────────────────┬────────────────────────────────────────────────────────────────────────┐
+                                                                               │                                │                                                                           │                                                                     │                                                             │                                        │                                                                                                                                                                                                                                                                                    │                                                                        │
+                                                                               │                                │                                                                           │                                                                     │                                                             │                                        │                                                                                                                                                                                                                                                                                    │                                                                        │
+                                      ┌────────────────────────────────────────┘                               No                                                                           │                                                                     │                                                           MATCH                                      └─────────────────────────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────────no─waiter─matched──────────────────────────┐                                                                               │                                                                        │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │                                                                                                                      No match                                                                                                               │                                                                               │                                                                        │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼                                                                                                                          ▼                                                                                                                  ▼                                                                               ▼                                                                        ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐                      ┌──────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────────────────────────────────┐                    ┌───────────────────────────────────────────────┐                                   ┌──────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │                    │                                               │                                   │                                      │      │                                                                                            │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │                    │                                               │                                   │ record.request_id = record.requestId │      │                                                                                            │
+│         return { scheme: 'uds', target: input } (LEGACY COMPAT)          │      │ return { scheme: 'other', target: input } (teammate name) │   ┌──┤    logOperation('enqueue', command.content) → write to session storage     │  ┌──┤ filter provided AND filter(cmd) === false? → skip │  ┌──┤             remove waiter from waiters array             │                      │                                                          continue to next waiter                                                           │          ┌─────────┤                queue.push(msg)                │                                   │                                      ├───┬─►┤ 'response' in record AND record.response !== null AND typeof record.response === 'object'? │
+│                                                                          │      │                                                           │   │  │                                                                            │  │  │                                                   │  │  │                                                          │                      │                                                                                                                                            │          │         │                                               │                                   │       delete record.requestId        │   │  │                                                                                            │
+│                                                                          │      │                                                           │   │  │                                                                            │  │  │                                                   │  │  │                                                          │                      │                                                                                                                                            │          │         │                                               │                                   │                                      │   │  │                                                                                            │
+└──────────────────────────────────────────────────────────────────────────┘      └───────────────────────────────────────────────────────────┘   │  └────────────────────────────────────────────────────────────────────────────┘  │  └───────────────────────────────────────────────────┘  │  └──────────────────────────────────────────────────────────┘                      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘          │         └───────────────────────────────────────────────┘                                   └──────────────────────────────────────┘  Yes └──────────────────────────────────────────────┬─────────────────────────────────────────────┘
+                                                                                                                                                  │                                                                                  │                                                         │                                                                                                                                                                                                                                            │                                                                                                                                        │                                                 │
+                                                                                                                                                  │                                                                                  │                                                         │                                                                                                                                                                                                                                            │                                                                                                                                        │                                                 │
+                                      ┌─────────────────────────────────────────────────────────────────────────┬─────────────────────────────────┴─────────────────────────────────────────┬────────────────────────────────────────┴────────────────────────────┬────────────────────────────┴────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                                                 │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │                                                                                                                                                                                                                                                                                                                                                                                                      │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼                                                                                                                                                                                                                                                                                                                                                                                                      │
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐                      ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                                                                                                                                                                                     │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │                                                                                                                                                                                                     │
+│                                                                          │      │         priorityNum = PRIORITY_ORDER[cmd.priority]        │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │                                                                                                                                                                                                     │
+│                           notifySubscribers()                            ├───┐  │                                                           ├───┐  │                            waiter.resolve(msg)                             ├──┐  │                   changed.emit()                  ├──┐  │ normalizeControlMessageKeys(record.response) (RECURSION) ├─────────────────────►│                                       return obj (mutated in place, or same reference if no change)                                        │◄────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                                                                          │   │  │            ('now' → 0, 'next' → 1, 'later' → 2)           │   │  │                                                                            │  │  │                                                   │  │  │                                                          │                      │                                                                                                                                            │
+│                                                                          │   │  │                                                           │   │  │                                                                            │  │  │                                                   │  │  │                                                          │                      │                                                                                                                                            │
+└─────────────────────────────────────┬────────────────────────────────────┘   │  └───────────────────────────────────────────────────────────┘   │  └────────────────────────────────────────────────────────────────────────────┘  │  └───────────────────────────────────────────────────┘  │  └──────────────────────────────────────────────────────────┘                      └──────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────┘
+                                      │                                        │                                                                  │                                                                                  │                                                         │                                                                                                                                                           │
+                                      │                                        │                                                                  │                                                                                  │                                                         │                                                                                                                                                           │
+                                      │                                        └────────────────────────────────┐                                 └─────────────────────────────────────────┐                                        └────────────────────────────┐                            └────────────────────────────────┐                                                                                                                          │
+                                      │                                                                         │                                                                           │                                                                     │                                                             │                                                                                                                          │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼                                                             ▼                                                                                                                          ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────┐                      ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+│    snapshot = Object.freeze([...commandQueue]) → NEW ARRAY EVERY TIME    │   ┌──┤       queueChanged.emit() → notify React subscribers      │   Yes┤                        priorityNum < bestPriority?                         │     │                   changed.emit()                  │     │                           Done                           │                      │ NOTE: snake_case key takes precedence — if both 'request_id' AND 'requestId' are present, do nothing (keeps snake_case, ignores camelCase) │
+│                                                                          │   │  │                                                           │   │  │                                                                            │     │                                                   │     │                                                          │                      │                                                                                                                                            │
+└─────────────────────────────────────┬────────────────────────────────────┘   │  └───────────────────────────────────────────────────────────┘   │  └──────────────────────────────────────┬─────────────────────────────────────┘     └─────────────────────────┬─────────────────────────┘     └──────────────────────────────────────────────────────────┘                      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                      │                                        │                                                                  │                                         │                                                                     │
+                                      │                                        │                                                                  │                                         │                                                                     │
+                                      ├────────────────────────────────────────┘                                ┌─────────────────────────────────┘                                No (same priority)                                                             │
+                                      │                                                                         │                                                                           │                                                                     │
+                                      ▼                                                                         ▼                                                                           ▼                                                                     ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐      ┌────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │
+│ Done (FIFO within same priority, dequeue will scan for highest priority) │      │         bestPriority = priorityNum, bestIndex = i         │      │                         keep earlier index (FIFO)                          │     │  RETURN (no queueing, no further waiters checked) │
+│                                                                          │      │                                                           │      │                                                                            │     │                                                   │
+└──────────────────────────────────────────────────────────────────────────┘      └─────────────────────────────┬─────────────────────────────┘      └──────────────────────────────────────┬─────────────────────────────────────┘     └───────────────────────────────────────────────────┘
+                                                                                                                │                                                                           │
+                                                                                                                │                                                                           │
+                                                                                                                │                                                                           │
+                                                                                                                │                                                                           │
+                                                                                                                │                                                                           │
+┌──────────────────────────────────────────────────────────────────────────┐                                    │                                                                           │
+│                                                                          │                                    │                                                                           │
+│                         bestIndex === undefined?                         │◄───────────────────────────────────┴───────────────────────────────────────────────────────────────────────────┘
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      ├─────────────────────────────────────────────────────────────────────────┐
+                                      │                                                                         │
+                                     Yes                                                                       No
+                                      │                                                                         │
+                                      ▼                                                                         ▼
+┌──────────────────────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────────┐
+│                                                                          │      │                                                           │
+│                       return undefined (no match)                        │      │   const [removedCmd] = commandQueue.splice(bestIndex, 1)  │
+│                                                                          │      │                                                           │
+└──────────────────────────────────────────────────────────────────────────┘      └─────────────────────────────┬─────────────────────────────┘
+                                                                                                                │
+                                                                                                                │
+                                                                                                                │
+                                                                                                                │
+                                                                                                                │
+┌──────────────────────────────────────────────────────────────────────────┐                                    │
+│                                                                          │                                    │
+│               logOperation('dequeue', removedCmd.content)                │◄───────────────────────────────────┘
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│             notifySubscribers() → new snapshot, emit signal              │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                            return removedCmd                             │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
@@ -561,14 +418,45 @@ function buildSystemInitMessage(options: InitOptions): SystemMessage
 
 #### 地址解析流程
 
-```
-输入地址字符串
-    ↓
-检查前缀 (uds:/bridge:)
-    ├─ 匹配 → 返回 { scheme, target }
-    └─ 不匹配 → 检查是否 / 开头
-                 ├─ 是 → 视为 uds 方案
-                 └─ 否 → 视为团队成员名称或旧式路径
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-messaging-primitives-design.mmd#d003 -->
+```text
+┌─────────────────────────┐
+│                         │
+│      输入地址字符串     │
+│                         │
+└────────────┬────────────┘
+             │
+             │
+             │
+             │
+             ▼
+┌─────────────────────────┐
+│                         │
+│ 检查前缀 (uds:/bridge:) │
+│                         │
+└────────────┬────────────┘
+             │
+             ├─────────────────────────────────┐
+             │                                 │
+           匹配                             不匹配
+             │                                 │
+             ▼                                 ▼
+┌─────────────────────────┐     ┌────────────────────────────┐
+│                         │     │                            │
+│ 返回 { scheme, target } │     │      检查是否 / 开头       │
+│                         │     │                            │
+└─────────────────────────┘     └──────────────┬─────────────┘
+                                               │
+             ┌─────────────────────────────────┤
+             │                                 │
+            是                                否
+             │                                 │
+             ▼                                 ▼
+┌─────────────────────────┐     ┌────────────────────────────┐
+│                         │     │                            │
+│      视为 uds 方案      │     │ 视为团队成员名称或旧式路径 │
+│                         │     │                            │
+└─────────────────────────┘     └────────────────────────────┘
 ```
 
 #### 命令队列流程
@@ -591,32 +479,125 @@ function buildSystemInitMessage(options: InitOptions): SystemMessage
 
 #### Mailbox 消息流程
 
-```
-send(msg)
-    ↓
-尝试匹配等待者（predicate 匹配）
-    ├─ 匹配 → 唤醒等待者，直接传递
-    └─ 不匹配 → 入队
-                 ↓
-              触发变更信号
-                 ↓
-              后续 receive()/poll() 可获取
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-messaging-primitives-design.mmd#d004 -->
+```text
+┌────────────────────────────────────────┐
+│                                        │
+│   命令入队（用户输入/通知/通道消息）   │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     │
+                     │
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│        分配优先级（默认 next）         │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     │
+                     │
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│  插入队列正确位置（按优先级 + FIFO）   │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     │
+                     │
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│              触发变更通知              │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     │
+                     │
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│    消费者 dequeue()（按优先级顺序）    │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     │
+                     │
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│                处理命令                │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     │
+                     │
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│ 可编辑命令可通过 popAllEditable() 拉回 │
+│                                        │
+└────────────────────────────────────────┘
 ```
 
 #### 控制消息兼容流程
 
-```
-接收控制消息
-    ↓
-normalizeControlMessageKeys()
-    ↓
-检查 requestId 存在且 request_id 不存在
-    ├─ 是 → 复制值并重命名
-    └─ 否 → 跳过
-    ↓
-递归处理嵌套 response 对象
-    ↓
-蛇形键优先（两者都存在时不覆盖）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-messaging-primitives-design.mmd#d005 -->
+```text
+┌──────────────────────────────────┐
+│                                  │
+│            send(msg)             │
+│                                  │
+└─────────────────┬────────────────┘
+                  │
+                  │
+                  │
+                  │
+                  ▼
+┌──────────────────────────────────┐
+│                                  │
+│ 尝试匹配等待者（predicate 匹配） │
+│                                  │
+└─────────────────┬────────────────┘
+                  │
+                  ├──────────────────────────┐
+                  │                          │
+                匹配                      不匹配
+                  │                          │
+                  ▼                          ▼
+┌──────────────────────────────────┐     ┌──────┐
+│                                  │     │      │
+│       唤醒等待者，直接传递       │     │ 入队 │
+│                                  │     │      │
+└──────────────────────────────────┘     └───┬──┘
+                                             │
+                                             │
+                                             │
+                                             │
+                                             │
+┌──────────────────────────────────┐         │
+│                                  │         │
+│           触发变更信号           │◄────────┘
+│                                  │
+└─────────────────┬────────────────┘
+                  │
+                  │
+                  │
+                  │
+                  ▼
+┌──────────────────────────────────┐
+│                                  │
+│   后续 receive()/poll() 可获取   │
+│                                  │
+└──────────────────────────────────┘
 ```
 
 ---

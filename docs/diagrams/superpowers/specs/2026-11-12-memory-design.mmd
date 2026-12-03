@@ -1,0 +1,146 @@
+%% @diagram d001
+flowchart TD
+  A["系统提示加载"] --> B["loadMemoryPrompt"]
+  B -->|启用 KAIROS 且 isAutoMemoryEnabled| C["buildAssistantDailyLogPrompt"]
+  B -->|否则 feature('TEAMMEM') 且 isTeamMemoryEnabled| D["buildCombinedMemoryPrompt"]
+  B -->|否则 isAutoMemoryEnabled| E["buildMemoryLines"]
+  B -->|否则| F["返回 null"]
+  C --> G["确保记忆目录存在（ensureMemoryDirExists）"]
+  D --> G
+  E --> G
+  F --> G
+  G --> H["计数日志（logMemoryDirCounts）"]
+  H --> I["返回提示字符串（注入到系统提示或用户上下文）"]
+
+%% @diagram d002
+flowchart TD
+  A["查询结束，stopHooks 触发"] --> B["executeExtractMemories<br/>检查 gate（tengu_passport_quail）、auto memory 启用、非远程模式<br/>检查是否有 agentId（子 agent，跳过）<br/>检查 inProgress → 是则设置 pendingContext，等待"]
+  B --> C["runExtraction<br/>检查 hasMemoryWritesSince → 是则跳过，前进 cursor<br/>检查 turnsSinceLastExtraction（tengu_bramble_lintel，默认 1 轮提取一次）<br/>scanMemoryFiles 获取现有记忆 → formatMemoryManifest<br/>buildExtractAutoOnlyPrompt 或 buildExtractCombinedPrompt<br/>runForkedAgent（extract_memories，maxTurns=5，skipTranscript=true）<br/>前进 cursor 到最后一条消息<br/>extractWrittenPaths 提取写入的路径<br/>如有写入且 appendSystemMessage 存在 → append 'Saved N memories'<br/>如有 pendingContext → 递归运行尾随提取"]
+
+%% @diagram d003
+flowchart TD
+  A["watcher 触发或手动命令"] --> B["syncTeamMemory"]
+  B --> C["pullTeamMemory（skipEtagCache=true，完整拉取）<br/>检查 OAuth 可用、有 git repo<br/>fetchTeamMemory（带 ETag 条件 GET）<br/>writeRemoteEntriesToLocal（验证每个路径，跳过内容相同的）<br/>刷新 serverChecksums 从服务器返回的 entryChecksums<br/>如有文件写入 → clearMemoryFileCaches"]
+  C --> D["pushTeamMemory<br/>检查 OAuth 可用、有 git repo<br/>readLocalTeamMemory（扫描 secrets，跳过含 secrets 的文件，按 serverMaxEntries 截断）<br/>计算 localHashes"]
+  D --> E["冲突重试循环（最多 MAX_CONFLICT_RETRIES=2 次）<br/>计算 delta（localHash != serverChecksum 的条目）<br/>delta 为空 → 直接返回<br/>batchDeltaByBytes 切分成 PUT 体 ≤ 200KB 的批次<br/>逐个批次 uploadTeamMemory（带 If-Match）<br/>成功 → 更新 serverChecksums 和 lastKnownChecksum<br/>412 冲突 → fetchTeamMemoryHashes（仅 hashes），刷新 serverChecksums，重试"]
+  E --> F["返回结果（可能含 skippedSecrets）"]
+
+%% @diagram d004
+flowchart TD
+  A["查询结束，stopHooks 触发"] --> B["executeAutoDream"]
+  B --> C["runAutoDream（inside closure）<br/>检查 gate（KAIROS 禁用、远程模式禁用、auto memory 禁用、tengu_onyx_plover 禁用 → 跳过）<br/>检查时间门：readLastConsolidatedAt，hoursSince ≥ minHours（默认 24）<br/>检查扫描节流：距 lastSessionScanAt ≥ 10 分钟<br/>检查会话门：listSessionsTouchedSince，≥ minSessions（默认 5）且排除当前会话<br/>tryAcquireConsolidationLock → 获取失败则跳过"]
+  C --> D["registerDreamTask（注册后台任务，显示 UI）"]
+  D --> E["buildConsolidationPrompt（带会话列表提示）"]
+  E --> F["runForkedAgent（auto_dream，skipTranscript=true，带 abortController，onMessage 回调跟踪进度）"]
+  F --> G["completeDreamTask（标记任务完成）"]
+  G --> H["如有文件改动且 appendSystemMessage 存在 → append 'Improved N memories'"]
+  F -->|失败| I["rollbackConsolidationLock（rewind mtime 以便重试）"]
+
+%% @diagram d005
+flowchart TD
+  A["postSamplingHook 触发"] --> B["extractSessionMemory<br/>检查 querySource 是 repl_main_thread（仅主线程）<br/>检查 gate（tengu_session_memory）<br/>初始化 config（initSessionMemoryConfigIfNeeded）"]
+  B --> C["shouldExtractMemory<br/>初始化阈值检查：tokenCount ≥ minimumMessageTokensToInit<br/>或更新阈值检查：token 增长 ≥ minimumTokensBetweenUpdate，或 toolCalls ≥ toolCallsBetweenUpdates<br/>且最后一轮无 tool calls（安全提取点）"]
+  C --> D["setupSessionMemoryFile<br/>确保目录存在<br/>如文件不存在 → 写入模板<br/>清除文件缓存，读取当前内容"]
+  D --> E["buildSessionMemoryUpdatePrompt"]
+  E --> F["runForkedAgent（session_memory，仅允许 Edit 该文件）"]
+  F --> G["更新 lastSummarizedMessageId（如安全）"]
+
+%% @diagram d006
+flowchart TD
+  SESS["Claude Code User Session"] --> CMD["/remember<br/>/dream<br/>/summary"]
+  SESS --> MQL["Main Query Loop"]
+  SESS --> SH["Stop Hooks"]
+  CMD --> SPI["System Prompt Injection<br/>loadMemoryPrompt()"]
+  MQL --> SPI
+  SH --> MEM["memdir (Memory Core)<br/>buildMemoryPrompt()<br/>truncateEntrypointContent()<br/>buildMemoryLines()<br/>paths.ts: getAutoMemPath() [memoized]、isAutoMemoryEnabled()<br/>memoryTypes.ts: MEMORY_TYPES (user/feedback/...)"]
+  SH --> EM["extractMemories Service<br/>initExtractMemories()<br/>executeExtractMemories()<br/>drainPendingExtraction()<br/>createAutoMemCanUseTool()<br/>State (closure-scoped):<br/>- lastMemoryMessageUuid<br/>- inProgress<br/>- pendingContext<br/>- inFlightExtractions"]
+  MEM --> EM
+  MEM --> SM["Session Memory<br/>initSessionMemory()<br/>shouldExtractMemory()<br/>manuallyExtractSession()<br/>createMemoryFileCanUse()<br/>State (module-level):<br/>- lastMemoryMessageUuid"]
+  SH --> AD["autoDream Service<br/>initAutoDream()<br/>executeAutoDream()<br/>State (closure-scoped):<br/>- lastSessionScanAt"]
+  EM --> FG["Feature Gates:<br/>- tengu_passport_quail<br/>- tengu_onyx_plover<br/>- tengu_bramble_lintel<br/>- tengu_coral_fern<br/>- tengu_moth_copse<br/>- tengu_slate_thimble<br/>- tengu_session_memory"]
+  SM --> FG
+  AD --> FG
+  FG --> FS["File System Layer<br/>~/.claude/projects/{sanitized-git-root}/memory/<br/>├── MEMORY.md [index, 200-line/25KB limit]<br/>├── *.md [topic memory files]<br/>├── team/ [team memory subdir, TEAM_MEM only]<br/>│   ├── MEMORY.md<br/>│   └── *.md<br/>├── logs/ [KAIROS mode only]<br/>│   └── {YYYY}/{MM}/{YYYY-MM-DD}.md<br/>├── .auto-dream.lock<br/>└── .auto-dream-last<br/>{projectDir}/.session-memory.md [per-project]"]
+  FS --> EXT["External Services<br/>Claude API (memory extraction, auto consolidation)<br/>GitHub (team memory sync) (repo slug, OAuth)"]
+
+%% @diagram d007
+flowchart TD
+  A["系统提示加载"] --> K["check KAIROS mode?"]
+  K -->|且 isAutoMemoryEnabled()| C["buildAssistantDailyLogPrompt()"]
+  K -->|否则 feature('TEAMMEM') 且 isTeamMemoryEnabled()?| D["buildCombinedMemoryPrompt()"]
+  C --> L["loadMemoryPrompt()"]
+  D --> L
+  L --> E["ensureMemoryDirExists()<br/>mkdir -p ~/.claude/projects/.../memory"]
+  E --> G["logMemoryDirCounts()<br/>async analytics event"]
+  G --> B["buildMemoryPrompt()<br/>load MEMORY.md<br/>truncateEntrypointContent()<br/>200-line limit first<br/>25KB byte limit second<br/>build type guidance<br/>build what-not-to-save guidance<br/>build when-to-access guidance"]
+  B --> R["return prompt string<br/>injected into system prompt"]
+
+%% @diagram d008
+flowchart TD
+  A["Stop Hook 触发"] --> B["gate checks (all must pass)<br/>tengu_passport_quail?<br/>isAutoMemoryEnabled()?<br/>isRemoteMode()? [NO]<br/>has agentId()? [NO]"]
+  B -->|inProgress: YES| C["set pendingContext, exit<br/>[after current completes] recursive runExtraction()"]
+  B -->|inProgress: NO| D["continue"]
+  C --> R["runExtraction()"]
+  D --> R
+  R -->|"hasMemoryWritesSince(lastMemoryMessageUuid): YES"| S["advance cursor, skip extraction, exit"]
+  R -->|NO| T["turnsSinceLastExtraction check (tengu_bramble_lintel)"]
+  T -->|not reached| U["skip"]
+  T -->|reached| V["scanMemoryFiles()<br/>formatMemoryManifest()"]
+  V --> W["buildExtractAutoOnlyPrompt() OR buildExtractCombinedPrompt()"]
+  W --> X["runForkedAgent(extract_memories, skipTranscript=true, maxTurns=5)<br/>createAutoMemCanUseTool() [read-only Bash, memory-dir write only]<br/>[may fail, may be canceled]<br/>extractWrittenPaths()"]
+  X --> Y["advance cursor: lastMemoryMessageUuid = last message uuid"]
+  Y --> Z["append 'Saved N memories' (if appendSystemMessage exists)"]
+  Z --> P["process pendingContext (if exists)"]
+
+%% @diagram d009
+flowchart TD
+  A["Watcher trigger OR manual command"] --> S["syncTeamMemory()"]
+  S --> P1["pullTeamMemory(skipEtagCache=true)<br/>check OAuth available? git repo exists?<br/>fetchTeamMemory() [ETag If-None-Match]"]
+  P1 -->|304 Not Modified| N1["no write"]
+  P1 -->|404 Not Found| N2["clear serverChecksums"]
+  P1 -->|may fail| N3["network error"]
+  P1 --> V1["validateTeamMemKey() for each entry<br/>[may throw PathTraversalError]"]
+  V1 --> W1["writeRemoteEntriesToLocal()<br/>validateTeamMemWritePath() for each path<br/>symlink realpath check<br/>skip if content identical (preserve mtime)"]
+  W1 --> R1["refresh serverChecksums from response<br/>clearMemoryFileCaches() [if files written]"]
+  R1 --> P2["pushTeamMemory()"]
+  P2 --> R2["readLocalTeamMemory()<br/>scanForSecrets() [skip files with secrets]<br/>skip files > 250KB<br/>truncate by serverMaxEntries (if known)"]
+  R2 --> H2["calculate localHashes via hashContent()"]
+  H2 --> L2["conflict retry loop: MAX_CONFLICT_RETRIES=2"]
+  L2 --> D2["calculate delta (localHash != serverChecksum)"]
+  D2 -->|delta empty| E2["return success"]
+  D2 -->|delta non-empty| B2["batchDeltaByBytes() [≤200KB per PUT]"]
+  B2 --> U2["uploadTeamMemory() [with If-Match]"]
+  U2 -->|200 OK| O2["update serverChecksums + lastKnownChecksum"]
+  U2 -->|412 Precondition Failed| C2["fetchTeamMemoryHashes() [only hashes, no content]<br/>refresh serverChecksums<br/>retry loop"]
+  U2 -->|413 Payload Too Large| T2["parse extra_details.max_entries<br/>cache to SyncState.serverMaxEntries<br/>return error"]
+  U2 -->|network errors| R3["retry MAX_RETRIES=3 with backoff"]
+  O2 --> F2["return result (may include skippedSecrets)"]
+  C2 --> L2
+  E2 --> F2
+
+%% @diagram d010
+flowchart TD
+  A["Stop Hook 触发"] --> B["executeAutoDream()"]
+  B --> G["gate checks (all must pass)<br/>KAIROS mode? [NO, skip]<br/>isRemoteMode()? [NO, skip]<br/>isAutoMemoryEnabled()?<br/>tengu_onyx_plover?"]
+  G --> T["time gate: readLastConsolidatedAt()<br/>hours since last ≥ minHours (default 24h)?"]
+  T -->|NO| SK["skip"]
+  T -->|YES| TH["scan throttle: lastSessionScanAt<br/>< 10min ago? [YES: skip]"]
+  TH --> SG["sessions gate: listSessionsTouchedSince()<br/>≥ minSessions (default 5) [excluding current]?"]
+  SG -->|NO| SK2["skip"]
+  SG -->|YES| LK["tryAcquireConsolidationLock()<br/>FAILED: skip"]
+  LK --> R["runAutoDream()"]
+  R --> D1["registerDreamTask() [UI progress visible]"]
+  D1 --> D2["buildConsolidationPrompt() [with session list]"]
+  D2 --> D3["runForkedAgent(auto_dream, skipTranscript=true)<br/>createAutoMemCanUseTool() [same as extractMemories]<br/>[with abortController (user may cancel)]<br/>onMessage callback updates DreamTask progress"]
+  D3 --> D4["completeDreamTask()"]
+  D4 --> D5["append 'Improved N memories' (if files changed + appendSystemMessage exists)"]
+  D3 -->|on failure/abort| D6["rollbackConsolidationLock(priorMtime)<br/>rewinds .auto-dream-last mtime for fast retry"]
+
+%% @diagram d011
+flowchart TD
+  A["postSamplingHook 触发"] --> B["gate checks (all must pass)<br/>querySource == repl_main_thread? [NO: skip]<br/>tengu_session_memory?<br/>isAutoCompactEnabled()?<br/>isRemoteMode()? [NO: skip]"]
+  B --> S["shouldExtractMemory(messages)?<br/>initialization threshold: tokenCount ≥ minimumMessageTokensToInit<br/>OR update threshold: token growth ≥ minimumTokensBetweenUpdate<br/>OR toolCalls ≥ toolCallsBetweenUpdates<br/>AND last turn has NO tool calls [safe extraction point]"]
+  S --> F1["setupSessionMemoryFile()<br/>ensure directory exists<br/>file doesn't exist? → write template<br/>clearMemoryFileCaches()<br/>read current content"]
+  F1 --> F2["buildSessionMemoryUpdatePrompt()"]
+  F2 --> F3["runForkedAgent(session_memory)<br/>createMemoryFileCanUseTool() [ONLY Edit the single file]<br/>NO Read/Write/Bash permissions<br/>[may fail]"]
+  F3 --> F4["update lastSummarizedMessageUuid [if safe (no pending tool calls)]"]

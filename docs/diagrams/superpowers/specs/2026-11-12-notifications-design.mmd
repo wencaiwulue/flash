@@ -1,0 +1,228 @@
+%% @diagram d001
+flowchart TD
+  A["useNotifications() Hook"] --> B["addNotification()"]
+  B --> B1["immediate 优先级：立即替换当前，重新计时"]
+  B --> B2["非 immediate：检查 fold、invalidates、去重"]
+  B --> B3["加入队列，触发 processQueue()"]
+  A --> C["removeNotification()"]
+  C --> C1["从队列或当前移除，触发 processQueue()"]
+  A --> D["processQueue()"]
+  D --> D1["当前为空且队列非空：取出最高优先级，设置 timeout"]
+  D --> D2["timeout 到期：清除当前，继续处理队列"]
+  A --> E["AppState: notifications"]
+  E --> E1["current: Notification | null"]
+  E --> E2["queue: Notification[]"]
+
+%% @diagram d002
+flowchart TD
+  A["sendNotification()"] --> B["executeNotificationHooks()：先执行用户配置的 hooks"]
+  A --> C["sendToChannel()"]
+  C -->|auto| C1["自动检测终端类型选择最优方案"]
+  C -->|iterm2| C2["使用 iTerm2 专有通知"]
+  C -->|iterm2_with_bell| C3["iTerm2 通知 + 响铃"]
+  C -->|kitty| C4["使用 Kitty 终端通知"]
+  C -->|ghostty| C5["使用 Ghostty 终端通知"]
+  C -->|terminal_bell| C6["仅响铃（Apple Terminal 降级方案）"]
+  C -->|notifications_disabled| C7["完全禁用"]
+
+%% @diagram d003
+flowchart TD
+  A["collapseBackgroundBashNotifications()"] --> B1["fullscreen 模式检查：非 fullscreen 直接返回"]
+  A --> B2["verbose 模式检查：verbose 直接返回"]
+  A --> B3["扫描消息序列"]
+  B3 --> C1["识别连续的完成后台 bash 任务通知"]
+  B3 --> C2["单条任务：原样保留"]
+  B3 --> C3["N 条任务（N>1）：合成为单条 'N background commands completed' 通知"]
+
+%% @diagram d004
+flowchart TD
+  A["addNotification(notification)"] --> B["如果 immediate"]
+  B -->|是| C["清除当前 timeout（如果存在）"]
+  C --> C1["保存原 current（如果存在且非 immediate）"]
+  C1 --> C2["设置新 notification 为 current"]
+  C2 --> C3["重新设置 timeout"]
+  C3 --> C4["将原 current 重新入队（过滤 immediate 和被 invalidates 的）"]
+  C4 --> C5["触发 processQueue()"]
+  B -->|否则| D["fold 检查：如果新通知有 fold 函数，检查当前和队列中是否有相同 key 的通知"]
+  D -->|当前匹配| D1["调用 fold(current, new) 更新当前，重置 timeout"]
+  D -->|队列匹配| D2["调用 fold(queued, new) 更新队列项"]
+  D1 --> F["invalidates 处理：从队列移除被 invalidates 的通知；如果 invalidates 当前且当前存在，则清除当前（及其 timeout）"]
+  D2 --> F
+  D -->|无匹配| E["去重检查：检查当前和队列中是否已有相同 key 的通知，有则跳过"]
+  E --> F
+  F --> G["加入队列：将新通知加入队尾"]
+  G --> H["触发 processQueue()"]
+  A --> Z["结束"]
+
+%% @diagram d005
+flowchart TD
+  A["processQueue()"] --> B["如果 current 不为空或队列为空，直接返回"]
+  B --> C["使用 getNext() 从队列取出最高优先级通知"]
+  C --> D["设置 timeout（timeoutMs 或默认 8000ms）"]
+  D --> E["将通知移至 current"]
+  E --> F["timeout 到期时"]
+  F --> F1["再次检查 key 匹配（防止被替换）"]
+  F1 --> F2["清空 current"]
+  F2 --> F3["递归调用 processQueue()"]
+
+%% @diagram d006
+flowchart TD
+  A["sendNotification(title, text)"] --> B["executeNotificationHooks()：先执行用户配置的 hooks"]
+  A --> C["sendToChannel(preferredNotifChannel, title, text)"]
+  C -->|auto| C1["调用 sendAuto()"]
+  C1 --> C1a["检测终端类型：iTerm.app → iterm2；kitty → kitty；ghostty → ghostty；Apple_Terminal → 检查 bell 配置"]
+  C1 --> C1b["选择对应通道发送"]
+  C -->|iterm2| C2["使用 iTerm2 专有通知"]
+  C -->|iterm2_with_bell| C3["iTerm2 通知 + 响铃"]
+  C -->|kitty| C4["使用 Kitty 终端通知"]
+  C -->|ghostty| C5["使用 Ghostty 终端通知"]
+  C -->|terminal_bell| C6["仅响铃"]
+  C -->|notifications_disabled| C7["完全禁用"]
+
+%% @diagram d007
+flowchart TD
+  A["collapseBackgroundBashNotifications(messages)"] --> B1["检查 isFullscreenEnvEnabled()：非 fullscreen 直接返回"]
+  A --> B2["检查 verbose：verbose 直接返回"]
+  A --> B3["扫描消息序列"]
+  B3 --> C1["识别连续的完成后台 bash 任务通知"]
+  C1 --> C1a["消息类型为 user"]
+  C1 --> C1b["内容包含 <task-notification> 标签"]
+  C1 --> C1c["<status> 为 completed"]
+  C1 --> C1d["<summary> 以 BACKGROUND_BASH_SUMMARY_PREFIX 开头"]
+  B3 --> C2["单条任务：原样保留"]
+  B3 --> C3["N 条任务（N>1）：合成为单条 'N background commands completed' 通知"]
+
+%% @diagram d008
+flowchart TD
+  SESS["Claude Code User Session"] --> UI["React UI Layer"]
+  UI --> BN["Banner Notification (single, prioritized)<br/>- immediate (preempts)<br/>- high/medium/low (queued)<br/>- timeout (default 8s, custom)"]
+  UI --> TN["Task Notification (inline in conversation)<br/>- background bash completion<br/>- may be collapsed (fullscreen + non-verbose)"]
+  CTX["Notifications Context (src/context/)<br/>useNotifications() Hook"] --> UI
+  CTX --> ADD["addNotification(notification)<br/>- key (unique, dedupe)<br/>- priority (immediate/high/medium/low)<br/>- text/jsx (content)<br/>- timeoutMs (default 8000)<br/>- invalidates (array of keys)<br/>- fold (function for merging)"]
+  CTX --> REM["removeNotification(key)"]
+  CTX --> ST["Internal State:<br/>current: Notification | null (displayed now)<br/>queue: Notification[] (prioritized, FIFO same priority)<br/>currentTimeoutId: number | null (closure-scoped module)"]
+  CTX --> KF["Key Functions:<br/>- processQueue() [select next, set timeout]<br/>- getNext() [select highest priority, FIFO same priority]<br/>- immediate handling [preempt current, requeue non-immediate]<br/>- fold handling [merge same key, reset timeout]<br/>- invalidates handling [remove specified keys]"]
+  CTX --> HK["Notification Hooks (src/hooks/notifs/)<br/>useStartupNotification()<br/>useFastModeNotification()<br/>useRateLimitWarningNotif()<br/>useSettingsErrorsNotif()<br/>...more hooks...<br/>ALL hooks check: getIsRemoteMode() → YES: skip"]
+  CTX --> OS["OS Notifier (src/services/)<br/>sendNotification()<br/>sendToChannel()<br/>sendAuto()<br/>Channels:<br/>- auto<br/>- iterm2<br/>- iterm2_with_bell<br/>- kitty<br/>- ghostty<br/>- terminal_bell<br/>- notifications_disabled<br/>Apple Terminal: check bell conf if disabled send bell (triggers Dock badge!)"]
+  CTX --> PU["PushNotificationTool<br/>PushNotification Tool (webhook)<br/>Input:<br/>- message<br/>- title (opt)<br/>- url (opt)<br/>Output:<br/>- deliveredVia<br/>- message<br/>Fail: throws, no auto-degrade<br/>Environment: CLAUDE_NOTIFICA TION_WEBHOOK_URL<br/>Timeout: 10s"]
+  OS --> CB["Task Notification Collapsing<br/>(src/utils/collapseBackgroundBashNotifications.ts)<br/>collapseBackgroundBashNotifications(messages, verbose)<br/>- checks: isFullscreenEnvEnabled()? && !verbose?<br/>- identifies: continuous task-notification with status=compl<br/>- single: passes through<br/>- N>1: synthesizes 'N background commands completed'"]
+  SESS --> APPST["App State Store<br/>notifications: { current: Notification | null, queue: Notification[] }"]
+  SESS --> CFG["Configuration & Gates<br/>- getIsRemoteMode() [disables banners]<br/>- preferredNotifChannel (user config)<br/>- CLAUDE_NOTIFICATION_WEBHOOK_URL (env var)"]
+  SESS --> EXT1["Terminal (iTerm2/<br/>Kitty/Ghostty/<br/>Apple Terminal)<br/>- native notifs<br/>- bell<br/>- Dock badge"]
+  SESS --> EXT2["Webhook Endpoint (if configured)<br/>(user-provided URL, POST JSON)<br/>Timeout: 10s<br/>No auto-retry<br/>No auto-degrade (throws on fail)"]
+
+%% @diagram d009
+flowchart TD
+  A["addNotification(notification)"] --> B["Is priority == 'immediate'?"]
+  B -->|YES| C["clear currentTimeoutId (if exists)"]
+  C --> C1["save oldCurrent = current (if exists && oldCurrent.priority != 'immediate')"]
+  C1 --> C2["set current = new notification"]
+  C2 --> C3["set new timeout (notification.timeoutMs || 8000)"]
+  C3 --> C4["filter queue: remove 'immediate' priority + remove invalidated keys"]
+  C4 --> C5["if oldCurrent exists:<br/>add oldCurrent to queue (front? back? FIFO)"]
+  C5 --> C6["trigger processQueue()"]
+  C6 --> C7["exit"]
+  B -->|NO| D["Does notification have a 'fold' function?"]
+  D -->|YES| E["check if current.key == notification.key?"]
+  E -->|YES| E1["current = fold(current, notification)"]
+  E1 --> E2["reset timeout (clear + set new)"]
+  E2 --> E3["exit"]
+  E -->|NO| F["check queue for any item.key == notification.key?"]
+  F -->|YES| F1["queueItem = fold(queueItem, notification)"]
+  F1 --> F2["exit"]
+  F -->|NO| G["continue to dedupe"]
+  D -->|NO| G
+  G --> H["Dedupe check:<br/>current.key == notification.key? → YES: skip, exit<br/>any queueItem.key == notification.key? → YES: skip, exit<br/>NO: continue"]
+  H --> I["Invalidates handling:<br/>notification.invalidates exists?<br/>YES: for each key in invalidates:<br/>- remove from queue<br/>- if current.key == key: clear currentTimeoutId, set current = null<br/>NO: continue"]
+  I --> J["Add notification to queue (tail, FIFO same priority)"]
+  J --> K["trigger processQueue()"]
+
+%% @diagram d010
+flowchart TD
+  A["processQueue()"] --> B["current != null?"]
+  B -->|YES| B1["exit (wait for timeout)"]
+  B -->|NO| C["queue is empty?"]
+  C -->|YES| C1["exit"]
+  C -->|NO| D["nextNotification = getNext()<br/>selects highest priority (immediate > high > medium > low)<br/>same priority: FIFO (first in queue first out)"]
+  D --> E["set current = nextNotification"]
+  E --> F["remove nextNotification from queue"]
+  F --> G["set currentTimeoutId = setTimeout(callback, delay: notification.timeoutMs || 8000)"]
+  G --> X["exit"]
+  G --> H["callback: check if current.key == nextNotification.key?"]
+  H -->|YES| H1["current = null"]
+  H1 --> H2["recursive processQueue()"]
+  H -->|NO| H3["do nothing (was replaced)"]
+
+%% @diagram d011
+flowchart TD
+  A["sendNotification(title, text)"] --> B["executeNotificationHooks() [user-configured hooks first]"]
+  A --> C["sendToChannel(preferredNotifChannel || 'auto', title, text)"]
+  C --> D["channel == 'auto'?"]
+  D -->|YES| E["detect terminal type from env.TERM_PROGRAM / env.TERM"]
+  E --> F["iTerm.app?"]
+  F -->|YES| F1["channel = 'iterm2'"]
+  E --> G["kitty?"]
+  G -->|YES| G1["channel = 'kitty'"]
+  E --> H["ghostty?"]
+  H -->|YES| H1["channel = 'ghostty'"]
+  E --> I["Apple_Terminal?"]
+  I -->|YES| J["isAppleTerminalBellDisabled()?"]
+  J -->|YES| J1["channel = 'terminal_bell' (sends bell to trigger Dock badge!)"]
+  J -->|NO| J2["channel = 'iterm2' (or other?)"]
+  J --> J3["[isAppleTerminalBellDisabled() may fail, returns false]"]
+  E --> K["[fallthrough to channel-specific handling]"]
+  D -->|NO| L["use specified channel"]
+  F1 --> M["Channel-specific handling:"]
+  G1 --> M
+  H1 --> M
+  J1 --> M
+  J2 --> M
+  K --> M
+  L --> M
+  M --> M1["'iterm2': use iTerm2 proprietary notification"]
+  M --> M2["'iterm2_with_bell': iTerm2 notif + bell"]
+  M --> M3["'kitty': use Kitty terminal notif"]
+  M --> M4["'ghostty': use Ghostty terminal notif"]
+  M --> M5["'terminal_bell': send bell character (\\a)"]
+  M --> M6["'notifications_disabled': do nothing"]
+  M --> M7["[unknown channel]: do nothing"]
+  M --> M8["All wrapped in try/catch: any error → returns 'error' string, no throw"]
+
+%% @diagram d012
+flowchart TD
+  A["collapseBackgroundBashNotifications(messages, verbose)"] --> B["isFullscreenEnvEnabled()?"]
+  B -->|NO| B1["return original messages"]
+  B -->|YES| C["verbose?"]
+  C -->|YES| C1["return original messages"]
+  C -->|NO| D["scan messages to identify continuous runs:<br/>for each message:<br/>├─ is user message?<br/>├─ content.text contains <task-notification>?<br/>├─ extractTag(content.text, 'status') == 'completed'?<br/>├─ extractTag(content.text, 'summary') starts with BACKGROUND_BASH_SUMMARY_PREFIX?<br/>├─ [monitor events explicitly excluded]<br/>└─ [agent/workflow notifications excluded]"]
+  D --> E["process identified runs:"]
+  E -->|single message| E1["pass through unchanged"]
+  E -->|N messages (N>1)| E2["synthesize single message:<br/>copy original message properties<br/>replace content with:<br/><task-notification><status>completed</status><summary>N background commands completed</summary></task-notification>"]
+  E --> F["return new messages array (original unchanged)"]
+
+%% @diagram d013
+flowchart TD
+  A["PushNotificationTool.call(input, context)"] --> B["input: { message (required), title (optional), url (optional) }"]
+  B --> C["process.env.CLAUDE_NOTIFICATION_WEBHOOK_URL exists?"]
+  C -->|YES| D["prepare payload: { text, title?, url? }"]
+  D --> E["POST to webhook URL<br/>timeout: 10s<br/>supports context.abortController.signal<br/>validateStatus: returns true always (we check HTTP status)"]
+  E -->|HTTP status <200 or >=300| F["FAILURE<br/>THROW Error (no auto-degrade!)<br/>prompt requires: 'Delivery failures are reported and must not be described as sent'"]
+  E -->|SUCCESS| G["return { message: 'Notification delivered by webhook', deliveredVia: 'webhook' }"]
+  C -->|NO| H["context.sendOSNotification exists?"]
+  H -->|YES| I["call context.sendOSNotification(title, message)"]
+  I --> J["return { message: 'Notification delivered by os', deliveredVia: 'os' }"]
+  H -->|NO| K["THROW Error: 'No notification adapter is configured'"]
+  A --> L["[tool renders no message in conversation: renderToolUseMessage() returns null]"]
+
+%% @diagram d014
+flowchart TD
+  A["use[X]Notification()"] --> B["getIsRemoteMode()?"]
+  B -->|YES| B1["return immediately (NO BANNERS IN REMOTE MODE!)"]
+  B -->|NO| C["[optional] useStartupNotification(compute) wrapper:"]
+  C --> C1["mount → check getIsRemoteMode() → YES: skip"]
+  C --> C2["hasRunRef? → YES: skip"]
+  C --> C3["call compute() → may return Notification / Notification[] / null"]
+  C3 --> C4["addNotification() for each"]
+  C4 --> C5["hasRunRef = true"]
+  A --> D["[or direct useEffect listening to state changes]"]
+  D --> D1["when condition met → addNotification(...)"]

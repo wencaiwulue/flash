@@ -1,0 +1,97 @@
+%% @diagram d001
+flowchart TD
+  T["flash 进程内消息路由"] --> A["ADDRESS RESOLUTION"]
+  A --> P["parseAddress(input)"]
+  P --> U["uds:<br/>scheme"]
+  P --> B["bridge:<br/>scheme"]
+  P --> L["/path<br/>(legacy)"]
+  P --> N["teammate<br/>name"]
+  T --> C["controlMessageCompat.ts: no state (pure normalize())"]
+
+%% @diagram d002
+flowchart TD
+  F1["Address Resolution Flow (Main + Legacy)"] --> P1["parseAddress(input: string)"]
+  P1 --> Q1["input starts with 'uds'?"]
+  Q1 -->|Yes| R1["return { scheme: 'uds', target: input.slice(4) }"]
+  Q1 -->|No| Q2["input starts with 'bridge'?"]
+  Q2 -->|Yes| R2["return { scheme: 'bridge', target: input.slice(7) }"]
+  Q2 -->|No| Q3["input starts with '/'?"]
+  Q3 -->|Yes| R3["return { scheme: 'uds', target: input } (LEGACY COMPAT)"]
+  Q3 -->|No| R4["return { scheme: 'other', target: input } (teammate name)"]
+  F2["Command Queue Enqueue Flow (Priority + FIFO)"] --> E1["enqueue(command: QueuedCommand, priority?: QueuePriority)"]
+  E1 --> E2["const finalPriority = priority ?? 'next'"]
+  E2 --> E3["const clonedCommand = { ...command, priority: finalPriority }"]
+  E3 --> E4["commandQueue.push(clonedCommand) → NO SORT, INSERT AT END (preserves FIFO)"]
+  E4 --> E5["logOperation('enqueue', command.content) → write to session storage"]
+  E5 --> E6["notifySubscribers()"]
+  E6 --> E7["snapshot = Object.freeze([...commandQueue]) → NEW ARRAY EVERY TIME"]
+  E6 --> E8["queueChanged.emit() → notify React subscribers"]
+  E7 --> E9["Done (FIFO within same priority, dequeue will scan for highest priority)"]
+  E8 --> E9
+  F3["Command Queue Dequeue Flow (Priority Scan + FIFO)"] --> D1["dequeue(filter?: (cmd: QueuedCommand) => boolean)"]
+  D1 --> D2["let bestIndex: number | undefined = undefined<br/>let bestPriority: number = Infinity"]
+  D2 --> D3["for i from 0 to commandQueue.length - 1"]
+  D3 --> D4["cmd = commandQueue[i]"]
+  D4 --> D5["filter provided AND filter(cmd) === false? → skip"]
+  D5 --> D6["priorityNum = PRIORITY_ORDER[cmd.priority]<br/>('now' → 0, 'next' → 1, 'later' → 2)"]
+  D6 --> D7["priorityNum < bestPriority?"]
+  D7 -->|Yes| D8["bestPriority = priorityNum, bestIndex = i"]
+  D7 -->|No (same priority)| D9["keep earlier index (FIFO)"]
+  D8 --> D10["bestIndex === undefined?"]
+  D9 --> D10
+  D10 -->|Yes| D11["return undefined (no match)"]
+  D10 -->|No| D12["const [removedCmd] = commandQueue.splice(bestIndex, 1)"]
+  D12 --> D13["logOperation('dequeue', removedCmd.content)"]
+  D13 --> D14["notifySubscribers() → new snapshot, emit signal"]
+  D14 --> D15["return removedCmd"]
+  F4["Mailbox Send Flow (Waiters First, No Priority)"] --> M1["mailbox.send(msg: Message)"]
+  M1 --> M2["_revision++"]
+  M2 --> M3["for waiter in waiters (in registration order)"]
+  M3 --> M4["waiter.fn(msg) === true? → MATCH"]
+  M4 -->|MATCH| M5["remove waiter from waiters array"]
+  M5 --> M6["waiter.resolve(msg)"]
+  M6 --> M7["changed.emit()"]
+  M7 --> M8["RETURN (no queueing, no further waiters checked)"]
+  M4 -->|No match| M9["continue to next waiter"]
+  M9 --> M3
+  M4 -->|no waiter matched| M10["queue.push(msg)"]
+  M10 --> M11["changed.emit()"]
+  M11 --> M12["Done"]
+  F5["Control Message Normalization Flow (Receive-Side Only)"] --> N1["normalizeControlMessageKeys(obj: unknown)"]
+  N1 --> N2["obj === null OR typeof obj !== 'object'?"]
+  N2 -->|Yes| N3["return obj (no change)"]
+  N2 -->|No (it's an object)| N4["const record = obj as Record<string, unknown>"]
+  N4 --> N5["'requestId' in record AND NOT 'request_id' in record?"]
+  N5 -->|Yes| N6["record.request_id = record.requestId<br/>delete record.requestId"]
+  N5 -->|check nested response regardless| N7["'response' in record AND record.response !== null AND typeof record.response === 'object'?"]
+  N6 --> N7
+  N7 -->|Yes| N8["normalizeControlMessageKeys(record.response) (RECURSION)"]
+  N7 --> N9["return obj (mutated in place, or same reference if no change)"]
+  N8 --> N9
+  N9 --> N10["NOTE: snake_case key takes precedence — if both 'request_id' AND 'requestId' are present, do nothing (keeps snake_case, ignores camelCase)"]
+  F6["Failure Modes (No Persistence, Best Effort)<br/>• Command queue: no size limit → can grow unbounded<br/>• Command queue: no persistence → process crash → queue lost<br/>• Mailbox: no persistence → process crash → queue/waiters lost<br/>• Mailbox receive(): no timeout → Promise can hang forever<br/>• Address parseAddress(): no validation → bad path/name fails later at send time<br/>• Control message normalize(): only handles 'requestId' → other keys may need future fixes<br/>• React snapshot: new array every mutation → small GC pressure but safe<br/>• Priority starvation: 'later' may never run if constant 'next' messages"]
+
+%% @diagram d003
+flowchart TD
+  A["输入地址字符串"] --> B["检查前缀 (uds:/bridge:)"]
+  B -->|匹配| C["返回 { scheme, target }"]
+  B -->|不匹配| D["检查是否 / 开头"]
+  D -->|是| E["视为 uds 方案"]
+  D -->|否| F["视为团队成员名称或旧式路径"]
+
+%% @diagram d004
+flowchart TD
+  A["命令入队（用户输入/通知/通道消息）"] --> B["分配优先级（默认 next）"]
+  B --> C["插入队列正确位置（按优先级 + FIFO）"]
+  C --> D["触发变更通知"]
+  D --> E["消费者 dequeue()（按优先级顺序）"]
+  E --> F["处理命令"]
+  F --> G["可编辑命令可通过 popAllEditable() 拉回"]
+
+%% @diagram d005
+flowchart TD
+  A["send(msg)"] --> B["尝试匹配等待者（predicate 匹配）"]
+  B -->|匹配| C["唤醒等待者，直接传递"]
+  B -->|不匹配| D["入队"]
+  D --> E["触发变更信号"]
+  E --> F["后续 receive()/poll() 可获取"]
