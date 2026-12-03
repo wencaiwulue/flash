@@ -1,0 +1,90 @@
+%% @diagram d001
+flowchart TD
+  A["启动"] --> B["getAllMcpConfigs()<br/>enterprise配置检查 → 如果存在，只使用enterprise<br/>加载user配置<br/>加载project配置(遍历目录树)<br/>加载local配置<br/>加载plugins → getPluginMcpServers<br/>加载claude.ai → fetchClaudeAIMcpConfigsIfEligible<br/>去重: dedupPluginMcpServers、dedupClaudeAiMcpServers<br/>应用企业策略过滤"]
+  B --> C["getMcpToolsCommandsAndResources(onConnectionAttempt)<br/>区分disabled服务器 → 直接通知，不连接<br/>区分needs-auth缓存 → 跳过连接，提供McpAuthTool<br/>分本地/远程两个pMap池并发连接<br/>本地: stdio/sdk，3并发<br/>远程: sse/http/ws，20并发"]
+  C --> S["对每个服务器:"]
+  S --> D["connectToServer(name, config)<br/>根据type创建transport<br/>Client.connect(transport)<br/>设置onerror/onclose回调<br/>返回ConnectedMCPServer"]
+  S --> E["fetchToolsForClient(client)<br/>client.request({method: 'tools/list'})"]
+  S --> F["fetchResourcesForClient(client)<br/>client.request({method: 'resources/list'})"]
+  S --> G["fetchCommandsForClient(client)<br/>client.request({method: 'prompts/list'})"]
+  D --> H["onConnectionAttempt({client, tools, commands, resources})"]
+  E --> H
+  F --> H
+  G --> H
+  H --> I["完成: tengu_mcp_tools_commands_loaded事件"]
+
+%% @diagram d002
+flowchart TD
+  A["MCPTool.call(args, context)"] --> B["ensureConnectedClient(client)<br/>SDK type: 直接返回<br/>其他: 从memoize缓存获取或重连"]
+  B --> C["callMCPToolWithUrlElicitationRetry({client, tool, args, ...})<br/>设置toolUseId元数据<br/>处理elicitation (OAuth/UI)<br/>重试McpSessionExpiredError<br/>返回transformed结果"]
+  C --> D["transformMCPResult(result, tool, name)<br/>toolResult → string<br/>structuredContent → JSON string + schema<br/>contentArray → transformed ContentBlockParam[]"]
+
+%% @diagram d003
+flowchart TD
+  A["disconnected"] -->|connectToServer| B["connecting"]
+  B -->|正常连接，获取tools/resources| C["connected"]
+  C -->|onclose| D["disconnected (清除memoize缓存)"]
+  B -->|连接/初始化失败，保留error| E["failed"]
+  E -->|reconnectMcpServerImpl| B
+  B -->|401 Unauthorized，缓存15分钟| F["needs-auth"]
+  F -->|"McpAuthTool → performMCPOAuthFlow → [reconnect]"| B
+  B -->|用户禁用，不尝试连接| G["disabled"]
+
+%% @diagram d004
+flowchart TD
+  A["1. Discovery阶段<br/>fetchAuthServerMetadata(authServerMetadataUrl)<br/>或 RFC 9728 → RFC 8414发现<br/>或回退直接MCP服务器路径发现<br/>保存discoveryState (仅URL，非完整metadata，避免keychain溢出)"] --> B["2. PKCE准备<br/>state(): 生成随机state<br/>codeVerifier(): 生成code_verifier<br/>保存codeVerifier"]
+  B --> C["3. 授权重定向<br/>redirectToAuthorization(authUrl)<br/>调用onAuthorizationUrl回调<br/>若handleRedirection=true，打开浏览器<br/>保存stepUpScope (若来自403 insufficient_scope)"]
+  C --> D["4. 回调接收<br/>本地HTTP服务器监听/callback<br/>验证state匹配<br/>接收code或error<br/>5分钟超时保护"]
+  D --> E["5. Token交换<br/>sdkAuth(provider, { serverUrl, authorizationCode, resourceMetadataUrl })<br/>调用tokens()获取access_token/refresh_token<br/>saveTokens持久化到keychain"]
+  E --> F["6. 抢先刷新 (tokens()路径)<br/>检查expiresAt ≤ 5分钟<br/>是 → refreshAuthorization()<br/>跨进程锁: lockfile防止并发刷新<br/>双重检查: 锁后再次读取keychain<br/>指数退避重试: 1s/2s/4s，最多3次"]
+  F --> G["7. Step-up检测 (403 insufficient_scope)<br/>wrapFetchWithStepUpDetection包装fetch<br/>检测403 + WWW-Authenticate: scope=...<br/>markStepUpPending(scope)<br/>下次tokens()省略refresh_token → SDK触发PKCE重新授权"]
+
+%% @diagram d005
+flowchart TD
+  A["条件: serverConfig.oauth.xaa === true && CLAUDE_CODE_ENABLE_XAA === true"] --> B["流程:<br/>1. acquireIdpIdToken() 从IdP获取id_token (或从缓存读取)<br/>2. discoverOidc(idpIssuer) 发现IdP的token endpoint<br/>3. performCrossAppAccess() 执行RFC 8693 token交换<br/>id_token → AS的access_token<br/>无需浏览器交互<br/>4. 保存tokens，同标准OAuth"]
+  B --> C["静默刷新路径 (ClaudeAuthProvider.tokens()):<br/>无refresh_token但有cached id_token<br/>触发xaaRefresh()<br/>静默获取新access_token"]
+
+%% @diagram d006
+flowchart TD
+  A["1. 模型调用mcp__<serverName>__authenticate"] --> B["2. createMcpAuthTool.call()执行"]
+  B --> C["3. 检查配置类型<br/>claudeai-proxy → unsupported (使用MCPRemoteServerMenu)<br/>非sse/http → unsupported (手动认证)<br/>sse/http → 继续"]
+  C --> D["4. 启动performMCPOAuthFlow，skipBrowserOpen=true"]
+  D --> E["5. 通过onAuthorizationUrl回调捕获authUrl"]
+  E --> F["6. 立即返回authUrl给模型"]
+  F --> G["7. 后台等待OAuth完成<br/>成功 → clearMcpAuthCache<br/>→ reconnectMcpServerImpl<br/>→ 前缀替换: 移除mcp__<serverName>__*<br/>→ 插入真实工具<br/>失败 → 记录日志，保留needs-auth状态"]
+
+%% @diagram d007
+flowchart TD
+  A["getMcpToolsCommandsAndResources<br/>getAllMcpConfigs() 获取配置<br/>区分disabled → 直接返回DisabledMCPServer<br/>区分needs-auth缓存 → 跳过连接，创建McpAuthTool<br/>分本地/远程pMap并发连接<br/>本地: stdio/sdk，3并发<br/>远程: sse/http/ws/sse-ide/ws-ide/claudeai-proxy，20并发"] --> B["对每个connected服务器:<br/>fetchToolsForClient()<br/>client.request({ method: 'tools/list' })<br/>名称规范化: mcp__<server>__<tool><br/>描述截断: 最大2048字符<br/>包装为MCPTool<br/>fetchResourcesForClient()<br/>client.request({ method: 'resources/list' })<br/>附加server字段<br/>fetchCommandsForClient()<br/>client.request({ method: 'prompts/list' })<br/>包装为PromptTool"]
+  B --> C["IDE工具过滤: 仅保留mcp__ide__executeCode/mcp__ide__getDiagnostics<br/>ListMcpResourcesTool/ReadMcpResourceTool去重: 仅添加一次"]
+  C --> D["emit tengu_mcp_tools_commands_loaded事件"]
+
+%% @diagram d008
+flowchart TD
+  A["callMCPToolWithUrlElicitationRetry<br/>设置toolUseId元数据<br/>调用工具<br/>捕获ElicitRequest<br/>runElicitationHooks处理<br/>OAuth elicitation → 触发认证流程<br/>其他elicitation → 按hook处理<br/>重试最多MAX_SESSION_RETRIES次<br/>返回转换结果"]
+
+%% @diagram d009
+flowchart TD
+  CFG["MCP 配置层（多源聚合）<br/>Enterprise Config (独占) → Local → Project → User → Plugin → ClaudeAI (优先级排序)<br/>dedupPluginMcpServers / dedupClaudeAiMcpServers (内容签名去重)"] --> CM["连接管理器（memoize + LRU + 批处理）<br/>connectToServer: memoize (key: serverCacheKey)<br/>fetchToolsForClient: memoizeWithLRU (size: 20)<br/>getMcpToolsCommandsAndResources: pMap调度<br/>本地 (stdio/sdk): 3并发<br/>远程 (sse/http/ws/...): 20并发"]
+  CM --> ST["stdio 传输<br/>子进程 + stderr捕获 (64MB 上限)<br/>SIGINT→SIGTERM→SIGKILL escalator"]
+  CM --> HT["sse/http/ws 传输<br/>ClaudeAuthProvider<br/>OAuth 2.0 / XAA<br/>token 缓存 + 跨进程锁刷新"]
+  CM --> SDK["SDK in-process<br/>SdkControlClient Transport<br/>(无网络/子进程)"]
+  ST --> AG["能力聚合层（工具/资源/Prompts）<br/>工具名称规范化: mcp__${server}__${tool} (SDK可选跳过前缀)<br/>工具描述截断: 2048字符上限<br/>ListMcpResourcesTool/ReadMcpResourceTool去重"]
+  HT --> AG
+  SDK --> AG
+  AG --> AU["认证缓存层（needs-auth 状态 15分钟 TTL）<br/>~/.claude-code/mcp-needs-auth-cache.json (文件持久化)<br/>McpAuthTool 伪工具（替代真实工具）"]
+
+%% @diagram d010
+flowchart TD
+  A["Claude Code 启动"] --> B["getAllMcpConfigs()<br/>检查企业配置（存在则独占）<br/>加载 user/project/local/plugin/claudeai 配置<br/>dedupPluginMcpServers/dedupClaudeAiMcpServers<br/>应用企业策略过滤"]
+  B --> C["getMcpToolsCommandsAndResources(onConnectionAttempt)"]
+  C --> D["遍历服务器（pMap分池并发）"]
+  D -->|disabled 服务器| D1["直接通知，不连接"]
+  D -->|needs-auth 缓存命中（15分钟TTL内）| D2["跳过连接，创建McpAuthTool"]
+  D -->|需要连接的服务器| E["connectToServer(name, config) [memoize]<br/>type==='sdk' → 特殊处理，跳过connectToServer<br/>其他类型 → 创建对应 Transport<br/>Client.connect(transport)<br/>设置 onerror/onclose 回调<br/>初始化会话"]
+  E --> F["fetchToolsForClient(client) [memoizeWithLRU, size=20]<br/>fetchResourcesForClient(client) [memoizeWithLRU, size=20]<br/>fetchCommandsForClient(client) [memoizeWithLRU, size=20]"]
+  F --> G["名称规范化，工具描述截断（2048字符）"]
+  G --> H["onConnectionAttempt({client, tools, commands, resources})"]
+  H --> I["IDE工具过滤"]
+  I --> J["ListMcpResourcesTool/ReadMcpResourceTool去重"]
+  J --> K["emit tengu_mcp_tools_commands_loaded"]

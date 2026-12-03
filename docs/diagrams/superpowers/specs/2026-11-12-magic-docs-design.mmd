@@ -1,0 +1,91 @@
+%% @diagram d001
+flowchart TD
+  LOOP["flash 主进程"] --> TP["FILE READ TRIGGER POINTS (auto-discovery only)<br/>User asks to read a file with Read tool<br/>Agent reads a file during normal execution"]
+  TP --> FR["FileReadTool.call()<br/>(checks file contents for # MAGIC DOC header)"]
+  FR --> DM["detectMagicDocHeader()<br/>matches /^# MAGIC DOC:/<br/>extracts title<br/>checks for *instructions*"]
+  DM -->|header found| RM["registerMagicDoc()<br/>add to trackedDocs Map (path → info)"]
+  DM -->|header not found| SK["skip (no tracking)"]
+  PT["POST-SAMPLING TRIGGER (idle update only)<br/>after assistant completes turn<br/>NO tool calls in last turn → IDLE → update<br/>tool calls present → BUSY → skip update"] --> UM["updateMagicDocs()<br/>(sequential: one doc at a time)"]
+  UM -->|trackedDocs not empty| UP["for each doc in map:<br/>updateMagicDoc(doc)"]
+  UM -->|trackedDocs empty| NO["no-op"]
+  UP --> UD["updateMagicDoc(doc):<br/>1. clone FileStateCache → delete doc path → avoid dedup<br/>2. FileReadTool.call(doc.path, clonedCache) → fresh read<br/>3. re-detect header → if missing: remove from trackedDocs<br/>4. buildMagicDocsUpdatePrompt(docContents, docPath, title)<br/>5. load custom prompt from ~/.claude/magic-docs/prompt.md (if exists)<br/>6. substitute variables: {{docContents}}, {{docPath}}, {{docTitle}}<br/>7. runAgent(magic-docs-agent):<br/>canUseTool: only Edit, only this doc path<br/>forkContextMessages: full conversation history<br/>isAsync: true → no user feedback"]
+  UD --> SA["magic-docs sub-agent:<br/>only edits target doc<br/>(silent, no user feedback)"]
+  SA --> CT["CLEAR TRIGGER POINTS:<br/>/clear command → clearSessionCaches() → clearTrackedMagicDocs()<br/>session exit → in-memory Map discarded automatically"]
+  SO["STATE OWNERSHIP:<br/>magic-docs.ts: trackedMagicDocs (Map<AbsolutePath, MagicDocInfo>)<br/>no disk persistence, no cross-session state<br/>FileStateCache clone: per-update, isolated, discarded after use"]
+
+%% @diagram d002
+flowchart TD
+  T1["Magic Doc Discovery Flow (Main + Failure)"]
+  T1 --> A1["User or Agent reads a file via ReadTool"]
+  A1 --> A2["FileReadTool.call({ file_path })"]
+  A2 --> A3["Read file from disk (or cache if fresh)"]
+  A3 --> A4["registerFileReadListener(file_path, content) is called"]
+  A4 --> A5["detectMagicDocHeader(content):<br/>match /^#\\s*MAGIC\\s+DOC:\\s*(.+)$/im<br/>No match → return null → no tracking<br/>Match: extract title (trimmed)<br/>Check next non-empty line for *instructions*<br/>matches /^\\*(.+)\\*$/ → extract instructions<br/>no match → instructions = undefined<br/>return { title, instructions? }"]
+  A5 --> A13{"Header detected?"}
+  A13 -->|No| A14["do nothing"]
+  A13 -->|Yes| A15["registerMagicDoc(file_path):"]
+  A15 --> A16{"already in trackedDocs?"}
+  A16 -->|Yes| A17["do nothing (no overwrite)"]
+  A16 -->|No| A18["trackedDocs.set(file_path, { path: file_path })"]
+  A18 --> A19["Future post-sampling hooks will include this doc"]
+  T2["Magic Doc Update Flow (Main + Failure)"]
+  T2 --> B1["Post-sampling hook fires: updateMagicDocs(context)"]
+  B1 --> B2{"Check querySource === 'repl_main_thread'?"}
+  B2 -->|No| B3["skip (only update from main thread interactions)"]
+  B2 -->|Yes| B4{"Check hasToolCallsInLastAssistantTurn(messages)?"}
+  B4 -->|Yes| B5["skip (user is busy, not idle)"]
+  B4 -->|No| B6{"Check trackedDocs.size > 0?"}
+  B6 -->|No| B7["skip (no docs to update)"]
+  B6 -->|Yes| B8["sequential() wrapper: process ONE DOC AT A TIME (prevents concurrent edit conflicts)"]
+  B8 --> B9["For each doc in trackedDocs:"]
+  B9 --> B10["updateMagicDoc(docInfo, context):"]
+  B10 --> B11["Clone FileStateCache:<br/>const clonedCache = cloneFileStateCache(toolUseContext.readFileState)<br/>clonedCache.delete(docInfo.path) → FORCE FRESH READ, no dedup<br/>clonedToolUseContext = { ...toolUseContext, readFileState: clonedCache }"]
+  B11 --> B12["FileReadTool.call({ file_path: docInfo.path }, clonedToolUseContext)"]
+  B12 --> B14["Success<br/>currentDoc = content"]
+  B12 --> B13["FAILED (ENOENT, EACCES, etc.)<br/>trackedDocs.delete(docInfo.path)<br/>return (silent, no user feedback)"]
+  B14 --> B15{"Re-detect header: detectMagicDocHeader(currentDoc)"}
+  B15 -->|header GONE| B16["trackedDocs.delete(docInfo.path)<br/>return (silent, no user feedback)"]
+  B15 -->|Header still present| B17["{ title, instructions? } = result"]
+  B17 --> B18["buildMagicDocsUpdatePrompt(currentDoc, docInfo.path, title, instructions?)"]
+  B18 --> B19{"Try to load custom prompt: ~/.claude/magic-docs/prompt.md"}
+  B19 -->|file exists| B20["read and use as template"]
+  B19 -->|No| B21["use built-in template"]
+  B20 --> B22["substituteVariables(template, variables):<br/>{{docContents}} → currentDoc<br/>{{docPath}} → docInfo.path<br/>{{docTitle}} → title<br/>{{customInstructions}} → (if instructions present: add block)<br/>SINGLE PASS ONLY (no double-substitution)"]
+  B21 --> B22
+  B22 --> B23["finalPrompt = built-in preamble + substituted template + built-in postamble"]
+  B23 --> B24["runAgent(agentDefinition, promptMessages, options):<br/>agentDefinition: getMagicDocsAgent()<br/>tools: only [FILE_EDIT_TOOL_NAME]<br/>canUseTool: (toolName, toolArgs) => toolName === FILE_EDIT_TOOL_NAME && toolArgs.path === docInfo.path<br/>model: sonnet<br/>promptMessages: [createUserMessage(finalPrompt)]<br/>forkContextMessages: messages (FULL CONVERSATION HISTORY)<br/>isAsync: true (SILENT, no user feedback)<br/>querySource: 'magic-docs'"]
+  B24 --> B25["Sub-agent runs, may call Edit on target doc (only)"]
+  B25 --> B26["Stream consumed silently → NO USER NOTIFICATION"]
+  B26 --> B27["Done (next doc in sequence, if any)"]
+  FM["Failure Modes (All Silent)<br/>File deleted: read fails → trackedDocs.delete() → silent<br/>File permissions changed: read fails → trackedDocs.delete() → silent<br/>User manually removed header: re-detect fails → trackedDocs.delete() → silent<br/>Sub-agent Edit fails: runAgent handles → no user feedback<br/>Sub-agent produces bad Edit: edit fails → no user feedback<br/>Conversation history too long: may hit token limit → silent failure<br/>Custom prompt template has syntax error: fallback to built-in → silent<br/>$VAR in docContents: single-pass substitution prevents issues<br/>{{var}} in docContents: single-pass substitution prevents issues"]
+
+%% @diagram d003
+flowchart TD
+  A["用户/代理调用 Read 工具"] --> B["FileReadTool.call() 执行读取"]
+  B --> C["触发 registerFileReadListener 回调<br/>参数: (filePath: string, content: string)"]
+  C --> D["detectMagicDocHeader(content)<br/>匹配 /^#\\s*MAGIC\\s+DOC:\\s*(.+)$/im<br/>检查后续行是否有 * <指令> * 斜体行<br/>返回 { title, instructions? } 或 null"]
+  D --> E["如果是 Magic Doc → registerMagicDoc(filePath)<br/>trackedMagicDocs.set(filePath, { path: filePath })<br/>(仅在未跟踪时添加)"]
+
+%% @diagram d004
+flowchart TD
+  A["registerPostSamplingHook 触发"] --> B["updateMagicDocs(context) 检查条件<br/>querySource === 'repl_main_thread'?<br/>hasToolCallsInLastAssistantTurn(messages)?<br/>trackedMagicDocs.size > 0?"]
+  B --> C["sequential() 串行处理每个文档"]
+  C --> D["updateMagicDoc(docInfo, context)<br/>克隆缓存 + 删除目标文件条目<br/>FileReadTool.call({ file_path })<br/>成功 → currentDoc = content<br/>失败 (ENOENT/EACCES) → trackedMagicDocs.delete(path) → return<br/>detectMagicDocHeader(currentDoc)<br/>无 header → trackedMagicDocs.delete(path) → return<br/>buildMagicDocsUpdatePrompt(...)<br/>runAgent() 启动 magic-docs 子代理<br/>agentDefinition: getMagicDocsAgent()<br/>promptMessages: [createUserMessage(userPrompt)]<br/>forkContextMessages: messages (完整对话历史)<br/>canUseTool: 仅允许 Edit 且仅该路径<br/>isAsync: true<br/>querySource: 'magic_docs'<br/>for await 消费消息流 → 静默完成"]
+
+%% @diagram d005
+flowchart TD
+  A["buildMagicDocsUpdatePrompt(docContents, docPath, docTitle, instructions?)"] --> B["loadMagicDocsPrompt()<br/>尝试读取 ~/.claude/magic-docs/prompt.md<br/>不存在/失败 → 使用 getUpdatePromptTemplate() 内置模板"]
+  B --> C["构造 customInstructions 块 (如果有)"]
+  C --> D["substituteVariables(template, variables)<br/>单轮正则: /\\{\\{(\\w+)\\}\\}/g<br/>变量: docContents, docPath, docTitle, customInstructions<br/>直接返回值，不使用 $ 反向引用"]
+  D --> E["返回最终提示字符串"]
+
+%% @diagram d006
+flowchart TD
+  A["CLI 启动"] --> B["startBackgroundHousekeeping()<br/>void initMagicDocs()<br/>void initSkillImprovement()<br/>initAutoDream()<br/>void autoUpdateMarketplacesAndPluginsInBackground()<br/>(EXTRACT_MEMORIES) extractMemoriesModule.initExtractMemories()<br/>(LODESTONE + 交互) ensureDeepLinkProtocolRegistered()<br/>setTimeout(runVerySlowOps, 10分钟).unref()"]
+  B --> C["initMagicDocs()<br/>检查 process.env.USER_TYPE === 'ant'<br/>registerFileReadListener(...)<br/>registerPostSamplingHook(updateMagicDocs)"]
+  C --> D["后续对话中：<br/>Read 工具触发 → 发现 Magic Docs<br/>采样后钩子触发 → 空闲时更新"]
+
+%% @diagram d007
+flowchart TD
+  A["/clear 命令"] --> B["clearSessionCaches(preservedAgentIds?)<br/>... 其他缓存清理 ...<br/>clearTrackedMagicDocs()<br/>trackedMagicDocs.clear()<br/>... 更多缓存清理 ..."]
+  B --> C["返回 { completed: [..., 'magic docs', ...], failed: [...] }"]

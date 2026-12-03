@@ -1,0 +1,58 @@
+%% @diagram d001
+flowchart TD
+  A["用户输入 / 状态变化"] --> B["React 触发更新（setState、useReducer 等）"]
+  B --> C["reconciler.ts: createContainer/updateContainer"]
+  C --> D["reconciler commit:<br/>createNode/appendChildNode/removeChildNode (dom.ts)<br/>setAttribute/setStyle/setTextStyles (dom.ts)<br/>标记节点 dirty"]
+  D --> E["resetAfterCommit:<br/>rootNode.onComputeLayout()<br/>yogaNode.calculateLayout()<br/>recordYogaMs()<br/>rootNode.onRender()"]
+  E --> F["ink.tsx: onRender()<br/>flushInteractionTime()<br/>renderer(options) → next Frame<br/>renderNodeToOutput(rootNode, output, prevScreen)<br/>检查 node cache：是否可以 blit？<br/>是：blitRegion<br/>否：renderNodeToOutput（递归子节点）<br/>选择高亮：applySelectionOverlay<br/>搜索高亮：applySearchHighlight<br/>交换 buffers：frontFrame ↔ backFrame<br/>logUpdate.render(prevFrame, nextFrame) → Patch[]<br/>optimize(patches) → 优化后的 Patch[]<br/>writeDiffToTerminal(terminal, patches)<br/>BSU（如果 alt screen 且支持）<br/>写入所有补丁<br/>ESU"]
+
+%% @diagram d002
+flowchart TD
+  A["终端输入字节流"] --> B["App.tsx: stdin 'readable' 事件"]
+  B --> C["parseMultipleKeypresses(prevState, chunk) → [ParsedInput[], newState]<br/>tokenizer.feed(chunk) → tokens<br/>解析每个 token：<br/>PASTE_START → 进入 IN_PASTE 模式<br/>PASTE_END → 退出 IN_PASTE，发出 paste key<br/>sequence → 检查是否终端响应/鼠标事件/按键<br/>text → 解析为按键<br/>返回 ParsedInput[]"]
+  C --> D["dispatchKeyboardEvent(parsedKey)<br/>dispatcher.dispatchDiscrete(focusManager.activeElement, event)<br/>事件冒泡 DOM 树<br/>useInput handlers 调用<br/>如果 tab 且未 preventDefault，切换焦点"]
+  D --> E["React 更新 → 回到渲染流程"]
+
+%% @diagram d003
+flowchart TD
+  A["SIGWINCH 或 SIGCONT"] --> B["ink.tsx: handleResize() 或 handleResume()"]
+  B -->|handleResize| B1["更新 terminalColumns/terminalRows<br/>如果 alt screen：resetFramesForAltScreen()，needsEraseBeforePaint = true<br/>重新渲染（render(currentNode)）"]
+  B -->|handleResume| B2["如果 alt screen：reenterAltScreen()（重新进入 + 清除 + 重绘）<br/>否则：resetFrames，logUpdate.reset()"]
+  B1 --> C["onComputeLayout() 使用新尺寸"]
+  B2 --> C
+  C --> D["onRender() 写入新尺寸的屏幕"]
+
+%% @diagram d004
+flowchart TD
+  RPA["React (Public API)<br/>React Components (Box, Text, Ansi, Newline, Spacer)"] --> ROOT["src/ink/root.tsx: render() / createRoot()<br/>Root.render(node: ReactNode)<br/>Root.unmount()"]
+  ROOT --> INK["src/ink/ink.tsx: Ink Instance (Root Object)<br/>frontFrame: Frame<br/>backFrame: Frame<br/>terminal: Terminal<br/>logUpdate: LogUpdate<br/>stylePool: StylePool<br/>charPool: CharPool<br/>hyperlinkPool: HyperlinkPool<br/>altScreenActive: boolean<br/>selection: {start, end}"]
+  INK --> RR["React Reconciler<br/>reconciler.ts<br/>Fiber Tree<br/>dispatcher"]
+  INK --> YL["Yoga Layout<br/>dom.ts + layout/engine.ts<br/>YogaNode"]
+  INK --> IP["Input Processing<br/>parse-keypress.ts<br/>Tokenizer<br/>KeyParseState<br/>Chord buffer"]
+  RR --> RP["Render Pipeline (onRender)<br/>renderer() → backFrame.screen<br/>render-node-to-output.ts<br/>node-cache.ts: check blit eligible?<br/>render to Output (ScreenWriter)<br/>applySelectionOverlay() / applySearchHighlight()<br/>swap frontFrame ↔ backFrame<br/>logUpdate.render(prev, next) → Patch[]<br/>diffEach(): compare cells + StylePool transition<br/>optimizer.ts: merge/optimize patches<br/>writeDiffToTerminal(terminal, patches)<br/>BSU (Begin Synchronized Update)<br/>write patches to stdout<br/>ESU (End Synchronized Update)"]
+  YL --> RP
+  IP --> RP
+  RP --> SC["Screen Data Structure<br/>Screen (screen.ts)<br/>width: number, height: number<br/>cells: Int32Array (2 words per cell: [charId, packed word1])<br/>cells64: BigInt64Array (same buffer, fast fill)<br/>noSelect: Uint8Array (selection forbidden regions)<br/>softWrap: Int32Array (line wrap points)<br/>damage: {x,y,w,h} (dirty region, optional)<br/>charPool: CharPool (interned char strings)<br/>stylePool: StylePool (interned AnsiCode[] → id)<br/>hyperlinkPool: HyperlinkPool (interned URLs)"]
+  SC --> TM["Terminal (stdout/stdin)<br/>terminal.ts: Terminal Interface<br/>writeSync(s: string)<br/>enterAlternateScreen() / exitAlternateScreen()<br/>setRawMode(true/false)<br/>getCursorPosition() → {x,y}<br/>getWindowSize() → {columns, rows}<br/>termio/: Terminal IO Helpers<br/>csi.ts: ANSI CSI sequences (cursor move, scroll region)<br/>ansi.ts: ANSI helper functions<br/>escape.ts: Escape sequence handling<br/>Event Flow:<br/>stdin 'readable' → read chunk → parseMultipleKeypresses()<br/>→ ParsedKey/ParsedMouse/ParsedResponse → dispatchKeyboardEvent()<br/>→ dispatcher.dispatchDiscrete() → trigger useInput handlers"]
+  TM --> EMU["Terminal Emulator (xterm/kitty/ghostty/alacritty/...)<br/>Supports DECSTBM, DECRPM, BSU/ESU<br/>Supports SGR mouse, bracketed paste<br/>Supports OSC 8 hyperlinks"]
+
+%% @diagram d005
+flowchart TD
+  S0["用户输入或状态变化"] --> S1["React setState / useReducer"]
+  S1 --> S2["React Fiber 树协调 (reconciler.ts)<br/>createInstance()<br/>appendChild() / removeChild()<br/>setAttribute() / setStyle()<br/>mark node dirty"]
+  S2 --> S3["resetAfterCommit hook"]
+  S3 --> S4["rootNode.onComputeLayout()<br/>Yoga.calculateLayout()<br/>recordYogaMs(perf)"]
+  S3 --> S5["rootNode.onRender()"]
+  S5 --> S6["Render Pipeline (ink.tsx)<br/>1. flushInteractionTime()<br/>2. renderer() → backFrame.screen<br/>render-node-to-output.ts:<br/>check node-cache for blit?<br/>yes: blitRegion(prevScreen)<br/>no: render recursively<br/>3. applySelectionOverlay()<br/>4. applySearchHighlight()<br/>5. swap: frontFrame ↔ backFrame<br/>6. logUpdate.render(prev, next) → Patch[]<br/>diffEach: compare cells + StylePool.transition<br/>7. optimizer.ts: merge patches<br/>8. writeDiffToTerminal()<br/>BSU (if altScreen + supported)<br/>write patches to stdout<br/>ESU (if altScreen + supported)"]
+  S6 --> S7["next frame ready (16ms throttle via scheduleRender)"]
+  FD1["[失败分支: 屏幕损坏恢复]<br/>absolute node deleted → prevFrameContaminated = true<br/>next frame: disable blit entirely<br/>render full screen (no blit optimization)<br/>contamination cleared after one full frame<br/>blit resumes normally"]
+  M0["stdin 'readable' event fires"] --> M1["read chunk from stdin (Buffer)"]
+  M1 --> M2["parseMultipleKeypresses(prevState, chunk)<br/>tokenizer.feed(chunk) → tokens<br/>iterate tokens:<br/>PASTE_START → mode='IN_PASTE'<br/>PASTE_END → createPasteKey(buffer)<br/>sequence → parseTerminalResponse() or parseMouseEvent() or parseKeypress()<br/>text → parseKeypress()<br/>return [ParsedInput[], newKeyParseState]"]
+  M2 --> M3["dispatchKeyboardEvent(parsedKey)<br/>dispatcher.dispatchDiscrete(target, event)<br/>event bubbles up DOM tree<br/>useInput handlers triggered<br/>tab: switch focus (if not prevented)"]
+  M3 --> M4["React updates → back to render cycle"]
+  FD2["[失败分支: 不完整输入序列]<br/>chunk ends with partial ESC sequence<br/>tokenizer detects incomplete<br/>state.incomplete = partial sequence<br/>retained for next chunk<br/>next read: prepend incomplete to new chunk<br/>parsing resumes correctly"]
+  A0["进入 Alt Screen (enterAlternateScreen)"] --> A1["save cursor position<br/>save current screen (for restoration?)<br/>write DECSET 1049 (alt screen buffer)<br/>enable mouse tracking: DECSET 1000, 1002, 1003<br/>hide cursor: DECTCEM 0<br/>set altScreenActive = true<br/>resetFramesForAltScreen()"]
+  X0["退出 Alt Screen (exitAlternateScreen)"] --> X1["show cursor: DECTCEM 1<br/>disable mouse tracking: DECRST 1000, 1002, 1003<br/>write DECRST 1049 (back to main buffer)<br/>restore cursor position<br/>set altScreenActive = false"]
+  FD3["[失败分支: SIGCONT 恢复]<br/>process receives SIGCONT (resumed from background)<br/>handleResume() called<br/>altScreenActive? → reenterAltScreen():<br/>full reset + reinitialize<br/>full redraw of screen<br/>else: resetFrames + logUpdate.reset()<br/>full render cycle triggered"]
+  R0["SIGWINCH signal received"] --> R1["handleResize() called<br/>get new terminalColumns/terminalRows<br/>altScreenActive?<br/>yes: resetFramesForAltScreen()<br/>needsEraseBeforePaint = true<br/>no: resetFrames<br/>render(currentNode) → full redraw with new size"]
+  R1 --> R2["onComputeLayout() uses new dimensions"]

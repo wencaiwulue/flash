@@ -236,39 +236,107 @@ SDK服务器是in-process的，通过`SdkControlTransport`直接通信，不需�
 
 ### 4.2 完整数据流: 启动→连接→能力获取
 
-```
-启动
-  ↓
-getAllMcpConfigs()
-  ├─ enterprise配置检查 → 如果存在，只使用enterprise
-  ├─ 加载user配置
-  ├─ 加载project配置(遍历目录树)
-  ├─ 加载local配置
-  ├─ 加载plugins → getPluginMcpServers
-  ├─ 加载claude.ai → fetchClaudeAIMcpConfigsIfEligible
-  ├─ 去重: dedupPluginMcpServers、dedupClaudeAiMcpServers
-  └─ 应用企业策略过滤
-  ↓
-getMcpToolsCommandsAndResources(onConnectionAttempt)
-  ├─ 区分disabled服务器 → 直接通知，不连接
-  ├─ 区分needs-auth缓存 → 跳过连接，提供McpAuthTool
-  ├─ 分本地/远程两个pMap池并发连接
-  │   ├─ 本地: stdio/sdk，3并发
-  │   └─ 远程: sse/http/ws，20并发
-  ├─ 对每个服务器:
-  │   ├─ connectToServer(name, config)
-  │   │   ├─ 根据type创建transport
-  │   │   ├─ Client.connect(transport)
-  │   │   ├─ 设置onerror/onclose回调
-  │   │   └─ 返回ConnectedMCPServer
-  │   ├─ fetchToolsForClient(client)
-  │   │   └─ client.request({method: 'tools/list'})
-  │   ├─ fetchResourcesForClient(client)
-  │   │   └─ client.request({method: 'resources/list'})
-  │   ├─ fetchCommandsForClient(client)
-  │   │   └─ client.request({method: 'prompts/list'})
-  │   └─ onConnectionAttempt({client, tools, commands, resources})
-  └─ 完成: tengu_mcp_tools_commands_loaded事件
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d001 -->
+```text
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                            启动                           │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                     getAllMcpConfigs()                    │
+│                                                           │
+│      enterprise配置检查 → 如果存在，只使用enterprise      │
+│                                                           │
+│                        加载user配置                       │
+│                                                           │
+│                加载project配置(遍历目录树)                │
+│                                                           │
+│                       加载local配置                       │
+│                                                           │
+│             加载plugins → getPluginMcpServers             │
+│                                                           │
+│     加载claude.ai → fetchClaudeAIMcpConfigsIfEligible     │
+│                                                           │
+│    去重: dedupPluginMcpServers、dedupClaudeAiMcpServers   │
+│                                                           │
+│                      应用企业策略过滤                     │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│    getMcpToolsCommandsAndResources(onConnectionAttempt)   │
+│                                                           │
+│           区分disabled服务器 → 直接通知，不连接           │
+│                                                           │
+│       区分needs-auth缓存 → 跳过连接，提供McpAuthTool      │
+│                                                           │
+│               分本地/远程两个pMap池并发连接               │
+│                                                           │
+│                   本地: stdio/sdk，3并发                  │
+│                                                           │
+│                 远程: sse/http/ws，20并发                 │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                       对每个服务器:                       ├─────┬────────────────────┐
+│                                                           │     │                    │
+└─────────────────────────────┬─────────────────────────────┘     └────────────────────┼────────────────────────────────────────────────┬─────────────────────────────────────────────────┐
+                              │                                                        │                                                │                                                 │
+                              │                                                        │                                                │                                                 │
+                              │                                                        │                                                │                                                 │
+                              │                                                        │                                                │                                                 │
+                              ▼                                                        ▼                                                ▼                                                 ▼
+┌───────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────┐     ┌────────────────────────────────────────────┐     ┌──────────────────────────────────────────┐
+│                                                           │     │                                        │     │                                            │     │                                          │
+│               connectToServer(name, config)               │     │                                        │     │                                            │     │                                          │
+│                                                           │     │                                        │     │                                            │     │                                          │
+│                   根据type创建transport                   │     │                                        │     │                                            │     │                                          │
+│                                                           │     │      fetchToolsForClient(client)       │     │      fetchResourcesForClient(client)       │     │      fetchCommandsForClient(client)      │
+│                 Client.connect(transport)                 │     │                                        │     │                                            │     │                                          │
+│                                                           │     │ client.request({method: 'tools/list'}) │     │ client.request({method: 'resources/list'}) │     │ client.request({method: 'prompts/list'}) │
+│                  设置onerror/onclose回调                  │     │                                        │     │                                            │     │                                          │
+│                                                           │     │                                        │     │                                            │     │                                          │
+│                   返回ConnectedMCPServer                  │     │                                        │     │                                            │     │                                          │
+│                                                           │     │                                        │     │                                            │     │                                          │
+└─────────────────────────────┬─────────────────────────────┘     └────────────────────┬───────────────────┘     └──────────────────────┬─────────────────────┘     └─────────────────────┬────────────────────┘
+                              │                                                        │                                                │                                                 │
+                              │                                                        │                                                │                                                 │
+                              │                                                        │                                                │                                                 │
+                              │                                                        │                                                │                                                 │
+                              ▼                                                        │                                                │                                                 │
+┌───────────────────────────────────────────────────────────┐                          │                                                │                                                 │
+│                                                           │                          │                                                │                                                 │
+│ onConnectionAttempt({client, tools, commands, resources}) │◄─────────────────────────┴────────────────────────────────────────────────┴─────────────────────────────────────────────────┘
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│         完成: tengu_mcp_tools_commands_loaded事件         │
+│                                                           │
+└───────────────────────────────────────────────────────────┘
 ```
 
 ### 4.3 传输类型矩阵
@@ -288,23 +356,61 @@ getMcpToolsCommandsAndResources(onConnectionAttempt)
 
 ### 4.4 工具调用流程
 
-```
-MCPTool.call(args, context)
-  ↓
-ensureConnectedClient(client)
-  ├─ SDK type: 直接返回
-  └─ 其他: 从memoize缓存获取或重连
-  ↓
-callMCPToolWithUrlElicitationRetry({client, tool, args, ...})
-  ├─ 设置toolUseId元数据
-  ├─ 处理elicitation (OAuth/UI)
-  ├─ 重试McpSessionExpiredError
-  └─ 返回transformed结果
-  ↓
-transformMCPResult(result, tool, name)
-  ├─ toolResult → string
-  ├─ structuredContent → JSON string + schema
-  └─ contentArray → transformed ContentBlockParam[]
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d002 -->
+```text
+┌───────────────────────────────────────────────────────────────┐
+│                                                               │
+│                  MCPTool.call(args, context)                  │
+│                                                               │
+└───────────────────────────────┬───────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌───────────────────────────────────────────────────────────────┐
+│                                                               │
+│                 ensureConnectedClient(client)                 │
+│                                                               │
+│                       SDK type: 直接返回                      │
+│                                                               │
+│                 其他: 从memoize缓存获取或重连                 │
+│                                                               │
+└───────────────────────────────┬───────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌───────────────────────────────────────────────────────────────┐
+│                                                               │
+│ callMCPToolWithUrlElicitationRetry({client, tool, args, ...}) │
+│                                                               │
+│                      设置toolUseId元数据                      │
+│                                                               │
+│                   处理elicitation (OAuth/UI)                  │
+│                                                               │
+│                   重试McpSessionExpiredError                  │
+│                                                               │
+│                      返回transformed结果                      │
+│                                                               │
+└───────────────────────────────┬───────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌───────────────────────────────────────────────────────────────┐
+│                                                               │
+│             transformMCPResult(result, tool, name)            │
+│                                                               │
+│                      toolResult → string                      │
+│                                                               │
+│            structuredContent → JSON string + schema           │
+│                                                               │
+│         contentArray → transformed ContentBlockParam[]        │
+│                                                               │
+└───────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.5 工具命名规范化
@@ -467,22 +573,43 @@ export type DisabledMCPServer = { name: string; type: 'disabled'; config: Scoped
 ```
 
 **连接状态转换**
-```
-disconnected → [connectToServer] → connecting
-  ↓
-  ├─→ connected (正常连接，获取tools/resources)
-  │   ↓
-  │   [onclose] → disconnected (清除memoize缓存)
-  │
-  ├─→ failed (连接/初始化失败，保留error)
-  │   ↓
-  │   [reconnectMcpServerImpl] → connecting
-  │
-  ├─→ needs-auth (401 Unauthorized，缓存15分钟)
-  │   ↓
-  │   [McpAuthTool] → performMCPOAuthFlow → [reconnect] → connecting
-  │
-  └─→ disabled (用户禁用，不尝试连接)
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d003 -->
+```text
+┌───────────────────────────────────────┐
+│                                       │
+│              disconnected             │
+│                                       │
+└───────────────────┬───────────────────┘
+                    │
+                    │
+             connectToServer
+                    │
+                    ▼
+┌───────────────────────────────────────┐
+│                                       │
+│               connecting              ├◄──────连接/初始化失败，保留error──────┬────────────┬──────────────"McpAuthTool─→─performMCPOAuthFlow─→─[reconnect]"─────────────┐
+│                                       │                                       │            │                                                                            │
+└───────────────────┬───────────────────┘                                       └────────────┼────────────────────────401─Unauthorized，缓存15分钟────────────────────────┼───────用户禁用，不尝试连接──────────────────┐
+                    │                                                                        │                                                                            │                                             │
+                    │                                                             reconnectMcpServerImpl                                                                  │                                             │
+  正常连接，获取tools/resources                                                              │                                                                            │                                             │
+                    │                                                                        │                                                                            │                                             │
+                    ▼                                                                        ▼                                                                            ▼                                             ▼
+┌───────────────────────────────────────┐                                       ┌────────────┴────────────┐                                                        ┌──────┴─────┐                                 ┌──────────┐
+│                                       │                                       │                         │                                                        │            │                                 │          │
+│               connected               │                                       │          failed         │                                                        │ needs-auth │                                 │ disabled │
+│                                       │                                       │                         │                                                        │            │                                 │          │
+└───────────────────┬───────────────────┘                                       └─────────────────────────┘                                                        └────────────┘                                 └──────────┘
+                    │
+                    │
+                 onclose
+                    │
+                    ▼
+┌───────────────────────────────────────┐
+│                                       │
+│     disconnected (清除memoize缓存)    │
+│                                       │
+└───────────────────────────────────────┘
 ```
 
 **完整握手/调用/关闭生命周期**
@@ -830,65 +957,175 @@ export function clearMcpAuthCache(): void
 - 链式写序列化: 防止并发读写竞争
 
 **OAuth完整流程**
-```
-1. Discovery阶段
-   ├─ fetchAuthServerMetadata(authServerMetadataUrl)
-   ├─ 或 RFC 9728 → RFC 8414发现
-   ├─ 或回退直接MCP服务器路径发现
-   └─ 保存discoveryState (仅URL，非完整metadata，避免keychain溢出)
-
-2. PKCE准备
-   ├─ state(): 生成随机state
-   ├─ codeVerifier(): 生成code_verifier
-   └─ 保存codeVerifier
-
-3. 授权重定向
-   ├─ redirectToAuthorization(authUrl)
-   ├─ 调用onAuthorizationUrl回调
-   ├─ 若handleRedirection=true，打开浏览器
-   └─ 保存stepUpScope (若来自403 insufficient_scope)
-
-4. 回调接收
-   ├─ 本地HTTP服务器监听/callback
-   ├─ 验证state匹配
-   ├─ 接收code或error
-   └─ 5分钟超时保护
-
-5. Token交换
-   ├─ sdkAuth(provider, { serverUrl, authorizationCode, resourceMetadataUrl })
-   ├─ 调用tokens()获取access_token/refresh_token
-   └─ saveTokens持久化到keychain
-
-6. 抢先刷新 (tokens()路径)
-   ├─ 检查expiresAt ≤ 5分钟
-   ├─ 是 → refreshAuthorization()
-   ├─ 跨进程锁: lockfile防止并发刷新
-   ├─ 双重检查: 锁后再次读取keychain
-   └─ 指数退避重试: 1s/2s/4s，最多3次
-
-7. Step-up检测 (403 insufficient_scope)
-   ├─ wrapFetchWithStepUpDetection包装fetch
-   ├─ 检测403 + WWW-Authenticate: scope=...
-   ├─ markStepUpPending(scope)
-   └─ 下次tokens()省略refresh_token → SDK触发PKCE重新授权
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d004 -->
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                             1. Discovery阶段                             │
+│                                                                          │
+│              fetchAuthServerMetadata(authServerMetadataUrl)              │
+│                                                                          │
+│                        或 RFC 9728 → RFC 8414发现                        │
+│                                                                          │
+│                       或回退直接MCP服务器路径发现                        │
+│                                                                          │
+│       保存discoveryState (仅URL，非完整metadata，避免keychain溢出)       │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                               2. PKCE准备                                │
+│                                                                          │
+│                          state(): 生成随机state                          │
+│                                                                          │
+│                    codeVerifier(): 生成code_verifier                     │
+│                                                                          │
+│                             保存codeVerifier                             │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                              3. 授权重定向                               │
+│                                                                          │
+│                     redirectToAuthorization(authUrl)                     │
+│                                                                          │
+│                        调用onAuthorizationUrl回调                        │
+│                                                                          │
+│                   若handleRedirection=true，打开浏览器                   │
+│                                                                          │
+│              保存stepUpScope (若来自403 insufficient_scope)              │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                               4. 回调接收                                │
+│                                                                          │
+│                       本地HTTP服务器监听/callback                        │
+│                                                                          │
+│                              验证state匹配                               │
+│                                                                          │
+│                             接收code或error                              │
+│                                                                          │
+│                              5分钟超时保护                               │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                               5. Token交换                               │
+│                                                                          │
+│ sdkAuth(provider, { serverUrl, authorizationCode, resourceMetadataUrl }) │
+│                                                                          │
+│                调用tokens()获取access_token/refresh_token                │
+│                                                                          │
+│                        saveTokens持久化到keychain                        │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                        6. 抢先刷新 (tokens()路径)                        │
+│                                                                          │
+│                          检查expiresAt ≤ 5分钟                           │
+│                                                                          │
+│                       是 → refreshAuthorization()                        │
+│                                                                          │
+│                      跨进程锁: lockfile防止并发刷新                      │
+│                                                                          │
+│                      双重检查: 锁后再次读取keychain                      │
+│                                                                          │
+│                     指数退避重试: 1s/2s/4s，最多3次                      │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                 7. Step-up检测 (403 insufficient_scope)                  │
+│                                                                          │
+│                  wrapFetchWithStepUpDetection包装fetch                   │
+│                                                                          │
+│                  检测403 + WWW-Authenticate: scope=...                   │
+│                                                                          │
+│                         markStepUpPending(scope)                         │
+│                                                                          │
+│           下次tokens()省略refresh_token → SDK触发PKCE重新授权            │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 **XAA (Cross-App Access) 特殊流程**
-```
-条件: serverConfig.oauth.xaa === true && CLAUDE_CODE_ENABLE_XAA === true
-
-流程:
-  1. acquireIdpIdToken() 从IdP获取id_token (或从缓存读取)
-  2. discoverOidc(idpIssuer) 发现IdP的token endpoint
-  3. performCrossAppAccess() 执行RFC 8693 token交换
-     ├─ id_token → AS的access_token
-     └─ 无需浏览器交互
-  4. 保存tokens，同标准OAuth
-
-静默刷新路径 (ClaudeAuthProvider.tokens()):
-  ├─ 无refresh_token但有cached id_token
-  ├─ 触发xaaRefresh()
-  └─ 静默获取新access_token
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d005 -->
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│ 条件: serverConfig.oauth.xaa === true && CLAUDE_CODE_ENABLE_XAA === true │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│                                  流程:                                   │
+│                                                                          │
+│         1. acquireIdpIdToken() 从IdP获取id_token (或从缓存读取)          │
+│                                                                          │
+│            2. discoverOidc(idpIssuer) 发现IdP的token endpoint            │
+│                                                                          │
+│            3. performCrossAppAccess() 执行RFC 8693 token交换             │
+│                                                                          │
+│                       id_token → AS的access_token                        │
+│                                                                          │
+│                              无需浏览器交互                              │
+│                                                                          │
+│                        4. 保存tokens，同标准OAuth                        │
+│                                                                          │
+└─────────────────────────────────────┬────────────────────────────────────┘
+                                      │
+                                      │
+                                      │
+                                      │
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│                                                                          │
+│               静默刷新路径 (ClaudeAuthProvider.tokens()):                │
+│                                                                          │
+│                    无refresh_token但有cached id_token                    │
+│                                                                          │
+│                             触发xaaRefresh()                             │
+│                                                                          │
+│                          静默获取新access_token                          │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 **错误隔离**
@@ -929,22 +1166,89 @@ export type McpAuthOutput = {
 **工具名称**: `mcp__<serverName>__authenticate`
 
 **工作流**
-```
-1. 模型调用mcp__<serverName>__authenticate
-2. createMcpAuthTool.call()执行
-3. 检查配置类型
-   ├─ claudeai-proxy → unsupported (使用MCPRemoteServerMenu)
-   ├─ 非sse/http → unsupported (手动认证)
-   └─ sse/http → 继续
-4. 启动performMCPOAuthFlow，skipBrowserOpen=true
-5. 通过onAuthorizationUrl回调捕获authUrl
-6. 立即返回authUrl给模型
-7. 后台等待OAuth完成
-   ├─ 成功 → clearMcpAuthCache
-   ├─ → reconnectMcpServerImpl
-   ├─ → 前缀替换: 移除mcp__<serverName>__*
-   ├─ → 插入真实工具
-   └─ 失败 → 记录日志，保留needs-auth状态
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d006 -->
+```text
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│       1. 模型调用mcp__<serverName>__authenticate       │
+│                                                        │
+└────────────────────────────┬───────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│            2. createMcpAuthTool.call()执行             │
+│                                                        │
+└────────────────────────────┬───────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│                    3. 检查配置类型                     │
+│                                                        │
+│ claudeai-proxy → unsupported (使用MCPRemoteServerMenu) │
+│                                                        │
+│          非sse/http → unsupported (手动认证)           │
+│                                                        │
+│                    sse/http → 继续                     │
+│                                                        │
+└────────────────────────────┬───────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│    4. 启动performMCPOAuthFlow，skipBrowserOpen=true    │
+│                                                        │
+└────────────────────────────┬───────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│        5. 通过onAuthorizationUrl回调捕获authUrl        │
+│                                                        │
+└────────────────────────────┬───────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│                6. 立即返回authUrl给模型                │
+│                                                        │
+└────────────────────────────┬───────────────────────────┘
+                             │
+                             │
+                             │
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────┐
+│                                                        │
+│                  7. 后台等待OAuth完成                  │
+│                                                        │
+│                成功 → clearMcpAuthCache                │
+│                                                        │
+│                → reconnectMcpServerImpl                │
+│                                                        │
+│          → 前缀替换: 移除mcp__<serverName>__*          │
+│                                                        │
+│                     → 插入真实工具                     │
+│                                                        │
+│          失败 → 记录日志，保留needs-auth状态           │
+│                                                        │
+└────────────────────────────────────────────────────────┘
 ```
 
 **与真实工具差异**
@@ -1008,29 +1312,79 @@ export interface SerializedTool {
 ```
 
 **聚合流程**
-```
-getMcpToolsCommandsAndResources
-  ├─ getAllMcpConfigs() 获取配置
-  ├─ 区分disabled → 直接返回DisabledMCPServer
-  ├─ 区分needs-auth缓存 → 跳过连接，创建McpAuthTool
-  ├─ 分本地/远程pMap并发连接
-  │   ├─ 本地: stdio/sdk，3并发
-  │   └─ 远程: sse/http/ws/sse-ide/ws-ide/claudeai-proxy，20并发
-  ├─ 对每个connected服务器:
-  │   ├─ fetchToolsForClient()
-  │   │   ├─ client.request({ method: 'tools/list' })
-  │   │   ├─ 名称规范化: mcp__<server>__<tool>
-  │   │   ├─ 描述截断: 最大2048字符
-  │   │   └─ 包装为MCPTool
-  │   ├─ fetchResourcesForClient()
-  │   │   ├─ client.request({ method: 'resources/list' })
-  │   │   └─ 附加server字段
-  │   └─ fetchCommandsForClient()
-  │       ├─ client.request({ method: 'prompts/list' })
-  │       └─ 包装为PromptTool
-  ├─ IDE工具过滤: 仅保留mcp__ide__executeCode/mcp__ide__getDiagnostics
-  ├─ ListMcpResourcesTool/ReadMcpResourceTool去重: 仅添加一次
-  └─ emit tengu_mcp_tools_commands_loaded事件
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d007 -->
+```text
+┌───────────────────────────────────────────────────────────────────┐
+│                                                                   │
+│                  getMcpToolsCommandsAndResources                  │
+│                                                                   │
+│                    getAllMcpConfigs() 获取配置                    │
+│                                                                   │
+│              区分disabled → 直接返回DisabledMCPServer             │
+│                                                                   │
+│           区分needs-auth缓存 → 跳过连接，创建McpAuthTool          │
+│                                                                   │
+│                      分本地/远程pMap并发连接                      │
+│                                                                   │
+│                       本地: stdio/sdk，3并发                      │
+│                                                                   │
+│      远程: sse/http/ws/sse-ide/ws-ide/claudeai-proxy，20并发      │
+│                                                                   │
+└─────────────────────────────────┬─────────────────────────────────┘
+                                  │
+                                  │
+                                  │
+                                  │
+                                  ▼
+┌───────────────────────────────────────────────────────────────────┐
+│                                                                   │
+│                       对每个connected服务器:                      │
+│                                                                   │
+│                       fetchToolsForClient()                       │
+│                                                                   │
+│              client.request({ method: 'tools/list' })             │
+│                                                                   │
+│                 名称规范化: mcp__<server>__<tool>                 │
+│                                                                   │
+│                       描述截断: 最大2048字符                      │
+│                                                                   │
+│                           包装为MCPTool                           │
+│                                                                   │
+│                     fetchResourcesForClient()                     │
+│                                                                   │
+│            client.request({ method: 'resources/list' })           │
+│                                                                   │
+│                           附加server字段                          │
+│                                                                   │
+│                      fetchCommandsForClient()                     │
+│                                                                   │
+│             client.request({ method: 'prompts/list' })            │
+│                                                                   │
+│                          包装为PromptTool                         │
+│                                                                   │
+└─────────────────────────────────┬─────────────────────────────────┘
+                                  │
+                                  │
+                                  │
+                                  │
+                                  ▼
+┌───────────────────────────────────────────────────────────────────┐
+│                                                                   │
+│ IDE工具过滤: 仅保留mcp__ide__executeCode/mcp__ide__getDiagnostics │
+│                                                                   │
+│      ListMcpResourcesTool/ReadMcpResourceTool去重: 仅添加一次     │
+│                                                                   │
+└─────────────────────────────────┬─────────────────────────────────┘
+                                  │
+                                  │
+                                  │
+                                  │
+                                  ▼
+┌───────────────────────────────────────────────────────────────────┐
+│                                                                   │
+│              emit tengu_mcp_tools_commands_loaded事件             │
+│                                                                   │
+└───────────────────────────────────────────────────────────────────┘
 ```
 
 **memoize缓存策略**
@@ -1112,16 +1466,29 @@ export async function runElicitationResultHooks(
 ```
 
 **Elicitation流程**
-```
-callMCPToolWithUrlElicitationRetry
-  ├─ 设置toolUseId元数据
-  ├─ 调用工具
-  ├─ 捕获ElicitRequest
-  ├─ runElicitationHooks处理
-  │   ├─ OAuth elicitation → 触发认证流程
-  │   └─ 其他elicitation → 按hook处理
-  ├─ 重试最多MAX_SESSION_RETRIES次
-  └─ 返回转换结果
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d008 -->
+```text
+┌────────────────────────────────────┐
+│                                    │
+│ callMCPToolWithUrlElicitationRetry │
+│                                    │
+│        设置toolUseId元数据         │
+│                                    │
+│              调用工具              │
+│                                    │
+│         捕获ElicitRequest          │
+│                                    │
+│      runElicitationHooks处理       │
+│                                    │
+│  OAuth elicitation → 触发认证流程  │
+│                                    │
+│    其他elicitation → 按hook处理    │
+│                                    │
+│   重试最多MAX_SESSION_RETRIES次    │
+│                                    │
+│            返回转换结果            │
+│                                    │
+└────────────────────────────────────┘
 ```
 
 **Monitor task事件边界**
@@ -1208,56 +1575,83 @@ server.onclose = () => {
 
 ### 4.9 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d009 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    MCP 配置层（多源聚合）                                   │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │ Enterprise Config (独占) → Local → Project → User → Plugin →         │   │
-│  │ ClaudeAI (优先级排序)                                                │   │
-│  │ dedupPluginMcpServers / dedupClaudeAiMcpServers (内容签名去重)       │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-└───────────────────────────────────┬─────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                连接管理器（memoize + LRU + 批处理）                         │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │ connectToServer: memoize (key: serverCacheKey)                       │   │
-│  │ fetchToolsForClient: memoizeWithLRU (size: 20)                       │   │
-│  │ getMcpToolsCommandsAndResources: pMap调度                            │   │
-│  │   ├─ 本地 (stdio/sdk): 3并发                                         │   │
-│  │   └─ 远程 (sse/http/ws/...): 20并发                                  │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-└───────────────────────────────────┬─────────────────────────────────────────┘
-                                    │
-                    ┌───────────────┼───────────────┐
-          ▼                     ▼                     ▼
-┌───────────────────┐ ┌───────────────────┐ ┌───────────────────┐
-│ stdio 传输        │ │ sse/http/ws 传输  │ │ SDK in-process    │
-│ 子进程 + stderr   │ │ ClaudeAuthProvider│ │ SdkControlClient  │
-│ 捕获 (64MB 上限)  │ │ OAuth 2.0 / XAA   │ │ Transport         │
-│ SIGINT→SIGTERM→   │ │ token 缓存 +      │ │ (无网络/子进程)   │
-│ SIGKILL escalator │ │ 跨进程锁刷新      │ │                   │
-└───────────────────┘ └───────────────────┘ └───────────────────┘
-                    │
-                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│              能力聚合层（工具/资源/Prompts）                                │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │ 工具名称规范化: mcp__${server}__${tool} (SDK可选跳过前缀)            │   │
-│  │ 工具描述截断: 2048字符上限                                           │   │
-│  │ ListMcpResourcesTool/ReadMcpResourceTool去重                         │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-└───────────────────────────────────┬─────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│              认证缓存层（needs-auth 状态 15分钟 TTL）                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │ ~/.claude-code/mcp-needs-auth-cache.json (文件持久化)                │   │
-│  │ McpAuthTool 伪工具（替代真实工具）                                   │   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                    │
+│                               MCP 配置层（多源聚合）                               │
+│                                                                                    │
+│ Enterprise Config (独占) → Local → Project → User → Plugin → ClaudeAI (优先级排序) │
+│                                                                                    │
+│           dedupPluginMcpServers / dedupClaudeAiMcpServers (内容签名去重)           │
+│                                                                                    │
+└──────────────────────────────────────────┬─────────────────────────────────────────┘
+                                           │
+                                           │
+                                           │
+                                           │
+                                           ▼
+┌────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                    │
+│                        连接管理器（memoize + LRU + 批处理）                        │
+│                                                                                    │
+│                   connectToServer: memoize (key: serverCacheKey)                   │
+│                                                                                    │
+│                   fetchToolsForClient: memoizeWithLRU (size: 20)                   │
+│                                                                                    ├─────┬─────────────┐
+│                     getMcpToolsCommandsAndResources: pMap调度                      │     │             │
+│                                                                                    │     │             │
+│                              本地 (stdio/sdk): 3并发                               │     │             │
+│                                                                                    │     │             │
+│                           远程 (sse/http/ws/...): 20并发                           │     │             │
+│                                                                                    │     │             │
+└──────────────────────────────────────────┬─────────────────────────────────────────┘     └─────────────┼──────────────────────────────────┐
+                                           │                                                             │                                  │
+                                           │                                                             │                                  │
+                                           │                                                             │                                  │
+                                           │                                                             │                                  │
+                                           ▼                                                             ▼                                  ▼
+┌────────────────────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────┐     ┌────────────────────────────┐
+│                                                                                    │     │                           │     │                            │
+│                                                                                    │     │      sse/http/ws 传输     │     │                            │
+│                                     stdio 传输                                     │     │                           │     │       SDK in-process       │
+│                                                                                    │     │     ClaudeAuthProvider    │     │                            │
+│                          子进程 + stderr捕获 (64MB 上限)                           │     │                           │     │ SdkControlClient Transport │
+│                                                                                    │     │      OAuth 2.0 / XAA      │     │                            │
+│                          SIGINT→SIGTERM→SIGKILL escalator                          │     │                           │     │      (无网络/子进程)       │
+│                                                                                    │     │ token 缓存 + 跨进程锁刷新 │     │                            │
+│                                                                                    │     │                           │     │                            │
+└──────────────────────────────────────────┬─────────────────────────────────────────┘     └─────────────┬─────────────┘     └──────────────┬─────────────┘
+                                           │                                                             │                                  │
+                                           │                                                             │                                  │
+                                           │                                                             │                                  │
+                                           │                                                             │                                  │
+                                           ▼                                                             │                                  │
+┌────────────────────────────────────────────────────────────────────────────────────┐                   │                                  │
+│                                                                                    │                   │                                  │
+│                          能力聚合层（工具/资源/Prompts）                           │                   │                                  │
+│                                                                                    │                   │                                  │
+│             工具名称规范化: mcp__${server}__${tool} (SDK可选跳过前缀)              │                   │                                  │
+│                                                                                    │◄──────────────────┴──────────────────────────────────┘
+│                             工具描述截断: 2048字符上限                             │
+│                                                                                    │
+│                    ListMcpResourcesTool/ReadMcpResourceTool去重                    │
+│                                                                                    │
+└──────────────────────────────────────────┬─────────────────────────────────────────┘
+                                           │
+                                           │
+                                           │
+                                           │
+                                           ▼
+┌────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                    │
+│                      认证缓存层（needs-auth 状态 15分钟 TTL）                      │
+│                                                                                    │
+│               ~/.claude-code/mcp-needs-auth-cache.json (文件持久化)                │
+│                                                                                    │
+│                         McpAuthTool 伪工具（替代真实工具）                         │
+│                                                                                    │
+└────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **边界说明：**
@@ -1269,55 +1663,136 @@ server.onclose = () => {
 ### 4.10 关键流程与失败路径
 
 #### 完整启动与连接流程（主路径）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-mcp-design.mmd#d010 -->
 ```text
-Claude Code 启动
-  │
-  ▼
-getAllMcpConfigs()
-  ├─ 检查企业配置（存在则独占）
-  ├─ 加载 user/project/local/plugin/claudeai 配置
-  ├─ dedupPluginMcpServers/dedupClaudeAiMcpServers
-  └─ 应用企业策略过滤
-  │
-  ▼
-getMcpToolsCommandsAndResources(onConnectionAttempt)
-  │
-  ▼
-遍历服务器（pMap分池并发）
-  │
-  ├─ disabled 服务器 → 直接通知，不连接
-  │
-  ├─ needs-auth 缓存命中（15分钟TTL内）→ 跳过连接，创建McpAuthTool
-  │
-  └─ 需要连接的服务器
-      │
-      ▼
-      connectToServer(name, config) [memoize]
-        ├─ type==='sdk' → 特殊处理，跳过connectToServer
-        ├─ 其他类型 → 创建对应 Transport
-        ├─ Client.connect(transport)
-        ├─ 设置 onerror/onclose 回调
-        └─ 初始化会话
-        │
-      ▼
-      fetchToolsForClient(client) [memoizeWithLRU, size=20]
-      fetchResourcesForClient(client) [memoizeWithLRU, size=20]
-      fetchCommandsForClient(client) [memoizeWithLRU, size=20]
-        │
-      ▼
-      名称规范化，工具描述截断（2048字符）
-        │
-      ▼
-      onConnectionAttempt({client, tools, commands, resources})
-  │
-  ▼
-IDE工具过滤
-  │
-  ▼
-ListMcpResourcesTool/ReadMcpResourceTool去重
-  │
-  ▼
-emit tengu_mcp_tools_commands_loaded
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                      Claude Code 启动                     │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                     getAllMcpConfigs()                    │
+│                                                           │
+│                 检查企业配置（存在则独占）                │
+│                                                           │
+│        加载 user/project/local/plugin/claudeai 配置       │
+│                                                           │
+│       dedupPluginMcpServers/dedupClaudeAiMcpServers       │
+│                                                           │
+│                      应用企业策略过滤                     │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│    getMcpToolsCommandsAndResources(onConnectionAttempt)   │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                 遍历服务器（pMap分池并发）                │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              ├─────────────────────────────────────────────────┬───────────────────────────────────────────┐
+                              │                                                 │                                           │
+                       disabled 服务器                         needs-auth 缓存命中（15分钟TTL内）                   需要连接的服务器
+                              │                                                 │                                           │
+                              ▼                                                 ▼                                           ▼
+┌───────────────────────────────────────────────────────────┐     ┌───────────────────────────┐     ┌──────────────────────────────────────────────┐
+│                                                           │     │                           │     │                                              │
+│                                                           │     │                           │     │   connectToServer(name, config) [memoize]    │
+│                                                           │     │                           │     │                                              │
+│                                                           │     │                           │     │ type==='sdk' → 特殊处理，跳过connectToServer │
+│                                                           │     │                           │     │                                              │
+│                                                           │     │                           │     │        其他类型 → 创建对应 Transport         │
+│                      直接通知，不连接                     │     │ 跳过连接，创建McpAuthTool │     │                                              │
+│                                                           │     │                           │     │          Client.connect(transport)           │
+│                                                           │     │                           │     │                                              │
+│                                                           │     │                           │     │          设置 onerror/onclose 回调           │
+│                                                           │     │                           │     │                                              │
+│                                                           │     │                           │     │                  初始化会话                  │
+│                                                           │     │                           │     │                                              │
+└───────────────────────────────────────────────────────────┘     └───────────────────────────┘     └───────────────────────┬──────────────────────┘
+                                                                                                                            │
+                                                                                                                            │
+                                                                                                                            │
+                                                                                                                            │
+                                                                                                                            │
+┌───────────────────────────────────────────────────────────┐                                                               │
+│                                                           │                                                               │
+│   fetchToolsForClient(client) [memoizeWithLRU, size=20]   │                                                               │
+│                                                           │                                                               │
+│ fetchResourcesForClient(client) [memoizeWithLRU, size=20] │◄──────────────────────────────────────────────────────────────┘
+│                                                           │
+│  fetchCommandsForClient(client) [memoizeWithLRU, size=20] │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│            名称规范化，工具描述截断（2048字符）           │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│ onConnectionAttempt({client, tools, commands, resources}) │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                        IDE工具过滤                        │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│        ListMcpResourcesTool/ReadMcpResourceTool去重       │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│            emit tengu_mcp_tools_commands_loaded           │
+│                                                           │
+└───────────────────────────────────────────────────────────┘
 ```
 
 **关键失败分支与恢复路径：**

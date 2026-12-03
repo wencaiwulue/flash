@@ -121,220 +121,155 @@ status: draft
 
 ### 4.1 模块结构
 
-```
-src/external-stubs/
-├── claude-for-chrome-mcp.ts     # Chrome MCP 服务器与客户端
-├── computer-use-types.ts        # 公共类型定义
-├── computer-use-native.ts       # 原生适配器后端实现
-├── computer-use-mcp.ts          # Zavora MCP 后端与工具
-├── computer-use-swift.ts        # Swift 模块占位符（unavailable）
-├── computer-use-input.ts        # 输入模块占位符（unavailable）
-└── computer-use-sentinel-apps.ts # 哨兵应用列表
-
-docs/external-stubs/
-└── contracts/                   # 契约文档
-    ├── computer-use-backends.md
-    ├── open-chrome.md
-    └── ...
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-external-stubs-design.mmd#d001 -->
+```text
+┌───────────────────────────┐     ┌───────────────────────┐
+│                           │     │                       │
+│    src/external-stubs/    ├──┐  │  docs/external-stubs/ │
+│                           │  │  │                       │
+└─────────────┬─────────────┘  │  └───────────┬───────────┘
+              │                │              │
+              │                │              │
+              │                └──────────────┼──────────────────────────────┬─────────────────────────────┬──────────────────────────────────┬──────────────────────────────────────┬─────────────────────────────────────┬──────────────────┐
+              │                               │                              │                             │                                  │                                      │                                     │                  │
+              ▼                               ▼                              ▼                             ▼                                  ▼                                      ▼                                     ▼                  │
+┌───────────────────────────┐     ┌───────────────────────┐     ┌────────────────────────┐     ┌───────────────────────┐     ┌─────────────────────────────────┐     ┌───────────────────────────────┐     ┌───────────────────────────────┐  │  ┌────────────┐
+│                           │     │                       │     │                        │     │                       │     │                                 │     │                               │     │                               │  │  │            │
+│  claude-for-chrome-mcp.ts │     │ computer-use-types.ts │     │ computer-use-native.ts │     │  computer-use-mcp.ts  │     │      computer-use-swift.ts      │     │     computer-use-input.ts     │     │ computer-use-sentinel-apps.ts │  │  │ contracts/ │
+│                           │     │                       │     │                        │     │                       │     │                                 │     │                               │     │                               │  ├─►┤            │
+│ Chrome MCP 服务器与客户端 │     │      公共类型定义     │     │   原生适配器后端实现   │     │ Zavora MCP 后端与工具 │     │ Swift 模块占位符（unavailable） │     │ 输入模块占位符（unavailable） │     │          哨兵应用列表         │  │  │  契约文档  │
+│                           │     │                       │     │                        │     │                       │     │                                 │     │                               │     │                               │  │  │            │
+└───────────────────────────┘     └───────────────────────┘     └────────────────────────┘     └───────────────────────┘     └─────────────────────────────────┘     └───────────────────────────────┘     └───────────────────────────────┘  │  └──────┬─────┘
+                                                                                                                                                                                                                                              │         │
+                                                                                                                                                                                                                                              │         │
+              ┌───────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘         │
+              │                               │                                                                                                                                                                                                         │
+              ▼                               ▼                                                                                                                                                                                                         │
+┌───────────────────────────┐     ┌───────────────────────┐     ┌────────────────────────┐                                                                                                                                                              │
+│                           │     │                       │     │                        │                                                                                                                                                              │
+│  computer-use-backends.md │     │     open-chrome.md    │     │          ...           │◄─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+│                           │     │                       │     │                        │
+└───────────────────────────┘     └───────────────────────┘     └────────────────────────┘
 ```
 
 ### 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-external-stubs-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           flash 主进程                                      │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐     │
-│  │   WebBrowser     │────▶│  isolated Chrome │────▶│  Playwright MCP  │     │
-│  │   (tool)         │     │  connection      │     │  (headless)      │     │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘     │
-│           │                       ▲                                         │
-│           │                       │ (shared: isolatedConnection)            │
-│           └───────────────────────┘                                         │
-│                                                                             │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐     │
-│  │ ComputerUse      │────▶│  Zavora backend  │────▶│  @zavora/mcp     │     │
-│  │ (host adapter)   │     │  (clientPromise) │     │  (in-memory)     │     │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘     │
-│           │                       ▲                                         │
-│           │                       │ (shared: clientPromise)                 │
-│           └───────────────────────┘                                         │
-│                                                                             │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐     │
-│  │  Open Chrome     │────▶│  real Chrome     │────▶│  Chrome CDP      │     │
-│  │  (context)       │     │  connection      │     │  (127.0.0.1)     │     │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘     │
-│           │                       ▲                                         │
-│           │                       │ (shared: chromeConnection, toolQueue)   │
-│           └───────────────────────┘                                         │
-│                                                                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐   │
-│  │  SAFETY BOUNDARY: assertLoopbackCdpEndpoint() + assertOpenChromeCtx()│   │
-│  └──────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                           │
-│  • claude-for-chrome-mcp.ts: isolatedConnection, chromeConnection,          │
-│                           chromeGeneration, toolQueue                       │
-│  • computer-use-mcp.ts: clientPromise (module-level singleton)              │
-│  • computer-use-types.ts: no state (types only)                             │
-│  • computer-use-native.ts: no module-level state (closure per backend)      │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────┐                             ┌──────────────────────────────────────────────────────────────────────┐                        ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                            │                             │                                                                      │                        │                                                                                             │
+│                            │                             │                                                                      │                        │                                       STATE OWNERSHIP:                                      │
+│                            │                             │                                                                      │                        │                                                                                             │
+│                            │                             │                                                                      │                        │ claude-for-chrome-mcp.ts: isolatedConnection, chromeConnection, chromeGeneration, toolQueue │
+│                            │                             │                                                                      │                        │                                                                                             │
+│        flash 主进程        ├──────────────┐              │ SAFETY BOUNDARY: assertLoopbackCdpEndpoint() + assertOpenChromeCtx() │                        │                 computer-use-mcp.ts: clientPromise (module-level singleton)                 │
+│                            │              │              │                                                                      │                        │                                                                                             │
+│                            │              │              │                                                                      │                        │                         computer-use-types.ts: no state (types only)                        │
+│                            │              │              │                                                                      │                        │                                                                                             │
+│                            │              │              │                                                                      │                        │             computer-use-native.ts: no module-level state (closure per backend)             │
+│                            │              │              │                                                                      │                        │                                                                                             │
+└──────────────┬─────────────┘              │              └──────────────────────────────────────────────────────────────────────┘                        └─────────────────────────────────────────────────────────────────────────────────────────────┘
+               │                            │
+               │                            │
+               │                            └──────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+               │                                                                               │                                                                                                          │
+               ▼                                                                               ▼                                                                                                          ▼
+┌────────────────────────────┐                             ┌──────────────────────────────────────────────────────────────────────┐                        ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                            │                             │                                                                      │                        │                                                                                             │
+│     WebBrowser (tool)      ├┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐              │                      ComputerUse (host adapter)                      ├┄┄┄┄┄┄┄┄┄┄┄┄┐           │                                    Open Chrome (context)                                    ├┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
+│                            │              ┆              │                                                                      │            ┆           │                                                                                             │                   ┆
+└──────────────┬─────────────┘              ┆              └───────────────────────────────────┬──────────────────────────────────┘            ┆           └──────────────────────────────────────────────┬──────────────────────────────────────────────┘                   ┆
+               │                            ┆                                                  │                                               ┆                                                          │                                                                  ┆
+               │                            ┆                                                  │                                               ┆                                                          │                                                                  ┆
+               │               shared: isolatedConnection                                      │                                     shared: clientPromise                                                │                                                 shared: chromeConnection, toolQueue
+               │                            ┆                                                  │                                               ┆                                                          │                                                                  ┆
+               ▼                            ┆                                                  ▼                                               ┆                                                          ▼                                                                  ┆
+┌────────────────────────────┐              ┆              ┌──────────────────────────────────────────────────────────────────────┐            ┆           ┌─────────────────────────────────────────────────────────────────────────────────────────────┐                   ┆
+│                            │              ┆              │                                                                      │            ┆           │                                                                                             │                   ┆
+│ isolated Chrome connection │◄┄┄┄┄┄┄┄┄┄┄┄┄┄┘              │                    Zavora backend (clientPromise)                    │◄┄┄┄┄┄┄┄┄┄┄┄┘           │                                    real Chrome connection                                   │◄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
+│                            │                             │                                                                      │                        │                                                                                             │
+└──────────────┬─────────────┘                             └───────────────────────────────────┬──────────────────────────────────┘                        └──────────────────────────────────────────────┬──────────────────────────────────────────────┘
+               │                                                                               │                                                                                                          │
+               │                                                                               │                                                                                                          │
+               │                                                                               │                                                                                                          │
+               │                                                                               │                                                                                                          │
+               ▼                                                                               ▼                                                                                                          ▼
+┌────────────────────────────┐                             ┌──────────────────────────────────────────────────────────────────────┐                        ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│                            │                             │                                                                      │                        │                                                                                             │
+│ Playwright MCP (headless)  │                             │                       @zavora/mcp (in-memory)                        │                        │                                    Chrome CDP (127.0.0.1)                                   │
+│                            │                             │                                                                      │                        │                                                                                             │
+└────────────────────────────┘                             └──────────────────────────────────────────────────────────────────────┘                        └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-external-stubs-design.mmd#d003 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Open Chrome Connection Flow (Main Path)                                    │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  getOpenChromeClient(context)
-          │
-          ▼
-  assertOpenChromeCtx(context) ────┐ (PRIVATE_EXTENSION_FIELDS present)
-          │                       │
-          │                       ▼
-          │              throw Error (explicit reject)
-          │
-          ▼
-  assertLoopbackCdpEndpoint(context.cdpEndpoint) ────┐ (not 127.0.0.1/::1)
-          │                                          │
-          │                                          ▼
-          │                               throw Error (explicit reject)
-          │
-          ▼
-  preflightOpenChrome(context) ────┐ (CDP unreachable)
-          │                       │
-          │                       ▼
-          │              throw Error (no fallback)
-          │
-          ▼
-  connectPlaywrightUpstream(context) ────┐
-          │                              │
-  Bun? ──┴─── Yes → spawn Node.js subprocess ────┐ (spawn fails)
-          │                                      │
-          No                                     ▼
-          │                              throw Error
-          ▼
-  connect to Playwright MCP ────┐ (timeout/network error)
-          │                     │
-          │                     ▼
-          │              throw Error
-          │
-          ▼
-  createOpenChromeProxyServer(context)
-          │
-          ▼
-  connectInMemory(server)
-          │
-          ▼
-  cache connection (chromeConnection, chromeGeneration++)
-          │
-          ▼
-  return client
-          │
-          ├─► SUCCESS: client.callTool() via proxy, toolQueue serialized
-          │
-          └─► FAILURE: connection drops → onToolCallDisconnected() callback
-                                                        │
-                                                        ▼
-                                              future calls fail with explicit error
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Zavora Backend Dispatch Flow (Main + Failure)                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  backend.dispatch(name, args, context, signal)
-          │
-          ▼
-  checkAbort(signal) ────┐ (aborted)
-          │              │
-          │              ▼
-          │      throw hostError('aborted')
-          │
-          ▼
-  check current state (not re-entrant) ────┐ (already dispatching)
-          │                                │
-          │                                ▼
-          │                     throw hostError('lock_held')
-          │
-          ▼
-  authorizeZavoraCall(name, args, context) ────┐ (permission denied)
-          │                                     │
-          │                                     ▼
-          │                          throw hostError('permission_denied')
-          │
-          ├─► special case: name === 'screenshot' && args.full_screen === true
-          │      │
-          │      ▼
-          │      throw hostError('permission_denied')
-          │
-          ▼
-  client.callTool(name, args) ────┐ (network error)
-          │                        │
-          │                        ▼
-          │               throw hostError('backend_dispatch')
-          │
-          ▼
-  wrap result with structuredContent, telemetry
-          │
-          ▼
-  return to caller
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Native Adapter Dispatch Flow (Main + Failure)                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  backend.dispatch(name, args, context, signal)
-          │
-          ▼
-  checkAbort(signal) ────┐ (aborted)
-          │              │
-          │              ▼
-          │      throw hostError('aborted')
-          │
-          ▼
-  adapter.isDisabled()? ────┐ (true)
-          │                  │
-          │                  ▼
-          │         return empty tools / throw error
-          │
-          ▼
-  checkCuLock() + acquireCuLock() ────┐ (lock held)
-          │                             │
-          │                             ▼
-          │                  throw hostError('lock_held')
-          │
-          ▼
-  adapter.ensureOsPermissions() ────┐ (TCC denied)
-          │                          │
-          │                          ▼
-          │               throw hostError('tcc_denied')
-          │
-          ▼
-  route to specific tool handler
-          │
-          ├─► screenshot: check target app authorized, capture
-          ├─► mouse/keyboard: prepareForAction(), verifyFrontmost()
-          │                          │
-          │                          ▼
-          │                  frontmost not authorized?
-          │                          │
-          │                          ▼
-          │                  throw hostError('permission_denied')
-          └─► ... other tools ...
-          │
-          ▼
-  wrap result with structuredContent, telemetry
-          │
-          ▼
-  return to caller
+┌───────────────────────────────────────────────┐     ┌───────────────────────────────────────────────┐     ┌──────────────────────────────┐                                   ┌────────────────────────────────────────────────┐                      ┌──────────────────────────────────────────┐                    ┌──────────────────────────────────────────────────────────────────┐                ┌───────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────┐                            ┌───────────────────────────────────────────────┐     ┌─────────────────────────┐     ┌─────────────────────────────────────────────────────────┐     ┌───────────────┐     ┌───────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────┐
+│                                               │     │                                               │     │                              │                                   │                                                │                      │                                          │                    │                                                                  │                │                                               │      │                                                       │                            │                                               │     │                         │     │                                                         │     │               │     │                                                               │     │                                       │
+│    Open Chrome Connection Flow (Main Path)    ├────►│          getOpenChromeClient(context)         ├────►│ assertOpenChromeCtx(context) ├──────────────────────────────────►│ assertLoopbackCdpEndpoint(context.cdpEndpoint) ├─────────────────────►│       preflightOpenChrome(context)       ├───────────────────►│                connectPlaywrightUpstream(context)                ├───────────────►│                      Bun?                     ├─Yes─►│                spawn Node.js subprocess               ├────────spawn─fails────────►│                  throw Error                  │  ┌─►│ connectInMemory(server) ├────►│ cache connection (chromeConnection, chromeGeneration++) ├────►│ return client ├────►│   SUCCESS: client.callTool() via proxy, toolQueue serialized  │     │ future calls fail with explicit error │
+│                                               │     │                                               │     │                              │                                   │                                                │                      │                                          │                    │                                                                  │                │                                               │      │                                                       │                            │                                               │  │  │                         │     │                                                         │     │               │     │                                                               │     │                                       │
+└───────────────────────────────────────────────┘     └───────────────────────────────────────────────┘     └───────────────┬──────────────┘                                   └────────────────────────┬───────────────────────┘                      └─────────────────────┬────────────────────┘                    └──────────────────────────────────────────────────────────────────┘                └───────────────────────┬───────────────────────┘      └───────────────────────────┬───────────────────────────┘                            └───────────────────────────────────────────────┘  │  └─────────────────────────┘     └─────────────────────────────────────────────────────────┘     └───────┬───────┘     └───────────────────────────────────────────────────────────────┘     └───────────────────────────────────────┘
+                                                                                                                            │                                                                           │                                                                    │                                                                                                                                                     │                                                          │                                                                                                           │                                                                                                          │                                                                                                       ▲
+                                                                                                                            │                                                                           │                                                                    │                                                                                                                                                     │                                                          │                                                                                                           │                                                                                                          │                                                                                                       │
+                                                                                                                            └────────────────────────────────┐                                          └───────────────────────────────────┐                                └───────────────────────────────┐                                                                                                                     └───────────────────────────┐                              │                                                                                ┌──────────────────────────┘                                                                                                          │                                                                                                       │
+                                                                                                                                                             │                                                                              │                                                                │                                                                                                                                                 │                              │                                                                                │                                                                                                                                     │                                                                                                       │
+                                                                                                                                             PRIVATE_EXTENSION_FIELDS present                                                       not 127.0.0.1/::1                                                 CDP unreachable                                                                                                                                         No                              ▼                                                                                │                                                                                                                                     │                                                                                                       │
+┌───────────────────────────────────────────────┐     ┌───────────────────────────────────────────────┐     ┌──────────────────────────────┐                 │                 ┌────────────────────────────────────────────────┐           │          ┌──────────────────────────────────────────┐          │         ┌──────────────────────────────────────────────────────────────────┐                ┌───────────────────────────────────────────────┐   │  ┌───────────────────────────────────────────────────────┐                            ┌───────────────────────┴───────────────────────┐     ┌─────────────────────────┐                                                                             │             ┌───────────────────────────────────────────────────────────────┐                         │
+│                                               │     │                                               │     │                              │                 │                 │                                                │           │          │                                          │          │         │                                                                  │                │                                               │   │  │                                                       │                            │                                               │     │                         │                                                                             │             │                                                               │                         │
+│ Zavora Backend Dispatch Flow (Main + Failure) ├────►│ backend.dispatch(name, args, context, signal) ├────►│      checkAbort(signal)      │                 └────────────────►│         throw Error (explicit reject)          │           └─────────►│      throw Error (explicit reject)       │          └────────►│                    throw Error (no fallback)                     │        ┌──────►│      throw hostError('permission_denied')     │   └─►│               connect to Playwright MCP               ├───────────────────────────►│      createOpenChromeProxyServer(context)     │     │     return to caller    │                                                                             └────────────►│ FAILURE: connection drops → onToolCallDisconnected() callback ├─────────────────────────┘
+│                                               │     │                                               │     │                              │                                   │                                                │                      │                                          │                    │                                                                  │        │       │                                               │      │                                                       │                            │                                               │     │                         │                                                                                           │                                                               │
+└───────────────────────────────────────────────┘     └───────────────────────────────────────────────┘     └───────────────┬──────────────┘                                   └────────────────────────────────────────────────┘                      └──────────────────────────────────────────┘                    └──────────────────────────────────────────────────────────────────┘        │       └───────────────────────────────────────────────┘      └───────────────────────────┬───────────────────────────┘                            └───────────────────────────────────────────────┘     └─────────────────────────┘                                                                                           └───────────────────────────────────────────────────────────────┘
+                                                                                                                            │                                                                                                                                                                                                                                                                      │                                                                                          │                                                                                                                           ▲
+                                                                                                                            │                                                                                                                                                                                                                                                                      │                                                                                          │                                                                                                                           │
+                                                                                                                            └────────────────────────────────┐                                                                                                                                                                                           ┌─────────────────────────────────────────┘                                                                                          └──────────────────────────────────────────┐                                                                                │
+                                                                                                                                                             │                                                                                                                                                                                           │                                                                                                                                                                               │                                                                                │
+                                                                                                                                                             │                                                                                                                                                                                           │                                                                                                                                                                     timeout/network error                                                                      │
+┌───────────────────────────────────────────────┐     ┌───────────────────────────────────────────────┐     ┌──────────────────────────────┐                 │                 ┌────────────────────────────────────────────────┐                      ┌──────────────────────────────────────────┐                    ┌─────────────────────────────────┴────────────────────────────────┐                ┌───────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────┐              │             ┌───────────────────────────────────────────────┐                  │
+│                                               │     │                                               │     │                              │                 │                 │                                                │                      │                                          │                    │                                                                  │                │                                               │      │                                                       │              │             │                                               │                  │
+│ Native Adapter Dispatch Flow (Main + Failure) ├────►│ backend.dispatch(name, args, context, signal) ├────►│      checkAbort(signal)      │                 ├────────────────►│      check current state (not re-entrant)      ├─────────────────────►│ authorizeZavoraCall(name, args, context) ├───────────────────►│ special case: name === 'screenshot' && args.full_screen === true │        ┌──────►│ wrap result with structuredContent, telemetry ├─────►│                    return to caller                   │              └────────────►│                  throw Error                  │                  │
+│                                               │     │                                               │     │                              │                 │                 │                                                │                      │                                          │                    │                                                                  │        │       │                                               │      │                                                       │                            │                                               │                  │
+└───────────────────────────────────────────────┘     └───────────────────────────────────────────────┘     └───────────────┬──────────────┘              aborted              └────────────────────────┬───────────────────────┘                      └─────────────────────┬────────────────────┘                    └──────────────────────────────────────────────────────────────────┘        │       └───────────────────────────────────────────────┘      └───────────────────────────────────────────────────────┘                            └───────────────────────────────────────────────┘                  │
+                                                                                                                            │                                │                                          │                                                                    │                                                                                                                     │                                                                                                                                                                                                                      │
+                                                                                                                            │                                │                                          │                                                                    │                                                                                                                     │                                                                                                                                                                                                                      │
+                                                                                                                            │                                │                                          └───────────────────────────────────┐                                └───────────────────────────────┐                                           ┌─────────────────────────────────────────┘                                                                                                                                                                                                                      │
+                                                                                                                            │                                │                                                                              │                                                                │                                           │                                                                                                                                                                                                                                                                │
+                                                                                                                            │                                │                                                                     already dispatching                                                       │                                           │                                                                                                                                                                                                                                                                │
+                                                                                                                            │                                │                 ┌────────────────────────────────────────────────┐           │          ┌──────────────────────────────────────────┐          │         ┌─────────────────────────────────┴────────────────────────────────┐                ┌───────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────┐                            ┌───────────────────────────────────────────────┐                  │
+                                                                                                                            │                                │                 │                                                │           │          │                                          │          │         │                                                                  │                │                                               │      │                                                       │                            │                                               │                  │
+                                                                                                                            │                                └────────────────►│           throw hostError('aborted')           │           └─────────►│       throw hostError('lock_held')       │          ├────────►│                   client.callTool(name, args)                    ├─network─error─►│      throw hostError('backend_dispatch')      │   ┌─►│    screenshot: check target app authorized, capture   ├──────────────┬────────────►│ wrap result with structuredContent, telemetry ├──────────────────┘
+                                                                                                                            │                                                  │                                                │                      │                                          │          │         │                                                                  │                │                                               │   │  │                                                       │              │             │                                               │
+                                                                                                                            │                                                  └────────────────────────────────────────────────┘                      └──────────────────────────────────────────┘  permission denied └──────────────────────────────────────────────────────────────────┘                └───────────────────────────────────────────────┘   │  └───────────────────────────────────────────────────────┘              │             └───────────────────────────────────────────────┘
+                                                                                                                            │                                                                                                                                                                                │                                                                                                                                                 │                                                                         │
+                                                                                                                            │                                                                                                                                                                                │                                                                                                                                                 │                                                                         │
+                                                                                                                            │                                                                                                                                                                                │                                                                                                                     ┌───────────────────────────┘                              ┌──────────────────────────────────────────┤
+                                                                                                                            │                                                                                                                                                                                │                                                                                                                     │                                                          │                                          │
+                                                                                                                            │                                                                                                                                                                                │                                                                                                                     │                                                          │                                          │
+                                                                                                                            │                                                  ┌────────────────────────────────────────────────┐                      ┌──────────────────────────────────────────┐          │         ┌──────────────────────────────────────────────────────────────────┐                ┌───────────────────────┴───────────────────────┐      ┌───────────────────────────┴───────────────────────────┐              │             ┌───────────────────────────────────────────────┐
+                                                                                                                            │                                                  │                                                │                      │                                          │          │         │                                                                  │                │                                               │      │                                                       │              │             │                                               │
+                                                                                                                            ├─────────────────────────────────────────────────►│             adapter.isDisabled()?              ├─────────────────────►│     checkCuLock() + acquireCuLock()      │          └────────►│               throw hostError('permission_denied')               │        ┌──────►│         route to specific tool handler        ├─────►│ mouse/keyboard: prepareForAction(), verifyFrontmost() ├─frontmost─not┼authorized?─►│      throw hostError('permission_denied')     │
+                                                                                                                            │                                                  │                                                │                      │                                          │                    │                                                                  │        │       │                                               │      │                                                       │              │             │                                               │
+                                                                                                                            │                                                  └────────────────────────┬───────────────────────┘                      └─────────────────────┬────────────────────┘                    └──────────────────────────────────────────────────────────────────┘        │       └───────────────────────┬───────────────────────┘      └───────────────────────────────────────────────────────┘              │             └───────────────────────────────────────────────┘
+                                                                                                                            │                                                                           │                                                                    │                                                                                                                     │                               │                                                                                                     │
+                                                                                                                            │                                                                           │                                                                    │                                                                                                                     │                               │                                                                                                     │
+                                                                                                                            │                                                                           └───────────────────────────────────┐                                └───────────────────────────────┐                                           ┌─────────────────────────────────────────┘                               └───────────────────────────┐                              ┌──────────────────────────────────────────┘
+                                                                                                                            │                                                                                                               │                                                                │                                           │                                                                                                     │                              │
+                                                                                                                            │                                                                                                             true                                                               │                                           │                                                                                                     │                              │
+                                                                                                                            │                                                  ┌────────────────────────────────────────────────┐           │          ┌──────────────────────────────────────────┐          │         ┌─────────────────────────────────┴────────────────────────────────┐                ┌───────────────────────────────────────────────┐   │  ┌───────────────────────────┴───────────────────────────┐
+                                                                                                                            │                                                  │                                                │           │          │                                          │          │         │                                                                  │                │                                               │   │  │                                                       │
+                                                                                                                            └─────────────────────────────aborted─────────────►│           throw hostError('aborted')           │           └─────────►│     return empty tools / throw error     │          ├────────►│                  adapter.ensureOsPermissions()                   ├──TCC─denied───►│         throw hostError('tcc_denied')         │   └─►│                  ... other tools ...                  │
+                                                                                                                                                                               │                                                │                      │                                          │          │         │                                                                  │                │                                               │      │                                                       │
+                                                                                                                                                                               └────────────────────────────────────────────────┘                      └──────────────────────────────────────────┘      lock│held     └──────────────────────────────────────────────────────────────────┘                └───────────────────────────────────────────────┘      └───────────────────────────────────────────────────────┘
+                                                                                                                                                                                                                                                                                                             │
+                                                                                                                                                                                                                                                                                                             │
+                                                                                                                                                                                                                                                                                                             │
+                                                                                                                                                                                                                                                                                                             │
+                                                                                                                                                                                                                                                                                                             │
+                                                                                                                                                                                                                                                                                                             │         ┌──────────────────────────────────────────────────────────────────┐
+                                                                                                                                                                                                                                                                                                             │         │                                                                  │
+                                                                                                                                                                                                                                                                                                             └────────►│                   throw hostError('lock_held')                   │
+                                                                                                                                                                                                                                                                                                                       │                                                                  │
+                                                                                                                                                                                                                                                                                                                       └──────────────────────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
@@ -1130,62 +1065,195 @@ export async function listOpenComputerUseTools(): Promise<ComputerUseTool[]>
 
 #### Chrome CDP 连接流程
 
-```
-调用方 (OpenChromeContext)
-    ↓
-assertLoopbackCdpEndpoint() 验证地址
-    ├─ 失败 → 抛出 Error，无回退
-    └─ 成功 → 继续
-    ↓
-createOpenChromeConfig() 验证无私有字段
-    ├─ 发现私有字段 → 抛出 Error
-    └─ 成功 → 继续
-    ↓
-preflightOpenChrome() 探测端点可用性
-    ├─ 失败 → 抛出 Error，不启动隔离浏览器
-    └─ 成功 → 继续
-    ↓
-connectPlaywrightUpstream() 连接（Bun 下使用 Node 子进程）
-    ↓
-createOpenChromeProxyServer() 创建代理
-    ↓
-代理层过滤：
-    ├─ 移除 browser_close 工具
-    ├─ 添加 "Real Chrome" 描述前缀
-    ├─ 序列化工具调用队列
-    └─ 事件追踪
-    ↓
-Playwright MCP → Chrome CDP
-    ↓
-连接中途断开 → onToolCallDisconnected() 回调，后续工具调用失败
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-external-stubs-design.mmd#d004 -->
+```text
+┌────────────────────────────────────────────────────────────────┐
+│                                                                │
+│                   调用方 (OpenChromeContext)                   │
+│                                                                │
+└────────────────────────────────┬───────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌────────────────────────────────────────────────────────────────┐
+│                                                                │
+│              assertLoopbackCdpEndpoint() 验证地址              │
+│                                                                │
+└────────────────────────────────┬───────────────────────────────┘
+                                 │
+                                 ├────────────────────────────────────────────────────────────────────┐
+                                 │                                                                    │
+                               失败                                                                 成功
+                                 │                                                                    │
+                                 ▼                                                                    ▼
+┌────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                                │     │                                                            │
+│                       抛出 Error，无回退                       │     │          createOpenChromeConfig() 验证无私有字段           │
+│                                                                │     │                                                            │
+└────────────────────────────────────────────────────────────────┘     └──────────────────────────────┬─────────────────────────────┘
+                                                                                                      │
+                                 ┌────────────────────────────────────────────────────────────────────┤
+                                 │                                                                    │
+                           发现私有字段                                                             成功
+                                 │                                                                    │
+                                 ▼                                                                    ▼
+┌────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                                │     │                                                            │
+│                           抛出 Error                           │     │            preflightOpenChrome() 探测端点可用性            │
+│                                                                │     │                                                            │
+└────────────────────────────────────────────────────────────────┘     └──────────────────────────────┬─────────────────────────────┘
+                                                                                                      │
+                                 ┌────────────────────────────────────────────────────────────────────┤
+                                 │                                                                    │
+                               失败                                                                 成功
+                                 │                                                                    │
+                                 ▼                                                                    ▼
+┌────────────────────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐
+│                                                                │     │                                                            │
+│                  抛出 Error，不启动隔离浏览器                  │     │ connectPlaywrightUpstream() 连接（Bun 下使用 Node 子进程） │
+│                                                                │     │                                                            │
+└────────────────────────────────────────────────────────────────┘     └──────────────────────────────┬─────────────────────────────┘
+                                                                                                      │
+                                                                                                      │
+                                                                                                      │
+                                                                                                      │
+                                                                                                      │
+┌────────────────────────────────────────────────────────────────┐                                    │
+│                                                                │                                    │
+│             createOpenChromeProxyServer() 创建代理             │◄───────────────────────────────────┘
+│                                                                │
+└────────────────────────────────┬───────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌────────────────────────────────────────────────────────────────┐
+│                                                                │
+│                          代理层过滤：                          │
+│                                                                │
+│                    移除 browser_close 工具                     │
+│                                                                │
+│                  添加 'Real Chrome' 描述前缀                   │
+│                                                                │
+│                       序列化工具调用队列                       │
+│                                                                │
+│                            事件追踪                            │
+│                                                                │
+└────────────────────────────────┬───────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌────────────────────────────────────────────────────────────────┐
+│                                                                │
+│                  Playwright MCP → Chrome CDP                   │
+│                                                                │
+└────────────────────────────────┬───────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌────────────────────────────────────────────────────────────────┐
+│                                                                │
+│ 连接中途断开 → onToolCallDisconnected() 回调，后续工具调用失败 │
+│                                                                │
+└────────────────────────────────────────────────────────────────┘
 ```
 
 #### Computer Use 调用流程
 
-```
-调用方
-    ↓
-bind[Zavora|Session]Context() 绑定上下文
-    ↓
-dispatch(name, args, context, signal)
-    ↓
-验证阶段：
-    ├─ checkAbort(signal)
-    ├─ 检查后端可用性
-    ├─ 检查锁状态
-    ├─ check CuLock
-    └─ 前置 OS 权限检查
-    ↓
-权限阶段：
-    ├─ requiredFlags() 计算需要的权限
-    ├─ ensureGrants() 请求缺失授权
-    └─ target 应用授权检查
-    ↓
-执行阶段：
-    ├─ Zavora：client.callTool() → upstream
-    └─ Native：adapter.executor.method()
-    ↓
-结果包装（structuredContent, telemetry）
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-external-stubs-design.mmd#d005 -->
+```text
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                            调用方                            │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│ bindZavoraSessionContext() / bindSessionContext() 绑定上下文 │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│            dispatch(name, args, context, signal)             │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                          验证阶段：                          │
+│                                                              │
+│                      checkAbort(signal)                      │
+│                                                              │
+│                        检查后端可用性                        │
+│                                                              │
+│                          检查锁状态                          │
+│                                                              │
+│                         check CuLock                         │
+│                                                              │
+│                       前置 OS 权限检查                       │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                          权限阶段：                          │
+│                                                              │
+│                requiredFlags() 计算需要的权限                │
+│                                                              │
+│                 ensureGrants() 请求缺失授权                  │
+│                                                              │
+│                     target 应用授权检查                      │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                          执行阶段：                          │
+│                                                              │
+│             Zavora：client.callTool() → upstream             │
+│                                                              │
+│              Native：adapter.executor.method()               │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│           结果包装（structuredContent, telemetry）           │
+│                                                              │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.5 公开实现与私有兼容边界

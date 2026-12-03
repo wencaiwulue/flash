@@ -1,0 +1,100 @@
+%% @diagram d001
+flowchart TD
+  ROOT["Help & Feedback 系统"] --> H["HelpV2 - 帮助对话框"]
+  H --> H1["General - 常规帮助信息"]
+  H --> H2["Commands - 命令浏览"]
+  ROOT --> F["FeedbackSurvey - 会话质量调查"]
+  F --> F1["评分选择"]
+  F --> F2["转录共享提示"]
+  F --> F3["记忆调查集成"]
+  ROOT --> FB["Feedback - 详细反馈/Bug 报告"]
+  ROOT --> T["Tips - 旋转提示系统"]
+  T --> T1["加载中提示"]
+  T --> T2["上下文相关提示"]
+  ROOT --> L["LogoV2 - 启动屏幕"]
+  L --> L1["WelcomeV2 - 欢迎界面"]
+  L --> L2["Feed - 最近活动/更新"]
+  L --> L3["EmergencyTip - 紧急通知"]
+  ROOT --> P["Passes - 访客通行证"]
+  ROOT --> R["ReleaseNotes - 版本说明"]
+
+%% @diagram d002
+flowchart TD
+  closed["closed"] --> open["open"]
+  open -->|good/bad/fine/dismissed| resp["[good/bad/fine/dismissed]"]
+  resp --> tp["[transcript_prompt?]"]
+  tp --> thanks["thanks"]
+  open -.->|概率重试| closed
+
+%% @diagram d003
+flowchart TD
+  A["会话进行中"] --> B["检查所有触发条件（时间、轮次、冷却、概率、策略...）"]
+  B --> C["open 状态显示：<br/>'How is Claude doing this session? (optional)'<br/>1: Bad<br/>2: Fine<br/>3: Good<br/>0: Dismiss"]
+  C --> D["用户选择 [1/2/3] → handleSelect()"]
+  D --> E["记录 tengu_feedback_survey_event { event_type: 'responded' }"]
+  E --> F["更新 lastShown 时间 + submitCount"]
+  F --> G["[good 或 bad 且概率通过] → transcript_prompt 状态<br/>'Share this transcript to help us improve? (optional)'<br/>1: Yes<br/>0: No"]
+  G --> H["用户选择 → handleTranscriptSelect()"]
+  H --> I["thanks 状态<br/>[good] → 'Press 1 to tell us what went well · /feedback'<br/>[bad] → 'Use /issue to report model behavior issues.'<br/>[fine] → 'Use /feedback to share detailed feedback anytime.'"]
+  I --> J["hideThanksAfterMs (3s) 后自动回到 closed"]
+
+%% @diagram d004
+flowchart TD
+  A["userInput"] --> B["consent"]
+  B --> C["submitting"]
+  C --> D["done"]
+  A -->|Esc| X["cancel"]
+  B -->|Esc| X
+
+%% @diagram d005
+flowchart TD
+  A["/feedback 触发"] --> B["userInput 状态<br/>文本框输入描述<br/>Enter → consent<br/>Esc → cancel"]
+  B -->|Enter| C["consent 状态<br/>显示将包含的内容：<br/>描述预览<br/>环境信息（平台、终端、版本）<br/>Git 元数据（分支、commit、remote、是否同步、是否有修改）<br/>会话转录<br/>Enter → submitReport()<br/>Esc → cancel"]
+  C -->|Enter| D["submitting 状态<br/>敏感信息清理（redactSensitiveInfo）<br/>生成标题（Haiku 生成 / fallback 截取）<br/>POST 反馈 API（30s 超时）<br/>失败 → 回 userInput，保留内容，显示错误"]
+  D --> E["done 状态<br/>Enter → 浏览器打开 GitHub Issue URL<br/>任意键 → 关闭"]
+  B -->|Esc| X["cancel"]
+  C -->|Esc| X
+
+%% @diagram d006
+flowchart TD
+  A["1. 过滤用户禁用状态"] --> B["2. 收集所有相关提示<br/>自定义提示（如有）<br/>externalTips.filter(tip => tip.isRelevant(context))<br/>[ant-only] internalOnlyTips"]
+  B --> C["3. 冷却过滤<br/>filter(tip => getSessionsSinceLastShown(tip.id) >= tip.cooldownSessions)"]
+  C --> D["4. 选择策略<br/>selectTipWithLongestTimeSinceShown() 最久未显示优先"]
+  D --> E["5. 记录显示<br/>recordTipShown(tip.id) + tengu_tip_shown 事件"]
+
+%% @diagram d007
+flowchart TD
+  A["启动时"] --> B["checkForReleaseNotes()"]
+  B -->|Ant build| C["使用 MACRO.VERSION_CHANGELOG（编译时打包）"]
+  B -->|OSS build| D["检查内存缓存<br/>读取 ~/.claude/cache/changelog.md（异步填充内存）<br/>版本变化或无缓存 → 后台 fetchAndStoreChangelog()"]
+  D --> E["fetchAndStoreChangelog()<br/>GET RAW_CHANGELOG_URL<br/>写入缓存文件<br/>更新 config.changelogLastFetched<br/>500ms 超时后使用缓存"]
+
+%% @diagram d008
+flowchart TD
+  U["调用方 (用户/模型)"] --> CMD["Commands<br/>/help<br/>/feedback<br/>/issue<br/>/release-notes"]
+  U --> COMP["Components<br/>HelpV2<br/>FeedbackSurvey<br/>Feedback<br/>Tips<br/>LogoV2"]
+  CMD --> UT["Utilities<br/>releaseNotes.ts<br/>redactSensitiveInfo()<br/>createGitHubIssueUrl()<br/>useDynamicConfig()<br/>useDebouncedDigitInput()"]
+  COMP --> UT
+  UT --> ST["State<br/>AppState<br/>spinnerTipsEnabled<br/>lastSeenVersion"]
+  UT --> API["External APIs<br/>GitHub API<br/>Claude Feedback API"]
+  UT --> FS["Filesystem<br/>~/.claude/<br/>cache/<br/>changelog.md"]
+
+%% @diagram d009
+flowchart TD
+  A["会话进行中"] --> B["检查所有触发条件<br/>state===closed? !isLoading? !hasActivePrompt?<br/>isModelAllowed? !disabled by env/telemetry?<br/>policyAllowed? cooloffs (local/global)?<br/>user turns >= min? Math.random() <= 0.5%?"]
+  B -->|所有条件满足？是| C["状态变为open<br/>显示调查UI"]
+  B -->|否| C2["保持closed，继续检查<br/>下次符合条件时再试"]
+  C --> D["用户输入处理（防抖400ms）<br/>检测输入是否数字键 (1/2/3/0)"]
+  D -->|用户输入非数字？是| E["隐藏调查UI"]
+  D -->|否| E2["isValidResponseInput() 接受响应"]
+  E --> F["记录 tengu_feedback_survey_event"]
+  F --> G["检查是否需要显示<br/>转录共享提示？<br/>(good/bad 且概率通过?)"]
+  G -->|是| H["transcript_prompt状态<br/>显示共享转录提示"]
+  G -->|否| H2["显示thanks状态"]
+  H --> I["用户选择Yes/No"]
+  I --> J["记录选择"]
+  J --> K["状态变为thanks"]
+  K --> L["隐藏thanks（3秒后）"]
+  L --> M["状态回到closed"]
+  H2 --> L2["隐藏thanks（3秒后）"]
+  L2 --> M2["状态回到closed"]

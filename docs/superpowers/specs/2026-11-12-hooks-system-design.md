@@ -180,340 +180,249 @@ Claude Code 的 Hooks System 需要解决以下核心问题：
 
 ### 架构与资源边界图
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d001 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           flash 主事件循环                                  │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌───────────────────────────────────────────────────────────────────┐      │
-│  │  HOOK TRIGGER POINTS                                              │      │
-│  │  • pre-tool-use / post-tool-use / post-tool-use-failure           │      │
-│  │  • permission-denied / permission-request                         │      │
-│  │  • session-start / session-end / setup                            │      │
-│  │  • user-prompt-submit / instructions-loaded                       │      │
-│  │  • subagent-start / subagent-stop / teammate-idle                 │      │
-│  │  • task-created / task-completed / elicitation                    │      │
-│  │  • file-changed / cwd-changed / config-change                     │      │
-│  │  • notification / stop / stop-failure / pre-compact / post-compact│      │
-│  └───────────────────────────────────────────────────────────────────┘      │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │  loadHooksConfig()            │                              │
-│              │  (settings + plugins +        │                              │
-│              │   session + managed hooks)    │                              │
-│              └───────────────────────────────┘                              │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌─────────────────────────────────────┐                        │
-│              │  getMatchingHooks()                 │                        │
-│              │  • event match                      │                        │
-│              │  • tool/agent/notify matcher        │                        │
-│              │  • if condition eval                │                        │
-│              │  • dedupe (source + payload)        │                        │
-│              │  • filter HTTP (session-start/setup)│                        │
-│              └─────────────────────────────────────┘                        │
-│                              │                                              │
-│                              ▼                                              │
-│              ┌───────────────────────────────┐                              │
-│              │  shouldSkipHookDueToTrust()?  │                              │
-│              └───────────────────────────────┘                              │
-│                  │           │                                              │
-│                 Yes          No                                             │
-│                  │           │                                              │
-│                  ▼           ▼                                              │
-│              [skip]    ┌───────────────────────────────┐                    │
-│                        │  Promise.allSettled()         │                    │
-│                        │  execute all hooks in parallel│                    │
-│                        └───────────────────────────────┘                    │
-│                              │                                              │
-│          ┌───────────────────┼───────────────────┐                          │
-│          │                   │                   │                          │
-│          ▼                   ▼                   ▼                          │
-│  ┌──────────────┐    ┌──────────────┐   ┌──────────────┐                    │
-│  │Command Hook  │    │  HTTP Hook   │   │ Prompt Hook  │                    │
-│  │execCommand() │    │ execHttp()   │   │ execPrompt() │                    │
-│  │shellCommand  │    │SSRFG guarded │   │ small model  │                    │
-│  └──────────────┘    └──────────────┘   └──────────────┘                    │
-│          │                   │                   │                          │
-│          │                   ▼                   │                          │
-│          │    ┌───────────────────────────────┐  │                          │
-│          │    │ 首行 {"async":true}?          │  │                          │
-│          │    └───────────────────────────────┘  │                          │
-│          │              │           │             │                         │
-│          │             Yes         No            │                          │
-│          │              │           │             │                         │
-│          │              ▼           ▼             │                         │
-│          │    ┌──────────────┐ ┌───────────────┐  │                         │
-│          │    │Async Registry│ │Sync resolve   │  │                         │
-│          │    │register hook │ │parse output   │  │                         │
-│          │    │add to Map()  │ │exit code 0/1/2│ │                          │
-│          │    └──────────────┘ └───────────────┘  │                         │
-│          │              │                        │                          │
-│          │              ▼                        │                          │
-│          │    ┌──────────────┐                  │                           │
-│          │    │Agent Hook    │                  │                           │
-│          │    │execAgent()   │                  │                           │
-│          │    └──────────────┘                  │                           │
-│          │              │                        │                          │
-│          └──────────────┼────────────────────────┘                          │
-│                         ▼                                                   │
-│              ┌───────────────────────────────┐                              │
-│              │  aggregate results            │                              │
-│              │  • blocking error first       │                              │
-│              │  • permission: deny>ask>allow │                              │
-│              │  • merge system messages      │                              │
-│              │  • merge additional context   │                              │
-│              └───────────────────────────────┘                              │
-│                         │                                                   │
-│                         ▼                                                   │
-│              emitHookResponse()                                             │
-│              (notify listeners)                                             │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                           │
-│  • hooks.ts: no module state (pure functions)                               │
-│  • AsyncHookRegistry.ts: pendingHooks (Map<processId, PendingAsyncHook>)    │
-│  • shellCommand.ts: ChildProcess, stdout/stderr buffers                     │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────┐
+│                                                                 │     │                                                                       │
+│                                                                 │     │                            STATE OWNERSHIP:                           │
+│                                                                 │     │                                                                       │
+│                                                                 │     │               hooks.ts: no module state (pure functions)              │
+│                         flash 主事件循环                        │     │                                                                       │
+│                                                                 │     │ AsyncHookRegistry.ts: pendingHooks (Map<processId, PendingAsyncHook>) │
+│                                                                 │     │                                                                       │
+│                                                                 │     │          shellCommand.ts: ChildProcess, stdout/stderr buffers         │
+│                                                                 │     │                                                                       │
+└────────────────────────────────┬────────────────────────────────┘     └───────────────────────────────────────────────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                                                                 │
+│                       HOOK TRIGGER POINTS                       │
+│                                                                 │
+│       pre-tool-use / post-tool-use / post-tool-use-failure      │
+│                                                                 │
+│              permission-denied / permission-request             │
+│                                                                 │
+│               session-start / session-end / setup               │
+│                                                                 │
+│             user-prompt-submit / instructions-loaded            │
+│                                                                 │
+│          subagent-start / subagent-stop / teammate-idle         │
+│                                                                 │
+│           task-created / task-completed / elicitation           │
+│                                                                 │
+│            file-changed / cwd-changed / config-change           │
+│                                                                 │
+│ notification / stop / stop-failure / pre-compact / post-compact │
+│                                                                 │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                                                                 │
+│                        loadHooksConfig()                        │
+│                                                                 │
+│          (settings + plugins + session + managed hooks)         │
+│                                                                 │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                                                                 │
+│                        getMatchingHooks()                       │
+│                                                                 │
+│                           event match                           │
+│                                                                 │
+│                    tool/agent/notify matcher                    │
+│                                                                 │
+│                        if condition eval                        │
+│                                                                 │
+│                    dedupe (source + payload)                    │
+│                                                                 │
+│                filter HTTP (session-start/setup)                │
+│                                                                 │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                                                                 │
+│                   shouldSkipHookDueToTrust()?                   │
+│                                                                 │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │
+                                 ├──────────────────────────────────────────────────────────────────────────┐
+                                 │                                                                          │
+                                Yes                                                                        No
+                                 │                                                                          │
+                                 ▼                                                                          ▼
+┌─────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────┐
+│                                                                 │     │                                                                       │
+│                                                                 │     │                          Promise.allSettled()                         │
+│                              [skip]                             │  ┌──┤                                                                       ├──────────────┐
+│                                                                 │  │  │                     execute all hooks in parallel                     │              │
+│                                                                 │  │  │                                                                       │              │
+└─────────────────────────────────────────────────────────────────┘  │  └───────────────────────────────────┬───────────────────────────────────┘              │
+                                                                     │                                      │                                                  │
+                                                                     │                                      │                                                  │
+                                 ┌───────────────────────────────────┘                                      │                                                  │
+                                 │                                                                          │                                                  │
+                                 ▼                                                                          ▼                                                  ▼
+┌─────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────┐     ┌─────────────────┐
+│                                                                 │     │                                                                       │     │                 │
+│                           Command Hook                          │     │                               HTTP Hook                               │     │   Prompt Hook   │
+│                                                                 │     │                                                                       │     │                 │
+│                          execCommand()                          │     │                               execHttp()                              │  ┌──┤   execPrompt()  │
+│                                                                 │     │                                                                       │  │  │                 │
+│                           shellCommand                          │     │                             SSRFG guarded                             │  │  │   small model   │
+│                                                                 │     │                                                                       │  │  │                 │
+└────────────────────────────────┬────────────────────────────────┘     └───────────────────────────────────┬───────────────────────────────────┘  │  └─────────────────┘
+                                 │                                                                          │                                      │
+                                 │                                                                          │                                      │
+                                 ├──────────────────────────────────────────────────────────────────────────┼──────────────────────────────────────┘
+                                 │                                                                          │
+                                 ▼                                                                          ▼
+┌─────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────┐
+│                                                                 │     │                                                                       │
+│                        aggregate results                        │     │                                                                       │
+│                                                                 │     │                                                                       │
+│                       blocking error first                      │     │                                                                       │
+│                                                                 │     │                                                                       │
+│                    permission: deny>ask>allow                   │◄─┐  │                          首行 {'async':true}?                         ├─────No───────┐
+│                                                                 │  │  │                                                                       │              │
+│                      merge system messages                      │  │  │                                                                       │              │
+│                                                                 │  │  │                                                                       │              │
+│                     merge additional context                    │  │  │                                                                       │              │
+│                                                                 │  │  │                                                                       │              │
+└────────────────────────────────┬────────────────────────────────┘  │  └───────────────────────────────────┬───────────────────────────────────┘              │
+                                 │                                   │                                      │                                                  │
+                                 │                                   │                                      │                                                  │
+                                 │                                   ├─────────────────────────────────────Yes─────────────────────────────────────────────────┤
+                                 │                                   │                                      │                                                  │
+                                 ▼                                   │                                      ▼                                                  ▼
+┌─────────────────────────────────────────────────────────────────┐  │  ┌───────────────────────────────────────────────────────────────────────┐     ┌────────┴────────┐
+│                                                                 │  │  │                                                                       │     │                 │
+│                                                                 │  │  │                             Async Registry                            │     │   Sync resolve  │
+│                        emitHookResponse()                       │  │  │                                                                       │     │                 │
+│                                                                 │  │  │                             register hook                             │     │   parse output  │
+│                        (notify listeners)                       │  │  │                                                                       │     │                 │
+│                                                                 │  │  │                              add to Map()                             │     │ exit code 0/1/2 │
+│                                                                 │  │  │                                                                       │     │                 │
+└─────────────────────────────────────────────────────────────────┘  │  └───────────────────────────────────┬───────────────────────────────────┘     └─────────────────┘
+                                                                     │                                      │
+                                                                     │                                      │
+                                                                     │                                      │
+                                                                     │                                      │
+                                                                     │                                      │
+┌─────────────────────────────────────────────────────────────────┐  │                                      │
+│                                                                 │  │                                      │
+│                            Agent Hook                           │  │                                      │
+│                                                                 ├◄─┴──────────────────────────────────────┘
+│                           execAgent()                           │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
 
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Command Hook Execution (Main + Failure + Async)                            │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  execCommandHook(hook, event, name, jsonInput, signal, ...)
-          │
-          ▼
-  check pluginRoot exists ────┐ (not exists)
-          │                    │
-          │                    ▼
-          │            throw Error (exit code 2 not triggered)
-          │
-          ▼
-  select shell: hook.shell → DEFAULT_HOOK_SHELL → bash
-          │
-          ▼
-  Windows + bash? ────┬─── Yes → findGitBashPath() ────┐ (not found)
-          │            │                              │
-          │            │                              ▼
-          │            │                     throw Error
-          │            ▼
-          │      convert Windows path → POSIX
-          │      auto-prepend 'bash ' to .sh files
-          │
-          ▼
-  setup env vars: CLAUDE_PROJECT_DIR, CLAUDE_PLUGIN_ROOT, CLAUDE_ENV_FILE
-          │
-          ▼
-  interpolate ${CLAUDE_PLUGIN_ROOT}, ${user_config.X}
-          │
-          ▼
-  spawn child process (shell=true, windowsHide=true on Windows)
-          │
-          ├─► SPAWN FAILS (ENOENT, EACCES)
-          │      │
-          │      ▼
-          │      return { status: 1 (non-blocking), error }
-          │
-          ▼
-  write jsonInput + '\n' to stdin ────┐ (EPIPE: child exited early)
-          │                            │
-          │                            ▼
-          │                    return { status: 1 (non-blocking) }
-          │
-          ▼
-  check config.async || config.asyncRewake ────┬─── Yes
-          │                                     │
-          │                                     ▼
-          │                    executeInBackground()
-          │                      │
-          │                      ├─ asyncRewake=true: skip background(),
-          │                      │                   keep in memory
-          │                      │
-          │                      └─ async=true: call shellCommand.background(),
-          │                                        register to AsyncHookRegistry
-          │                      │
-          │                      ▼
-          │                    return early with { backgrounded: true }
-          │
-          No
-          │
-          ▼
-  collect stdout/stderr (data events)
-          │
-          ▼
-  check FIRST LINE of stdout ────┬─── starts with {"async":true}
-          │                       │
-          │                       ▼
-          │              executeInBackground() → same as above
-          │
-          │
-          ▼
-  check for prompt requests (requestPrompt callback provided)
-          │
-          │ (lines with {"prompt":"id","message":"...","options":[...]}
-          │  → strip from stdout, show prompt, write response to stdin)
-          │
-          ▼
-  wait for 'close' event ────┐ (signal aborted during execution)
-          │                    │
-          │                    ▼
-          │            shellCommand.kill()
-          │            return { aborted: true, status: 1 }
-          │
-          ▼
-  parse stdout:
-          │
-          ├─► is valid JSON? ────┬─── Yes → Zod validate HookOutput
-          │                       │           │
-          │                       │           ├─ success → merge
-          │                       │           └─ fail → treat as plain text
-          │                       │
-          │                       └─── No → treat as plain text
-          │
-          ▼
-  interpret exit code:
-          │
-          ├─ 0 → success
-          ├─ 1 → non-blocking error (show, continue)
-          └─ 2 → blocking error (stop main flow)
-          │
-          ▼
-  return { stdout, stderr, output, status, aborted? }
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  HTTP Hook Execution (Main + Failure + SSRF)                                │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  execHttpHook(hook, event, jsonInput, signal?)
-          │
-          ▼
-  check getHttpHookPolicy()
-          │
-          ├─► allowedUrls defined? ────┬─── Yes
-          │                             │
-          │                             ▼
-          │                    urlMatchesPattern(hook.url, allowedUrls)?
-          │                             │
-          │                             ├─ No → return { ok: false, error }
-          │                             └─ Yes → proceed
-          │
-          ▼
-  interpolate headers:
-          │
-          │ for each header value:
-          │   ${VAR} or $VAR → process.env[VAR], only if VAR in
-          │                     (hook.allowedEnvVars ∩ policy.allowedEnvVars)
-          │                     else → ''
-          │
-          ▼
-  sanitize header values (remove \r, \n, \x00)
-          │
-          ▼
-  check SandboxManager enabled? ────┬─── Yes → use sandbox proxy
-          │                          │
-          │                          ▼
-          │              SSRF protection via sandbox network rules
-          │
-          No
-          │
-          ▼
-  setup axios options:
-          │
-          ├─ method: POST
-          ├─ url: hook.url
-          ├─ headers: { 'Content-Type': 'application/json', ... }
-          ├─ data: jsonInput (string)
-          ├─ timeout: hook.timeout → DEFAULT_HTTP_HOOK_TIMEOUT_MS
-          ├─ maxRedirects: 0 (no redirects)
-          ├─ signal: createCombinedAbortSignal(signal, { timeoutMs })
-          ├─ lookup: ssrfGuardedLookup() (non-sandbox mode only)
-          │       │
-          │       └─► resolves domain → checks IP
-          │               ├─ private IP (RFC 1918, RFC 4193)? → reject
-          │               ├─ link-local (169.254.0.0/16)? → reject
-          │               ├─ localhost/127.0.0.1? → allow (exception)
-          │               └─ public IP → allow
-          │
-          ▼
-  send request ────┐ (network error / timeout / aborted)
-          │          │
-          │          ▼
-          │  return { ok: false, error, aborted? }
-          │
-          ▼
-  response received (any status code 2xx/3xx/4xx/5xx)
-          │
-          ▼
-  return {
-    ok: status ∈ 200-299,
-    statusCode,
-    body: response.data,
-    error?: message,
-    aborted?
-  }
-
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│  Async Hook Registry Flow (Check + Finalize)                                │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-  Main Loop periodically calls checkForAsyncHookResponses()
-          │
-          ▼
-  snapshot pendingHooks (avoid concurrent modification issues)
-          │
-          ▼
-  for each pending hook:
-          │
-          ├─► no shellCommand? → remove from pendingHooks
-          │
-          ├─► shellCommand status killed? → remove from pendingHooks
-          │
-          ├─► not completed? → skip (wait)
-          │
-          ├─► response already sent? → remove from pendingHooks
-          │
-          ├─► stdout empty? → remove from pendingHooks
-          │
-          ▼ (has output, not sent yet)
-  parse stdout (skip first line if {"async":true})
-          │
-          ▼
-  emitHookResponse()
-          │
-          ▼
-  mark as responseAttachmentSent: true
-          │
-          ▼
-  collect to result array
-          │
-          ▼
-  remove from pendingHooks
-          │
-          ▼
-  return [async responses]
-
-
-  Session End: finalizePendingAsyncHooks() called
-          │
-          ▼
-  for each pending hook:
-          │
-          ├─► completed → emit response
-          │
-          └─► not killed → shellCommand.kill()
-          │              → emit as cancelled
-          │
-          ▼
-  pendingHooks.clear()
+┌─────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────┐             ┌──────────────────────────────────────────────────────┐                              ┌──────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────────────────────────────┐            ┌─────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────┐                               ┌──────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────┐                                                      ┌─────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────────┐                             ┌─────────────────────────────────────────────────────────────┐     ┌────────────────────────┐                                  ┌─────────────────────────────────────┐     ┌────────────────┐      ┌─────────────────────────┐          ┌─────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────┐
+│                                                 │     │                                                            │     │                                                              │             │                                                      │                              │                                                  │      │                                                                         │            │                                                     │     │                                                               │                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │                             │                                                             │     │                        │                                  │                                     │     │                │      │                         │          │                                         │     │                                                     │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │                              │                                                  │      │                                                                         │            │                                                     │     │                                                               │                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │                             │                                                             │     │                        │                                  │         shellCommand.kill()         │     │                │      │                         │          │                                         │     │                                                     │
+│ Command Hook Execution (Main + Failure + Async) ├────►│ execCommandHook(hook, event, name, jsonInput, signal, ...) ├────►│                   check pluginRoot exists                    ├─not─exists─►│       throw Error (exit code 2 not triggered)        │               ┌─────────────►│                 Windows + bash?                  ├─Yes─►│                            findGitBashPath()                            ├─not─found─►│                     throw Error                     │  ┌─►│ spawn child process (shell=true, windowsHide=true on Windows) ├─SPAWN─FAILS─(ENOENT,─EACCES)─►│        return { status: 1 (non-blocking), error }        │  ┌─►│       return { status: 1 (non-blocking) }       │                           ┌─────────────────────────►│              executeInBackground()              ├────►│            asyncRewake=true: skip background(), keep in memory            ├──────────────┬─────────────►│           return early with { backgrounded: true }          │     │ wait for 'close' event ├─signal─aborted─during─execution─►│                                     │     │ is valid JSON? ├─Yes─►│ Zod validate HookOutput ├─success─►│                  merge                  ├────►│ return { stdout, stderr, output, status, aborted? } │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │               │              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │                               │                                                          │  │  │                                                 │                           │                          │                                                 │     │                                                                           │              │              │                                                             │     │                        │                                  │ return { aborted: true, status: 1 } │     │                │      │                         │          │                                         │     │                                                     │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │               │              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │                               │                                                          │  │  │                                                 │                           │                          │                                                 │     │                                                                           │              │              │                                                             │     │                        │                                  │                                     │     │                │      │                         │          │                                         │     │                                                     │
+└─────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────┘     └───────────────────────────────┬──────────────────────────────┘             └──────────────────────────────────────────────────────┘               │              └─────────────────────────┬────────────────────────┘      └────────────────────────────────────┬────────────────────────────────────┘            └─────────────────────────────────────────────────────┘  │  └───────────────────────────────┬───────────────────────────────┘                               └──────────────────────────────────────────────────────────┘  │  └─────────────────────────────────────────────────┘                          Yes                         └────────────────────────┬────────────────────────┘     └───────────────────────────────────────────────────────────────────────────┘              │              └─────────────────────────────────────────────────────────────┘     └────────────┬───────────┘                                  └─────────────────────────────────────┘     └────────┬───────┘      └────────────┬────────────┘          └─────────────────────────────────────────┘     └─────────────────────────────────────────────────────┘
+                                                                                                                                                           │                                                                                                                   │                                        │                                                                    │                                                                                                          │                                  │                                                                                                                             │                                                                                │                                                   │                                                                                                                         │                                                                                               ▲                                                                                                   ▲                           │                                                                                                  ▲
+                                                                                                                                                           │                                                                                                                   │                                        │                                                                    │                                                                                                          │                                  │                                                                                                                             │                                                                                │                                                   │                                                                                                                         │                                                                                               │                                                                                                   │                           │                                                                                                  │
+                                                                                                                                                           └─────────────────────────────────────┐                                  ┌──────────────────────────────────────────┘                                        └────────────────────────────┐                                       └───────────────────────────────────────────┐                                                              │                                  └───────────────────────────────────────────────┐                                             ┌───────────────────────────────┘                           ┌────────────────────────────────────────────────────┘                                                   └───────────────────────────┐                                        ┌────────────────────────────────────────────────────┘                                                                                               │                                                                                                   │                         fail                                                                                                 │
+                                                                                                                                                                                                 │                                  │                                                                                                                │                                                                                   │                                                              │                                                                                  │                                 EPIPE: child│exited early                                               │                                                                                                                                    │                                        │                                                                                                                                                    │                                                                                                   │                           │                                                                                                  │
+                                                                                                                                                                                                 │                                  │                                                                                                                │                                                                                   │                                                              │                                                                                  │                                             │                                                           │                                                                                                                                    │                                        │                                                                                                                                                    │                                                                                                   │                           ▼                                                                                                  │
+┌─────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────┐      │      ┌───────────────────────────┴──────────────────────────┐                              ┌──────────────────────────────────────────────────┐   │  ┌─────────────────────────────────────────────────────────────────────────┐      │     ┌─────────────────────────────────────────────────────┐  │  ┌───────────────────────────────────────────────────────────────┐               │               ┌─────────────────────────────┴────────────────────────────┐     ┌────────────────────────┴────────────────────────┐                                                      ┌─────────────────────────────────────────────────┐  │  ┌─────────────────────────────────────┴─────────────────────────────────────┐                             ┌─────────────────────────────────────────────────────────────┐                  │                                              ┌─────────────────────────────────────┐              │              ┌─────────────────────────┐          ┌─────────────────────────────────────────┐                                │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │  No  │                                                                         │      │     │                                                     │  │  │                                                               │               │               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │                  │                                              │                                     │              │              │                         │          │                                         │                                │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │   │  │                                                                         │      │     │                                                     │  │  │                                                               │               │               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │                  │                                              │                                     │              │              │                         │          │           interpret exit code:          │                                │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │   │  │                                                                         │      │     │                                                     │  │  │                                                               │               │               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │                  │                                              │                                     │              │              │                         │          │                                         │                                │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │   │  │                                                                         │      │     │             convert Windows path → POSIX            │  │  │                                                               │               │               │                   write jsonInput + '                    │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │                  │                                              │                                     │              │              │                         │          │               0 → success               │                                │
+│   HTTP Hook Execution (Main + Failure + SSRF)   ├────►│       execHttpHook(hook, event, jsonInput, signal?)        ├────►│                  check getHttpHookPolicy()                   │      └─────►│ select shell: hook.shell → DEFAULT_HOOK_SHELL → bash │               ┌─────────────►│    urlMatchesPattern(hook.url, allowedUrls)?     │   └─►│ setup env vars: CLAUDE_PROJECT_DIR, CLAUDE_PLUGIN_ROOT, CLAUDE_ENV_FILE │◄─────┴────►┤                                                     │  ├─►│                 check SandboxManager enabled?                 │               └──────────────►│                                                          ├────►│     check config.async || config.asyncRewake    ├─────────────────────────No──────────────────────────►│       collect stdout/stderr (data events)       │  └─►│ async=true: call shellCommand.background(), register to AsyncHookRegistry │              ┌─────────────►│            executeInBackground() → same as above            │                  ├─────────────────────────────────────────────►│            parse stdout:            ├──────────────┴─────────No──►│   treat as plain text   ├─────────►│                                         ├────────────────────────────────┘
+│                                                 │     │                                                            │     │                                                              │             │                                                      │               │              │                                                  │      │                                                                         │            │          auto-prepend 'bash ' to .sh files          │  │  │                                                               │                               │                        ' to stdin                        │     │                                                 │                                                      │                                                 │     │                                                                           │              │              │                                                             │                  │                                              │                                     │                             │                         │          │ 1 → non-blocking error (show, continue) │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │               │              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │              │              │                                                             │                  │                                              │                                     │                             │                         │          │                                         │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │               │              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │              │              │                                                             │                  │                                              │                                     │                             │                         │          │   2 → blocking error (stop main flow)   │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │              Yes             │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │ starts with {'async':true}  │                                                             │                  │                                              │                                     │                             │                         │          │                                         │
+└─────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────┘     └───────────────────────────────┬──────────────────────────────┘             └──────────────────────────────────────────────────────┘               │              └─────────────────────────┬────────────────────────┘      └────────────────────────────────────┬────────────────────────────────────┘            └─────────────────────────────────────────────────────┘  │  └───────────────────────────────┬───────────────────────────────┘                               └──────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────┘                                                      └────────────────────────┬────────────────────────┘     └───────────────────────────────────────────────────────────────────────────┘              │              └─────────────────────────────────────────────────────────────┘                  │                                              └─────────────────────────────────────┘                             └─────────────────────────┘          └─────────────────────────────────────────┘
+                                                                                                                                                           │                                                                                                                   │                                        │                                                                    │                                                                                                          │                                  │                                                                                                                                                                                                                                                                  │                                                                                                                         │                                                                                               │
+                                                                                                                                                           │                                                                                                                   │                                        │                                                                    │                                                                                                          │                                  │                                                                                                                                                                                                                                                                  │                                                                                                                         │                                                                                               │
+                                                                                                                                                           └─────────────────────────────────────┐                                  ┌──────────────────────────────────────────┘                                       Yes───────────────────────────┐                                       └───────────────────────────────────────────┐                                ┌─────────────────────────────┤                                  └───────────────────────────────────────────────┐                                                                                                                                                                                                                  └───────────────────────────┐                                        ┌────────────────────────────────────────────────────┘                                                                                               │
+                                                                                                                                                                                                 │                                  │                                                                                   │                            │                                                                                   │                                │                             │                                                                                  │                                                                                                                                                                                                                                              │                                        │                                                                                                                                                    │
+                                                                                                                                                                                                 │                                  │                                                                                   ▼                            │                                                                                   │                                │                             │                                                                                  │                                                                                                                                                                                                                                              │                                        │                                                                                                                                                    │
+┌─────────────────────────────────────────────────┐     ┌────────────────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────────────────────┐      │      ┌───────────────────────────┴──────────────────────────┐                              ┌──────────────────────────────────────────────────┐  No  ┌─────────────────────────────────────────────────────────────────────────┐      │     ┌──────────────────────────┴──────────────────────────┐  │  ┌───────────────────────────────────────────────────────────────┐              Yes              ┌──────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────┐                                                      ┌─────────────────────────────────────────────────┐  │  ┌─────────────────────────────────────┴─────────────────────────────────────┐                             ┌─────────────────────────────────────────────────────────────┐                  │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │   │  │                                                                         │      │     │                                                     │  │  │                                                               │               │               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │                  │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │   │  │                                                                         │      │     │                                                     │  │  │                                                               │               │               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │ check for prompt requests (requestPrompt callback provided) │                  │
+│                                                 │     │                                                            │     │                                                              │      │      │                                                      │                              │                                                  │   │  │                                                                         │      │     │                                                     │  │  │                                                               │               │               │                    use sandbox proxy                     │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │                  │
+│   Async Hook Registry Flow (Check + Finalize)   ├────►│ Main Loop periodically calls checkForAsyncHookResponses()  ├────►│ snapshot pendingHooks (avoid concurrent modification issues) │      └─────►│                 allowedUrls defined?                 ├─────────────No──────────────►│                     proceed                      │   └─►│                       return { ok: false, error }                       │      └────►│ interpolate ${CLAUDE_PLUGIN_ROOT}, ${user_config.X} │  │  │                    collect to result array                    │               ├──────────────►│                                                          ├──┬─►│                   send request                  ├──────────network─error─/─timeout─/─aborted──────────►│      return { ok: false, error, aborted? }      │  └─►│                         check FIRST LINE of stdout                        ├───────────其他─────────────►│  lines with {'prompt':'id','message':'...','options':[...]  ├──────────────────┘
+│                                                 │     │                                                            │     │                                                              │             │                                                      │                              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │               │               │        SSRF protection via sandbox network rules         │  │  │                                                 │                                                      │                                                 │     │                                                                           │                             │                                                             │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │                              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │               │               │                                                          │  │  │                                                 │                                                      │                                                 │     │                                                                           │                             │  → strip from stdout, show prompt, write response to stdin  │
+│                                                 │     │                                                            │     │                                                              │             │                                                      │                              │                                                  │      │                                                                         │            │                                                     │  │  │                                                               │               │               │                                                          │  │  │                                                 │                                                      │                                                 │     │                                                                           │                             │                                                             │
+└─────────────────────────────────────────────────┘     └────────────────────────────────────────────────────────────┘     └───────────────────────────────┬──────────────────────────────┘             └──────────────────────────────────────────────────────┘                              └─────────────────────────┬────────────────────────┘      └─────────────────────────────────────────────────────────────────────────┘            └─────────────────────────────────────────────────────┘  │  └───────────────────────────────┬───────────────────────────────┘               │               └──────────────────────────────────────────────────────────┘  │  └────────────────────────┬────────────────────────┘                                                      └─────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────────────────┘                             └─────────────────────────────────────────────────────────────┘
+                                                                                                                                                           │                                                                                                                                                            │                                                                                                                                                                               │                                  ▲                                               │                                                                             │                           │
+                                                                                                                                                           │                                                                                                                                                            │                                                                                                                                                                               │                                  │                                              No                                                                             │                           │
+                                                                                                                                                           │                                                                        ┌──────────────────────────────response─already─sent?───────────────────────────────┼────────────────────────────┐                                                                                                                    ┌─────────────────────────────┘                                  │                                               │                                             ┌───────────────────────────────┘                           └────────────────────────────────────────────────────┐
+                                                                                                                                                           │                                                                        │                                                                                   │                            │                                                                                                                    │                                                                │                                               │                                             │                                                                                                                │
+                                                                                                                                                           │                                                                        │                                                                                   ▼                            │                                                                                                                    │                                                                │                                               │                                             │                                                                                                                │
+                                                                                                                                                           │                                            ┌───────────────────────────┴──────────────────────────┐                              ┌──────────────────────────────────────────────────┐   │  ┌─────────────────────────────────────────────────────────────────────────┐            ┌──────────────────────────┴──────────────────────────┐                                     │                                               │               ┌─────────────────────────────┴────────────────────────────┐     ┌─────────────────────────────────────────────────┐                           │                          ┌─────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────────┐                             ┌─────────────────────────────────────────────────────────────┐
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                                                          │     │                                                 │                           │                          │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                   setup axios options:                   │     │                                                 │                           │                          │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                                                          │     │                                                 │  response received (any status code 2xx/3xx/4xx/5xx) │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                       method: POST                       │     │                                                 │                           │                          │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                                                          │     │                                                 │                           │                          │                     return {                    │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                           interpolate headers:                          │            │                                                     │                                     │                                               │               │                      url: hook.url                       │     │ ssrfGuardedLookup() resolves domain → checks IP │                           │                          │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                                                          │     │                                                 │                           │                          │              ok: status ∈ 200-299,              │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                          for each header value:                         │            │                                                     │                                     │                                               │               │   headers: { 'Content-Type': 'application/json', ... }   │     │    private IP (RFC 1918, RFC 4193)? → reject    │                           │                          │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                           │                                            │                                                      │                              │                                                  │   │  │                                                                         │            │                                                     │                                     │                                               │               │                                                          │     │                                                 │                           │                          │                   statusCode,                   │     │                                                                           │                             │                                                             │
+                                                                                                                                                           └───────────────────────────────────────────►│                for each pending hook:                ├──────nostdoutCempty??───────►│             remove from pendingHooks             │   └─►│            ${VAR} or $VAR → process.env[VAR], only if VAR in            ├───────────►│     sanitize header values (remove CR, LF, NUL)     │                                     │                                               └──────────────►│                 data: jsonInput (string)                 ├────►│      link-local (169.254.0.0/16)? → reject      │                           └─────────────────────────►│                                                 │  ┌─►│                           for each pending hook:                          ├──────────completed─────────►│                        emit response                        │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │               body: response.data,              │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │              (hook.allowedEnvVars ∩ policy.allowedEnvVars)              │            │                                                     │                                     │                                                               │   timeout: hook.timeout → DEFAULT_HTTP_HOOK_TIMEOUT_MS   │     │     localhost/127.0.0.1? → allow (exception)    │                                                      │                                                 │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │                 error?: message,                │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                else → ''                                │            │                                                     │                                     │                                                               │              maxRedirects: 0 (no redirects)              │     │                public IP → allow                │                                                      │                                                 │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │                    aborted? }                   │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │ signal: createCombinedAbortSignal(signal, { timeoutMs }) │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │   lookup: ssrfGuardedLookup() (non-sandbox mode only)    │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        │                                                      │                              │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │                                                 │  │  │                                                                           │                             │                                                             │
+                                                                                                                                                                                                        └───────────────────────────┬──────────────────────────┘                              └──────────────────────────────────────────────────┘      └─────────────────────────────────────────────────────────────────────────┘            └─────────────────────────────────────────────────────┘                                     │                                                               └──────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────┘                                                      └─────────────────────────────────────────────────┘  │  └─────────────────────────────────────┬─────────────────────────────────────┘                             └─────────────────────────────────────────────────────────────┘
+                                                                                                                                                                                                                                    │                                                                                   ▲                                                                                                                                                                                                                  │                                                                                                                                                                                                                                                                                              │                                        │
+                                                                                                                                                                                                                                    │                                                                                   │                                                                                                                                                                                                                  │                                                                                                                                                                                                                                                                                              │                                        │
+                                                                                                                                                                                                                                    ├────────────────────────────shellCommand─status─killed?────────────────────────────┘                                                                                                                                                                                                                  │                                                                                                                                                                                                                                                                  ┌───────────────────────────┘                                        └────────────────────────────────────────────────────┐
+                                                                                                                                                                                                                                    │                                                                                                                                                                                                                                                                                                      │                                                                                                                                                                                                                                                                  │                                                                                                                         │
+                                                                                                                                                                                                                                    │                                                                                                                                                                                                                                                                                                      │                                                                                                                                                                                                                                                                  │                                                                                                                         │
+                                                                                                                                                                                                                                    │                                                         ┌──────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────────────────────────────┐            ┌─────────────────────────────────────────────────────┐                                     │                                                               ┌──────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────┐                                                      ┌────────────────────────┴────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────────┐         not killed          ┌─────────────────────────────────────────────────────────────┐
+                                                                                                                                                                                                                                    │                                                         │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │              │              │                                                             │
+                                                                                                                                                                                                                                    │                                                         │                                                  │      │                                                                         │            │                                                     │                                     │                                                               │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │              │              │                     shellCommand.kill()                     │
+                                                                                                                                                                                                                                    ├──────────────────────────────────not─completed?────────►│                   skip (wait)                    │      │                            emitHookResponse()                           ├───────────►│         mark as responseAttachmentSent: true        ├─────────────────────────────────────┴──────────────────────────────────────────────────────────────►│                 remove from pendingHooks                 ├────►│             return [async responses]            ├─────────────────────────────────────────────────────►│ Session End: finalizePendingAsyncHooks() called ├────►│                            pendingHooks.clear()                           │              └─────────────►│                                                             │
+                                                                                                                                                                                                                                    │                                                         │                                                  │      │                                                                         │            │                                                     │                                                                                                     │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │                             │                      emit as cancelled                      │
+                                                                                                                                                                                                                                    │                                                         │                                                  │      │                                                                         │            │                                                     │                                                                                                     │                                                          │     │                                                 │                                                      │                                                 │     │                                                                           │                             │                                                             │
+                                                                                                                                                                                                                                    │                                                         └──────────────────────────────────────────────────┘      └─────────────────────────────────────────────────────────────────────────┘            └─────────────────────────────────────────────────────┘                                                                                                     └──────────────────────────────────────────────────────────┘     └─────────────────────────────────────────────────┘                                                      └─────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────────────────┘                             └─────────────────────────────────────────────────────────────┘
+                                                                                                                                                                                                                                    │                                                                                                                                                        ▲
+                                                                                                                                                                                                                                    │                                                                                                                                                        │
+                                                                                                                                                                                                                                    │                                                                                                                                                        │
+                                                                                                                                                                                                                                    │                                                                                                                                                        │
+                                                                                                                                                                                                                                    │                                                                                                                                                        │
+                                                                                                                                                                                                                                    │                                                         ┌──────────────────────────────────────────────────┐                                           │
+                                                                                                                                                                                                                                    │                                                         │                                                  │                                           │
+                                                                                                                                                                                                                                    └─────────────────────────────has─output,─not─sent─yet───►│ parse stdout (skip first line if {'async':true}) ├───────────────────────────────────────────┘
+                                                                                                                                                                                                                                                                                              │                                                  │
+                                                                                                                                                                                                                                                                                              └──────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
@@ -629,115 +538,386 @@ interface HookOutput {
 
 #### 钩子执行主流程
 
-```
-事件触发（如 pre-tool-use）
-    ↓
-loadHooksConfig() 加载配置
-    ↓
-getMatchingHooks() 匹配钩子
-    ├─ 按事件类型匹配
-    ├─ 按工具名/Agent 类型/通知类型匹配
-    ├─ 去重（同一 source 相同命令）
-    └─ 过滤 HTTP 钩子（SessionStart/Setup 事件）
-    ↓
-shouldSkipHookDueToTrust() 检查信任
-    ├─ 未信任 → 跳过（非交互模式除外）
-    └─ 已信任 → 继续
-    ↓
-Promise.allSettled() 并行执行所有匹配钩子
-    ↓
-每个钩子执行：
-    ├─ 检查首行是否 {"async": true}
-    ├─ 同步 → 等待完成，解析输出
-    └─ 异步 → 注册到 AsyncHookRegistry，立即返回
-    ↓
-聚合结果：
-    ├─ 优先 blocking 错误
-    ├─ 合并 permission decision（deny > ask > allow）
-    ├─ 合并 system messages
-    └─ 合并 additional context
-    ↓
-发出 HookResponse 事件
-    ↓
-返回结果给调用者
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d003 -->
+```text
+┌────────────────────────────────────────────────┐
+│                                                │
+│          事件触发（如 pre-tool-use）           │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│           loadHooksConfig() 加载配置           │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│          getMatchingHooks() 匹配钩子           │
+│                                                │
+│                 按事件类型匹配                 │
+│                                                │
+│        按工具名/Agent 类型/通知类型匹配        │
+│                                                │
+│          去重（同一 source 相同命令）          │
+│                                                │
+│   过滤 HTTP 钩子（SessionStart/Setup 事件）    │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│      shouldSkipHookDueToTrust() 检查信任       │
+│                                                │
+│        未信任 → 跳过（非交互模式除外）         │
+│                                                │
+│                 已信任 → 继续                  │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│   Promise.allSettled() 并行执行所有匹配钩子    │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│                 每个钩子执行：                 │
+│                                                │
+│          检查首行是否 {'async': true}          │
+│                                                │
+│           同步 → 等待完成，解析输出            │
+│                                                │
+│   异步 → 注册到 AsyncHookRegistry，立即返回    │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│                   聚合结果：                   │
+│                                                │
+│               优先 blocking 错误               │
+│                                                │
+│ 合并 permission decision（deny > ask > allow） │
+│                                                │
+│              合并 system messages              │
+│                                                │
+│            合并 additional context             │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│             发出 HookResponse 事件             │
+│                                                │
+└────────────────────────┬───────────────────────┘
+                         │
+                         │
+                         │
+                         │
+                         ▼
+┌────────────────────────────────────────────────┐
+│                                                │
+│                返回结果给调用者                │
+│                                                │
+└────────────────────────────────────────────────┘
 ```
 
 #### Command 钩子执行流程
 
-```
-选择 shell（hook.shell → DEFAULT_HOOK_SHELL → bash）
-    ↓
-环境变量准备：
-    ├─ 插值插件变量（${CLAUDE_PLUGIN_ROOT} 等）
-    ├─ 路径转换（Windows bash 需要 POSIX 路径）
-    └─ 设置 CLAUDE_ENV_FILE（PowerShell 除外）
-    ↓
-构造命令行
-    ↓
-创建 ShellCommand
-    ↓
-asyncRewake=true → 跳过 background()，保留内存缓冲
-asyncRewake=false → 可选 background()，spill to disk
-    ↓
-写入 hook input JSON 到 stdin
-    ↓
-执行（超时 + 用户取消 signal 组合）
-    ↓
-读取 stdout/stderr
-    ↓
-解析输出：
-    ├─ 首行检查 {"async": true, asyncTimeout}
-    ├─ JSON 解析 + Zod 验证
-    └─ 无效 → 当作文本处理
-    ↓
-根据退出码判断：
-    ├─ 0 → success
-    ├─ 1 → non-blocking error
-    └─ 2 → blocking error
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d004 -->
+```text
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│ 选择 shell（hook.shell → DEFAULT_HOOK_SHELL → bash） │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                    环境变量准备：                    │
+│                                                      │
+│       插值插件变量（${CLAUDE_PLUGIN_ROOT} 等）       │
+│                                                      │
+│       路径转换（Windows bash 需要 POSIX 路径）       │
+│                                                      │
+│       设置 CLAUDE_ENV_FILE（PowerShell 除外）        │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                      构造命令行                      │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                  创建 ShellCommand                   │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│  asyncRewake=true → 跳过 background()，保留内存缓冲  │
+│                                                      │
+│ asyncRewake=false → 可选 background()，spill to disk │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│            写入 hook input JSON 到 stdin             │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│         执行（超时 + 用户取消 signal 组合）          │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                  读取 stdout/stderr                  │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                      解析输出：                      │
+│                                                      │
+│        首行检查 {'async': true, asyncTimeout}        │
+│                                                      │
+│                 JSON 解析 + Zod 验证                 │
+│                                                      │
+│                 无效 → 当作文本处理                  │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                   根据退出码判断：                   │
+│                                                      │
+│                     0 → success                      │
+│                                                      │
+│                1 → non-blocking error                │
+│                                                      │
+│                  2 → blocking error                  │
+│                                                      │
+└──────────────────────────────────────────────────────┘
 ```
 
 #### HTTP 钩子执行流程
 
-```
-SSRF 防护检查 URL
-    ├─ 沙箱模式 → 强制代理 + 域检查
-    └─ 非沙箱 → SSRF guard 检查 IP（允许 localhost）
-    ↓
-Header 插值：
-    ├─ 仅允许 allowedEnvVars 列表中的变量
-    ├─ 未允许的替换为空
-    └─ 插值后 sanitize（移除 CR/LF/NUL）
-    ↓
-构造请求：
-    ├─ POST 请求
-    ├─ Content-Type: application/json
-    ├─ Body: hook input JSON
-    └─ 超时 + 用户取消 signal 组合
-    ↓
-发送请求（maxRedirects: 0）
-    ↓
-解析响应 JSON
-    ↓
-返回结果
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d005 -->
+```text
+┌───────────────────────────────────────────────┐
+│                                               │
+│               SSRF 防护检查 URL               │
+│                                               │
+│          沙箱模式 → 强制代理 + 域检查         │
+│                                               │
+│ 非沙箱 → SSRF guard 检查 IP（允许 localhost） │
+│                                               │
+└───────────────────────┬───────────────────────┘
+                        │
+                        │
+                        │
+                        │
+                        ▼
+┌───────────────────────────────────────────────┐
+│                                               │
+│                 Header 插值：                 │
+│                                               │
+│       仅允许 allowedEnvVars 列表中的变量      │
+│                                               │
+│                未允许的替换为空               │
+│                                               │
+│       插值后 sanitize（移除 CR/LF/NUL）       │
+│                                               │
+└───────────────────────┬───────────────────────┘
+                        │
+                        │
+                        │
+                        │
+                        ▼
+┌───────────────────────────────────────────────┐
+│                                               │
+│                   构造请求：                  │
+│                                               │
+│                   POST 请求                   │
+│                                               │
+│         Content-Type: application/json        │
+│                                               │
+│             Body: hook input JSON             │
+│                                               │
+│          超时 + 用户取消 signal 组合          │
+│                                               │
+└───────────────────────┬───────────────────────┘
+                        │
+                        │
+                        │
+                        │
+                        ▼
+┌───────────────────────────────────────────────┐
+│                                               │
+│          发送请求（maxRedirects: 0）          │
+│                                               │
+└───────────────────────┬───────────────────────┘
+                        │
+                        │
+                        │
+                        │
+                        ▼
+┌───────────────────────────────────────────────┐
+│                                               │
+│                 解析响应 JSON                 │
+│                                               │
+└───────────────────────┬───────────────────────┘
+                        │
+                        │
+                        │
+                        │
+                        ▼
+┌───────────────────────────────────────────────┐
+│                                               │
+│                    返回结果                   │
+│                                               │
+└───────────────────────────────────────────────┘
 ```
 
 #### 异步钩子唤醒流程
 
-```
-主流程轮询 checkForAsyncHookResponses()
-    ↓
-检查每个 pending hook 是否完成
-    ↓
-完成的钩子：
-    ├─ 解析输出
-    ├─ exit code 2 → enqueuePendingNotification 唤醒
-    └─ 其他 → 仅显示通知
-    ↓
-用户看到通知，可选择查看结果
-    ↓
-removeDeliveredAsyncHook() 清理已送达的钩子
-    ↓
-会话结束时 finalizePendingAsyncHooks() 强制清理所有
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d006 -->
+```text
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│       主流程轮询 checkForAsyncHookResponses()       │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│            检查每个 pending hook 是否完成           │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                     完成的钩子：                    │
+│                                                     │
+│                       解析输出                      │
+│                                                     │
+│    exit code 2 → enqueuePendingNotification 唤醒    │
+│                                                     │
+│                  其他 → 仅显示通知                  │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│             用户看到通知，可选择查看结果            │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│     removeDeliveredAsyncHook() 清理已送达的钩子     │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│ 会话结束时 finalizePendingAsyncHooks() 强制清理所有 │
+│                                                     │
+└─────────────────────────────────────────────────────┘
 ```
 
 ### 4.4 数据结构
@@ -920,36 +1100,87 @@ type MatcherType =
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-配置加载
-  ├─ 从快照加载: getHooksConfigFromSnapshot()
-  ├─ 从注册加载: getRegisteredHooks()
-  ├─ 从会话加载: getSessionHooks() + getSessionFunctionHooks()
-  └─ managed hooks 过滤: shouldAllowManagedHooksOnly()
-       ↓
-匹配阶段
-  ├─ 事件筛选: 按 HookEvent 过滤
-  ├─ matcher 匹配: matchesPattern(query, matcher)
-  │   ├─ 精确匹配 (normalize legacy tool names)
-  │   ├─ 管道分隔列表 (| split)
-  │   └─ 正则匹配
-  ├─ if 条件评估: prepareIfConditionMatcher()
-  │   ├─ 仅 tool 事件支持
-  │   ├─ parse permission rule syntax
-  │   └─ tool.preparePermissionMatcher()
-  ├─ 去重: new Map() 保持最后一个
-  │   ├─ command: shell + command + if
-  │   ├─ prompt/agent: prompt + if
-  │   ├─ http: url + if
-  │   └─ callback/function: 跳过 (每个唯一)
-  └─ HTTP 钩子过滤: SessionStart/Setup 事件不支持
-       ↓
-执行阶段 (见 4.4.2-4.4.5)
-       ↓
-超时与清理
-  ├─ 每个钩子独立超时: createCombinedAbortSignal()
-  ├─ SessionEnd 特殊超时: 1.5s 默认
-  └─ 异步钩子最终清理: finalizePendingAsyncHooks()
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d007 -->
+```text
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                          配置加载                         │
+│                                                           │
+│          从快照加载: getHooksConfigFromSnapshot()         │
+│                                                           │
+│              从注册加载: getRegisteredHooks()             │
+│                                                           │
+│ 从会话加载: getSessionHooks() + getSessionFunctionHooks() │
+│                                                           │
+│     managed hooks 过滤: shouldAllowManagedHooksOnly()     │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                          匹配阶段                         │
+│                                                           │
+│                事件筛选: 按 HookEvent 过滤                │
+│                                                           │
+│        matcher 匹配: matchesPattern(query, matcher)       │
+│                                                           │
+│           精确匹配 (normalize legacy tool names)          │
+│                                                           │
+│                   管道分隔列表 (| split)                  │
+│                                                           │
+│                          正则匹配                         │
+│                                                           │
+│          if 条件评估: prepareIfConditionMatcher()         │
+│                                                           │
+│                      仅 tool 事件支持                     │
+│                                                           │
+│                parse permission rule syntax               │
+│                                                           │
+│              tool.preparePermissionMatcher()              │
+│                                                           │
+│                去重: new Map() 保持最后一个               │
+│                                                           │
+│               command: shell + command + if               │
+│                                                           │
+│                 prompt/agent: prompt + if                 │
+│                                                           │
+│                       http: url + if                      │
+│                                                           │
+│             callback/function: 跳过 (每个唯一)            │
+│                                                           │
+│        HTTP 钩子过滤: SessionStart/Setup 事件不支持       │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                 执行阶段 (见 4.4.2-4.4.5)                 │
+│                                                           │
+└─────────────────────────────┬─────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌───────────────────────────────────────────────────────────┐
+│                                                           │
+│                         超时与清理                        │
+│                                                           │
+│       每个钩子独立超时: createCombinedAbortSignal()       │
+│                                                           │
+│               SessionEnd 特殊超时: 1.5s 默认              │
+│                                                           │
+│       异步钩子最终清理: finalizePendingAsyncHooks()       │
+│                                                           │
+└───────────────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1085,37 +1316,89 @@ type AsyncHookLifecycle =
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-注册 (来自 execCommandHook)
-  ├─ asyncRewake = true: 不注册, 直接 inline 处理
-  │   └─ shellCommand.result.then() 内联等待
-  ├─ asyncRewake = false: 注册到 registry
-  │   ├─ shellCommand.background() 启用
-  │   ├─ 启动 progress interval
-  │   └─ pendingHooks.set(processId, hook)
-       ↓
-检查完成 (主循环轮询)
-  ├─ 快照 pending hooks (避免并发修改)
-  ├─ 对每个钩子:
-  │   ├─ 无 shellCommand: 直接移除
-  │   ├─ killed: 移除
-  │   ├─ not completed: 跳过
-  │   ├─ 已发送响应: 移除
-  │   └─ stdout 为空: 移除
-  ├─ 解析 JSON 输出 (跳过首行 async)
-  ├─ emitHookResponse()
-  ├─ 收集响应到结果数组
-  └─ 从 pendingHooks 删除已处理钩子
-       ↓
-移除已送达
-  └─ 对每个 processId, 检查 responseAttachmentSent 后删除
-       ↓
-最终清理 (会话结束)
-  ├─ 对每个 pending hook:
-  │   ├─ completed: emit response
-  │   └─ not killed: kill()
-  │       └─ emit as cancelled
-  └─ pendingHooks.clear()
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d008 -->
+```text
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│             注册 (来自 execCommandHook)              │
+│                                                      │
+│     asyncRewake = true: 不注册, 直接 inline 处理     │
+│                                                      │
+│         shellCommand.result.then() 内联等待          │
+│                                                      │
+│         asyncRewake = false: 注册到 registry         │
+│                                                      │
+│            shellCommand.background() 启用            │
+│                                                      │
+│                启动 progress interval                │
+│                                                      │
+│          pendingHooks.set(processId, hook)           │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                检查完成 (主循环轮询)                 │
+│                                                      │
+│          快照 pending hooks (避免并发修改)           │
+│                                                      │
+│                     对每个钩子:                      │
+│                                                      │
+│              无 shellCommand: 直接移除               │
+│                                                      │
+│                     killed: 移除                     │
+│                                                      │
+│                 not completed: 跳过                  │
+│                                                      │
+│                   已发送响应: 移除                   │
+│                                                      │
+│                  stdout 为空: 移除                   │
+│                                                      │
+│           解析 JSON 输出 (跳过首行 async)            │
+│                                                      │
+│                  emitHookResponse()                  │
+│                                                      │
+│                  收集响应到结果数组                  │
+│                                                      │
+│            从 pendingHooks 删除已处理钩子            │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                      移除已送达                      │
+│                                                      │
+│ 对每个 processId, 检查 responseAttachmentSent 后删除 │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                 最终清理 (会话结束)                  │
+│                                                      │
+│                 对每个 pending hook:                 │
+│                                                      │
+│               completed: emit response               │
+│                                                      │
+│                  not killed: kill()                  │
+│                                                      │
+│                  emit as cancelled                   │
+│                                                      │
+│                 pendingHooks.clear()                 │
+│                                                      │
+└──────────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1220,66 +1503,171 @@ type ExecState = {
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-前置检查
-  ├─ pluginRoot 存在?
-  │   └─ 不存在 → throw (避免 exit code 2 误判)
-  ├─ 工作区信任?
-  │   └─ 未信任 → 跳过 (shouldSkipHookDueToTrust)
-  └─ cwd 存在?
-      └─ 不存在 → 回退到 originalCwd
-       ↓
-Shell 选择
-  ├─ hook.shell → DEFAULT_HOOK_SHELL ('bash')
-  ├─ PowerShell: 跳过路径转换、ENV_FILE、bash 前缀
-  └─ bash (Windows):
-      ├─ findGitBashPath() (硬退出)
-      ├─ Windows → POSIX 路径转换
-      └─ .sh 文件自动前置 'bash '
-       ↓
-环境变量
-  ├─ CLAUDE_PROJECT_DIR (POSIX 格式)
-  ├─ CLAUDE_PLUGIN_ROOT / _DATA
-  ├─ 插件选项: CLAUDE_PLUGIN_OPTION_*
-  └─ CLAUDE_ENV_FILE (仅 bash, 仅某些事件)
-       ↓
-命令插值
-  ├─ ${CLAUDE_PLUGIN_ROOT} → 替换 (function form 避免 $ 重新解释)
-  ├─ ${user_config.X} → 插件选项替换
-  └─ CLAUDE_CODE_SHELL_PREFIX → 包装 (仅 bash)
-       ↓
-Spawn
-  ├─ PowerShell: pwsh -NoProfile -NonInteractive -Command
-  ├─ bash: shell=true (Git Bash on Windows)
-  └─ windowsHide: true (Windows 无控制台窗口)
-       ↓
-Async 快速路径 (配置 async/asyncRewake)
-  ├─ 先写 stdin (总是)
-  ├─ asyncRewake: executeInBackground() 内联处理
-  │   └─ 不 spill to disk, 保留内存缓冲
-  └─ async: executeInBackground() 注册到 registry
-       ↓
-同步执行路径
-  ├─ stdout/stderr data 事件收集
-  ├─ 首行检查: {"async": true}?
-  │   └─ 是 → executeInBackground(), 提前返回
-  ├─ prompt request 检测 (requestPrompt 存在时)
-  │   ├─ 解析 {"prompt": id, ...}
-  │   ├─ promptChain 序列化响应
-  │   ├─ 跟踪 processedPromptLines 从 stdout 剥离
-  │   └─ child.stdin.write(response)
-  ├─ stdin 写入错误处理
-  │   ├─ EPIPE → non-blocking error
-  │   └─ ABORT_ERR → aborted
-  ├─ 等待 close 事件
-  └─ stdout/stderr/exit code 返回
-       ↓
-超时与取消
-  ├─ createCombinedAbortSignal(signal, {timeoutMs})
-  │   ├─ hook.timeout → TOOL_HOOK_EXECUTION_TIMEOUT_MS (10m)
-  │   └─ SessionEnd → 1.5s 默认
-  ├─ signal 触发 → shellCommand.kill()
-  └─ cleanup 总是调用 (除非 transferred to registry)
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d009 -->
+```text
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                           前置检查                           │
+│                                                              │
+│                       pluginRoot 存在?                       │
+│                                                              │
+│            不存在 → throw (避免 exit code 2 误判)            │
+│                                                              │
+│                         工作区信任?                          │
+│                                                              │
+│           未信任 → 跳过 (shouldSkipHookDueToTrust)           │
+│                                                              │
+│                          cwd 存在?                           │
+│                                                              │
+│                 不存在 → 回退到 originalCwd                  │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                          Shell 选择                          │
+│                                                              │
+│           hook.shell → DEFAULT_HOOK_SHELL ('bash')           │
+│                                                              │
+│        PowerShell: 跳过路径转换、ENV_FILE、bash 前缀         │
+│                                                              │
+│                       bash (Windows):                        │
+│                                                              │
+│                  findGitBashPath() (硬退出)                  │
+│                                                              │
+│                   Windows → POSIX 路径转换                   │
+│                                                              │
+│                   .sh 文件自动前置 'bash '                   │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                           环境变量                           │
+│                                                              │
+│               CLAUDE_PROJECT_DIR (POSIX 格式)                │
+│                                                              │
+│                  CLAUDE_PLUGIN_ROOT / _DATA                  │
+│                                                              │
+│               插件选项: CLAUDE_PLUGIN_OPTION_*               │
+│                                                              │
+│            CLAUDE_ENV_FILE (仅 bash, 仅某些事件)             │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                           命令插值                           │
+│                                                              │
+│ ${CLAUDE_PLUGIN_ROOT} → 替换 (function form 避免 $ 重新解释) │
+│                                                              │
+│               ${user_config.X} → 插件选项替换                │
+│                                                              │
+│          CLAUDE_CODE_SHELL_PREFIX → 包装 (仅 bash)           │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                            Spawn                             │
+│                                                              │
+│     PowerShell: pwsh -NoProfile -NonInteractive -Command     │
+│                                                              │
+│            bash: shell=true (Git Bash on Windows)            │
+│                                                              │
+│           windowsHide: true (Windows 无控制台窗口)           │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│           Async 快速路径 (配置 async/asyncRewake)            │
+│                                                              │
+│                      先写 stdin (总是)                       │
+│                                                              │
+│         asyncRewake: executeInBackground() 内联处理          │
+│                                                              │
+│                不 spill to disk, 保留内存缓冲                │
+│                                                              │
+│         async: executeInBackground() 注册到 registry         │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                         同步执行路径                         │
+│                                                              │
+│                 stdout/stderr data 事件收集                  │
+│                                                              │
+│                  首行检查: {'async': true}?                  │
+│                                                              │
+│             是 → executeInBackground(), 提前返回             │
+│                                                              │
+│          prompt request 检测 (requestPrompt 存在时)          │
+│                                                              │
+│                   解析 {'prompt': id, ...}                   │
+│                                                              │
+│                    promptChain 序列化响应                    │
+│                                                              │
+│           跟踪 processedPromptLines 从 stdout 剥离           │
+│                                                              │
+│                 child.stdin.write(response)                  │
+│                                                              │
+│                      stdin 写入错误处理                      │
+│                                                              │
+│                  EPIPE → non-blocking error                  │
+│                                                              │
+│                     ABORT_ERR → aborted                      │
+│                                                              │
+│                       等待 close 事件                        │
+│                                                              │
+│                 stdout/stderr/exit code 返回                 │
+│                                                              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │
+                                │
+                                │
+                                │
+                                ▼
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│                          超时与取消                          │
+│                                                              │
+│        createCombinedAbortSignal(signal, {timeoutMs})        │
+│                                                              │
+│     hook.timeout → TOOL_HOOK_EXECUTION_TIMEOUT_MS (10m)      │
+│                                                              │
+│                    SessionEnd → 1.5s 默认                    │
+│                                                              │
+│              signal 触发 → shellCommand.kill()               │
+│                                                              │
+│       cleanup 总是调用 (除非 transferred to registry)        │
+│                                                              │
+└──────────────────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1362,58 +1750,143 @@ type UrlMatchPattern = string              // 支持 * 通配符 (如 "https://m
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-前置检查
-  ├─ URL 白名单 (getHttpHookPolicy)
-  │   ├─ undefined → 不限制
-  │   ├─ [] → 拦截所有
-  │   └─ [pattern, ...] → urlMatchesPattern()
-  │       ├─ * 通配符 → .* regex
-  │       └─ 其他字符 → 正则转义
-  └─ 拦截 → {ok: false, error: "..."}
-       ↓
-Header 准备
-  ├─ Content-Type: application/json (总是)
-  └─ 自定义 headers:
-      ├─ hook.allowedEnvVars ∩ policy.allowedEnvVars
-      │   └─ policy 存在时取交集
-      ├─ $VAR / ${VAR} 插值
-      │   ├─ 允许列表内 → process.env[VAR]
-      │   └─ 外 → '' (空字符串)
-      └─ sanitizeHeaderValue(): 移除 \r\n\x00
-       ↓
-代理配置
-  ├─ 沙箱启用 → sandbox proxy
-  │   └─ SandboxManager.waitForNetworkInitialization()
-  ├─ 环境变量代理 (HTTP_PROXY/HTTPS_PROXY) 且非 bypass
-  │   └─ 已配置 axios 拦截器处理
-  └─ 无代理 → SSRF 防护 (直接 axios 请求)
-       ↓
-SSRF 防护 (无代理时)
-  ├─ lookup 函数: ssrfGuardedLookup()
-  │   ├─ 解析域名 → IP 地址
-  │   ├─ 拒绝私有 IP 范围 (RFC 1918, RFC 4193)
-  │   ├─ 拒绝链路本地地址 (169.254.0.0/16)
-  │   ├─ 拒绝 localhost / 127.0.0.1?
-  │   │   └─ 否: 允许本地开发 (例外)
-  │   └─ 仅允许公网 IP
-  └─ lookup 选项传递给 axios: {lookup: ssrfGuardedLookup}
-       ↓
-发送请求
-  ├─ method: POST
-  ├─ url: hook.url (验证通过)
-  ├─ headers: 处理后的 headers
-  ├─ body: jsonInput (字符串)
-  ├─ timeout: hook.timeout → DEFAULT_10M
-  ├─ maxRedirects: 0 (不跟随重定向)
-  ├─ signal: 组合 timeout + 用户取消
-  └─ validateStatus: () => true (不抛错, 总是返回)
-       ↓
-响应处理
-  ├─ 2xx/3xx/4xx/5xx 都返回 {ok: status ∈ 200-299}
-  ├─ 不自动解析 JSON (交给调用方)
-  ├─ signal.aborted → {aborted: true}
-  └─ 网络错误 → {error: message}
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d010 -->
+```text
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                       前置检查                       │
+│                                                      │
+│            URL 白名单 (getHttpHookPolicy)            │
+│                                                      │
+│                  undefined → 不限制                  │
+│                                                      │
+│                    [] → 拦截所有                     │
+│                                                      │
+│         [pattern, ...] → urlMatchesPattern()         │
+│                                                      │
+│                 * 通配符 → .* regex                  │
+│                                                      │
+│                 其他字符 → 正则转义                  │
+│                                                      │
+│           拦截 → {ok: false, error: '...'}           │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                     Header 准备                      │
+│                                                      │
+│        Content-Type: application/json (总是)         │
+│                                                      │
+│                   自定义 headers:                    │
+│                                                      │
+│     hook.allowedEnvVars ∩ policy.allowedEnvVars      │
+│                                                      │
+│                 policy 存在时取交集                  │
+│                                                      │
+│                  $VAR / ${VAR} 插值                  │
+│                                                      │
+│            允许列表内 → process.env[VAR]             │
+│                                                      │
+│                  外 → '' (空字符串)                  │
+│                                                      │
+│        sanitizeHeaderValue(): 移除 CR/LF/NUL         │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                       代理配置                       │
+│                                                      │
+│               沙箱启用 → sandbox proxy               │
+│                                                      │
+│    SandboxManager.waitForNetworkInitialization()     │
+│                                                      │
+│  环境变量代理 (HTTP_PROXY/HTTPS_PROXY) 且非 bypass   │
+│                                                      │
+│               已配置 axios 拦截器处理                │
+│                                                      │
+│         无代理 → SSRF 防护 (直接 axios 请求)         │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                 SSRF 防护 (无代理时)                 │
+│                                                      │
+│           lookup 函数: ssrfGuardedLookup()           │
+│                                                      │
+│                  解析域名 → IP 地址                  │
+│                                                      │
+│        拒绝私有 IP 范围 (RFC 1918, RFC 4193)         │
+│                                                      │
+│          拒绝链路本地地址 (169.254.0.0/16)           │
+│                                                      │
+│             拒绝 localhost / 127.0.0.1?              │
+│                                                      │
+│               否: 允许本地开发 (例外)                │
+│                                                      │
+│                    仅允许公网 IP                     │
+│                                                      │
+│ lookup 选项传递给 axios: {lookup: ssrfGuardedLookup} │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                       发送请求                       │
+│                                                      │
+│                     method: POST                     │
+│                                                      │
+│               url: hook.url (验证通过)               │
+│                                                      │
+│              headers: 处理后的 headers               │
+│                                                      │
+│               body: jsonInput (字符串)               │
+│                                                      │
+│         timeout: hook.timeout → DEFAULT_10M          │
+│                                                      │
+│            maxRedirects: 0 (不跟随重定向)            │
+│                                                      │
+│           signal: 组合 timeout + 用户取消            │
+│                                                      │
+│    validateStatus: () => true (不抛错, 总是返回)     │
+│                                                      │
+└───────────────────────────┬──────────────────────────┘
+                            │
+                            │
+                            │
+                            │
+                            ▼
+┌──────────────────────────────────────────────────────┐
+│                                                      │
+│                       响应处理                       │
+│                                                      │
+│    2xx/3xx/4xx/5xx 都返回 {ok: status ∈ 200-299}     │
+│                                                      │
+│             不自动解析 JSON (交给调用方)             │
+│                                                      │
+│           signal.aborted → {aborted: true}           │
+│                                                      │
+│             网络错误 → {error: message}              │
+│                                                      │
+└──────────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1513,30 +1986,69 @@ type PromptResponse = {
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-Prompt Hook 流程
-  ├─ 模型选择: hook.model ?? getSmallFastModel() (Haiku)
-  ├─ Prompt 模板替换: $ARGUMENTS → jsonInput
-  ├─ 调用模型（是否流式由具体调用配置决定）
-  ├─ 解析响应 JSON (如果看起来像 JSON)
-  └─ processHookJSONOutput() 转换为 HookResult
-       ↓
-Agent Hook 流程
-  ├─ 模型选择: hook.model ?? Haiku
-  ├─ 构造验证任务: 描述 + hook input
-  ├─ 调用子 agent 执行验证
-  │   ├─ 可访问工具 (只读?)
-  │   └─ 可读取文件 (视 hook 事件而定)
-  ├─ 解析 agent 输出决策
-  └─ 返回 HookResult (blocking error 如验证失败)
-       ↓
-Prompt Request 交互 (仅 command hook 支持)
-  ├─ hook stdout 检测 {"prompt": id, message, options}
-  ├─ 序列化处理 (promptChain)
-  ├─ 通过 requestPrompt 回调显示给用户
-  ├─ 用户选择后写回 child.stdin
-  │   └─ {"prompt_response": id, "selected": key}
-  └─ 从最终 stdout 剥离 prompt request 行
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d011 -->
+```text
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                   Prompt Hook 流程                  │
+│                                                     │
+│ 模型选择: hook.model ?? getSmallFastModel() (Haiku) │
+│                                                     │
+│       Prompt 模板替换: $ARGUMENTS → jsonInput       │
+│                                                     │
+│        调用模型（是否流式由具体调用配置决定）       │
+│                                                     │
+│          解析响应 JSON (如果看起来像 JSON)          │
+│                                                     │
+│      processHookJSONOutput() 转换为 HookResult      │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│                   Agent Hook 流程                   │
+│                                                     │
+│            模型选择: hook.model ?? Haiku            │
+│                                                     │
+│           构造验证任务: 描述 + hook input           │
+│                                                     │
+│                调用子 agent 执行验证                │
+│                                                     │
+│                  可访问工具 (只读?)                 │
+│                                                     │
+│            可读取文件 (视 hook 事件而定)            │
+│                                                     │
+│                 解析 agent 输出决策                 │
+│                                                     │
+│     返回 HookResult (blocking error 如验证失败)     │
+│                                                     │
+└──────────────────────────┬──────────────────────────┘
+                           │
+                           │
+                           │
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────┐
+│                                                     │
+│      Prompt Request 交互 (仅 command hook 支持)     │
+│                                                     │
+│  hook stdout 检测 {'prompt': id, message, options}  │
+│                                                     │
+│               序列化处理 (promptChain)              │
+│                                                     │
+│          通过 requestPrompt 回调显示给用户          │
+│                                                     │
+│              用户选择后写回 child.stdin             │
+│                                                     │
+│       {'prompt_response': id, 'selected': key}      │
+│                                                     │
+│         从最终 stdout 剥离 prompt request 行        │
+│                                                     │
+└─────────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1626,23 +2138,47 @@ export function startHookProgressInterval({
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-事件发射流程
-  ├─ started: execCommandHook 中 spawn 后立即发射
-  ├─ progress: AsyncHookRegistry 中注册时启动 interval
-  │   └─ 每秒 getOutput() 检查更新
-  └─ response:
-      ├─ sync: 执行完成后立即 emit
-      ├─ async:
-      │   ├─ checkForAsyncHookResponses() 检测到完成
-      │   └─ finalizePendingAsyncHooks() 会话结束清理
-      └─ asyncRewake: inline then() 中 emit
-       ↓
-Progress Interval 清理
-  ├─ hook 完成时: stopProgressInterval()
-  ├─ async hook: responseAttachmentSent 后清理
-  ├─ finalize: 总是清理所有 remaining hooks
-  └─ 测试工具: clearAllAsyncHooks() 暴力清理
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d012 -->
+```text
+┌───────────────────────────────────────────────────┐
+│                                                   │
+│                    事件发射流程                   │
+│                                                   │
+│    started: execCommandHook 中 spawn 后立即发射   │
+│                                                   │
+│ progress: AsyncHookRegistry 中注册时启动 interval │
+│                                                   │
+│             每秒 getOutput() 检查更新             │
+│                                                   │
+│                     response:                     │
+│                                                   │
+│             sync: 执行完成后立即 emit             │
+│                                                   │
+│   async: checkForAsyncHookResponses() 检测到完成  │
+│                                                   │
+│      finalizePendingAsyncHooks() 会话结束清理     │
+│                                                   │
+│         asyncRewake: inline then() 中 emit        │
+│                                                   │
+└─────────────────────────┬─────────────────────────┘
+                          │
+                          │
+                          │
+                          │
+                          ▼
+┌───────────────────────────────────────────────────┐
+│                                                   │
+│               Progress Interval 清理              │
+│                                                   │
+│        hook 完成时: stopProgressInterval()        │
+│                                                   │
+│     async hook: responseAttachmentSent 后清理     │
+│                                                   │
+│       finalize: 总是清理所有 remaining hooks      │
+│                                                   │
+│      测试工具: clearAllAsyncHooks() 暴力清理      │
+│                                                   │
+└───────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1726,33 +2262,75 @@ type SessionEndState = {
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-组合 Signal 流程
-  ├─ 创建新 AbortController
-  ├─ parentSignal 存在?
-  │   └─ 是 → 添加 'abort' listener → controller.abort()
-  ├─ timeoutMs 存在?
-  │   └─ 是 → setTimeout(controller.abort(), timeoutMs)
-  ├─ 返回 {signal: controller.signal, cleanup}
-  └─ cleanup():
-      ├─ 移除 parent listener
-      ├─ clearTimeout
-      └─ 防止内存泄漏
-       ↓
-SessionEnd 钩子特殊处理
-  ├─ 超时: getSessionEndHookTimeoutMs() → 1.5s 默认
-  ├─ 环境变量可覆盖: CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
-  ├─ 整体超时: 所有钩子并行执行, 总时间不超过单钩子超时?
-  │   └─ 每个钩子独立超时, 无整体超时 (但用户等待退出)
-  └─ 总是执行 finalizePendingAsyncHooks()
-       ↓
-Async hooks 最终清理
-  ├─ Promise.all() 处理所有 pending hooks
-  ├─ 对每个钩子:
-  │   ├─ shellCommand.status === 'completed' → emit success/error
-  │   ├─ status !== 'killed' → shellCommand.kill()
-  │   └─ 否则 → emit cancelled
-  └─ pendingHooks.clear()
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d013 -->
+```text
+┌──────────────────────────────────────────────────────────┐
+│                                                          │
+│                     组合 Signal 流程                     │
+│                                                          │
+│                  创建新 AbortController                  │
+│                                                          │
+│                    parentSignal 存在?                    │
+│                                                          │
+│     是 → 添加 'abort' listener → controller.abort()      │
+│                                                          │
+│                     timeoutMs 存在?                      │
+│                                                          │
+│      是 → setTimeout(controller.abort(), timeoutMs)      │
+│                                                          │
+│        返回 {signal: controller.signal, cleanup}         │
+│                                                          │
+│                        cleanup():                        │
+│                                                          │
+│                   移除 parent listener                   │
+│                                                          │
+│                       clearTimeout                       │
+│                                                          │
+│                       防止内存泄漏                       │
+│                                                          │
+└─────────────────────────────┬────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────┐
+│                                                          │
+│                 SessionEnd 钩子特殊处理                  │
+│                                                          │
+│      超时: getSessionEndHookTimeoutMs() → 1.5s 默认      │
+│                                                          │
+│ 环境变量可覆盖: CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS  │
+│                                                          │
+│   整体超时: 所有钩子并行执行, 总时间不超过单钩子超时?    │
+│                                                          │
+│      每个钩子独立超时, 无整体超时 (但用户等待退出)       │
+│                                                          │
+│           总是执行 finalizePendingAsyncHooks()           │
+│                                                          │
+└─────────────────────────────┬────────────────────────────┘
+                              │
+                              │
+                              │
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────┐
+│                                                          │
+│                   Async hooks 最终清理                   │
+│                                                          │
+│           Promise.all() 处理所有 pending hooks           │
+│                                                          │
+│                       对每个钩子:                        │
+│                                                          │
+│ shellCommand.status === 'completed' → emit success/error │
+│                                                          │
+│        status !== 'killed' → shellCommand.kill()         │
+│                                                          │
+│                  否则 → emit cancelled                   │
+│                                                          │
+│                   pendingHooks.clear()                   │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1830,29 +2408,60 @@ function isPrivateIp(ip: string): boolean {
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-DNS 解析
-  ├─ 调用 dns.lookup(hostname)
-  └─ 获取 IP 地址 (A/AAAA 记录)
-       ↓
-IP 检查
-  ├─ IPv4:
-  │   ├─ 127.0.0.0/8 → 允许 (loopback)
-  │   ├─ 10.0.0.0/8 → 拒绝
-  │   ├─ 172.16.0.0/12 → 拒绝
-  │   ├─ 192.168.0.0/16 → 拒绝
-  │   └─ 169.254.0.0/16 → 拒绝
-  ├─ IPv6:
-  │   ├─ ::1 → 允许 (loopback)
-  │   ├─ fd00::/8 → 拒绝 (ULA)
-  │   └─ fe80::/10 → 拒绝 (link-local)
-  └─ 其他 → 允许 (公网 IP)
-       ↓
-允许路径
-  └─ callback(null, address, family)
-       ↓
-拒绝路径
-  └─ callback(Error('SSRF protection: ...'))
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d014 -->
+```text
+┌─────────────────────────────────┐
+│                                 │
+│             DNS 解析            │
+│                                 │
+│    调用 dns.lookup(hostname)    │
+│                                 │
+│    获取 IP 地址 (A/AAAA 记录)   │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 │
+                 │
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│             IP 检查             │
+│                                 │
+│              IPv4:              │
+│                                 │
+│  127.0.0.0/8 → 允许 (loopback)  │
+│                                 │
+│        10.0.0.0/8 → 拒绝        │
+│                                 │
+│       172.16.0.0/12 → 拒绝      │
+│                                 │
+│      192.168.0.0/16 → 拒绝      │
+│                                 │
+│      169.254.0.0/16 → 拒绝      │
+│                                 │
+│              IPv6:              │
+│                                 │
+│      ::1 → 允许 (loopback)      │
+│                                 │
+│      fd00::/8 → 拒绝 (ULA)      │
+│                                 │
+│  fe80::/10 → 拒绝 (link-local)  │
+│                                 │
+│      其他 → 允许 (公网 IP)      │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ├───────────────────────────────────────────┐
+                 │                                           │
+             允许路径                                    拒绝路径
+                 │                                           │
+                 ▼                                           ▼
+┌─────────────────────────────────┐     ┌─────────────────────────────────────────┐
+│                                 │     │                                         │
+│ callback(null, address, family) │     │ callback(Error('SSRF protection: ...')) │
+│                                 │     │                                         │
+└─────────────────────────────────┘     └─────────────────────────────────────────┘
 ```
 
 **错误与安全**
@@ -1920,25 +2529,59 @@ export function checkHasTrustDialogAccepted(): boolean {
 
 **配置、匹配、执行、超时、清理流程**
 
-```
-调用位置
-  ├─ executeHooks() 开始处 (在 load/match 之后)
-  ├─ 所有钩子类型通用检查
-  └─ non-interactive → 跳过检查 (SDK 模式)
-       ↓
-检查内容
-  ├─ 交互式模式?
-  │   └─ 否 → 不跳过 (SDK)
-  └─ 信任对话已接受?
-      ├─ 是 → 不跳过
-      └─ 否 → 跳过所有钩子
-       ↓
-历史漏洞修复
-  ├─ SessionEnd 钩子曾在用户拒绝信任后执行
-  │   └─ 现在所有钩子统一检查
-  ├─ SubagentStop 钩子同样问题
-  │   └─ 同样修复
-  └─ 未来任何钩子事件自动受保护
+<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-hooks-system-design.mmd#d015 -->
+```text
+┌────────────────────────────────────────────┐
+│                                            │
+│                  调用位置                  │
+│                                            │
+│ executeHooks() 开始处 (在 load/match 之后) │
+│                                            │
+│            所有钩子类型通用检查            │
+│                                            │
+│   non-interactive → 跳过检查 (SDK 模式)    │
+│                                            │
+└──────────────────────┬─────────────────────┘
+                       │
+                       │
+                       │
+                       │
+                       ▼
+┌────────────────────────────────────────────┐
+│                                            │
+│                  检查内容                  │
+│                                            │
+│                交互式模式?                 │
+│                                            │
+│             否 → 不跳过 (SDK)              │
+│                                            │
+│              信任对话已接受?               │
+│                                            │
+│                是 → 不跳过                 │
+│                                            │
+│             否 → 跳过所有钩子              │
+│                                            │
+└──────────────────────┬─────────────────────┘
+                       │
+                       │
+                       │
+                       │
+                       ▼
+┌────────────────────────────────────────────┐
+│                                            │
+│                历史漏洞修复                │
+│                                            │
+│   SessionEnd 钩子曾在用户拒绝信任后执行    │
+│                                            │
+│            现在所有钩子统一检查            │
+│                                            │
+│         SubagentStop 钩子同样问题          │
+│                                            │
+│                  同样修复                  │
+│                                            │
+│         未来任何钩子事件自动受保护         │
+│                                            │
+└────────────────────────────────────────────┘
 ```
 
 **错误与安全**
