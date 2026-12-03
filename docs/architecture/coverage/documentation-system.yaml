@@ -6,16 +6,21 @@ groups:
   - id: documentation-checker
     kind: script
     section: 4
-    summary: Registry, ownership, exclusion, spec, link, Git discovery, and CLI
+    summary: Registry, ownership, text-diagram alignment, Git discovery, and CLI
       validation.
     files:
       - scripts/check-design-docs.ts
+      - scripts/check-text-diagrams.ts
+      - scripts/textDiagramChecker.ts
   - id: documentation-checker-tests
     kind: test
     section: 7
-    summary: Schema, ownership, document, CLI, and real-repository verification.
+    summary: Schema, ownership, document, text-diagram, CLI, and real-repository
+      verification.
     files:
       - tests/designDocsModel.test.ts
       - tests/designDocsOwnership.test.ts
       - tests/designDocs.test.ts
       - tests/designDocsCli.test.ts
+      - tests/textDiagramChecker.test.ts
+      - tests/textDiagramCli.test.ts

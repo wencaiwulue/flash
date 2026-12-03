@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { listMarkdownFiles } from '../scripts/check-text-diagrams.ts'
 import {
   checkTextDiagram,
   extractFencedBlocks,
@@ -315,6 +318,15 @@ test('uses geometric distance when neither corner aligns for a side-by-side bott
     expect.objectContaining({ side: 'left', expectedColumn: 9, actualColumn: 10 }),
   ])
 })
+
+test('repository Markdown text diagrams have no alignment diagnostics', async () => {
+  const repositoryRoot = resolve(import.meta.dir, '..')
+  const diagnostics: ReturnType<typeof checkTextDiagram> = []
+  for (const path of listMarkdownFiles(repositoryRoot)) {
+    diagnostics.push(...checkTextDiagram(path, await readFile(resolve(repositoryRoot, path), 'utf8')))
+  }
+  expect(diagnostics).toEqual([])
+}, 15000)
 
 test('does not assign a horizontal junction as a movable parent side', () => {
   const source = [

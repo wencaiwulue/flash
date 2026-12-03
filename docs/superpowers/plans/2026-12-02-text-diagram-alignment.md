@@ -285,7 +285,7 @@ test('reports a CJK row whose right border is at the wrong display cell', () => 
       line: 3,
       code: 'BOX_ROW_WIDTH',
       expectedColumn: 7,
-      actualColumn: 5,
+      actualColumn: 6,
     }),
   ])
 })
@@ -706,9 +706,17 @@ test('returns one with one-based columns and supports directory pathspecs', () =
   const result = run('docs')
   expect(result.exitCode).toBe(1)
   expect(result.output).toContain('docs/bad.md:3: BOX_ROW_WIDTH')
-  expect(result.output).toContain('expected column 8, actual column 6')
+  expect(result.output).toContain('expected column 8, actual column 7')
   expect(result.output.indexOf('docs/a.md')).toBeLessThan(result.output.indexOf('docs/bad.md'))
   expect(result.output).not.toContain('other/valid.md')
+})
+
+test('supports an exact tracked Markdown path with worktree exclusion enabled', () => {
+  put('docs/bad.md', invalid)
+  git('add', 'docs/bad.md')
+  const result = run('docs/bad.md')
+  expect(result.exitCode).toBe(1)
+  expect(result.output).toContain('docs/bad.md:3: BOX_ROW_WIDTH')
 })
 
 test('excludes nested worktrees and returns two outside Git', () => {
@@ -757,7 +765,7 @@ export function listMarkdownFiles(cwd: string, requested: string[] = []): string
   const result = Bun.spawnSync({
     cmd: [
       'git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z',
-      '--', ...pathspecs, ':(exclude).claude/worktrees/**',
+      '--', ':(exclude).claude/worktrees/**', ...pathspecs,
     ],
     cwd, stdout: 'pipe', stderr: 'pipe',
   })
@@ -834,7 +842,7 @@ if (import.meta.main) {
 
 Run: `bun run test tests/textDiagramChecker.test.ts tests/textDiagramCli.test.ts`
 
-Expected: 两个测试文件均退出 0，累计 CLI 4 个测试通过，无 `Failed test files`。
+Expected: 两个测试文件均退出 0，累计 CLI 5 个测试通过，无 `Failed test files`。
 
 Run: `bun run check:diagrams -- docs/superpowers/specs/2026-11-12-model-api-design.md`
 
@@ -1272,3 +1280,15 @@ git status --short
 ```
 
 Expected: 提交只包含 Step 7 列出的路径；用户既有未提交文件仍未被暂存或提交。
+
+## 实施中确定的规则修正
+
+实际实施以这些修正后的规则为准，早期示例中的简化伪代码不得覆盖它们：
+
+- 矩形顶底边从后向前配对，优先最近且至少一角对齐的候选；无角对齐时使用全局几何距离。汇流线和开放扇出不占用真实框底边，含连接点的真实外框底边仍可配对。
+- 每个内容行对全部活动框边界做单调最小代价分配。只有 `│` 是可移动的普通侧边；`├/┤/┼` 仅在已经位于期望边界时作为合法分隔端点。共享同列侧边分组处理。
+- 底边诊断通过 `side` 明确实际不同的角。含 Tab 的行只产生 Tab 诊断，不做进一步坐标推断。
+- 树组不从带竖线的流程中部启动；混合决策流程跳过树形规则；纯树的空引导可以包含下一行分支列。
+- Git exclude pathspec 放在正向 pathspec 之前，避免当前 worktree 中精确文件路径被漏扫。
+- 一次性 `/tmp` 迁移辅助未入库；所有大型结构残留均逐框人工修复，未把自动 formatter 加入 CLI。
+- 在 Agent 模型后端连续返回 `Model not exist` 后，用户选择 Inline Execution；每个任务均直接运行指定测试并提交。

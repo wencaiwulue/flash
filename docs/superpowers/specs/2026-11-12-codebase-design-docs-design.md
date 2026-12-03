@@ -480,6 +480,12 @@ bun scripts/check-design-docs.ts [--require-approved]
 - `scripts/check-design-docs.ts` 的 `loadManifest()`/`loadCoverage()`：每次调用重新读取文件，无缓存
 - 所有数据结构均在函数内部创建，无模块级可变状态
 
+### 4.14 文本框线图只读校验
+
+`textDiagramChecker.ts` 对无语言标记及 `text`、`txt`、`plaintext`、`ascii` fenced block 建立终端显示列，检查矩形边框、唯一竖直连接和明确树形前缀。其他语言块用于保存源码或测试 fixture，不进入图形检查。`check-text-diagrams.ts` 负责 Git Markdown 发现、读取、稳定诊断和 `0/1/2` 退出码，不写文件。
+
+矩形按从后向前的最近合理底边配对；同一行所有活动框的左右边界与实际竖线做单调最小代价匹配，允许嵌套、并排和同列共享侧边。扇出/汇流线与混合决策流程不伪装成普通矩形或目录树。该校验只证明排版坐标一致，不证明流程语义正确。完整工程决策见 [全仓 Markdown 文本框线图对齐与只读校验设计](2026-12-02-text-diagram-alignment-design.md)。
+
 ## 5. 失败语义与工程取舍
 
 | 场景 | 当前行为 | 设计理由与代价 |
@@ -536,6 +542,7 @@ bun scripts/check-design-docs.ts [--require-approved]
 | INDEX 缺失聚合诊断 | `checkDesignDocs()` 使用空 `indexContent` 继续循环 | `tests/designDocs.test.ts` 验证 MISSING_INDEX 之外仍报告 spec 问题 |
 | Git 文件发现和 CLI | `listRepositoryFiles()`、`main()` | `tests/designDocsCli.test.ts` 初始化真实临时 Git 仓库，验证默认/严格/未知参数退出码 |
 | 真实注册和误排除边界 | 实际 manifest、coverage、INDEX、documentation-system spec | `tests/designDocs.test.ts` 的真实仓库用例要求结构错误为空，并检查手写 re-export 的警告 |
+| 文本图显示列与 CLI | `textDiagramChecker.ts`、`check-text-diagrams.ts` | `tests/textDiagramChecker.test.ts` 覆盖 CJK、嵌套/并排框、扇出、树形和真实仓库零诊断；`tests/textDiagramCli.test.ts` 覆盖 pathspec、只读性、诊断排序与 `0/1/2` 退出码 |
 
 这些测试证明校验器按本文契约工作，不证明其他子系统 spec 的设计正文正确，也不证明 planned 的 SDK/telemetry 功能已经实现。
 
