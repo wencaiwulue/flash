@@ -3241,6 +3241,10 @@ entries:
     consumers:
       - src/services/mcp/auth.ts
     acceptanceScenarios:
+      - env-secret-success
+      - oauth-client-auth-success
+      - credential-store-success
+      - non-tty-missing-secret-failure
       - token-clear-success
       - credential-invalidation-success
       - client-config-clear-success
