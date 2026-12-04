@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  loadCompatibilityMatrix,
   loadRoadmapFragments,
   validateRoadmap,
   type RoadmapEntry,
@@ -27,6 +28,13 @@ function matrix(statuses = ['ignored-by-design']) {
   }
 }
 
+function fragmentYaml(id: string, workPackage = 'WP1'): string {
+  const owningSpec = workPackage === 'WP2'
+    ? 'upstream-query-hooks'
+    : 'upstream-settings-runtime'
+  return `entries:\n  - id: ${id}\n    workPackage: ${workPackage}\n    capability: missing\n    consumers: []\n    acceptanceScenarios: [source-success, invalid-value-failure]\n    externalEvidence: none\n    owningSpec: ${owningSpec}\n`
+}
+
 describe('roadmap validation', () => {
   test('accepts a complete audited set and preserves later aligned history', () => {
     const entries = [0, 1].map(index => ({
@@ -40,6 +48,7 @@ describe('roadmap validation', () => {
     expect(validateRoadmap(matrix(['aligned', 'ignored-by-design']), entries, {
       requireComplete: true,
       expectedCount: 2,
+      originalGapIds: ['env:E0', 'env:E1'],
     })).toEqual([])
   })
 
@@ -48,6 +57,7 @@ describe('roadmap validation', () => {
     const diagnostics = validateRoadmap(matrix(['blocked', 'ignored-by-design', 'ignored-by-design']), entries, {
       requireComplete: true,
       expectedCount: 2,
+      originalGapIds: ['env:E0', 'env:E1'],
     })
     expect(diagnostics.map(d => d.code)).toEqual(expect.arrayContaining([
       'duplicate-roadmap-entry',
@@ -56,34 +66,123 @@ describe('roadmap validation', () => {
     ]))
   })
 
-  test('requires consumers and existing paths for present or partial entries', () => {
-    const diagnostics = validateRoadmap(matrix(), [{
-      ...baseEntry,
-      capability: 'present',
-      consumers: ['src/does-not-exist.ts'],
-    }], { repoRoot: '/definitely-missing-flash-root' })
-    expect(diagnostics.map(d => d.code)).toContain('invalid-consumer-path')
+  test('does not admit a pre-existing aligned ID while dropping original gap history', () => {
+    const entries = [{ ...baseEntry, id: 'env:E1' }, { ...baseEntry, id: 'env:E2' }]
+    const diagnostics = validateRoadmap(matrix(['aligned', 'ignored-by-design', 'aligned']), entries, {
+      requireComplete: true,
+      expectedCount: 2,
+      originalGapIds: ['env:E0', 'env:E1'],
+    })
+    expect(diagnostics.map(d => d.code)).toEqual(expect.arrayContaining([
+      'missing-roadmap-entry',
+      'unexpected-roadmap-entry',
+    ]))
   })
 
-  test('requires distinct success and failure scenarios', () => {
-    const diagnostics = validateRoadmap(matrix(), [{
-      ...baseEntry,
-      acceptanceScenarios: ['source-success'],
-    }])
-    expect(diagnostics.map(d => d.code)).toContain('invalid-acceptance-scenarios')
+  test('requires both success and failure scenarios', () => {
+    for (const acceptanceScenarios of [
+      ['source-success'],
+      ['source-success', 'runtime-consumer-success'],
+      ['invalid-value-failure', 'write-failure'],
+    ]) {
+      const diagnostics = validateRoadmap(matrix(), [{
+        ...baseEntry,
+        acceptanceScenarios,
+      }])
+      expect(diagnostics.map(d => d.code)).toContain('invalid-acceptance-scenarios')
+    }
+  })
+
+  test('requires non-empty consumers for present and partial entries', () => {
+    for (const capability of ['present', 'partial'] as const) {
+      const diagnostics = validateRoadmap(matrix(), [{ ...baseEntry, capability }])
+      expect(diagnostics.map(d => d.code)).toContain('invalid-consumers')
+    }
+  })
+
+  test('rejects blank, escaping and directory consumer paths', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-consumers-'))
+    try {
+      for (const consumer of ['', '.', '../outside.ts']) {
+        const diagnostics = validateRoadmap(matrix(), [{
+          ...baseEntry,
+          capability: 'partial',
+          consumers: [consumer],
+        }], { repoRoot: root })
+        expect(diagnostics.map(d => d.code)).toContain('invalid-consumer-path')
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('accepts an existing repository file as a consumer', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-consumers-'))
+    try {
+      mkdirSync(join(root, 'src'))
+      writeFileSync(join(root, 'src', 'consumer.ts'), 'export const value = 1\n')
+      expect(validateRoadmap(matrix(), [{
+        ...baseEntry,
+        id: 'env:E0',
+        capability: 'present',
+        consumers: ['src/consumer.ts'],
+      }], { repoRoot: root })).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 
 describe('roadmap fragments', () => {
-  test('loads sorted fragments and rejects a workPackage/file mismatch', () => {
+  test('rejects a workPackage/file mismatch', () => {
     const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-'))
     try {
       const auditDir = join(root, 'roadmap-audits')
       mkdirSync(auditDir)
-      writeFileSync(join(auditDir, 'WP1.yaml'), `entries:\n  - id: env:EXAMPLE\n    workPackage: WP2\n    capability: missing\n    consumers: []\n    acceptanceScenarios: [source-success, invalid-value-failure]\n    externalEvidence: none\n    owningSpec: upstream-settings-runtime\n`)
+      writeFileSync(join(auditDir, 'WP1.yaml'), fragmentYaml('env:EXAMPLE', 'WP2'))
       const entries = loadRoadmapFragments(root)
       expect(entries[0]?.fragment).toBe('WP1')
       expect(validateRoadmap(matrix(), entries).map(d => d.code)).toContain('invalid-work-package')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('loads fragments in deterministic filename order', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-'))
+    try {
+      const auditDir = join(root, 'roadmap-audits')
+      mkdirSync(auditDir)
+      writeFileSync(join(auditDir, 'WP2.yaml'), fragmentYaml('env:SECOND', 'WP2'))
+      writeFileSync(join(auditDir, 'WP1.yaml'), fragmentYaml('env:FIRST'))
+      expect(loadRoadmapFragments(root).map(entry => entry.id)).toEqual([
+        'env:FIRST',
+        'env:SECOND',
+      ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('rejects null YAML entries with a contextual error', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-'))
+    try {
+      const auditDir = join(root, 'roadmap-audits')
+      mkdirSync(auditDir)
+      writeFileSync(join(auditDir, 'WP1.yaml'), 'entries: [null]\n')
+      expect(() => loadRoadmapFragments(root)).toThrow('Invalid roadmap entry WP1.yaml entries[0]')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('compatibility matrix loading', () => {
+  test('rejects malformed matrix items before validation', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-matrix-'))
+    try {
+      writeFileSync(join(root, 'compatibility.yaml'), 'schemaVersion: 1\nbaseline: 2.1.311\nentries: [null]\n')
+      expect(() => loadCompatibilityMatrix(root)).toThrow('Invalid compatibility matrix entry at index 0')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

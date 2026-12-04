@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parse } from 'yaml'
 
 export const WORK_PACKAGES = ['WP1', 'WP2', 'WP3', 'WP4', 'WP5', 'WP6', 'WP7', 'WP8'] as const
@@ -41,12 +41,22 @@ export type ValidateOptions = {
   requireComplete?: boolean
   expectedCount?: number
   repoRoot?: string
+  originalGapIds?: string[]
 }
 
 export function loadCompatibilityMatrix(fixtureDir: string): CompatibilityMatrix {
   const value = parse(readFileSync(join(fixtureDir, 'compatibility.yaml'), 'utf8'))
   if (!value || value.schemaVersion !== 1 || typeof value.baseline !== 'string' || !Array.isArray(value.entries)) {
     throw new Error('Invalid compatibility matrix envelope')
+  }
+  for (const [index, entry] of value.entries.entries()) {
+    if (
+      !entry || typeof entry !== 'object' ||
+      typeof entry.id !== 'string' || entry.id === '' ||
+      typeof entry.status !== 'string' || entry.status === ''
+    ) {
+      throw new Error(`Invalid compatibility matrix entry at index ${index}`)
+    }
   }
   return value as CompatibilityMatrix
 }
@@ -61,14 +71,18 @@ export function loadRoadmapFragments(fixtureDir: string): AuditedRoadmapEntry[] 
     if (!value || !Array.isArray(value.entries)) {
       throw new Error(`Invalid roadmap fragment: ${file}`)
     }
-    return value.entries.map((entry: Partial<RoadmapEntry>, index: number) => {
+    return value.entries.map((entry: Partial<RoadmapEntry> | null, index: number) => {
       if (
+        !entry || typeof entry !== 'object' ||
         typeof entry.id !== 'string' || entry.id === '' ||
         typeof entry.workPackage !== 'string' ||
+        !WORK_PACKAGES.includes(entry.workPackage as WorkPackage) ||
         typeof entry.capability !== 'string' ||
+        !['present', 'partial', 'missing'].includes(entry.capability) ||
         !Array.isArray(entry.consumers) || !entry.consumers.every(value => typeof value === 'string') ||
         !Array.isArray(entry.acceptanceScenarios) || !entry.acceptanceScenarios.every(value => typeof value === 'string') ||
         typeof entry.externalEvidence !== 'string' ||
+        !['none', 'offline', 'live-required'].includes(entry.externalEvidence) ||
         typeof entry.owningSpec !== 'string'
       ) {
         throw new Error(`Invalid roadmap entry ${file} entries[${index}]`)
@@ -76,6 +90,19 @@ export function loadRoadmapFragments(fixtureDir: string): AuditedRoadmapEntry[] 
       return { ...(entry as RoadmapEntry), fragment }
     })
   })
+}
+
+function isRepositoryFile(repoRoot: string, consumer: string): boolean {
+  if (consumer.trim() === '' || isAbsolute(consumer)) return false
+  const root = resolve(repoRoot)
+  const absolute = resolve(root, consumer)
+  const rel = relative(root, absolute)
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+  try {
+    return statSync(absolute).isFile()
+  } catch {
+    return false
+  }
 }
 
 export function validateRoadmap(
@@ -88,9 +115,18 @@ export function validateRoadmap(
   const matrixById = new Map(matrix.entries.map(entry => [entry.id, entry]))
   const seen = new Set<string>()
   const expectedCount = options.expectedCount ?? 620
+  const originalGapIds = options.originalGapIds ?? matrix.entries
+    .filter(entry => entry.status === 'ignored-by-design')
+    .map(entry => entry.id)
+  const originalGapSet = new Set(originalGapIds)
 
-  if (options.requireComplete && entries.length !== expectedCount) {
-    add('invalid-roadmap-count', `Roadmap must contain ${expectedCount} entries; got ${entries.length}`)
+  if (options.requireComplete) {
+    if (originalGapSet.size !== expectedCount) {
+      add('invalid-original-gap-count', `Original gap set must contain ${expectedCount} unique IDs; got ${originalGapSet.size}`)
+    }
+    if (entries.length !== expectedCount) {
+      add('invalid-roadmap-count', `Roadmap must contain ${expectedCount} entries; got ${entries.length}`)
+    }
   }
 
   for (const entry of entries) {
@@ -101,6 +137,9 @@ export function validateRoadmap(
       add('unexpected-roadmap-entry', `Roadmap entry ${entry.id} is absent from the matrix`)
     } else if (!['ignored-by-design', 'aligned'].includes(matrixEntry.status)) {
       add('non-gap-roadmap-entry', `Roadmap entry ${entry.id} has non-gap matrix status ${matrixEntry.status}`)
+    }
+    if (!originalGapSet.has(entry.id)) {
+      add('unexpected-roadmap-entry', `Roadmap entry ${entry.id} is absent from the original gap set`)
     }
     if (!WORK_PACKAGES.includes(entry.workPackage) || (entry.fragment !== undefined && entry.fragment !== entry.workPackage)) {
       add('invalid-work-package', `Entry ${entry.id} must remain in its matching ${entry.workPackage} fragment`)
@@ -116,13 +155,17 @@ export function validateRoadmap(
     }
     if (options.repoRoot) {
       for (const consumer of entry.consumers) {
-        if (!existsSync(join(options.repoRoot, consumer))) {
-          add('invalid-consumer-path', `Entry ${entry.id} references missing consumer ${consumer}`)
+        if (!isRepositoryFile(options.repoRoot, consumer)) {
+          add('invalid-consumer-path', `Entry ${entry.id} references invalid consumer ${consumer}`)
         }
       }
     }
     const scenarios = new Set(entry.acceptanceScenarios)
-    if (scenarios.size < 2 || [...scenarios].some(scene => scene.trim() === '')) {
+    if (
+      ![...scenarios].some(scene => scene.endsWith('-success')) ||
+      ![...scenarios].some(scene => scene.endsWith('-failure')) ||
+      [...scenarios].some(scene => scene.trim() === '')
+    ) {
       add('invalid-acceptance-scenarios', `Entry ${entry.id} requires distinct success and failure scenarios`)
     }
     if (!['none', 'offline', 'live-required'].includes(entry.externalEvidence)) {
@@ -134,9 +177,14 @@ export function validateRoadmap(
   }
 
   if (options.requireComplete) {
+    for (const originalId of originalGapSet) {
+      if (!seen.has(originalId)) {
+        add('missing-roadmap-entry', `Original gap ${originalId} is absent from the roadmap`)
+      }
+    }
     for (const matrixEntry of matrix.entries) {
-      if (matrixEntry.status === 'ignored-by-design' && !seen.has(matrixEntry.id)) {
-        add('missing-roadmap-entry', `Ignored matrix entry ${matrixEntry.id} is absent from the roadmap`)
+      if (matrixEntry.status === 'ignored-by-design' && !originalGapSet.has(matrixEntry.id)) {
+        add('missing-roadmap-entry', `Ignored matrix entry ${matrixEntry.id} is absent from the original gap set`)
       }
     }
   }
