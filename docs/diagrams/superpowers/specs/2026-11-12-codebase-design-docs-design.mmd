@@ -1,8 +1,8 @@
 %% @diagram d001
 flowchart TD
   A["loadManifest(cwd)"] --> B{"files 参数存在？"}
-  B -->|是| B1["使用注入的文件全集"]
-  B -->|否| B2["git ls-files --cached --others --exclude-standard -z -- src tests scripts"]
+  B --> B1["是 → 使用注入的文件全集"]
+  B --> B2["否 → git ls-files（cached + others +<br/>exclude-standard, -z, src tests scripts）"]
   B1 --> C["checkOwnership()"]
   B2 --> C
   C --> C1["注册表、状态和 coverage 检查"]
@@ -33,25 +33,17 @@ flowchart TD
 %% @diagram d003
 flowchart TD
   A["启动 check-design-docs.ts"] --> B["loadManifest()"]
-  B -->|成功| B1["解析 manifest.yaml"]
-  B -->|失败：文件不存在/YAML 无效| X["抛异常，退出码 2"]
+  B --> B1["成功 → 解析 manifest.yaml"]
+  B --> X["抛异常，退出码 2<br/>- loadManifest 失败：文件不存在/YAML 无效<br/>- listRepositoryFiles 失败：git 命令失败"]
   B1 --> C["listRepositoryFiles()"]
-  C -->|成功| C1["获取 git ls-files"]
-  C -->|失败：git 命令失败| X
+  C --> C1["成功 → 获取 git ls-files"]
+  C --> X
   C1 --> D["checkOwnership()"]
-  D -->|重复文件归属| D1["errors: DUPLICATE_FILE"]
-  D -->|排除无匹配| D2["errors: STALE_EXCLUSION"]
-  D -->|排除与覆盖冲突| D3["errors: EXCLUSION_COVERED"]
-  D -->|coverage 元数据不匹配| D4["errors: COVERAGE_METADATA"]
-  D -->|未覆盖文件| D5["warnings: UNCOVERED_FILE"]
   D --> E["遍历非 planned spec"]
-  E -->|spec 不存在| E1["errors: MISSING_SPEC"]
-  E -->|frontmatter 错误| E2["errors: SPEC_METADATA"]
-  E -->|章节缺失| E3["errors: MISSING_SECTION"]
-  E -->|章节空| E4["errors: EMPTY_SECTION"]
-  E -->|占位符| E5["errors: PLACEHOLDER"]
-  E -->|coverage 回链错误| E6["errors: SPEC_COVERAGE_LINK"]
-  E -->|INDEX 链接错误| E7["errors: INDEX_SPEC_LINK"]
-  E -->|Markdown 链接断裂| E8["errors: BROKEN_LINK"]
-  E -->|第 9 章推荐表错误| E9["errors: RECOMMENDATIONS_TABLE"]
+  D --> D1["重复文件归属 → errors: DUPLICATE_FILE"]
+  D --> D2["排除无匹配 → errors: STALE_EXCLUSION"]
+  D --> D3["排除与覆盖冲突 → errors: EXCLUSION_COVERED"]
+  D --> D4["coverage 元数据不匹配 → errors: COVERAGE_METADATA"]
+  D --> D5["未覆盖文件 → warnings: UNCOVERED_FILE"]
   E --> F["输出结果（stderr/stdout）<br/>退出码：0=无 error, 1=有 error"]
+  E --> ERR["spec 检查错误类型：<br/>- spec 不存在 → errors: MISSING_SPEC<br/>- frontmatter 错误 → errors: SPEC_METADATA<br/>- 章节缺失 → errors: MISSING_SECTION<br/>- 章节空 → errors: EMPTY_SECTION<br/>- 占位符 → errors: PLACEHOLDER<br/>- coverage 回链错误 → errors: SPEC_COVERAGE_LINK<br/>- INDEX 链接错误 → errors: INDEX_SPEC_LINK<br/>- Markdown 链接断裂 → errors: BROKEN_LINK<br/>- 第 9 章推荐表错误 → errors: RECOMMENDATIONS_TABLE"]
