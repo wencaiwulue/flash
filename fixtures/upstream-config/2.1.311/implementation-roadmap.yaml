@@ -1248,10 +1248,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - delay-bound-success
-      - zero-delay-success
-      - first-keystroke-interrupt-success
-      - invalid-delay-failure
+      - prepark-default-zero-success
+      - prepark-cap-5000-success
+      - prepark-invalid-failure
+      - prepark-above-cap-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_AX_SCREEN_READER
@@ -1270,10 +1270,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - delay-bound-success
-      - zero-delay-success
+      - startup-default-3000-success
+      - startup-cap-600000-success
       - first-keystroke-interrupt-success
-      - invalid-delay-failure
+      - startup-invalid-failure
+      - startup-above-cap-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR
@@ -1324,7 +1325,7 @@ entries:
       - screen-magnifier-success
       - accessibility-disabled-failure
       - render-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD
     workPackage: WP8
@@ -1672,7 +1673,7 @@ entries:
       - alternate-exit-success
       - terminal-restore-success
       - terminal-restore-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_ARTIFACT
     workPackage: WP7
@@ -4617,11 +4618,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - zero-stays-enabled-success
-      - nonempty-opt-out-success
-      - feature-flag-fetch-success
-      - no-export-success
-      - feature-flag-fetch-failure
+      - truthy-opt-out-success
+      - falsy-stay-enabled-success
+      - opt-out-suppress-fetch-success
+      - opt-in-fetch-allowed-success
+      - invalid-flag-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:ENABLE_BETA_TRACING_DETAILED
@@ -7653,6 +7654,8 @@ entries:
       - managed-startup-success
       - version-ceiling-success
       - startup-refusal-success
+      - non-managed-ignore-success
+      - running-session-continue-success
       - invalid-version-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
@@ -7664,6 +7667,8 @@ entries:
       - managed-startup-success
       - version-floor-success
       - startup-refusal-success
+      - non-managed-ignore-success
+      - running-session-continue-success
       - invalid-version-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
@@ -8498,10 +8503,11 @@ entries:
       - src/components/permissions/AskUserQuestionPermissionRequest/AskUserQuestionPermissionRequest.tsx
       - src/components/permissions/AskUserQuestionPermissionRequest/PreviewBox.tsx
     acceptanceScenarios:
-      - terminal-render-success
-      - terminal-capability-success
-      - terminal-unsupported-failure
-      - terminal-restore-failure
+      - highlight-enabled-success
+      - markdown-disabled-success
+      - code-diff-disabled-success
+      - permission-preview-disabled-success
+      - invalid-value-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:timeFormat
@@ -8611,10 +8617,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - voice-start-success
-      - voice-disabled-success
-      - voice-input-failure
-      - voice-cleanup-failure
+      - hold-auto-submit-success
+      - tap-no-auto-submit-success
+      - hold-mode-required-success
+      - auto-submit-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:voice.enabled
@@ -8633,10 +8639,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - voice-start-success
-      - voice-disabled-success
-      - voice-input-failure
-      - voice-cleanup-failure
+      - hold-tap-success
+      - default-hold-success
+      - enabled-default-hold-success
+      - invalid-mode-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:voiceEnabled
