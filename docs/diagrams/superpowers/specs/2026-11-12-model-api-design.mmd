@@ -39,16 +39,12 @@ flowchart TD
 
 %% @diagram d005
 flowchart TD
-  A["queryModel()"] --> B["withRetry() 装饰器<br/>├─ 检查 mock 限流<br/>├─ 获取客户端（首次或认证错误后）<br/>└─ 选择流式/非流式"]
+  A["queryModel()"] --> B["withRetry() 装饰器<br/>- 检查 mock 限流<br/>- 获取客户端（首次或认证错误后）<br/>- 选择流式/非流式"]
   B --> C["调用 API"]
-  C -->|成功| D["返回结果"]
-  C -->|流式失败| E["降级到非流式重试"]
-  C -->|529| F["前台源重试，连续 3 次 Opus → FallbackTriggeredError"]
-  C -->|429| G["非订阅用户重试，订阅用户仅企业版重试"]
-  C -->|401| H["清除缓存，刷新凭证，重试"]
-  C -->|其他可重试错误| I["指数退避重试"]
-  B -->|超过最大重试| J["CannotRetryError"]
-  J --> K["getAssistantMessageFromError()（如果错误）<br/>├─ 分类错误类型<br/>├─ 生成用户友好消息<br/>└─ 3P 提供商提供降级建议"]
+  C --> D["成功 → 返回结果"]
+  C --> E["错误分类与重试<br/>- 流式失败 → 降级到非流式重试<br/>- 529 → 前台源重试，连续 3 次 Opus → FallbackTriggeredError<br/>- 429 → 非订阅用户重试，订阅用户仅企业版重试<br/>- 401 → 清除缓存，刷新凭证，重试<br/>- 其他可重试错误 → 指数退避重试"]
+  E --> J["超过最大重试 → CannotRetryError"]
+  J --> K["getAssistantMessageFromError()（如果错误）<br/>- 分类错误类型<br/>- 生成用户友好消息<br/>- 3P 提供商提供降级建议"]
 
 %% @diagram d006
 flowchart TD

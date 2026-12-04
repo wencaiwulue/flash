@@ -51,13 +51,10 @@ flowchart TD
 
 %% @diagram d004
 flowchart TD
-  V["getDesktopVersion()"] -->|macOS| VM["defaults read /Applications/Claude.app/Contents/Info.plist CFBundleShortVersionString"]
-  V -->|Windows| VW["读取 %LOCALAPPDATA%\AnthropicClaude 下 app-* 目录，取最高版本"]
-  V -->|其他平台| VN["null"]
-  S["getDesktopInstallStatus()"] -->|未安装| S1["{status: 'not-installed'}"]
-  S -->|版本检测失败| S2["{status: 'ready', version: 'unknown'}（最佳 effort）"]
-  S -->|版本 < 1.1.2396| S3["{status: 'version-too-old', version}"]
-  S -->|版本兼容| S4["{status: 'ready', version}"]
+  V["getDesktopVersion()"] --> VM["macOS：defaults read /Applications/Claude.app/Contents/Info.plist CFBundleShortVersionString"]
+  V --> VW["Windows：读取 %LOCALAPPDATA%\\AnthropicClaude 下 app-* 目录，取最高版本"]
+  V --> VN["其他平台：null"]
+  VN --> S["getDesktopInstallStatus()"] --> S1["未安装 → {status: 'not-installed'}<br/>版本检测失败 → {status: 'ready', version: 'unknown'}（最佳 effort）<br/>版本 小于 1.1.2396 → {status: 'version-too-old', version}<br/>版本兼容 → {status: 'ready', version}"]
 
 %% @diagram d005
 flowchart TD

@@ -64,10 +64,14 @@ export async function resolveMermaidAscii(cwd = process.cwd()): Promise<string> 
   return executable
 }
 
+// 紧凑布局参数：默认 paddingY=5/paddingX=5 会在节点间留 5 行/列空白，
+// 与手写文本图的密度差距过大；2 行/4 列接近原有纯文本排版。
+const COMPACT_PADDING = ['-y', '2', '-x', '4']
+
 export async function renderMermaidToText(source: string, binary?: string): Promise<string> {
   const executable = binary ?? await resolveMermaidAscii()
   const child = Bun.spawn({
-    cmd: [executable], stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+    cmd: [executable, ...COMPACT_PADDING], stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   })
   child.stdin.write(source)
   child.stdin.end()

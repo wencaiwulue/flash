@@ -155,38 +155,13 @@ flowchart TD
 
 %% @diagram d011
 flowchart TD
-  A["sendNotification(title, text)"] --> B["executeNotificationHooks() [user-configured hooks first]"]
+  A["sendNotification(title, text)"] --> B["executeNotificationHooks()<br/>先执行用户配置的 hooks"]
   A --> C["sendToChannel(preferredNotifChannel || 'auto', title, text)"]
-  C --> D["channel == 'auto'?"]
-  D -->|YES| E["detect terminal type from env.TERM_PROGRAM / env.TERM"]
-  E --> F["iTerm.app?"]
-  F -->|YES| F1["channel = 'iterm2'"]
-  E --> G["kitty?"]
-  G -->|YES| G1["channel = 'kitty'"]
-  E --> H["ghostty?"]
-  H -->|YES| H1["channel = 'ghostty'"]
-  E --> I["Apple_Terminal?"]
-  I -->|YES| J["isAppleTerminalBellDisabled()?"]
-  J -->|YES| J1["channel = 'terminal_bell' (sends bell to trigger Dock badge!)"]
-  J -->|NO| J2["channel = 'iterm2' (or other?)"]
-  J --> J3["[isAppleTerminalBellDisabled() may fail, returns false]"]
-  E --> K["[fallthrough to channel-specific handling]"]
-  D -->|NO| L["use specified channel"]
-  F1 --> M["Channel-specific handling:"]
-  G1 --> M
-  H1 --> M
-  J1 --> M
-  J2 --> M
-  K --> M
+  C --> D["channel 是否为 auto"]
+  D --> E["auto：从 env.TERM_PROGRAM / env.TERM 检测终端类型<br/>- iTerm.app → channel = 'iterm2'<br/>- kitty → channel = 'kitty'<br/>- ghostty → channel = 'ghostty'<br/>- Apple_Terminal → isAppleTerminalBellDisabled()？<br/>　- YES → 'terminal_bell'（响铃触发 Dock badge！）<br/>　- NO → 'iterm2'（或其他）<br/>　- [isAppleTerminalBellDisabled() 可能失败，返回 false]<br/>- 其余 → 落入 channel 专属处理"]
+  D --> L["非 auto：使用指定 channel"]
+  E --> M["channel 专属处理<br/>- 'iterm2'：使用 iTerm2 专有通知<br/>- 'iterm2_with_bell'：iTerm2 通知 + 响铃<br/>- 'kitty'：使用 Kitty 终端通知<br/>- 'ghostty'：使用 Ghostty 终端通知<br/>- 'terminal_bell'：发送 bell 字符 (\\a)<br/>- 'notifications_disabled'：完全禁用<br/>- [未知 channel]：不做任何事<br/>全部 try/catch：任何错误 → 返回 'error'，不抛出"]
   L --> M
-  M --> M1["'iterm2': use iTerm2 proprietary notification"]
-  M --> M2["'iterm2_with_bell': iTerm2 notif + bell"]
-  M --> M3["'kitty': use Kitty terminal notif"]
-  M --> M4["'ghostty': use Ghostty terminal notif"]
-  M --> M5["'terminal_bell': send bell character (\\a)"]
-  M --> M6["'notifications_disabled': do nothing"]
-  M --> M7["[unknown channel]: do nothing"]
-  M --> M8["All wrapped in try/catch: any error → returns 'error' string, no throw"]
 
 %% @diagram d012
 flowchart TD

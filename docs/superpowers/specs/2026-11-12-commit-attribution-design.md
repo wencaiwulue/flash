@@ -1112,75 +1112,69 @@ git commit 触发 prepare-commit-msg
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-commit-attribution-design.mmd#d001 -->
 ```text
-┌─────────────────────────────────────────────────────────────────┐     ┌───────────────────────┐     ┌────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────┐     ┌───────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                           In-Memory State                           │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │     • fileContentCache: LRU (500 entries, 15min TTL, 2MB total)     │     │                           Persistence Layer                           │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │    • pendingBash: Map<toolUseId, PendingBash> (5min TTL, 32 cap)    │     │ • Session Storage: AttributionSnapshotMessage (full state, not delta) │     │                          Git Integration                          │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                  Security Boundaries                                  │
-│                                                                 │     │                       │     │                                    │     │       • lastHeadByRepo: Map<repoRoot, sha> (HEAD coordination)      │     │   • Git Side: .git/claude-code/attribution/<sha256(sessionId)>.json   │     │    • git interpret-trailers (add/remove Claude-Code-* trailers)   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │ • Internal model names: only exposed if remote matches INTERNAL_MODEL-REPOS whitelist │
-│             Claude Code Commit Attribution Subsystem            │     │    Edit/Write Tool    │     │             Bash Tool              │     │                  • AttributionState (per session):                  │     │                   - 64 sessions max (filename sorted)                 │     │         • git diff --cached (staged files for attribution)        │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │               • Public commit message: only stats, NO paths/session IDs               │
-│                                                                 │     │                       │     │                                    │     │   - fileStates: Map<path, {contentHash, claudeContribution, mtime}> │     │                         - 0o600 file permissions                      │     │ • git ls-files -​-others --exclude-standard (untracked candidates) │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │           • Hook dispatcher: first runs user hook, attribution never blocks           │
-│                                                                 │     │                       │     │                                    │     │          - sessionBaselines: Map<path, {contentHash, mtime}>        │     │        • Git Hooks: .git/hooks/prepare-commit-msg (dispatcher)        │     │             • git rev-parse HEAD (baseline detection)             │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │     - promptCount/AtLastCommit, permissionPromptCount/AtLastCommit  │     │  • User Hook: .git/hooks/prepare-commit-msg.claude-user (if existing) │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                       - escapeCount/AtLastCommit                    │     │                                                                       │     │                                                                   │     │                                                                                       │
-│                                                                 │     │                       │     │                                    │     │                                                                     │     │                                                                       │     │                                                                   │     │                                                                                       │
-└─────────────────────────────────────────────────────────────────┘     └───────────┬───────────┘     └──────────────────┬─────────────────┘     └─────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────────┘     └───────────────────────────────────────────────────────────────────────────────────────┘
-                                                                                    │                                    │
-                                                                                    │                                    │
-                                                                                    │                                    │
-                                                                                    │                                    │
-                                                                                    │                                    │
-┌─────────────────────────────────────────────────────────────────┐                 │                                    │
-│                                                                 │                 │                                    │
-│                       attributionHooks.ts                       │                 │                                    │
-│                                                                 │                 │                                    │
-│                   • registerAttributionHooks()                  │                 │                                    │
-│                                                                 │                 │                                    │
-│       • PostToolUse: Edit/Write → trackFileModification()       │                 │                                    │
-│                                                                 │                 │                                    │
-│     • PreToolUse: Bash → candidatePaths() + readCandidate()     │                 │                                    │
-│                                                                 ├◄────┬───────────┼────────────────────────────────────┘
-│ • PostToolUse: Bash → compare pre/post → trackBulkFileChanges() │     │           │
-│                                                                 │     │           │
-│          • PostToolUseFailure: Bash → cleanupBashHook()         │     │           │
-│                                                                 │     │           │
-│        • reconcileCommitBaseline() (HEAD change counter)        │     │           │
-│                                                                 │     │           │
-│          • sweepFileContentCache() (15min/5min expiry)          │     │           │
-│                                                                 │     │           │
-└────────────────────────────────┬────────────────────────────────┘     └───────────┼────────────────────────────────────┐
-                                 │                                                  │                                    │
-                                 │                                                  │                                    │
-                                 │                                                  │                                    │
-                                 │                                                  │                                    │
-                                 ▼                                                  ▼                                    ▼
-┌─────────────────────────────────────────────────────────────────┐     ┌───────────────────────┐     ┌────────────────────────────────────┐
-│                                                                 │     │                       │     │                                    │
-│                       commitAttribution.ts                      │     │                       │     │      postCommitAttribution.ts      │
-│                                                                 │     │                       │     │                                    │
-│                 • createEmptyAttributionState()                 │     │                       │     │  • installPrepareCommitMsgHook()   │
-│                                                                 │     │                       │     │                                    │
-│                    • trackFileModification()                    │     │                       │     │ • uninstallPrepareCommitMsgHook()  │
-│                                                                 │     │ attributionTrailer.ts │     │                                    │
-│                     • trackBulkFileChanges()                    │     │                       │     │        • dispatcher script         │
-│                                                                 │     │  • buildPRTrailers()  │     │                                    │
-│                 • computeFileModificationState()                │     │                       │     │ • persistAttributionStateForGit()  │
-│                                                                 │     │  • nonNegativeDelta() │     │                                    │
-│                  • calculateCommitAttribution()                 │     │                       │     │ • readAttributionStates() (64 cap) │
-│                                                                 │     │                       │     │                                    │
-│                     • isInternalModelRepo()                     │     │                       │     │ • runPrepareCommitMsgAttribution() │
-│                                                                 │     │                       │     │                                    │
-│                      • sanitizeModelName()                      │     │                       │     │          • atomicWrite()           │
-│                                                                 │     │                       │     │                                    │
-└─────────────────────────────────────────────────────────────────┘     └───────────────────────┘     └────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────┐    ┌────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                           In-Memory State                           │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │     • fileContentCache: LRU (500 entries, 15min TTL, 2MB total)     │    │                           Persistence Layer                           │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │    • pendingBash: Map<toolUseId, PendingBash> (5min TTL, 32 cap)    │    │ • Session Storage: AttributionSnapshotMessage (full state, not delta) │    │                          Git Integration                          │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                  Security Boundaries                                  │
+│                                                                 │    │                       │    │                                    │    │       • lastHeadByRepo: Map<repoRoot, sha> (HEAD coordination)      │    │   • Git Side: .git/claude-code/attribution/<sha256(sessionId)>.json   │    │    • git interpret-trailers (add/remove Claude-Code-* trailers)   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │ • Internal model names: only exposed if remote matches INTERNAL_MODEL-REPOS whitelist │
+│             Claude Code Commit Attribution Subsystem            │    │    Edit/Write Tool    │    │             Bash Tool              │    │                  • AttributionState (per session):                  │    │                   - 64 sessions max (filename sorted)                 │    │         • git diff --cached (staged files for attribution)        │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │               • Public commit message: only stats, NO paths/session IDs               │
+│                                                                 │    │                       │    │                                    │    │   - fileStates: Map<path, {contentHash, claudeContribution, mtime}> │    │                         - 0o600 file permissions                      │    │ • git ls-files -​-others --exclude-standard (untracked candidates) │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │           • Hook dispatcher: first runs user hook, attribution never blocks           │
+│                                                                 │    │                       │    │                                    │    │          - sessionBaselines: Map<path, {contentHash, mtime}>        │    │        • Git Hooks: .git/hooks/prepare-commit-msg (dispatcher)        │    │             • git rev-parse HEAD (baseline detection)             │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │     - promptCount/AtLastCommit, permissionPromptCount/AtLastCommit  │    │  • User Hook: .git/hooks/prepare-commit-msg.claude-user (if existing) │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                       - escapeCount/AtLastCommit                    │    │                                                                       │    │                                                                   │    │                                                                                       │
+│                                                                 │    │                       │    │                                    │    │                                                                     │    │                                                                       │    │                                                                   │    │                                                                                       │
+└─────────────────────────────────────────────────────────────────┘    └───────────┬───────────┘    └──────────────────┬─────────────────┘    └─────────────────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                   │                                   │
+                                                                                   │                                   │
+┌─────────────────────────────────────────────────────────────────┐                │                                   │
+│                                                                 │                │                                   │
+│                       attributionHooks.ts                       │                │                                   │
+│                                                                 │                │                                   │
+│                   • registerAttributionHooks()                  │                │                                   │
+│                                                                 │                │                                   │
+│       • PostToolUse: Edit/Write → trackFileModification()       │                │                                   │
+│                                                                 │                │                                   │
+│     • PreToolUse: Bash → candidatePaths() + readCandidate()     │                │                                   │
+│                                                                 ├◄───┬───────────┼───────────────────────────────────┘
+│ • PostToolUse: Bash → compare pre/post → trackBulkFileChanges() │    │           │
+│                                                                 │    │           │
+│          • PostToolUseFailure: Bash → cleanupBashHook()         │    │           │
+│                                                                 │    │           │
+│        • reconcileCommitBaseline() (HEAD change counter)        │    │           │
+│                                                                 │    │           │
+│          • sweepFileContentCache() (15min/5min expiry)          │    │           │
+│                                                                 │    │           │
+└────────────────────────────────┬────────────────────────────────┘    └───────────┼───────────────────────────────────┐
+                                 │                                                 │                                   │
+                                 ▼                                                 ▼                                   ▼
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────┐    ┌────────────────────────────────────┐
+│                                                                 │    │                       │    │                                    │
+│                       commitAttribution.ts                      │    │                       │    │      postCommitAttribution.ts      │
+│                                                                 │    │                       │    │                                    │
+│                 • createEmptyAttributionState()                 │    │                       │    │  • installPrepareCommitMsgHook()   │
+│                                                                 │    │                       │    │                                    │
+│                    • trackFileModification()                    │    │                       │    │ • uninstallPrepareCommitMsgHook()  │
+│                                                                 │    │ attributionTrailer.ts │    │                                    │
+│                     • trackBulkFileChanges()                    │    │                       │    │        • dispatcher script         │
+│                                                                 │    │  • buildPRTrailers()  │    │                                    │
+│                 • computeFileModificationState()                │    │                       │    │ • persistAttributionStateForGit()  │
+│                                                                 │    │  • nonNegativeDelta() │    │                                    │
+│                  • calculateCommitAttribution()                 │    │                       │    │ • readAttributionStates() (64 cap) │
+│                                                                 │    │                       │    │                                    │
+│                     • isInternalModelRepo()                     │    │                       │    │ • runPrepareCommitMsgAttribution() │
+│                                                                 │    │                       │    │                                    │
+│                      • sanitizeModelName()                      │    │                       │    │          • atomicWrite()           │
+│                                                                 │    │                       │    │                                    │
+└─────────────────────────────────────────────────────────────────┘    └───────────────────────┘    └────────────────────────────────────┘
 ```
 
 ### 4.12 关键流程与失败路径
@@ -1189,20 +1183,17 @@ git commit 触发 prepare-commit-msg
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-commit-attribution-design.mmd#d002 -->
 ```text
-┌────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────────┐
-│                                                        │     │                                                                         │
-│                                                        │     │                                失败路径：                               │
-│                                                        │     │                                                                         │
-│                                                        │     │            - File read failed → skip tracking, log debug only           │
-│                Edit/Write 工具执行完成                 │     │                                                                         │
-│                                                        │     │      - JSON parse failed (stored state) → skip, continue with empty     │
-│                                                        │     │                                                                         │
-│                                                        │     │ - persistAttributionStateForGit() failed → log debug, do NOT block tool │
-│                                                        │     │                                                                         │
-└────────────────────────────┬───────────────────────────┘     └─────────────────────────────────────────────────────────────────────────┘
-                             │
-                             │
-                             │
+┌────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────────────────┐
+│                                                        │    │                                                                         │
+│                                                        │    │                                失败路径：                               │
+│                                                        │    │                                                                         │
+│                                                        │    │            - File read failed → skip tracking, log debug only           │
+│                Edit/Write 工具执行完成                 │    │                                                                         │
+│                                                        │    │      - JSON parse failed (stored state) → skip, continue with empty     │
+│                                                        │    │                                                                         │
+│                                                        │    │ - persistAttributionStateForGit() failed → log debug, do NOT block tool │
+│                                                        │    │                                                                         │
+└────────────────────────────┬───────────────────────────┘    └─────────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
 ┌────────────────────────────────────────────────────────┐
@@ -1219,9 +1210,6 @@ git commit 触发 prepare-commit-msg
 │                                                        │
 └────────────────────────────┬───────────────────────────┘
                              │
-                             │
-                             │
-                             │
                              ▼
 ┌────────────────────────────────────────────────────────┐
 │                                                        │
@@ -1230,9 +1218,6 @@ git commit 触发 prepare-commit-msg
 │               (only if no baseline yet)                │
 │                                                        │
 └────────────────────────────┬───────────────────────────┘
-                             │
-                             │
-                             │
                              │
                              ▼
 ┌────────────────────────────────────────────────────────┐
@@ -1252,9 +1237,6 @@ git commit 触发 prepare-commit-msg
 │             • Update contentHash and mtime             │
 │                                                        │
 └────────────────────────────┬───────────────────────────┘
-                             │
-                             │
-                             │
                              │
                              ▼
 ┌────────────────────────────────────────────────────────┐
@@ -1278,24 +1260,21 @@ git commit 触发 prepare-commit-msg
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-commit-attribution-design.mmd#d003 -->
 ```text
-┌────────────────────────────────────────────────────────┐                            ┌──────────────────────────────────────────────────────────────────────────┐
-│                                                        │                            │                                                                          │
-│                                                        │                            │                                失败路径：                                │
-│                                                        │                            │                                                                          │
-│                                                        │                            │ - PreToolUse: readCandidate() fails → mark as 'incomplete', skip in post │
-│                                                        │                            │                                                                          │
-│                                                        │                            │        - PreToolUse: >200 files → truncate, only track first 200         │
-│                   PreToolUse (Bash)                    │                            │                                                                          │
-│                                                        │                            │      - PreToolUse: >256KB/file OR >2MB total → mark as 'incomplete'      │
-│                                                        │                            │                                                                          │
-│                                                        │                            │   - PostToolUse: Bash failed → cleanupBashHook(), delete pending entry   │
-│                                                        │                            │                                                                          │
-│                                                        │                            │        - pendingBash >32 entries → skip tracking (capacity guard)        │
-│                                                        │                            │                                                                          │
-└────────────────────────────┬───────────────────────────┘                            └──────────────────────────────────────────────────────────────────────────┘
-                             │
-                             │
-                             │
+┌────────────────────────────────────────────────────────┐               ┌──────────────────────────────────────────────────────────────────────────┐
+│                                                        │               │                                                                          │
+│                                                        │               │                                失败路径：                                │
+│                                                        │               │                                                                          │
+│                                                        │               │ - PreToolUse: readCandidate() fails → mark as 'incomplete', skip in post │
+│                                                        │               │                                                                          │
+│                                                        │               │        - PreToolUse: >200 files → truncate, only track first 200         │
+│                   PreToolUse (Bash)                    │               │                                                                          │
+│                                                        │               │      - PreToolUse: >256KB/file OR >2MB total → mark as 'incomplete'      │
+│                                                        │               │                                                                          │
+│                                                        │               │   - PostToolUse: Bash failed → cleanupBashHook(), delete pending entry   │
+│                                                        │               │                                                                          │
+│                                                        │               │        - pendingBash >32 entries → skip tracking (capacity guard)        │
+│                                                        │               │                                                                          │
+└────────────────────────────┬───────────────────────────┘               └──────────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
 ┌────────────────────────────────────────────────────────┐
@@ -1314,9 +1293,6 @@ git commit 触发 prepare-commit-msg
 │                                                        │
 └────────────────────────────┬───────────────────────────┘
                              │
-                             │
-                             │
-                             │
                              ▼
 ┌────────────────────────────────────────────────────────┐
 │                                                        │
@@ -1334,9 +1310,6 @@ git commit 触发 prepare-commit-msg
 │                                                        │
 └────────────────────────────┬───────────────────────────┘
                              │
-                             │
-                             │
-                             │
                              ▼
 ┌────────────────────────────────────────────────────────┐
 │                                                        │
@@ -1348,42 +1321,33 @@ git commit 触发 prepare-commit-msg
 │                                                        │
 └────────────────────────────┬───────────────────────────┘
                              │
-                             │
-                             │
-                             │
                              ▼
 ┌────────────────────────────────────────────────────────┐
 │                                                        │
-│                     Bash executes                      │      ├─User─Cancel─┬─────────Tool─Failure────────────────────────┐
-│                                                        │                    │                                             │
-└────────────────────────────┬───────────────────────────┘                    │                                             │
-                             │                                                │                                             │
-                             │                                                │                                             │
-                          Success                                             │                                             │
-                             │                                                │                                             │
-                             ▼                                                │                                             ▼
-┌────────────────────────────────────────────────────────┐                    │       ┌──────────────────────────────────────────────────────────────────────────┐
-│                                                        │                    │       │                                                                          │
-│                   PostToolUse: Bash                    │                    │       │                                                                          │
-│                                                        │                    │       │                                                                          │
-│                • Re-get candidatePaths                 │                    │       │                                                                          │
-│                                                        │                    │       │                                                                          │
-│               • Filter incomplete files                │                    │       │                                                                          │
-│                                                        │                    │       │                         PostToolUseFailure: Bash                         │
-│     • For new files: git ls-files --error-unmatch      │                    │       │                                                                          │
-│                                                        │       ◄────────────┘       │                           • cleanupBashHook()                            │
-│                • Compare pre/post hash                 │                            │                                                                          │
-│                                                        │                            │                          • pendingBash.delete()                          │
-│                • Build changes[] array                 │                            │                                                                          │
-│                                                        │                            │                                                                          │
-│                • trackBulkFileChanges()                │                            │                                                                          │
-│                                                        │                            │                                                                          │
-│              • Cleanup pendingBash entry               │                            │                                                                          │
-│                                                        │                            │                                                                          │
-└────────────────────────────┬───────────────────────────┘                            └──────────────────────────────────────────────────────────────────────────┘
-                             │
-                             │
-                             │
+│                     Bash executes                      ├───────┬────────────Tool─Failure─────────────────────┐
+│                                                        │       │                                             │
+└────────────────────────────┬───────────────────────────┘       │                                             │
+                          Success                                │                                             │
+                             ▼                                   │                                             ▼
+┌────────────────────────────────────────────────────────┐       │       ┌──────────────────────────────────────────────────────────────────────────┐
+│                                                        │       │       │                                                                          │
+│                   PostToolUse: Bash                    │  User Cancel  │                                                                          │
+│                                                        │       │       │                                                                          │
+│                • Re-get candidatePaths                 │       │       │                                                                          │
+│                                                        │       │       │                                                                          │
+│               • Filter incomplete files                │       │       │                                                                          │
+│                                                        │       │       │                         PostToolUseFailure: Bash                         │
+│     • For new files: git ls-files --error-unmatch      │       │       │                                                                          │
+│                                                        │◄──────┘       │                           • cleanupBashHook()                            │
+│                • Compare pre/post hash                 │               │                                                                          │
+│                                                        │               │                          • pendingBash.delete()                          │
+│                • Build changes[] array                 │               │                                                                          │
+│                                                        │               │                                                                          │
+│                • trackBulkFileChanges()                │               │                                                                          │
+│                                                        │               │                                                                          │
+│              • Cleanup pendingBash entry               │               │                                                                          │
+│                                                        │               │                                                                          │
+└────────────────────────────┬───────────────────────────┘               └──────────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
 ┌────────────────────────────────────────────────────────┐
@@ -1399,26 +1363,23 @@ git commit 触发 prepare-commit-msg
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-commit-attribution-design.mmd#d004 -->
 ```text
-┌────────────────────────────────────────────────────────────────┐     ┌─────────────────────────────────────────────────────────────────────┐
-│                                                                │     │                                                                     │
-│                                                                │     │                              失败路径：                             │
-│                                                                │     │                                                                     │
-│                                                                │     │ - Git transient state (merge/rebase/cherry-pick) → SKIP attribution │
-│                                                                │     │                                                                     │
-│                                                                │     │                       - No staged files → SKIP                      │
-│                                                                │     │                                                                     │
-│                      User runs git commit                      │     │   - readAttributionStates(): some files corrupt → skip those only   │
-│                                                                │     │                                                                     │
-│                                                                │     │       - calculateCommitAttribution() fails → skip attribution       │
-│                                                                │     │                                                                     │
-│                                                                │     │   - git interpret-trailers fails → skip, commit message unchanged   │
-│                                                                │     │                                                                     │
-│                                                                │     │           - ANY error → log debug, exit 0, NO commit block          │
-│                                                                │     │                                                                     │
-└────────────────────────────────┬───────────────────────────────┘     └─────────────────────────────────────────────────────────────────────┘
-                                 │
-                                 │
-                                 │
+┌────────────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────────────┐
+│                                                                │    │                                                                     │
+│                                                                │    │                              失败路径：                             │
+│                                                                │    │                                                                     │
+│                                                                │    │ - Git transient state (merge/rebase/cherry-pick) → SKIP attribution │
+│                                                                │    │                                                                     │
+│                                                                │    │                       - No staged files → SKIP                      │
+│                                                                │    │                                                                     │
+│                      User runs git commit                      │    │   - readAttributionStates(): some files corrupt → skip those only   │
+│                                                                │    │                                                                     │
+│                                                                │    │       - calculateCommitAttribution() fails → skip attribution       │
+│                                                                │    │                                                                     │
+│                                                                │    │   - git interpret-trailers fails → skip, commit message unchanged   │
+│                                                                │    │                                                                     │
+│                                                                │    │           - ANY error → log debug, exit 0, NO commit block          │
+│                                                                │    │                                                                     │
+└────────────────────────────────┬───────────────────────────────┘    └─────────────────────────────────────────────────────────────────────┘
                                  │
                                  ▼
 ┌────────────────────────────────────────────────────────────────┐
@@ -1428,9 +1389,6 @@ git commit 触发 prepare-commit-msg
 │ (dispatcher script installed by installPrepareCommitMsgHook()) │
 │                                                                │
 └────────────────────────────────┬───────────────────────────────┘
-                                 │
-                                 │
-                                 │
                                  │
                                  ▼
 ┌────────────────────────────────────────────────────────────────┐
@@ -1444,10 +1402,7 @@ git commit 触发 prepare-commit-msg
 │                   WITHOUT running attribution                  │
 │                                                                │
 └────────────────────────────────┬───────────────────────────────┘
-                                 │
-                                 │
                            User hook OK
-                                 │
                                  ▼
 ┌────────────────────────────────────────────────────────────────┐
 │                                                                │
@@ -1456,9 +1411,6 @@ git commit 触发 prepare-commit-msg
 │     (this avoids loading full CLI, avoids recursive hooks)     │
 │                                                                │
 └────────────────────────────────┬───────────────────────────────┘
-                                 │
-                                 │
-                                 │
                                  │
                                  ▼
 ┌────────────────────────────────────────────────────────────────┐
@@ -1512,9 +1464,6 @@ git commit 触发 prepare-commit-msg
 │          • atomicWrite() back to commit message file           │
 │                                                                │
 └────────────────────────────────┬───────────────────────────────┘
-                                 │
-                                 │
-                                 │
                                  │
                                  ▼
 ┌────────────────────────────────────────────────────────────────┐
