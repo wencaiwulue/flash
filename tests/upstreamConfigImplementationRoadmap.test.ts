@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -44,12 +44,19 @@ describe('roadmap validation', () => {
     expect(validateRoadmap(matrix(['ignored-by-design', 'ignored-by-design']), entries, {
       requireComplete: true,
       expectedCount: 2,
+      originalGapIds: ['env:E0', 'env:E1'],
     })).toEqual([])
     expect(validateRoadmap(matrix(['aligned', 'ignored-by-design']), entries, {
       requireComplete: true,
       expectedCount: 2,
       originalGapIds: ['env:E0', 'env:E1'],
     })).toEqual([])
+  })
+
+  test('requires an explicit immutable original gap set', () => {
+    expect(() => validateRoadmap(matrix(), [{ ...baseEntry, id: 'env:E0' }])).toThrow(
+      'originalGapIds is required',
+    )
   })
 
   test('rejects duplicates, missing IDs and non-gap statuses', () => {
@@ -88,14 +95,14 @@ describe('roadmap validation', () => {
       const diagnostics = validateRoadmap(matrix(), [{
         ...baseEntry,
         acceptanceScenarios,
-      }])
+      }], { originalGapIds: ['env:E0'] })
       expect(diagnostics.map(d => d.code)).toContain('invalid-acceptance-scenarios')
     }
   })
 
   test('requires non-empty consumers for present and partial entries', () => {
     for (const capability of ['present', 'partial'] as const) {
-      const diagnostics = validateRoadmap(matrix(), [{ ...baseEntry, capability }])
+      const diagnostics = validateRoadmap(matrix(), [{ ...baseEntry, capability }], { originalGapIds: ['env:E0'] })
       expect(diagnostics.map(d => d.code)).toContain('invalid-consumers')
     }
   })
@@ -108,7 +115,7 @@ describe('roadmap validation', () => {
           ...baseEntry,
           capability: 'partial',
           consumers: [consumer],
-        }], { repoRoot: root })
+        }], { repoRoot: root, originalGapIds: ['env:E0'] })
         expect(diagnostics.map(d => d.code)).toContain('invalid-consumer-path')
       }
     } finally {
@@ -126,9 +133,29 @@ describe('roadmap validation', () => {
         id: 'env:E0',
         capability: 'present',
         consumers: ['src/consumer.ts'],
-      }], { repoRoot: root })).toEqual([])
+      }], { repoRoot: root, originalGapIds: ['env:E0'] })).toEqual([])
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('rejects a consumer symlink that resolves outside the repository', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-consumers-'))
+    const outside = mkdtempSync(join(tmpdir(), 'flash-roadmap-outside-'))
+    try {
+      mkdirSync(join(root, 'src'))
+      writeFileSync(join(outside, 'outside.ts'), 'export const value = 1\n')
+      symlinkSync(join(outside, 'outside.ts'), join(root, 'src', 'consumer.ts'))
+      const diagnostics = validateRoadmap(matrix(), [{
+        ...baseEntry,
+        id: 'env:E0',
+        capability: 'partial',
+        consumers: ['src/consumer.ts'],
+      }], { repoRoot: root, originalGapIds: ['env:E0'] })
+      expect(diagnostics.map(d => d.code)).toContain('invalid-consumer-path')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      rmSync(outside, { recursive: true, force: true })
     }
   })
 })
@@ -142,7 +169,7 @@ describe('roadmap fragments', () => {
       writeFileSync(join(auditDir, 'WP1.yaml'), fragmentYaml('env:EXAMPLE', 'WP2'))
       const entries = loadRoadmapFragments(root)
       expect(entries[0]?.fragment).toBe('WP1')
-      expect(validateRoadmap(matrix(), entries).map(d => d.code)).toContain('invalid-work-package')
+      expect(validateRoadmap(matrix(), entries, { originalGapIds: ['env:EXAMPLE'] }).map(d => d.code)).toContain('invalid-work-package')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

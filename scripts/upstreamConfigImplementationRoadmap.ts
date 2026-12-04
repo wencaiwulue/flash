@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parse } from 'yaml'
 
@@ -41,7 +41,7 @@ export type ValidateOptions = {
   requireComplete?: boolean
   expectedCount?: number
   repoRoot?: string
-  originalGapIds?: string[]
+  originalGapIds: string[]
 }
 
 export function loadCompatibilityMatrix(fixtureDir: string): CompatibilityMatrix {
@@ -99,7 +99,13 @@ function isRepositoryFile(repoRoot: string, consumer: string): boolean {
   const rel = relative(root, absolute)
   if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
   try {
-    return statSync(absolute).isFile()
+    const realRoot = realpathSync(root)
+    const realConsumer = realpathSync(absolute)
+    const realRelative = relative(realRoot, realConsumer)
+    if (realRelative === '..' || realRelative.startsWith(`..${sep}`) || isAbsolute(realRelative)) {
+      return false
+    }
+    return statSync(realConsumer).isFile()
   } catch {
     return false
   }
@@ -111,14 +117,14 @@ export function validateRoadmap(
   options: ValidateOptions = {},
 ): RoadmapDiagnostic[] {
   const diagnostics: RoadmapDiagnostic[] = []
+  if (!Array.isArray(options.originalGapIds)) {
+    throw new Error('originalGapIds is required; load the frozen baseline explicitly')
+  }
   const add = (code: string, message: string) => diagnostics.push({ code, message })
   const matrixById = new Map(matrix.entries.map(entry => [entry.id, entry]))
   const seen = new Set<string>()
   const expectedCount = options.expectedCount ?? 620
-  const originalGapIds = options.originalGapIds ?? matrix.entries
-    .filter(entry => entry.status === 'ignored-by-design')
-    .map(entry => entry.id)
-  const originalGapSet = new Set(originalGapIds)
+  const originalGapSet = new Set(options.originalGapIds)
 
   if (options.requireComplete) {
     if (originalGapSet.size !== expectedCount) {
