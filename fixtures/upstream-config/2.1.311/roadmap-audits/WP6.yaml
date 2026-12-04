@@ -8,6 +8,11 @@ entries:
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:allowManagedMcpServersOnly
@@ -20,23 +25,28 @@ entries:
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:allowedMcpServers
     workPackage: WP6
     capability: partial
     consumers:
-      - src/cli/print.ts
-      - src/main.tsx
-      - src/services/mcp/channelNotification.ts
       - src/services/mcp/config.ts
-      - src/services/mcp/useManageMCPConnections.ts
-      - src/utils/hooks/execHttpHook.ts
     acceptanceScenarios:
       - mcp-allow-success
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:appendPlugins
@@ -48,6 +58,11 @@ entries:
       - plugin-load-success
       - invalid-package-failure
       - sync-rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:blockedMarketplaces
@@ -63,6 +78,11 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:deniedMcpServers
@@ -77,6 +97,11 @@ entries:
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:disableBundledSkills
@@ -88,6 +113,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:disableCommandPluginSources
@@ -99,6 +129,11 @@ entries:
       - plugin-load-success
       - invalid-package-failure
       - sync-rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:disableSkillShellExecution
@@ -110,6 +145,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:disabledMcpjsonServers
@@ -127,6 +167,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:enableAllProjectMcpServers
@@ -144,6 +189,11 @@ entries:
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:enabledMcpjsonServers
@@ -162,41 +212,29 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:enabledPlugins
     workPackage: WP6
     capability: partial
     consumers:
-      - src/QueryEngine.ts
-      - src/cli/handlers/plugins.ts
-      - src/cli/print.ts
-      - src/commands/plugin/ManageMarketplaces.tsx
-      - src/commands/plugin/ManagePlugins.tsx
-      - src/commands/plugin/PluginSettings.tsx
-      - src/commands/reload-plugins/reload-plugins.ts
-      - src/hooks/useLspPluginRecommendation.tsx
-      - src/plugins/builtinPlugins.ts
-      - src/services/plugins/pluginOperations.ts
-      - src/services/settingsSync/index.ts
-      - src/utils/plugins/addDirPluginSettings.ts
-      - src/utils/plugins/dependencyResolver.ts
-      - src/utils/plugins/installedPluginsManager.ts
-      - src/utils/plugins/loadPluginHooks.ts
-      - src/utils/plugins/managedPlugins.ts
-      - src/utils/plugins/marketplaceManager.ts
-      - src/utils/plugins/pluginInstallationHelpers.ts
       - src/utils/plugins/pluginLoader.ts
-      - src/utils/plugins/pluginOptionsStorage.ts
-      - src/utils/plugins/pluginPolicy.ts
-      - src/utils/plugins/pluginStartupCheck.ts
-      - src/utils/settings/settings.ts
-      - src/utils/telemetry/pluginTelemetry.ts
+      - src/services/plugins/pluginOperations.ts
     acceptanceScenarios:
       - plugin-install-success
       - plugin-load-success
       - invalid-package-failure
       - sync-rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:extraKnownMarketplaces
@@ -218,6 +256,11 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:managedMcpServers
@@ -229,6 +272,11 @@ entries:
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:pluginSuggestionMarketplaces
@@ -241,6 +289,11 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:prependPlugins
@@ -252,6 +305,11 @@ entries:
       - plugin-load-success
       - invalid-package-failure
       - sync-rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:skillListingBudgetFraction
@@ -263,6 +321,11 @@ entries:
       - description-budget-success
       - invalid-budget-failure
       - skill-listing-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:skillListingMaxDescChars
@@ -274,6 +337,11 @@ entries:
       - description-budget-success
       - invalid-budget-failure
       - skill-listing-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:skillOverrides
@@ -285,82 +353,123 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:strictKnownMarketplaces
     workPackage: WP6
     capability: partial
     consumers:
-      - src/utils/plugins/loadPluginHooks.ts
       - src/utils/plugins/marketplaceHelpers.ts
-      - src/utils/plugins/schemas.ts
-      - src/utils/settings/pluginOnlyPolicy.ts
     acceptanceScenarios:
       - plugin-install-success
       - marketplace-trust-success
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:strictPluginOnlyCustomization
     workPackage: WP6
     capability: partial
     consumers:
-      - src/tools/AgentTool/runAgent.ts
-      - src/utils/doctorDiagnostic.ts
-      - src/utils/hooks.ts
-      - src/utils/hooks/hooksConfigSnapshot.ts
       - src/utils/settings/pluginOnlyPolicy.ts
+      - src/utils/markdownConfigLoader.ts
+      - src/services/mcp/config.ts
+      - src/skills/loadSkillsDir.ts
     acceptanceScenarios:
-      - customization-allow-success
-      - managed-customization-success
+      - agents-customization-success
+      - hooks-customization-success
+      - mcp-customization-success
+      - skills-customization-success
       - untrusted-customization-failure
       - invalid-source-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:strictPluginOnlyCustomization.agents
     workPackage: WP6
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/utils/markdownConfigLoader.ts
     acceptanceScenarios:
-      - customization-allow-success
+      - agents-customization-success
       - managed-customization-success
       - untrusted-customization-failure
       - invalid-source-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:strictPluginOnlyCustomization.hooks
     workPackage: WP6
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/utils/hooks/hooksConfigSnapshot.ts
     acceptanceScenarios:
-      - customization-allow-success
+      - hooks-customization-success
       - managed-customization-success
       - untrusted-customization-failure
       - invalid-source-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:strictPluginOnlyCustomization.mcp
     workPackage: WP6
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/services/mcp/config.ts
     acceptanceScenarios:
-      - customization-allow-success
+      - mcp-customization-success
       - managed-customization-success
       - untrusted-customization-failure
       - invalid-source-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:strictPluginOnlyCustomization.skills
     workPackage: WP6
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/skills/loadSkillsDir.ts
     acceptanceScenarios:
-      - customization-allow-success
+      - skills-customization-success
       - managed-customization-success
       - untrusted-customization-failure
       - invalid-source-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:syncClaudeAiPlugins
@@ -373,6 +482,11 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:syncClaudeAiSkills
@@ -384,6 +498,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_AGENT_SDK_MCP_NO_PREFIX
@@ -393,10 +512,15 @@ entries:
       - src/services/mcp/client.ts
       - src/utils/permissions/permissions.ts
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - prefix-enabled-success
+      - prefix-disabled-success
+      - sdk-scope-success
+      - permission-collision-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_DISABLE_BUNDLED_SKILLS
@@ -408,6 +532,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND
@@ -419,6 +548,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL
@@ -432,6 +566,11 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_DISABLE_POLICY_SKILLS
@@ -444,6 +583,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_ENABLE_BACKGROUND_PLUGIN_REFRESH
@@ -455,6 +599,11 @@ entries:
       - plugin-load-success
       - invalid-package-failure
       - sync-rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH
@@ -466,6 +615,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_MCP_ALLOWLIST_ENV
@@ -477,6 +631,11 @@ entries:
       - managed-mcp-success
       - denied-mcp-failure
       - untrusted-mcp-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS
@@ -488,6 +647,11 @@ entries:
       - background-delay-success
       - invalid-delay-failure
       - task-cleanup-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_MCP_STARTUP_WAIT_MS
@@ -499,6 +663,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT
@@ -510,6 +679,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_CACHE_DIR
@@ -525,6 +699,11 @@ entries:
       - plugin-cache-success
       - invalid-plugin-dir-failure
       - plugin-load-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_DIRS
@@ -536,6 +715,11 @@ entries:
       - plugin-cache-success
       - invalid-plugin-dir-failure
       - plugin-load-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_DIR_WATCH
@@ -547,6 +731,11 @@ entries:
       - plugin-cache-success
       - invalid-plugin-dir-failure
       - plugin-load-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS
@@ -555,10 +744,15 @@ entries:
     consumers:
       - src/utils/plugins/marketplaceManager.ts
     acceptanceScenarios:
-      - plugin-discovery-success
-      - plugin-cache-success
-      - invalid-plugin-dir-failure
-      - plugin-load-failure
+      - git-clone-success
+      - git-pull-success
+      - invalid-timeout-failure
+      - git-timeout-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE
@@ -571,6 +765,11 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_PREFER_HTTPS
@@ -582,6 +781,11 @@ entries:
       - plugin-load-success
       - invalid-package-failure
       - sync-rollback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_PLUGIN_SEED_DIR
@@ -597,6 +801,11 @@ entries:
       - plugin-cache-success
       - invalid-plugin-dir-failure
       - plugin-load-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_SYNC_PLUGIN_INSTALL
@@ -613,7 +822,12 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
-    externalEvidence: live-required
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS
     workPackage: WP6
@@ -626,7 +840,12 @@ entries:
       - staging-success
       - sync-interrupt-failure
       - rollback-failure
-    externalEvidence: live-required
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_SYNC_SKILLS
     workPackage: WP6
@@ -637,6 +856,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_SYNC_SKILLS_INSTALL_TIMEOUT_MS
@@ -648,6 +872,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_SYNC_SKILLS_WAIT_TIMEOUT_MS
@@ -659,6 +888,11 @@ entries:
       - skill-execute-success
       - invalid-skill-failure
       - skill-shell-disabled-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:ENABLE_CLAUDEAI_MCP_SERVERS
@@ -671,6 +905,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:FORCE_AUTOUPDATE_PLUGINS
@@ -679,10 +918,15 @@ entries:
     consumers:
       - src/utils/config.ts
     acceptanceScenarios:
-      - plugin-install-success
-      - plugin-load-success
-      - invalid-package-failure
-      - sync-rollback-failure
+      - forced-update-success
+      - updater-disabled-success
+      - update-disabled-bypass-success
+      - update-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MAX_MCP_OUTPUT_TOKENS
@@ -695,6 +939,11 @@ entries:
       - output-cap-success
       - invalid-token-failure
       - limit-exceeded-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_CLIENT_SECRET
@@ -709,6 +958,11 @@ entries:
       - credential-store-success
       - oauth-failure
       - invalid-callback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_CONNECTION_NONBLOCKING
@@ -720,6 +974,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_CONNECT_TIMEOUT_MS
@@ -731,6 +990,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_DISCOVERY_CACHE
@@ -742,6 +1006,11 @@ entries:
       - cache-stale-success
       - cache-strike-failure
       - cache-expiry-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_DISCOVERY_CACHE_MAX_STALE_S
@@ -753,6 +1022,11 @@ entries:
       - cache-stale-success
       - cache-strike-failure
       - cache-expiry-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_DISCOVERY_CACHE_STRIKES
@@ -764,6 +1038,11 @@ entries:
       - cache-stale-success
       - cache-strike-failure
       - cache-expiry-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_DISCOVERY_CACHE_TTL_S
@@ -775,6 +1054,11 @@ entries:
       - cache-stale-success
       - cache-strike-failure
       - cache-expiry-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_OAUTH_CALLBACK_PORT
@@ -787,6 +1071,11 @@ entries:
       - credential-store-success
       - oauth-failure
       - invalid-callback-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_PROTOCOL_NEGOTIATION
@@ -794,10 +1083,15 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - version-offer-success
+      - version-selection-success
+      - unsupported-version-failure
+      - negotiation-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_REMOTE_SERVER_CONNECTION_BATCH_SIZE
@@ -806,10 +1100,15 @@ entries:
     consumers:
       - src/services/mcp/client.ts
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - local-batch-success
+      - remote-batch-success
+      - concurrency-limit-success
+      - invalid-batch-size-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_SDK_GENERATION
@@ -821,6 +1120,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_SERVER_CONNECTION_BATCH_SIZE
@@ -829,10 +1133,15 @@ entries:
     consumers:
       - src/services/mcp/client.ts
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - local-batch-success
+      - remote-batch-success
+      - concurrency-limit-success
+      - invalid-batch-size-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_TIMEOUT
@@ -846,6 +1155,11 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_TOOL_TIMEOUT
@@ -858,5 +1172,10 @@ entries:
       - tool-call-success
       - timeout-failure
       - disconnect-recovery-failure
+      - uninstall-cleanup-success
+      - non-final-scope-retention-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
