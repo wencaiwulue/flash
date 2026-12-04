@@ -743,10 +743,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - structured-output-success
-      - output-retry-success
+      - structured-disabled-success
+      - structured-no-retry-success
       - invalid-schema-failure
-      - retry-exhausted-failure
+      - structured-output-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_DISABLE_THINKING
@@ -988,9 +988,8 @@ entries:
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_STOP_HOOK_BLOCK_CAP
     workPackage: WP2
-    capability: partial
-    consumers:
-      - src/query/stopHooks.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - stop-cap-success
       - stop-block-success
@@ -1000,9 +999,8 @@ entries:
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT
     workPackage: WP2
-    capability: partial
-    consumers:
-      - src/utils/systemPrompt.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - simple-prompt-success
       - prompt-selection-success
@@ -1077,10 +1075,10 @@ entries:
       - src/entrypoints/cli.tsx
       - src/utils/betas.ts
     acceptanceScenarios:
-      - thinking-request-success
-      - adaptive-success
-      - invalid-mode-failure
-      - unsupported-model-failure
+      - interleaved-disabled-success
+      - beta-header-omitted-success
+      - interleaved-enabled-success
+      - invalid-flag-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:DISABLE_PROMPT_CACHING

@@ -177,17 +177,6 @@ entries:
       - invalid-view-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
-  - id: setting:disableClaudeAiConnectors
-    workPackage: WP8
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - setting-apply-success
-      - runtime-consumer-success
-      - invalid-value-failure
-      - settings-write-failure
-    externalEvidence: none
-    owningSpec: upstream-terminal-platform-operations
   - id: setting:disableDeepLinkRegistration
     workPackage: WP8
     capability: partial
@@ -1625,10 +1614,10 @@ entries:
     consumers:
       - src/utils/billing.ts
     acceptanceScenarios:
-      - command-enabled-success
-      - command-disabled-success
-      - disabled-no-execute-failure
-      - command-gating-failure
+      - billing-access-success
+      - cost-warning-suppress-success
+      - billing-gate-failure
+      - invalid-flag-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_DOCTOR_COMMAND
@@ -1650,10 +1639,10 @@ entries:
       - src/utils/errorLogSink.ts
       - src/utils/log.ts
     acceptanceScenarios:
-      - command-enabled-success
-      - command-disabled-success
-      - disabled-no-execute-failure
-      - command-gating-failure
+      - error-report-suppress-success
+      - local-error-log-success
+      - error-report-failure
+      - invalid-flag-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_EXTRA_USAGE_COMMAND
@@ -1673,10 +1662,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - command-enabled-success
-      - command-disabled-success
-      - disabled-no-execute-failure
-      - command-gating-failure
+      - feature-fetch-suppress-success
+      - growthbook-disabled-success
+      - feature-flag-fetch-failure
+      - invalid-flag-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_INSTALLATION_CHECKS

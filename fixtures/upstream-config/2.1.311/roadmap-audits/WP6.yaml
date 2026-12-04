@@ -95,6 +95,18 @@ entries:
       - skill-shell-disabled-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
+  - id: setting:disableClaudeAiConnectors
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/claudeai.ts
+    acceptanceScenarios:
+      - connector-disable-success
+      - claude-ai-connector-success
+      - connector-enabled-success
+      - connector-policy-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
   - id: setting:disableCommandPluginSources
     workPackage: WP6
     capability: missing
@@ -455,10 +467,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - skill-load-success
-      - skill-execute-success
-      - invalid-skill-failure
-      - skill-shell-disabled-failure
+      - bundled-skills-success
+      - bundled-skill-suppress-success
+      - custom-skill-remain-success
+      - bundled-load-failure
     externalEvidence: none
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND
@@ -671,10 +683,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - plugin-install-success
-      - plugin-load-success
-      - invalid-package-failure
-      - sync-rollback-failure
+      - https-preferred-success
+      - http-fallback-success
+      - https-upgrade-success
+      - insecure-download-failure
       - install-lifecycle-success
       - non-final-scope-retention-success
       - last-scope-uninstall-success

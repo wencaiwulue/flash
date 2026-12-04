@@ -165,7 +165,7 @@ WP9 固定新 stable → 漂移复核 + 原 8 个后续版本条目
 
 流程：注册 hook → 真实事件 → matcher/来源过滤 → 执行回调或命令 → 处理 stdout/exit/timeout/abort → 继续或修改 query → 按注册身份释放。
 
-必须审计现有 27 个 hook 的真实触发点；让 PostModelSwitch additionalContext 进入下一次真实模型请求；补 query cache/token 行为；统一 interactive/print/SDK 的事件顺序和错误结果；隔离未知事件和坏 hook；覆盖正常结束、初始化失败、return、close 和 abort。
+必须逐项审计 2.1.311 的全部 33 个 hook（30 个 ignored 加 3 个已 aligned），不能停留在旧版 27 个事件范围；让 PostModelSwitch additionalContext 进入下一次真实模型请求；补 query cache/token 行为；统一 interactive/print/SDK 的事件顺序和错误结果；隔离未知事件和坏 hook；覆盖正常结束、初始化失败、return、close 和 abort。
 
 每个 hook 根据协议覆盖真实触发、matcher、成功输出、失败输出/退出码、超时和取消；不适用项必须在子 spec 说明原因。
 
