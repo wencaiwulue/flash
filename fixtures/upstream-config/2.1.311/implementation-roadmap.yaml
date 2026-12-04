@@ -674,10 +674,10 @@ entries:
       - src/utils/statusNoticeDefinitions.tsx
       - src/utils/subprocessEnv.ts
     acceptanceScenarios:
-      - auth-refresh-success
-      - login-success
-      - credential-missing-failure
-      - auth-refresh-failure
+      - static-token-auth-success
+      - request-auth-success
+      - invalid-token-failure
+      - authentication-failure
     externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
   - id: env:ANTHROPIC_AWS_API_KEY
@@ -798,7 +798,7 @@ entries:
       - request-beta-propagation-success
       - invalid-beta-failure
       - request-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-model-provider-auth
   - id: env:ANTHROPIC_CUSTOM_HEADERS
     workPackage: WP3
@@ -1055,7 +1055,7 @@ entries:
       - background-model-success
       - invalid-model-failure
       - model-unavailable-failure
-    externalEvidence: live-required
+    externalEvidence: offline
     owningSpec: upstream-model-provider-auth
   - id: env:ANTHROPIC_VERTEX_BASE_URL
     workPackage: WP3
@@ -1173,11 +1173,12 @@ entries:
     consumers:
       - src/utils/auth.ts
     acceptanceScenarios:
-      - alias-resolution-success
-      - model-selection-success
-      - model-unavailable-failure
-      - allow-deny-failure
-    externalEvidence: live-required
+      - ttl-parse-success
+      - cache-reuse-success
+      - zero-ttl-success
+      - cache-expiry-success
+      - invalid-ttl-failure
+    externalEvidence: none
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
     workPackage: WP2
@@ -1196,10 +1197,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - provider-request-success
-      - credential-resolution-success
-      - provider-mismatch-failure
-      - credential-missing-failure
+      - chain-resolve-success
+      - timeout-parse-success
+      - invalid-timeout-failure
+      - chain-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING
@@ -1231,10 +1232,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - auth-refresh-success
-      - login-success
-      - credential-missing-failure
-      - auth-refresh-failure
+      - concurrent-refresh-success
+      - lock-disabled-success
+      - refresh-race-failure
+      - lock-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_DISABLE_BEDROCK_CONTENT_TYPE_DEFAULT
@@ -1515,10 +1516,10 @@ entries:
       - src/utils/subprocessEnv.ts
       - src/utils/teleport.tsx
     acceptanceScenarios:
-      - auth-refresh-success
-      - login-success
-      - credential-missing-failure
-      - auth-refresh-failure
+      - static-token-auth-success
+      - request-auth-success
+      - invalid-token-failure
+      - authentication-failure
     externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS
@@ -1712,10 +1713,10 @@ entries:
       - src/utils/model/bedrock.ts
       - src/utils/status.tsx
     acceptanceScenarios:
-      - auth-refresh-success
-      - login-success
-      - credential-missing-failure
-      - auth-refresh-failure
+      - unsigned-request-success
+      - auth-bypass-success
+      - provider-mismatch-failure
+      - credential-required-failure
     externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK
@@ -1796,10 +1797,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - alias-resolution-success
-      - model-selection-success
-      - model-unavailable-failure
-      - allow-deny-failure
+      - forced-subagent-model-success
+      - tool-definition-override-success
+      - agent-inherit-override-success
+      - invalid-model-failure
     externalEvidence: none
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
@@ -1890,11 +1891,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - alias-resolution-success
-      - model-selection-success
-      - model-unavailable-failure
-      - allow-deny-failure
-    externalEvidence: none
+      - mantle-provider-success
+      - provider-request-success
+      - endpoint-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_USE_VERTEX
     workPackage: WP3
@@ -2061,10 +2062,10 @@ entries:
     consumers:
       - src/commands/login/index.ts
     acceptanceScenarios:
-      - auth-refresh-success
-      - login-success
-      - credential-missing-failure
-      - auth-refresh-failure
+      - command-enabled-success
+      - command-disabled-success
+      - disabled-no-execute-failure
+      - command-gating-failure
     externalEvidence: none
     owningSpec: upstream-model-provider-auth
   - id: env:DISABLE_LOGOUT_COMMAND
@@ -2073,10 +2074,10 @@ entries:
     consumers:
       - src/commands/logout/index.ts
     acceptanceScenarios:
-      - auth-refresh-success
-      - login-success
-      - credential-missing-failure
-      - auth-refresh-failure
+      - command-enabled-success
+      - command-disabled-success
+      - disabled-no-execute-failure
+      - command-gating-failure
     externalEvidence: none
     owningSpec: upstream-model-provider-auth
   - id: env:DISABLE_PROMPT_CACHING
@@ -2928,14 +2929,8 @@ entries:
     workPackage: WP3
     capability: partial
     consumers:
-      - src/commands/advisor.ts
-      - src/components/Message.tsx
-      - src/main.tsx
-      - src/query.ts
-      - src/services/api/claude.ts
-      - src/state/AppStateStore.ts
       - src/utils/advisor.ts
-      - src/utils/messages.ts
+      - src/services/api/claude.ts
     acceptanceScenarios:
       - alias-resolution-success
       - model-selection-success
@@ -2970,27 +2965,8 @@ entries:
     workPackage: WP3
     capability: partial
     consumers:
-      - src/bridge/bridgeEnabled.ts
-      - src/cli/handlers/auth.ts
-      - src/components/PromptInput/Notifications.tsx
-      - src/components/TrustDialog/TrustDialog.tsx
-      - src/components/TrustDialog/utils.ts
-      - src/hooks/useApiKeyVerification.ts
-      - src/main.tsx
-      - src/services/analytics/firstPartyEventLoggingExporter.ts
-      - src/services/analytics/growthbook.ts
-      - src/services/api/errors.ts
-      - src/services/remoteManagedSettings/index.ts
-      - src/services/remoteManagedSettings/syncCache.ts
-      - src/setup.ts
-      - src/ssh/sshAuthProxy.ts
-      - src/state/onChangeAppState.ts
       - src/utils/auth.ts
-      - src/utils/config.ts
-      - src/utils/envUtils.ts
-      - src/utils/settings/validationTips.ts
-      - src/utils/statusNoticeDefinitions.tsx
-      - src/utils/telemetry/bigqueryExporter.ts
+      - src/cli/handlers/auth.ts
     acceptanceScenarios:
       - helper-execution-success
       - helper-cache-success
@@ -3040,9 +3016,7 @@ entries:
     workPackage: WP3
     capability: partial
     consumers:
-      - src/components/TrustDialog/utils.ts
       - src/utils/auth.ts
-      - src/utils/memoize.ts
     acceptanceScenarios:
       - auth-refresh-success
       - login-success
@@ -3298,10 +3272,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - picker-order-success
-      - custom-options-success
-      - invalid-picker-failure
-      - empty-options-failure
+      - replace-builtins-success
+      - builtin-retention-success
+      - custom-lineup-success
+      - invalid-replacement-failure
     externalEvidence: none
     owningSpec: upstream-model-provider-auth
   - id: setting:modelPricing
@@ -3320,9 +3294,9 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - pricing-cost-success
+      - multiplier-application-success
       - pricing-override-success
-      - invalid-override-failure
+      - invalid-multiplier-failure
       - pricing-unavailable-failure
     externalEvidence: none
     owningSpec: upstream-model-provider-auth
