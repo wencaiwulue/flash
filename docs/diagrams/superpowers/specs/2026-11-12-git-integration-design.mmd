@@ -10,18 +10,18 @@ flowchart TD
   GF --> DR["detectRepository.ts / GitHub Integration"]
   GD --> DR
   WT --> DR
-  GFL["Git Filesystem Layer<br/>Direct file reads: NO git commands for metadata<br/>.git/HEAD (ref: refs/heads/main or SHA)<br/>.git/refs/heads/<branch> (loose ref)<br/>.git/packed-refs (packed refs)<br/>.git/config (remote URL, default branch)<br/>.git/worktrees/<name>/ (Worktree metadata)<br/>fs.watchFile(): auto-invalidate cache on change<br/>CACHE: GitFileWatcher.cache (dirty flags + values)"]
-  GCL["Git Command Layer<br/>execFileNoThrow(): NEVER throws, always resolves with code/stdout/stderr; default timeout 10min (gitDiff uses 5s)<br/>Git commands: rev-parse, diff, ls-files, worktree, fetch, interpret-trailers<br/>Security: GIT_TERMINAL_PROMPT=0, GIT_ASKPASS=, stdin=ignore for network operations (fetch)"]
-  WTL["Worktree Layer<br/>Location: ~/.claude/worktrees/<slug>/ (slug flattened: / → +)<br/>Branch: worktree-<slug> (auto-created)<br/>Safety: validateWorktreeSlug() - no .., length ≤64, safe chars<br/>Fast path: check .git pointer first, skip fetch if exists<br/>Sparse checkout: optional, git sparse-checkout set + checkout<br/>Cleanup: stale agent worktrees (>30 days) with clean status"]
-  SB["Security Boundaries<br/>isSafeRefName(): whitelist [a-zA-Z0-9/._+@-], NO .., NO leading -/<br/>isValidGitSha(): 40/64 hex only<br/>Worktree 双向验证：.git → gitdir → commondir → worktrees/<name>/gitdir<br/>isCurrentDirectoryBareGitRepo(): detect bare repo attacks<br/>NO credential prompts: GIT_NO_PROMPT_ENV"]
-  CS["Caching Strategy<br/>findGitRoot(): LRU cache (50 entries, permanent)<br/>resolveCanonicalRoot(): LRU cache (50 entries)<br/>GitFileWatcher: cache with dirty flags, fs.watchFile() invalidates"]
+  DR --> GFL["Git Filesystem Layer<br/>Direct file reads: NO git commands for metadata<br/>.git/HEAD (ref: refs/heads/main or SHA)<br/>.git/refs/heads/<branch> (loose ref)<br/>.git/packed-refs (packed refs)<br/>.git/config (remote URL, default branch)<br/>.git/worktrees/<name>/ (Worktree metadata)<br/>fs.watchFile(): auto-invalidate cache on change<br/>CACHE: GitFileWatcher.cache (dirty flags + values)"]
+  GFL --> GCL["Git Command Layer<br/>execFileNoThrow(): NEVER throws, always resolves with code/stdout/stderr; default timeout 10min (gitDiff uses 5s)<br/>Git commands: rev-parse, diff, ls-files, worktree, fetch, interpret-trailers<br/>Security: GIT_TERMINAL_PROMPT=0, GIT_ASKPASS=, stdin=ignore for network operations (fetch)"]
+  GCL --> WTL["Worktree Layer<br/>Location: ~/.claude/worktrees/<slug>/ (slug flattened: / → +)<br/>Branch: worktree-<slug> (auto-created)<br/>Safety: validateWorktreeSlug() - no .., length ≤64, safe chars<br/>Fast path: check .git pointer first, skip fetch if exists<br/>Sparse checkout: optional, git sparse-checkout set + checkout<br/>Cleanup: stale agent worktrees (>30 days) with clean status"]
+  WTL --> SB["Security Boundaries<br/>isSafeRefName(): whitelist [a-zA-Z0-9/._+@-], NO .., NO leading -/<br/>isValidGitSha(): 40/64 hex only<br/>Worktree 双向验证：.git → gitdir → commondir → worktrees/<name>/gitdir<br/>isCurrentDirectoryBareGitRepo(): detect bare repo attacks<br/>NO credential prompts: GIT_NO_PROMPT_ENV"]
+  SB --> CS["Caching Strategy<br/>findGitRoot(): LRU cache (50 entries, permanent)<br/>resolveCanonicalRoot(): LRU cache (50 entries)<br/>GitFileWatcher: cache with dirty flags, fs.watchFile() invalidates"]
 
 %% @diagram d002
 flowchart TD
   A["findGitRoot(startPath)"] --> B["Check LRU cache (50 entries)<br/>Cache hit: return immediately"]
-  B -->|Miss| C["Start from startPath, go up to /<br/>For each dir: Check if <dir>/.git exists<br/>Can be directory OR file (Worktree/submodule)"]
-  C -->|Found| D["Cache result and return"]
-  C -->|Not found| E["Cache as null (to avoid repeats)"]
+  B --> C["Miss → Start from startPath, go up to /<br/>For each dir: Check if <dir>/.git exists<br/>Can be directory OR file (Worktree/submodule)"]
+  C --> D["Found → Cache result and return"]
+  C --> E["Not found → Cache as null (to avoid repeats)"]
   D --> F["getBranch() / getHead()<br/>Use GitFileWatcher<br/>Check cache dirty flag<br/>Dirty? Re-read from filesystem<br/>readGitHead(.git/HEAD)<br/>if ref: resolveRef(branch) (loose → packed → commonDir)<br/>fs.watchFile() auto-invalidates on change"]
   E --> F
   X["失败路径：<br/>.git/HEAD parse failed → return null<br/>resolveRef() loose failed → try packed<br/>packed failed → try commonDir (Worktree)<br/>all failed → return null<br/>ref name fails isSafeRefName() → ignore<br/>sha fails isValidGitSha() → ignore"]
@@ -29,11 +29,11 @@ flowchart TD
 %% @diagram d003
 flowchart TD
   A["fetchGitDiff()"] --> B{"isInTransientGitState()?<br/>Check .git/MERGE_HEAD<br/>Check .git/REBASE_HEAD<br/>Check .git/CHERRY_PICK_HEAD<br/>Check .git/REVERT_HEAD"}
-  B -->|Yes| B1["Return null (skip diff)"]
-  B -->|No| C["git diff --shortstat (O(1) memory)<br/>Check if > MAX_FILES_FOR_DETAILS=500"]
-  C -->|">500"| C1["Return only stats, no per-file details"]
-  C -->|"≤500"| D["git diff --numstat<br/>(per-file added/removed lines)"]
-  D --> E["git ls-files --others --exclude-standard<br/>(untracked files)"]
+  B --> C["No → git diff --shortstat (O(1) memory)<br/>Check if > MAX_FILES_FOR_DETAILS=500"]
+  B --> B1["Yes → Return null (skip diff)"]
+  C --> D["不超过 500 → git diff --numstat<br/>(per-file added/removed lines)"]
+  C --> C1["超过 500 → Return only stats, no per-file details"]
+  D --> E["git ls-files（others、--exclude-standard）<br/>(untracked files)"]
   E --> F["Return GitDiffResult:<br/>stats: total files/lines<br/>perFileStats: Map (no hunks yet)"]
   F --> G["fetchGitDiffHunks() (on demand)"]
   G --> H["git diff HEAD<br/>Apply limits: MAX_FILES=50, MAX_DIFF_SIZE=1MB, MAX_LINES_PER_FILE=400<br/>Parse hunks, ''+line to break V8 sliced string references"]
@@ -45,8 +45,8 @@ flowchart TD
   B --> C["Check for WorktreeCreate hook<br/>If exists: run it, return result"]
   C --> D["getOrCreateWorktree(repoRoot, slug, options)<br/>First: try fast path<br/>Check ~/.claude/worktrees/<slug><br/>Read .git pointer file<br/>If exists AND valid: return it (NO fetch, NO worktree add)<br/>Fast path fails: proceed to create"]
   D --> E{"Options has prNumber?"}
-  E -->|Yes| E1["git fetch origin pull/<n>/head<br/>(with GIT_NO_PROMPT_ENV + stdin=ignore)"]
-  E -->|No| E2["Check if origin/<default> ref exists locally<br/>(direct file read, no git command)"]
+  E --> E1["Yes → git fetch origin pull/<n>/head<br/>(with GIT_NO_PROMPT_ENV + stdin=ignore)"]
+  E --> E2["No → Check if origin/<default> ref exists locally<br/>(direct file read, no git command)"]
   E1 --> F["git worktree add -B worktree-<slug> <path> <ref><br/>-B overwrites existing temp branch<br/>Path: ~/.claude/worktrees/<slug>/"]
   E2 --> F
   F --> G["sparsePaths configured?<br/>git sparse-checkout set --cone -- <paths><br/>git checkout HEAD<br/>FAILED? git worktree remove --force and rethrow"]
