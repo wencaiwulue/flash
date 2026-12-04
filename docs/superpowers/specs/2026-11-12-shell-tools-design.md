@@ -1042,23 +1042,21 @@ bashToolHasPermission 被调用
 │                           shouldUseSandbox()                          │
 │                                                                       │
 │                      平台支持? (macOS/Linux/WSL)                      │
-│                                                                       │
-│                      排除命令? (excludedCommands)                     │
-│                                                                       │
-│                       dangerouslyDisableSandbox?                      │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ├────────────────────────────────────────────────────────────┐
-                                    │                                                            │
-                                   是                                                           否
+│                                                                       ├────────────────────────┐
+│                      排除命令? (excludedCommands)                     │                        │
+│                                                                       │                        │
+│                       dangerouslyDisableSandbox?                      │                        │
+│                                                                       │                        │
+└───────────────────────────────────┬───────────────────────────────────┘                        │
                                     │                                                            │
                                     ▼                                                            ▼
 ┌───────────────────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
 │                                                                       │    │                                      │
+│                                  是 →                                 │    │                                      │
+│                                                                       │    │                                      │
 │                    SandboxManager.wrapWithSandbox()                   │    │                                      │
 │                                                                       │    │                                      │
-│             convertToSandboxRuntimeConfig() 从权限规则生成            │    │                                      │
+│             convertToSandboxRuntimeConfig() 从权限规则生成            │    │                 否 →                 │
 │                                                                       │    │                                      │
 │                       allowWrite/denyWrite 列表                       │    │               直接执行               │
 │                                                                       │    │                                      │

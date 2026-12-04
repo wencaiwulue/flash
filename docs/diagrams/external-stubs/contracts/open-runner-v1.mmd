@@ -2,12 +2,9 @@
 flowchart LR
   Q["queued"] --> L["leased"] --> R["running"]
   R --> S["succeeded"]
-  R --> F["failed"]
-  R --> C["cancelled"]
-  L -->|"retry_wait"| W["retry_wait"]
-  R -->|"cancel_requested"| C
-  L -->|"lease expired 且有剩余 attempt"| W
-  L -->|"lease expired 且无剩余 attempt"| F
+  R --> F["failed<br/>- 运行失败<br/>- lease expired 且<br/>  无剩余 attempt"]
+  R --> C["cancelled<br/>（事件 cancel_requested）"]
+  L --> W["retry_wait<br/>（事件 retry_wait，或<br/>lease expired 且有<br/>剩余 attempt）"]
   W --> Q
   W --> S
   W --> F

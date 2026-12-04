@@ -3,7 +3,7 @@ flowchart TD
   MAIN["Claude Code 主会话 (持有锁)"] --> CS["CronScheduler (秒级轮询)<br/>• 每秒 check() 执行<br/>• 持有 scheduled_tasks.lock → isOwner=true"]
   CS --> CT["cronTasks 模块<br/>• readCronTasks/writeCronTasks (原子写: tmp+rename)<br/>• addCronTask/removeCronTasks/markCronTasksFired"]
   CS --> CL["cronTasksLock 模块<br/>• tryAcquireSchedulerLock (O_EXCL 原子创建锁文件)<br/>• releaseSchedulerLock (退出时清理)<br/>• PID 存活检测 (检测锁持有者是否崩溃)"]
-  CS --> TS["Template Jobs Supervisor (双进程模型)<br/>• Supervisor: detached 进程, 持有 job lock, 监控 child<br/>• Child: 实际执行任务, --print --output-format stream-json"]
+  CS --> TS["Template Jobs Supervisor (双进程模型)<br/>• Supervisor: detached 进程, 持有 job lock, 监控 child<br/>• Child: 实际执行任务（--print，<br/>　- 输出格式 stream-json）"]
   TS --> JS["jobs/state 模块<br/>• readJob/writeJobState (原子写)<br/>• withJobLock (proper-lockfile)<br/>• PID + startToken 双重身份检测 (防 PID 复用)"]
   JS --> JC["jobs/classifier 模块<br/>• classifyAndWriteState (小模型快速分类)<br/>• 分类队列串行化 (防锁重入)"]
   MAIN --> PA["Proactive (功能开关)<br/>• activateProactive('command') → 开启<br/>• deactivateProactive() → 关闭<br/>• pause/resume/setContextBlocked 状态控制"]

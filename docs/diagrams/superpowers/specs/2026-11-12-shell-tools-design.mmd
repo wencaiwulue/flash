@@ -33,8 +33,8 @@ flowchart TD
   B2g --> C["权限允许"]
   C --> D["沙箱决策"]
   D --> D1["shouldUseSandbox()<br/>平台支持? (macOS/Linux/WSL)<br/>排除命令? (excludedCommands)<br/>dangerouslyDisableSandbox?"]
-  D1 -->|是| D2["SandboxManager.wrapWithSandbox()<br/>convertToSandboxRuntimeConfig() 从权限规则生成<br/>allowWrite/denyWrite 列表<br/>network 配置 (allowManagedDomainsOnly)<br/>Git 裸仓库防护检查 (HEAD/objects/refs)"]
-  D1 -->|否| D3["直接执行"]
+  D1 --> D2["是 →<br/>SandboxManager.wrapWithSandbox()<br/>convertToSandboxRuntimeConfig() 从权限规则生成<br/>allowWrite/denyWrite 列表<br/>network 配置 (allowManagedDomainsOnly)<br/>Git 裸仓库防护检查 (HEAD/objects/refs)"]
+  D1 --> D3["否 →<br/>直接执行"]
   D2 --> E["Shell.ts exec()"]
   D3 --> E
   E --> E1["ShellProvider.buildExecCommand()<br/>设置环境变量<br/>sourcing 快照<br/>禁用 extglob<br/>eval 包装命令"]

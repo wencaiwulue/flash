@@ -6,8 +6,8 @@ flowchart TD
   D --> E["require_command preflight；选择 sha256sum 或 shasum"]
   E --> F["确定 INSTALL_DIR 默认值；uname -s/-m 映射 platform/arch"]
   F --> G{VERSION 为空？}
-  G -->|是| H["curl -L <releases-root>/latest，读取 url_effective<br/>→ 要求同一 root 的 /tag/vX.Y.Z → VERSION"]
-  G -->|否| I["不访问 latest"]
+  G --> H["是 →<br/>curl -L <releases-root>/latest，读取 url_effective<br/>→ 要求同一 root 的 /tag/vX.Y.Z → VERSION"]
+  G --> I["否 →<br/>不访问 latest"]
   H --> J["valid_version：严格 vX.Y.Z，否则退出 1"]
   I --> J
   J --> K["asset = claude-code-${VERSION}-${platform}-${arch}.tar.gz"]

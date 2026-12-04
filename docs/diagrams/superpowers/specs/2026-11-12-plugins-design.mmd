@@ -49,8 +49,8 @@ flowchart TD
 %% @diagram d004
 flowchart TD
   A["启动 loadAllPlugins()"] --> B["Memoization检查"]
-  B -->|命中缓存| B1["直接返回上次结果"]
-  B -->|未命中| B2["未命中：继续加载"]
+  B --> B1["命中缓存 →<br/>直接返回上次结果"]
+  B --> B2["未命中 →<br/>继续加载"]
   B2 --> C["loadPluginsFromMarketplaces()<br/>├─► 读取 enabledPlugins 设置<br/>├─► 企业策略检查<br/>└─► [并行] 加载每个插件"]
   C --> D["单个插件加载流程<br/>├─► calculatePluginVersion()<br/>├─► 检查版本化缓存是否存在<br/>├─► 缓存不存在：cachePlugin()<br/>└─► finishLoadingPluginFromPath()<br/>├─► loadPluginManifest()<br/>└─► createPluginFromPath()"]
   D --> D1["cachePlugin() 内部"]

@@ -10,7 +10,7 @@ flowchart TD
 %% @diagram d002
 flowchart TD
   A["Claude Code 启动（非 bare 模式）"] --> B["initializeLspServerManager()（异步，不阻塞启动）<br/>getAllLspServers() → 从插件加载配置<br/>创建 LSPServerInstance（状态 stopped）<br/>注册被动诊断处理器"]
-  B -->|首次使用时| C["调用 LSPTool"]
+  B --> C["首次使用时 →<br/>调用 LSPTool"]
   C --> D["waitForInitialization()（如果初始化 pending）"]
   D --> E["manager.ensureServerStarted(filePath)<br/>检查当前状态（仅 stopped/error 可启动）<br/>校验 maxRestarts（crashRecoveryCount > maxRestarts 时抛出）<br/>状态切换为 'starting'<br/>createLSPClient.start() → spawn 子进程<br/>等待 'spawn' 事件<br/>发送 initialize 请求<br/>发送 initialized 通知<br/>状态切换为 'running'<br/>crashRecoveryCount 重置为 0"]
   E --> F["检查文件是否已打开<br/>未打开 → 读取文件（最大 10MB）→ manager.openFile()"]

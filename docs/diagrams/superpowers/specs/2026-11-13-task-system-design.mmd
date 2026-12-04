@@ -16,7 +16,7 @@ flowchart TD
   AS --> FS["输出文件系统"]
   FS --> FS1["{projectTempDir}/{sessionId}/tasks/{taskId}.output<br/>(异步写入，支持增量读取)"]
   AS --> TS["TaskStopTool<br/>(stopTask())"]
-  TS <-->|"通知"| MQ["Message Queue<br/>(通知)"]
+  TS <--> MQ["Message Queue<br/>(通知)"]
 
 %% @diagram d002
 flowchart TD
@@ -29,8 +29,8 @@ flowchart TD
   C --> C1["stdout/stderr → appendTaskOutput()"]
   C --> C2["stall watchdog (每5s检查输出增长)"]
   C --> D["[子进程退出"]
-  D -->|成功 (code=0)| E1["updateTaskState<br/>status=completed<br/>endTime=..."]
-  D -->|失败 (code≠0)| E2["updateTaskState<br/>status=failed<br/>endTime=..."]
+  D --> E1["成功 (code=0) →<br/>updateTaskState<br/>status=completed<br/>endTime=..."]
+  D --> E2["失败 (code≠0) →<br/>updateTaskState<br/>status=failed<br/>endTime=..."]
   E1 --> F["enqueuePending-Notification()"]
   E2 --> F
   F --> G["pollTasks() 每秒循环"]

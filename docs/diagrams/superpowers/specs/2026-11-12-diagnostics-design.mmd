@@ -13,19 +13,11 @@ flowchart TD
 %% @diagram d002
 flowchart TD
   A["用户运行 /heapdump"] --> B["captureMemoryDiagnostics(“manual”, 0)"]
-  B --> B1["sessionId, timestamp, trigger"]
-  B --> B2["memoryUsage, memoryGrowthRate"]
-  B --> B3["v8HeapStats（detached contexts, malloced memory）"]
-  B --> B4["v8HeapSpaces（如果可用）"]
-  B --> B5["resourceUsage（maxRSS, CPU time）"]
-  B --> B6["activeHandles, activeRequests, openFileDescriptors（如果可用）"]
-  B --> B7["smaps_rollup（Linux 仅）"]
-  B --> B8["analysis.potentialLeaks"]
-  B --> C["写入 ~/Desktop/{sessionId}-diagnostics.json（先写，更可靠）"]
+  B --> B1["收集字段：<br/>- sessionId, timestamp, trigger<br/>- memoryUsage, memoryGrowthRate<br/>- v8HeapStats（detached contexts,<br/>  malloced memory）<br/>- v8HeapSpaces（如果可用）<br/>- resourceUsage（maxRSS, CPU time）<br/>- activeHandles, activeRequests,<br/>  openFileDescriptors（如果可用）<br/>- smaps_rollup（Linux 仅）<br/>- analysis.potentialLeaks"]
+  B1 --> C["写入 ~/Desktop/{sessionId}-diagnostics.json（先写，更可靠）"]
   C --> D["writeHeapSnapshot() 写入 ~/Desktop/{sessionId}.heapsnapshot"]
-  D --> D1["Node.js：stream pipeline 到文件"]
-  D --> D2["Bun：同步写入，然后 gc"]
-  D --> E["logEvent(“tengu_heap_dump”, { trigger, success })"]
+  D --> D1["写入方式：<br/>- Node.js：stream pipeline 到文件<br/>- Bun：同步写入，然后 gc"]
+  D1 --> E["logEvent(“tengu_heap_dump”, { trigger, success })"]
 
 %% @diagram d003
 flowchart TD
@@ -79,11 +71,11 @@ flowchart TD
   C --> C2["再用 categorizeError() 分类"]
   C --> C3["仅保留 category 字段 (丢弃原始错误文本)"]
   C --> D["writeNewDiagnosticJson(“~/my-diagnostic.json”, report)"]
-  D -->|主流程: 文件不存在| E["fs.open(path, 'wx', 0o600)"]
+  D --> E["主流程: 文件不存在 →<br/>fs.open(path, 'wx', 0o600)"]
   E --> E1["写入 JSON 数据, 权限 0o600"]
   E1 --> E2["显示 “Diagnostics written to ~/my-diagnostic.json”"]
   E2 --> E3["● 成功结束"]
-  D -->|失败路径: 文件已存在| F["fs.open('wx') 抛出 EEXIST 错误"]
+  D --> F["失败路径: 文件已存在 →<br/>fs.open('wx') 抛出 EEXIST 错误"]
   F --> F1["错误被捕获并向上传播"]
   F1 --> F2["显示 “File already exists: ~/my-diagnostic.json”"]
   F2 --> F3["● 失败结束 (不覆盖现有文件)"]
