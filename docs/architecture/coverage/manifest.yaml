@@ -374,6 +374,11 @@ specs:
     coverage: docs/architecture/coverage/upstream-config-b2-local-core-ui.yaml
     batch: 2
     status: draft
+  - id: upstream-settings-local-runtime
+    spec: docs/superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
+    coverage: docs/architecture/coverage/upstream-settings-local-runtime.yaml
+    batch: 2
+    status: draft
   - id: upstream-config-b3-security-filesystem
     spec: docs/superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md
     coverage: docs/architecture/coverage/upstream-config-b3-security-filesystem.yaml

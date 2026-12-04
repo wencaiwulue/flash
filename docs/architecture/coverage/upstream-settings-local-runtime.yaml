@@ -1,0 +1,7 @@
+schema_version: 1
+spec_id: upstream-settings-local-runtime
+spec: ../../superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
+status: draft
+# 本 spec 只登记新增测试归属；运行时代码继续由 settings、session-persistence、
+# model-api 等既有 coverage 主责，避免重复拥有生产文件。
+groups: []
