@@ -365,8 +365,8 @@ function generateSdkTypes(): void  // 生成 coreTypes.generated.ts 和 controlT
 │  │ 生成的类型文件   │  coreTypes.generated.ts, controlTypes.ts  │
 │  └────────┬─────────┘                                           │
 │           │                                                     │
-│     ┌─────┴─────┐                                               │
-│      ▼           ▼                                              │
+│       ┌────┴──────┐                                             │
+│       ▼           ▼                                             │
 │ ┌─────────┐ ┌─────────┐                                         │
 │ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │
 │ └────┬────┘ └────┬────┘                                         │

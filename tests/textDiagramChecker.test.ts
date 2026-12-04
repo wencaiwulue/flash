@@ -162,6 +162,7 @@ test('checks unique vertical connectors between box borders', () => {
   expect(checkTextDiagram('connector.md', `\`\`\`text\n${valid}\n\`\`\`\n`)).toEqual([])
   expect(checkTextDiagram('connector.md', `\`\`\`text\n${invalid}\n\`\`\`\n`)).toEqual([
     expect.objectContaining({ code: 'CONNECTOR_COLUMN_MISMATCH', line: 5 }),
+    expect.objectContaining({ code: 'UNANCHORED_ARROW', line: 6 }),
   ])
 })
 
@@ -328,7 +329,7 @@ test('uses geometric distance when neither corner aligns for a side-by-side bott
 test('checks fan-out arrows against child box centers', () => {
   const valid = [
     '┌─────────────────────────────────────────────────────────────────┐',
-    '│     ┌─────┼─────┐                                               │',
+    '│     ┌─────┼──────┐                                              │',
     '│      ▼           ▼                                              │',
     '│ ┌─────────┐ ┌─────────┐                                         │',
     '│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │',
@@ -355,7 +356,7 @@ test('checks fan-out arrows against child box centers', () => {
 test('checks fan-in endpoints against the outermost child connectors', () => {
   const invalidLines = [
     '┌─────────────────────────────────────────────────────────────────┐',
-    '│     ┌─────┴─────┐                                               │',
+    '│     ┌─────┴──────┐                                              │',
     '│      ▼           ▼                                              │',
     '│ ┌─────────┐ ┌─────────┐                                         │',
     '│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │',
@@ -461,4 +462,61 @@ test('flags diagrams wider than the display-cell limit', () => {
   ])
   const narrow = `┌${'─'.repeat(60)}┐\n│${' '.repeat(60)}│\n└${'─'.repeat(60)}┘`
   expect(checkTextDiagram('narrow.md', `\`\`\`text\n${narrow}\n\`\`\`\n`)).toEqual([])
+})
+
+test('flags box-bound arrows whose fan-out row does not reach them', () => {
+  const source = [
+    '┌────────┐',
+    '│ parent │',
+    '└───┬────┘',
+    '    │',
+    '┌─┬─┴──┐',
+    '  ▼        ▼',
+    '┌───┐    ┌───┐',
+    '│ a │    │ b │',
+    '└───┘    └───┘',
+  ].join('\n')
+  expect(checkTextDiagram('floating-arrow.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'UNANCHORED_ARROW', line: 7, expectedColumn: 11 }),
+  ])
+})
+
+test('accepts arrows anchored to junctions, annotated arrows, and separator arrows', () => {
+  const anchored = [
+    '┌────────┐',
+    '│ parent │',
+    '└───┬────┘',
+    '    │',
+    '┌─┬─┴──────┐',
+    '  ▼        ▼',
+    '┌───┐    ┌───┐',
+    '│ a │    │ b │',
+    '└───┘    └───┘',
+  ].join('\n')
+  expect(checkTextDiagram('anchored.md', `\`\`\`text\n${anchored}\n\`\`\`\n`)).toEqual([])
+  const annotated = [
+    '┌──────┐',
+    '│ sync │',
+    '└──┬───┘',
+    '   ▼ (100ms 后触发)',
+    'flush()',
+  ].join('\n')
+  expect(checkTextDiagram('annotated.md', `\`\`\`text\n${annotated}\n\`\`\`\n`)).toEqual([])
+  const separator = [
+    '┌──────┐',
+    '│ sync │',
+    '└──────┘',
+    '▼',
+    'flush()',
+    '├─ 步骤一',
+    '└─ 步骤二',
+  ].join('\n')
+  expect(checkTextDiagram('separator.md', `\`\`\`text\n${separator}\n\`\`\`\n`)).toEqual([])
+  const entry = [
+    '                      ▼              ┌─────────────────┐',
+    '             ┌─────────────────┐     │ result          │',
+    '             │ killed          │     └─────────────────┘',
+    '             └─────────────────┘',
+  ].join('\n')
+  expect(checkTextDiagram('entry.md', `\`\`\`text\n${entry}\n\`\`\`\n`)).toEqual([])
 })

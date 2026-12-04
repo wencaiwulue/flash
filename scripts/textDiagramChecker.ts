@@ -10,6 +10,7 @@ export type TextDiagramDiagnosticCode =
   | 'CONNECTOR_COLUMN_MISMATCH'
   | 'TREE_INDENT_MISMATCH'
   | 'MAX_DIAGRAM_WIDTH'
+  | 'UNANCHORED_ARROW'
 
 export interface TextDiagramDiagnostic {
   path: string
@@ -512,6 +513,7 @@ export function checkTextDiagram(path: string, content: string): TextDiagramDiag
     diagnostics.push(...checkConnectors(path, lines, rectangles.boxes))
     diagnostics.push(...checkFanoutConnections(path, lines, rectangles.boxes))
     diagnostics.push(...checkTreePrefixes(path, lines, rectangles.boxes))
+    diagnostics.push(...checkArrowAnchors(path, lines))
     diagnostics.push(...checkDiagramWidth(path, lines))
   }
   return diagnostics
@@ -519,6 +521,58 @@ export function checkTextDiagram(path: string, content: string): TextDiagramDiag
 
 // 文本图整体显示宽度上限：超宽图在终端会折行，失去对齐意义。
 export const MAX_DIAGRAM_WIDTH = 400
+
+// 箭头锚点：指向框的 ▼/▲ 必须在上方最近的结构行有同列锚点。
+// 豁免两类合法形态：行内带注释文字的箭头（“▼ (100ms 后)”），以及
+// 下方目标是纯文本/树节点而非框的“步骤分隔箭头”。
+const FLOW_ARROWS = new Set(['▼', '▲'])
+const ARROW_ANNOTATION = /[^\s┌┐└┘├┤┬┴┼│─▼▲◄►←→↓↑]/
+const ARROW_ANCHORS = new Set(['│', '┬', '┴', '┼', '└', '┘', '┌', '┐', '─', '►', '◄'])
+
+export function checkArrowAnchors(
+  path: string,
+  lines: DisplayLine[],
+): TextDiagramDiagnostic[] {
+  const diagnostics: TextDiagramDiagnostic[] = []
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]
+    if (!line.text.trim() || line.text.includes('\t')) continue
+    if ([...line.cells.values()].some(segment => ARROW_ANNOTATION.test(segment))) continue
+    for (const [column, segment] of line.cells) {
+      if (!FLOW_ARROWS.has(segment)) continue
+      if (!arrowTargetsBox(lines, index, column)) continue
+      let anchor: string | undefined
+      let hasRowAbove = false
+      for (let k = index - 1; k >= Math.max(0, index - 3); k--) {
+        if (!lines[k].text.trim()) continue
+        hasRowAbove = true
+        anchor = lines[k].cells.get(column)
+        break
+      }
+      if (!hasRowAbove) continue // 块首入口箭头：来源在图外
+      if (!ARROW_ANCHORS.has(anchor ?? '')) {
+        diagnostics.push({
+          path, line: line.number, code: 'UNANCHORED_ARROW',
+          message: 'arrow into a box has no connector anchor above',
+          expectedColumn: column,
+        })
+      }
+    }
+  }
+  return diagnostics
+}
+
+function arrowTargetsBox(lines: DisplayLine[], index: number, column: number): boolean {
+  const covers = (line: DisplayLine): boolean =>
+    [...line.cells.entries()].some(([col, segment]) => segment === '┌' && col < column)
+    && [...line.cells.entries()].some(([col, segment]) => segment === '┐' && col > column)
+  if (covers(lines[index])) return true
+  for (let k = index + 1; k <= Math.min(lines.length - 1, index + 3); k++) {
+    if (!lines[k].text.trim()) continue
+    if (covers(lines[k])) return true
+  }
+  return false
+}
 
 export function checkDiagramWidth(
   path: string,
