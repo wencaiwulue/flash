@@ -20,7 +20,7 @@ PR #17 固定上游 Claude Code 2.1.311，将配置矩阵推进到 731 条终态
 2. 只有真实消费者、行为测试和独立 spec/code review 均通过，才能把 ignored-by-design 改为 aligned。
 3. 常规 CI 不访问真实账号或外部服务；live-required 条目必须另行取得授权并记录真实结果。
 4. 不提交真实凭据、用户 HOME、OAuth token、上游二进制或完整私有协议材料。
-5. 当前 PR #17 保持既有 2.1.311 交付边界；后续工作拆成独立、可评审的子项目。
+5. 2026-12-04 分支决策修订：用户明确选择复用 `worktree-upstream-config-b0` / PR #17，WP0 在独立工作区实施并完成终审后快进并入该分支；仍不得未经确认把 PR #17 合并到 main。
 6. 每个功能子项目使用中文 spec/plan、登记 coverage manifest，并运行设计门禁。
 
 ## 2. 方案选择与证据

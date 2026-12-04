@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - 主责设计：`docs/superpowers/specs/2026-12-04-ignored-by-design-implementation-roadmap-design.md`。
-- 执行基线为 PR #17 head `5a81ad1` 加路线图 spec 提交 `842b2c4`；执行时用 superpowers:using-git-worktrees 创建独立工作区，不扩张 PR #17。
+- 执行基线为 PR #17 head `5a81ad1` 加路线图 spec 提交 `842b2c4`；执行时用 superpowers:using-git-worktrees 创建独立工作区。2026-12-04 用户修订交付分支：WP0 终审后复用 `worktree-upstream-config-b0`，但 PR #17 不因此合并到 main。
 - 本任务只审计、分配和校验 620 条；不得批量修改 compatibility matrix 状态。
 - 只有真实运行时消费者才能支持 `present` 或 `partial`；字符串/schema/env 注入不算消费者。
 - 每个条目至少有一个成功场景和一个失败场景；外部功能使用 `live-required`，未实测不得写成通过。
