@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": ["bun-types"],
+    "skipLibCheck": true
+  },
+  "include": [
+    "scripts/upstreamConfigImplementationRoadmap.ts",
+    "scripts/checkUpstreamConfigImplementationRoadmap.ts",
+    "tests/upstreamConfigImplementationRoadmap.test.ts"
+  ]
+}

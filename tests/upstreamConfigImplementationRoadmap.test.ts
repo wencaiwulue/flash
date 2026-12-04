@@ -1,15 +1,18 @@
-import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, readFileSync } from 'node:fs'
+import { describe, expect, mock, spyOn, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, readFileSync, existsSync, unlinkSync } from 'node:fs'
 import { parse } from 'yaml'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   loadCompatibilityMatrix,
+  loadOriginalGapIds,
   loadRoadmapFragments,
   validateRoadmap,
   writeImplementationRoadmap,
   type RoadmapEntry,
+  type ValidateOptions,
 } from '../scripts/upstreamConfigImplementationRoadmap.ts'
+import { runRoadmapCli } from '../scripts/checkUpstreamConfigImplementationRoadmap.ts'
 
 const baseEntry: RoadmapEntry = {
   id: 'env:EXAMPLE',
@@ -56,7 +59,7 @@ describe('roadmap validation', () => {
   })
 
   test('requires an explicit immutable original gap set', () => {
-    expect(() => validateRoadmap(matrix(), [{ ...baseEntry, id: 'env:E0' }])).toThrow(
+    expect(() => validateRoadmap(matrix(), [{ ...baseEntry, id: 'env:E0' }], {} as ValidateOptions)).toThrow(
       'originalGapIds is required',
     )
   })
@@ -248,8 +251,99 @@ describe('implementation roadmap generation', () => {
 
   test('loads the real compatibility matrix without rewriting it', () => {
     const fixture = new URL('../fixtures/upstream-config/2.1.311/', import.meta.url).pathname
+    const path = join(fixture, 'compatibility.yaml')
+    const before = readFileSync(path, 'utf8')
     const matrix = loadCompatibilityMatrix(fixture)
     expect(matrix.baseline).toBe('2.1.311')
     expect(matrix.entries.filter(entry => entry.status === 'ignored-by-design')).toHaveLength(620)
+    expect(readFileSync(path, 'utf8')).toBe(before)
+  })
+})
+
+describe('roadmap CLI and persistence', () => {
+  function cliFixture(): string {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-cli-'))
+    writeFileSync(join(root, 'compatibility.yaml'), JSON.stringify({
+      schemaVersion: 1,
+      baseline: '2.1.311',
+      entries: [
+        { id: 'env:E0', status: 'ignored-by-design' },
+        { id: 'env:E1', status: 'ignored-by-design' },
+      ],
+    }))
+    mkdirSync(join(root, 'roadmap-audits'))
+    writeFileSync(join(root, 'roadmap-audits', 'WP1.yaml'), `entries:\n  - id: env:E0\n    workPackage: WP1\n    capability: missing\n    consumers: []\n    acceptanceScenarios: [source-success, invalid-value-failure]\n    externalEvidence: none\n    owningSpec: upstream-settings-runtime\n  - id: env:E1\n    workPackage: WP1\n    capability: missing\n    consumers: []\n    acceptanceScenarios: [source-success, invalid-value-failure]\n    externalEvidence: none\n    owningSpec: upstream-settings-runtime\n`)
+    return root
+  }
+
+  test('freezes original IDs after matrix entries become aligned', () => {
+    const root = cliFixture()
+    try {
+      const initial = loadCompatibilityMatrix(root)
+      expect(loadOriginalGapIds(root, initial)).toEqual(['env:E0', 'env:E1'])
+      writeImplementationRoadmap(root, loadRoadmapFragments(root), ['env:E0', 'env:E1'])
+      writeFileSync(join(root, 'compatibility.yaml'), JSON.stringify({
+        schemaVersion: 1,
+        baseline: '2.1.311',
+        entries: [
+          { id: 'env:E0', status: 'aligned' },
+          { id: 'env:E1', status: 'ignored-by-design' },
+        ],
+      }))
+      expect(loadOriginalGapIds(root, loadCompatibilityMatrix(root))).toEqual(['env:E0', 'env:E1'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('produces byte-identical output on repeated writes', () => {
+    const root = cliFixture()
+    try {
+      const entries = loadRoadmapFragments(root)
+      writeImplementationRoadmap(root, entries, ['env:E0', 'env:E1'])
+      const first = readFileSync(join(root, 'implementation-roadmap.yaml'), 'utf8')
+      writeImplementationRoadmap(root, entries, ['env:E1', 'env:E0'])
+      expect(readFileSync(join(root, 'implementation-roadmap.yaml'), 'utf8')).toBe(first)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('validates the persisted artifact in full mode and detects deletion or staleness', () => {
+    const root = cliFixture()
+    spyOn(console, 'log').mockImplementation(() => {})
+    spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(runRoadmapCli(['--write'], root, 2)).toBe(0)
+      expect(runRoadmapCli([], root, 2)).toBe(0)
+      unlinkSync(join(root, 'implementation-roadmap.yaml'))
+      expect(runRoadmapCli([], root, 2)).toBe(1)
+      expect(runRoadmapCli(['--write'], root, 2)).toBe(0)
+      const artifact = parse(readFileSync(join(root, 'implementation-roadmap.yaml'), 'utf8'))
+      artifact.entries[0].id = 'env:STALE'
+      writeFileSync(join(root, 'implementation-roadmap.yaml'), JSON.stringify(artifact))
+      expect(runRoadmapCli([], root, 2)).toBe(1)
+    } finally {
+      mock.restore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('supports unassigned and fragment modes and rejects empty or bare fragments', () => {
+    const root = cliFixture()
+    const logs: string[] = []
+    spyOn(console, 'log').mockImplementation((value) => { logs.push(String(value)) })
+    spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(runRoadmapCli(['--unassigned'], root, 2)).toBe(0)
+      expect(logs).toEqual([])
+      expect(runRoadmapCli(['--fragment', 'WP1'], root, 2)).toBe(0)
+      expect(runRoadmapCli(['--fragment', 'WP2'], root, 2)).toBe(1)
+      expect(() => runRoadmapCli(['--fragment'], root, 2)).toThrow('--fragment requires')
+      expect(existsSync(join(root, 'implementation-roadmap.yaml'))).toBe(false)
+    } finally {
+      mock.restore()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

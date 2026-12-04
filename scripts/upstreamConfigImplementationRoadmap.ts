@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { parse, stringify } from 'yaml'
 
 export const WORK_PACKAGES = ['WP1', 'WP2', 'WP3', 'WP4', 'WP5', 'WP6', 'WP7', 'WP8'] as const
@@ -110,12 +111,11 @@ export function loadOriginalGapIds(
     .sort()
 }
 
-export function writeImplementationRoadmap(
-  fixtureDir: string,
+function implementationRoadmapObject(
   entries: RoadmapEntryInput[],
   originalGapIds: string[],
-): void {
-  const output = {
+) {
+  return {
     schemaVersion: 1 as const,
     baseline: '2.1.311',
     originalGapIds: [...originalGapIds].sort(),
@@ -126,10 +126,41 @@ export function writeImplementationRoadmap(
       })
       .sort((left, right) => left.id.localeCompare(right.id)),
   }
+}
+
+export function writeImplementationRoadmap(
+  fixtureDir: string,
+  entries: RoadmapEntryInput[],
+  originalGapIds: string[],
+): void {
   writeFileSync(
     join(fixtureDir, 'implementation-roadmap.yaml'),
-    stringify(output, { lineWidth: 0 }),
+    stringify(implementationRoadmapObject(entries, originalGapIds), { lineWidth: 0 }),
   )
+}
+
+export function validatePersistedRoadmap(
+  fixtureDir: string,
+  entries: RoadmapEntryInput[],
+  originalGapIds: string[],
+): RoadmapDiagnostic[] {
+  const path = join(fixtureDir, 'implementation-roadmap.yaml')
+  if (!existsSync(path)) {
+    return [{ code: 'missing-roadmap-artifact', message: 'implementation-roadmap.yaml is missing' }]
+  }
+  const actual = parse(readFileSync(path, 'utf8'))
+  const expected = implementationRoadmapObject(entries, originalGapIds)
+  const diagnostics: RoadmapDiagnostic[] = []
+  if (actual?.schemaVersion !== 1 || actual?.baseline !== '2.1.311') {
+    diagnostics.push({ code: 'invalid-roadmap-artifact', message: 'Generated roadmap envelope is stale' })
+  }
+  if (!isDeepStrictEqual(actual?.originalGapIds, expected.originalGapIds)) {
+    diagnostics.push({ code: 'stale-original-gap-ids', message: 'Generated originalGapIds differ from the frozen baseline' })
+  }
+  if (!isDeepStrictEqual(actual?.entries, expected.entries)) {
+    diagnostics.push({ code: 'stale-roadmap-artifact', message: 'Generated roadmap entries differ from audited fragments' })
+  }
+  return diagnostics
 }
 
 function isRepositoryFile(repoRoot: string, consumer: string): boolean {
@@ -154,7 +185,7 @@ function isRepositoryFile(repoRoot: string, consumer: string): boolean {
 export function validateRoadmap(
   matrix: CompatibilityMatrix,
   entries: RoadmapEntryInput[],
-  options: ValidateOptions = {},
+  options: ValidateOptions,
 ): RoadmapDiagnostic[] {
   const diagnostics: RoadmapDiagnostic[] = []
   if (!Array.isArray(options.originalGapIds)) {

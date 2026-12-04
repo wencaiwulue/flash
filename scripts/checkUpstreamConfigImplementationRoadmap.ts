@@ -3,6 +3,7 @@ import {
   loadCompatibilityMatrix,
   loadOriginalGapIds,
   loadRoadmapFragments,
+  validatePersistedRoadmap,
   validateRoadmap,
   writeImplementationRoadmap,
   WORK_PACKAGES,
@@ -12,7 +13,14 @@ import {
 export function runRoadmapCli(
   args: readonly string[],
   fixtureDir = resolve(process.cwd(), 'fixtures/upstream-config/2.1.311'),
+  expectedCount = 620,
 ): number {
+  const fragmentIndex = args.indexOf('--fragment')
+  const fragment = fragmentIndex >= 0 ? args[fragmentIndex + 1] : undefined
+  if (fragmentIndex >= 0 && (!fragment || !WORK_PACKAGES.includes(fragment as WorkPackage))) {
+    throw new Error('--fragment requires a WP1-WP8 value')
+  }
+
   const matrix = loadCompatibilityMatrix(fixtureDir)
   const entries = loadRoadmapFragments(fixtureDir)
   const originalGapIds = loadOriginalGapIds(fixtureDir, matrix)
@@ -27,21 +35,20 @@ export function runRoadmapCli(
 
   if (args.includes('--write')) writeImplementationRoadmap(fixtureDir, entries, originalGapIds)
 
-  const fragmentIndex = args.indexOf('--fragment')
-  const fragment = fragmentIndex >= 0 ? args[fragmentIndex + 1] : undefined
-  if (fragment && !WORK_PACKAGES.includes(fragment as WorkPackage)) {
-    throw new Error(`Invalid fragment ${fragment}`)
-  }
   const selected = fragment
     ? entries.filter(entry => entry.fragment === fragment)
     : entries
   const diagnostics = validateRoadmap(matrix, selected, {
     requireComplete: !fragment,
+    expectedCount,
     repoRoot: process.cwd(),
     originalGapIds,
   })
   if (fragment && selected.length === 0) {
     diagnostics.push({ code: 'empty-roadmap-fragment', message: `${fragment} has no audited entries` })
+  }
+  if (!fragment) {
+    diagnostics.push(...validatePersistedRoadmap(fixtureDir, entries, originalGapIds))
   }
   for (const diagnostic of diagnostics) {
     console.error(`${diagnostic.code}: ${diagnostic.message}`)
