@@ -250,6 +250,17 @@ entries:
       - task-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_WORKER_CHECKIN_SCHEDULE
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - worker-checkin-success
+      - background-reminder-success
+      - invalid-schedule-failure
+      - checkin-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
   - id: env:CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS
     workPackage: WP5
     capability: missing

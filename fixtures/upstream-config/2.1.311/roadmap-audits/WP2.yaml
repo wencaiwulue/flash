@@ -925,6 +925,19 @@ entries:
       - history-write-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_SESSION_ID
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/commands/clear/conversation.ts
+      - src/utils/Shell.ts
+    acceptanceScenarios:
+      - session-id-propagation-success
+      - bash-hook-export-success
+      - clear-resume-success
+      - missing-session-id-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
   - id: env:CLAUDE_ENABLE_BYTE_WATCHDOG
     workPackage: WP2
     capability: missing

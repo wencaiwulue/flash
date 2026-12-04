@@ -1,0 +1,25 @@
+entries:
+  - id: env:CLAUDE_CODE_CHILD_SESSION
+    workPackage: WP8
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - child-marking-success
+      - nested-persistence-success
+      - nested-filter-success
+      - child-session-failure
+    externalEvidence: offline
+    owningSpec: upstream-terminal-platform-operations
+  - id: env:DISABLE_INSTALLATION_CHECKS
+    workPackage: WP8
+    capability: partial
+    consumers:
+      - src/utils/doctorDiagnostic.ts
+      - src/utils/nativeInstaller/installer.ts
+    acceptanceScenarios:
+      - install-warning-success
+      - install-checks-disabled-success
+      - doctor-skip-success
+      - install-check-failure
+    externalEvidence: none
+    owningSpec: upstream-terminal-platform-operations

@@ -70,9 +70,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - user-managed-flag-success
+      - project-local-reject-failure
       - default-zero-success
       - whole-number-success
-      - desktop-cleanup-success
       - invalid-cleanup-days-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
@@ -92,10 +93,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - desktop-disabled-success
-      - desktop-session-success
-      - desktop-cleanup-success
-      - desktop-cleanup-failure
+      - local-desktop-disabled-success
+      - ssh-cloud-available-success
+      - managed-parent-policy-success
+      - local-session-start-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:disableRemoteControl
@@ -114,10 +115,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - preview-disabled-success
-      - preview-script-block-success
-      - unsafe-preview-failure
-      - preview-cleanup-failure
+      - desktop-managed-success
+      - remote-wsl-ignored-success
+      - parent-merge-success
+      - preview-script-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:enableArtifact
@@ -278,11 +279,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - bridge-resume-success
-      - reconnect-dedupe-success
-      - stream-interrupt-failure
-      - archive-cleanup-success
-      - bridge-failure
+      - bridge-export-connected-success
+      - bridge-export-hook-success
+      - bridge-export-remove-success
+      - bridge-disconnect-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_DISABLE_ARTIFACT
@@ -350,22 +350,24 @@ entries:
       - src/setup.ts
       - src/utils/concurrentSessions.ts
     acceptanceScenarios:
-      - message-connect-success
-      - message-auth-success
-      - message-retry-success
-      - message-auth-failure
-    externalEvidence: live-required
+      - socket-bind-before-session-start-success
+      - per-session-export-success
+      - settings-env-override-reject-failure
+      - stale-socket-cleanup-success
+      - disconnect-cleanup-failure
+    externalEvidence: offline
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_MESSAGING_TOKEN
     workPackage: WP7
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - message-connect-success
-      - message-auth-success
-      - message-retry-success
-      - message-auth-failure
-    externalEvidence: live-required
+      - token-first-auth-success
+      - native-windows-auth-success
+      - per-session-export-success
+      - settings-env-override-reject-failure
+      - disconnect-cleanup-failure
+    externalEvidence: offline
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_PROXY_RESOLVES_HOSTS
     workPackage: WP7
@@ -377,7 +379,7 @@ entries:
       - host-resolution-success
       - proxy-failure
       - host-escape-failure
-    externalEvidence: live-required
+    externalEvidence: offline
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_REMOTE
     workPackage: WP7
@@ -387,13 +389,10 @@ entries:
       - src/utils/permissions/permissionSetup.ts
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - remote-start-success
-      - remote-stop-success
-      - reconnect-dedupe-success
-      - stream-interrupt-failure
-      - environment-unavailable-failure
-      - archive-cleanup-success
-      - remote-auth-failure
+      - cloud-marker-success
+      - hook-setup-read-success
+      - marker-remove-failure
+      - cloud-session-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_REMOTE_SESSION_ID
@@ -407,11 +406,10 @@ entries:
       - src/utils/attribution.ts
       - src/utils/filePersistence/filePersistence.ts
     acceptanceScenarios:
-      - session-resume-success
-      - reconnect-dedupe-success
-      - stream-interrupt-failure
-      - archive-cleanup-success
-      - remote-auth-failure
+      - session-id-export-success
+      - link-back-success
+      - attribution-propagation-success
+      - missing-session-id-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_WEB_SEARCH_REFILLS_PER_HOUR
