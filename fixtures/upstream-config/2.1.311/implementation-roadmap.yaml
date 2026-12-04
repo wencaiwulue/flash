@@ -1257,10 +1257,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - diff-recording-success
+      - trusted-source-success
+      - repository-false-success
+      - env-precedence-success
+      - diff-write-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1328,10 +1329,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - critical-pressure-reap-success
+      - idle-30-minutes-success
+      - active-session-exclusion-success
+      - windows-noop-success
+      - pressure-reap-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1342,11 +1344,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - read-write-success
-      - allowed-path-success
-      - path-escape-failure
-      - symlink-escape-failure
-      - deny-no-execution-failure
+      - native-host-path-success
+      - app-bundle-host-path-success
+      - valid-source-success
+      - macos-repeat-permission-success
+      - invalid-host-path-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1357,11 +1359,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - rm-prompt-success
-      - default-denial-success
-      - launch-env-only-success
-      - flag-disabled-no-bypass-failure
-      - unsafe-rm-failure
+      - auto-mode-rm-timeout-success
+      - classifier-timeout-success
+      - bypass-untimed-prompt-success
+      - dangerous-rm-failure
+      - invalid-timeout-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1389,11 +1391,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - rm-prompt-success
-      - default-denial-success
-      - launch-env-only-success
-      - flag-disabled-no-bypass-failure
-      - unsafe-rm-failure
+      - inline-rm-prompt-success
+      - shell-c-inspection-success
+      - shell-variable-protection-success
+      - positional-parameter-protection-success
+      - inline-inspection-disabled-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1415,11 +1417,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - rm-prompt-success
-      - default-denial-success
-      - launch-env-only-success
-      - flag-disabled-no-bypass-failure
-      - unsafe-rm-failure
+      - mounted-drive-prompt-success
+      - volumes-usb-protection-success
+      - mounted-prompt-disabled-success
+      - mounted-path-escape-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1442,10 +1443,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - permission-allow-success
-      - managed-permission-success
-      - permission-denied-failure
-      - invalid-rule-failure
+      - sdk-can-use-tool-suppression-success
+      - terminal-noop-success
+      - notification-suppression-success
+      - unexpected-notify-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1456,11 +1457,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - rm-prompt-success
-      - default-denial-success
-      - launch-env-only-success
-      - flag-disabled-no-bypass-failure
-      - unsafe-rm-failure
+      - powershell-rd-deny-success
+      - rmdir-del-erase-deny-success
+      - system-path-protection-success
+      - deny-disabled-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1482,11 +1482,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - rm-prompt-success
-      - default-denial-success
-      - launch-env-only-success
-      - flag-disabled-no-bypass-failure
-      - unsafe-rm-failure
+      - substitution-rm-prompt-success
+      - command-substitution-only-success
+      - other-critical-path-protection-success
+      - substitution-prompt-disabled-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1819,10 +1818,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - spawn-argv-success
+      - effective-policy-success
+      - group-policy-success
+      - policy-reject-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -3479,9 +3478,9 @@ entries:
     consumers:
       - src/utils/permissions/yoloClassifier.ts
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
+      - auto-allow-success
+      - allow-rule-success
+      - invalid-rule-failure
       - unsafe-auto-failure
       - invalid-managed-fail-closed
       - process-abort-failure
@@ -3493,10 +3492,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
-      - unsafe-auto-failure
+      - classify-all-shell-success
+      - shell-classification-success
+      - classify-disabled-failure
+      - unsafe-shell-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -3509,9 +3508,9 @@ entries:
       - src/utils/permissions/yoloClassifier.ts
       - src/utils/settings/settings.ts
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
+      - environment-filter-success
+      - classifier-environment-success
+      - invalid-environment-failure
       - unsafe-auto-failure
       - invalid-managed-fail-closed
       - process-abort-failure
@@ -3523,10 +3522,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
-      - unsafe-auto-failure
+      - hard-deny-success
+      - deny-rule-success
+      - unsafe-shell-failure
+      - invalid-rule-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -3538,10 +3537,10 @@ entries:
     consumers:
       - src/utils/permissions/yoloClassifier.ts
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
-      - unsafe-auto-failure
+      - soft-deny-success
+      - classifier-review-success
+      - unsafe-shell-failure
+      - invalid-rule-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -3602,10 +3601,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - diff-recording-success
+      - trusted-source-success
+      - repository-false-success
+      - env-precedence-success
+      - diff-write-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -3616,10 +3616,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - output-cap-success
+      - truncation-success
+      - invalid-output-limit-failure
+      - output-overflow-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4035,10 +4035,10 @@ entries:
     consumers:
       - src/utils/permissions/permissionSetup.ts
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
-      - unsafe-auto-failure
+      - auto-disable-success
+      - auto-exit-success
+      - managed-disable-success
+      - auto-enable-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4452,11 +4452,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - read-write-success
-      - allowed-path-success
-      - path-escape-failure
-      - symlink-escape-failure
-      - deny-no-execution-failure
+      - socat-resolution-success
+      - custom-executable-success
+      - missing-dependency-failure
+      - invalid-executable-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4489,10 +4488,10 @@ entries:
       - src/services/mcp/utils.ts
       - src/utils/settings/settings.ts
     acceptanceScenarios:
-      - permission-allow-success
-      - managed-permission-success
-      - permission-denied-failure
-      - invalid-rule-failure
+      - dangerous-prompt-shown-success
+      - dangerous-prompt-skipped-success
+      - trusted-consent-success
+      - untrusted-consent-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4544,10 +4543,10 @@ entries:
       - src/utils/permissions/permissionSetup.ts
       - src/utils/settings/settings.ts
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
-      - unsafe-auto-failure
+      - plan-auto-transition-success
+      - plan-exit-restore-success
+      - opt-in-success
+      - plan-transition-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
