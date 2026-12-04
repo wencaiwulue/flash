@@ -1,0 +1,61 @@
+entries:
+  - id: setting:env
+    workPackage: WP1
+    capability: present
+    consumers:
+      - src/utils/managedEnv.ts
+      - src/utils/caCertsConfig.ts
+    acceptanceScenarios:
+      - settings-env-success
+      - disabled-source-isolation-success
+      - managed-corrupt-failure
+      - write-failure-rollback
+    externalEvidence: none
+    owningSpec: upstream-settings-runtime
+  - id: setting:parentSettingsBehavior
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - source-precedence-success
+      - runtime-consumer-success
+      - invalid-value-failure
+      - managed-corrupt-failure
+    externalEvidence: none
+    owningSpec: upstream-settings-runtime
+  - id: setting:managedSourcesBehavior
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - source-precedence-success
+      - runtime-consumer-success
+      - invalid-value-failure
+      - managed-corrupt-failure
+    externalEvidence: none
+    owningSpec: upstream-settings-runtime
+  - id: env:CLAUDE_CONFIG_DIR
+    workPackage: WP1
+    capability: present
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - config-dir-override-success
+      - config-dir-default-success
+      - invalid-path-failure
+      - cache-isolation-failure
+    externalEvidence: none
+    owningSpec: upstream-settings-runtime
+  - id: env:CLAUDE_ENV_FILE
+    workPackage: WP1
+    capability: present
+    consumers:
+      - src/utils/sessionEnvironment.ts
+      - src/utils/hooks.ts
+    acceptanceScenarios:
+      - env-file-load-success
+      - hook-env-propagation-success
+      - missing-file-failure
+      - malformed-env-failure
+    externalEvidence: none
+    owningSpec: upstream-settings-runtime
