@@ -1,1 +1,285 @@
-entries: []
+entries:
+  - id: setting:agent
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/main.tsx
+    acceptanceScenarios:
+      - agent-definition-success
+      - agent-spawn-success
+      - invalid-agent-failure
+      - agent-unavailable-failure
+    externalEvidence: none
+    owningSpec: upstream-code-mode-workflows
+  - id: setting:autoContinueAtUsageLimit
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - user-source-success
+      - managed-source-success
+      - project-local-disable-success
+      - usage-reset-resume-success
+      - usage-wait-success
+      - usage-limit-disabled-failure
+      - resume-failure
+    externalEvidence: live-required
+    owningSpec: upstream-code-mode-workflows
+  - id: setting:disableWorkflows
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - org-disable-success
+      - disable-precedence-success
+      - workflow-disabled-success
+      - workflow-enable-failure
+    externalEvidence: live-required
+    owningSpec: upstream-code-mode-workflows
+  - id: setting:enableWorkflows
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - pro-default-success
+      - org-policy-precedence-success
+      - disable-source-precedence-success
+      - config-visibility-success
+      - org-policy-failure
+    externalEvidence: live-required
+    owningSpec: upstream-code-mode-workflows
+  - id: setting:ultracode
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - ultracode-enable-success
+      - workflow-dispatch-success
+      - ultracode-disabled-failure
+      - invalid-mode-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: setting:workflowKeywordTriggerEnabled
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - keyword-trigger-success
+      - keyword-disabled-success
+      - invalid-keyword-failure
+      - workflow-trigger-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: setting:workflowSizeGuideline
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - pro-default-success
+      - settings-precedence-success
+      - size-guidance-success
+      - account-gate-failure
+      - invalid-size-failure
+    externalEvidence: live-required
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/tools/AgentTool/builtInAgents.ts
+    acceptanceScenarios:
+      - builtin-agent-filter-success
+      - custom-agent-success
+      - builtin-disabled-failure
+      - invalid-agent-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - stall-detection-success
+      - stall-timeout-success
+      - invalid-timeout-failure
+      - agent-stall-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_AUTO_BACKGROUND_TASKS
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/tools/AgentTool/AgentTool.tsx
+    acceptanceScenarios:
+      - auto-background-success
+      - two-minute-transition-success
+      - queued-tool-success
+      - mcp-tool-success
+      - auto-background-disabled-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_BG_TASKS_REPORT_RUNNING
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - running-state-success
+      - idle-override-zero-success
+      - live-workflow-success
+      - background-shell-exception-success
+      - state-report-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/tools/AgentTool/AgentTool.tsx
+      - src/tools/BashTool/BashTool.tsx
+    acceptanceScenarios:
+      - tool-schema-removal-success
+      - ctrl-b-disable-success
+      - forked-skill-success
+      - mcp-monitor-exception-success
+      - background-spawn-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - explore-plan-agent-success
+      - explore-plan-disabled-success
+      - agent-unavailable-failure
+      - invalid-agent-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_DISABLE_WORKFLOWS
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - workflow-start-success
+      - workflow-concurrency-success
+      - invalid-workflow-failure
+      - workflow-cancel-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_ENABLE_TASKS
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/utils/tasks.ts
+    acceptanceScenarios:
+      - task-create-success
+      - task-status-success
+      - task-disabled-failure
+      - task-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/utils/agentSwarmsEnabled.ts
+    acceptanceScenarios:
+      - agent-team-success
+      - teammate-spawn-success
+      - teams-disabled-failure
+      - teammate-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_EXPERIMENTAL_CODE_MODE
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - activation-success
+      - execution-success
+      - resume-success
+      - managed-disabled-failure
+      - unsupported-account-failure
+      - cancel-timeout-failure
+    externalEvidence: live-required
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_FORK_SUBAGENT
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - subagent-fork-success
+      - fork-history-success
+      - fork-disabled-failure
+      - invalid-session-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_FORWARD_SUBAGENT_TEXT
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - subagent-text-success
+      - forwarding-success
+      - forward-disabled-failure
+      - invalid-session-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_GOAL_CHECKIN_MINUTES
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - goal-checkin-success
+      - goal-reminder-success
+      - invalid-interval-failure
+      - goal-checkin-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_TASK_LIST_ID
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/utils/tasks.ts
+    acceptanceScenarios:
+      - task-create-success
+      - task-status-success
+      - task-disabled-failure
+      - task-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - concurrency-cap-success
+      - parallel-agent-success
+      - invalid-limit-failure
+      - limit-exceeded-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_WORKFLOW_PREFIX_STAGGER_MS
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - prefix-stagger-success
+      - stagger-delay-success
+      - invalid-delay-failure
+      - workflow-start-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_JOB_DIR
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/query/stopHooks.ts
+      - src/utils/permissions/filesystem.ts
+    acceptanceScenarios:
+      - job-dir-success
+      - job-artifact-success
+      - invalid-job-dir-failure
+      - job-write-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
