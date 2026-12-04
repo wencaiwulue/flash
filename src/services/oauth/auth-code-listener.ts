@@ -21,6 +21,7 @@ export class AuthCodeListener {
   private promiseResolver: ((authorizationCode: string) => void) | null = null
   private promiseRejecter: ((error: Error) => void) | null = null
   private expectedState: string | null = null // State parameter for CSRF protection
+  private authorizationSettled: boolean = false
   private pendingResponse: ServerResponse | null = null // Response object for final redirect
   private callbackPath: string // Configurable callback path
 
@@ -63,6 +64,7 @@ export class AuthCodeListener {
     state: string,
     onReady: () => Promise<void>,
   ): Promise<string> {
+    this.authorizationSettled = false
     return new Promise<string>((resolve, reject) => {
       this.promiseResolver = resolve
       this.promiseRejecter = reject
@@ -124,8 +126,10 @@ export class AuthCodeListener {
 
   private startLocalListener(onReady: () => Promise<void>): void {
     // Server is already created and listening, just set up handlers
+    // Keep one persistent handler across repeated authorization attempts.
+    this.localServer.removeAllListeners('request')
     this.localServer.on('request', this.handleRedirect.bind(this))
-    this.localServer.on('error', this.handleError.bind(this))
+    this.localServer.once('error', this.handleError.bind(this))
 
     // Server is already listening, so we can call onReady immediately
     void onReady()
@@ -154,6 +158,12 @@ export class AuthCodeListener {
     state: string | undefined,
     res: ServerResponse,
   ): void {
+    if (this.authorizationSettled) {
+      res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Authorization flow has already completed')
+      return
+    }
+
     if (!authCode) {
       res.writeHead(400)
       res.end('Authorization code not found')
@@ -182,6 +192,7 @@ export class AuthCodeListener {
 
   private resolve(authorizationCode: string): void {
     if (this.promiseResolver) {
+      this.authorizationSettled = true
       this.promiseResolver(authorizationCode)
       this.promiseResolver = null
       this.promiseRejecter = null
@@ -190,6 +201,7 @@ export class AuthCodeListener {
 
   private reject(error: Error): void {
     if (this.promiseRejecter) {
+      this.authorizationSettled = true
       this.promiseRejecter(error)
       this.promiseResolver = null
       this.promiseRejecter = null

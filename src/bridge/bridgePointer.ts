@@ -6,6 +6,7 @@ import { isENOENT } from '../utils/errors.js'
 import { getWorktreePathsPortable } from '../utils/getWorktreePathsPortable.js'
 import { lazySchema } from '../utils/lazySchema.js'
 import {
+  canonicalizePath,
   getProjectsDir,
   sanitizePath,
 } from '../utils/sessionStoragePortable.js'
@@ -73,6 +74,20 @@ export async function writeBridgePointer(
   }
 }
 
+/** Delete exactly the pointer file that failed validation. */
+async function clearBridgePointerFile(path: string): Promise<void> {
+  try {
+    await unlink(path)
+    logForDebugging(`[bridge:pointer] cleared ${path}`)
+  } catch (err: unknown) {
+    if (!isENOENT(err)) {
+      logForDebugging(`[bridge:pointer] clear failed: ${err}`, {
+        level: 'warn',
+      })
+    }
+  }
+}
+
 /**
  * Read the pointer and its age (ms since last write). Operates directly
  * and handles errors — no existence check (CLAUDE.md TOCTOU rule). Returns
@@ -98,14 +113,14 @@ export async function readBridgePointer(
   const parsed = BridgePointerSchema().safeParse(safeJsonParse(raw))
   if (!parsed.success) {
     logForDebugging(`[bridge:pointer] invalid schema, clearing: ${path}`)
-    await clearBridgePointer(dir)
+    await clearBridgePointerFile(path)
     return null
   }
 
   const ageMs = Math.max(0, Date.now() - mtimeMs)
   if (ageMs > BRIDGE_POINTER_TTL_MS) {
     logForDebugging(`[bridge:pointer] stale (>4h mtime), clearing: ${path}`)
-    await clearBridgePointer(dir)
+    await clearBridgePointerFile(path)
     return null
   }
 
@@ -129,11 +144,20 @@ export async function readBridgePointer(
 export async function readBridgePointerAcrossWorktrees(
   dir: string,
 ): Promise<{ pointer: BridgePointer & { ageMs: number }; dir: string } | null> {
-  // Fast path: current dir. Covers standalone bridge (always matches) and
-  // REPL bridge when no worktree mutation happened.
-  const here = await readBridgePointer(dir)
+  // Fast path: current dir. Try the lexical path first, then its canonical
+  // form so /var and /private/var both work on macOS.
+  const readWithCanonicalFallback = async (candidateDir: string) => {
+    const direct = await readBridgePointer(candidateDir)
+    if (direct) return { pointer: direct, dir: candidateDir }
+    const canonical = await canonicalizePath(candidateDir)
+    if (canonical === candidateDir) return null
+    const resolved = await readBridgePointer(canonical)
+    return resolved ? { pointer: resolved, dir: canonical } : null
+  }
+
+  const here = await readWithCanonicalFallback(dir)
   if (here) {
-    return { pointer: here, dir }
+    return here
   }
 
   // Fanout: scan worktree siblings. getWorktreePathsPortable has a 5s
@@ -158,8 +182,8 @@ export async function readBridgePointerAcrossWorktrees(
   // rare ones that have one. Promise.all → latency ≈ slowest single stat.
   const results = await Promise.all(
     candidates.map(async wt => {
-      const p = await readBridgePointer(wt)
-      return p ? { pointer: p, dir: wt } : null
+      const resolved = await readWithCanonicalFallback(wt)
+      return resolved
     }),
   )
 
@@ -188,17 +212,25 @@ export async function readBridgePointerAcrossWorktrees(
  * shut down clean previously.
  */
 export async function clearBridgePointer(dir: string): Promise<void> {
-  const path = getBridgePointerPath(dir)
+  const paths = new Set<string>([getBridgePointerPath(dir)])
   try {
-    await unlink(path)
-    logForDebugging(`[bridge:pointer] cleared ${path}`)
-  } catch (err: unknown) {
-    if (!isENOENT(err)) {
-      logForDebugging(`[bridge:pointer] clear failed: ${err}`, {
-        level: 'warn',
-      })
-    }
+    paths.add(getBridgePointerPath(await canonicalizePath(dir)))
+  } catch {
+    // lexical cleanup below remains available when canonicalization fails
   }
+
+  await Promise.all([...paths].map(async path => {
+    try {
+      await unlink(path)
+      logForDebugging(`[bridge:pointer] cleared ${path}`)
+    } catch (err: unknown) {
+      if (!isENOENT(err)) {
+        logForDebugging(`[bridge:pointer] clear failed: ${err}`, {
+          level: 'warn',
+        })
+      }
+    }
+  }))
 }
 
 function safeJsonParse(raw: string): unknown {

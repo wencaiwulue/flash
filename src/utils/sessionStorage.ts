@@ -1,9 +1,9 @@
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import type { Dirent } from 'fs'
-// Sync fs primitives for readFileTailSync — separate from fs/promises
-// imports above. Named (not wildcard) per CLAUDE.md style; no collisions
-// with the async-suffixed names.
+// Sync fs primitives for readFileTailSync and exclusive pre-lock creation —
+// separate from fs/promises imports above. Named (not wildcard) per CLAUDE.md
+// style; no collisions with the async-suffixed names.
 import { closeSync, fstatSync, openSync, readSync } from 'fs'
 import {
   appendFile as fsAppendFile,
@@ -94,6 +94,7 @@ import { getSettings_DEPRECATED } from './settings/settings.js'
 import { jsonParse, jsonStringify } from './slowOperations.js'
 import type { ContentReplacementRecord } from './toolResultStorage.js'
 import { validateUuid } from './uuid.js'
+import * as lockfile from './lockfile.js'
 
 // Cache MACRO.VERSION at module level to work around bun --define bug in async contexts
 // See: https://github.com/oven-sh/bun/issues/26168
@@ -457,8 +458,9 @@ function getProject(): Project {
         await project?.flush()
         try {
           project?.reAppendSessionMetadata()
-        } catch {
-          // Best-effort — don't let metadata re-append crash the cleanup
+        } catch (error) {
+          // Best-effort — don't let metadata re-append crash the cleanup.
+          logForDebugging(`Failed to re-append session metadata at exit: ${error}`)
         }
       })
       cleanupRegistered = true
@@ -529,6 +531,131 @@ export function setRemoteIngressUrlForTesting(url: string): void {
 }
 
 const REMOTE_FLUSH_INTERVAL_MS = 10
+
+const SESSION_FILE_LOCK_OPTIONS = {
+  retries: { retries: 5, minTimeout: 10, maxTimeout: 100 },
+  stale: 10000,
+} as const
+const sessionFileLocksHeld = new Set<string>()
+const pendingSessionFileSyncWrites = new Map<string, Array<() => void>>()
+
+function drainPendingSessionFileSyncWrites(filePath: string): void {
+  // A thunk can enqueue another synchronous write; keep draining in FIFO order
+  // until the file's queue is empty, without releasing the async holder's lock.
+  for (;;) {
+    const pending = pendingSessionFileSyncWrites.get(filePath)
+    if (!pending) return
+    pendingSessionFileSyncWrites.delete(filePath)
+    for (const write of pending) {
+      try {
+        write()
+      } catch (error) {
+        logForDebugging(`Failed deferred session metadata write: ${error}`, {
+          level: 'error',
+        })
+      }
+    }
+  }
+}
+
+async function ensureSessionFileExists(filePath: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
+  try {
+    await writeFile(filePath, '', { mode: 0o600, flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw error
+    }
+  }
+}
+
+/* eslint-disable custom-rules/no-sync-fs -- synchronous metadata lock creation */
+function ensureSessionFileExistsSync(filePath: string): void {
+  const fs = getFsImplementation()
+  fs.mkdirSync(dirname(filePath), { mode: 0o700 })
+  let fd: number | undefined
+  try {
+    fd = openSync(filePath, 'wx', 0o600)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw error
+    }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+/* eslint-enable custom-rules/no-sync-fs */
+
+async function withSessionFileLock<T>(
+  filePath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  await ensureSessionFileExists(filePath)
+  const release = await lockfile.lock(filePath, SESSION_FILE_LOCK_OPTIONS)
+  sessionFileLocksHeld.add(filePath)
+  try {
+    return await fn()
+  } finally {
+    // Deferred writes run at a safe point after the async read-modify-write,
+    // while this process still excludes every other lock-following writer.
+    drainPendingSessionFileSyncWrites(filePath)
+    try {
+      await release()
+    } finally {
+      sessionFileLocksHeld.delete(filePath)
+    }
+  }
+}
+
+const syncLockWaitArray = new Int32Array(new SharedArrayBuffer(4))
+
+// Sync metadata callers cannot await a lock. These retries block this process's
+// event loop, so keep critical sections small and the retry budget bounded.
+function withSessionFileLockSync(filePath: string, fn: () => void): void {
+  // An async operation in this process already owns the same lock. Recursing
+  // into lockSync would contend with ourselves, but executing inline could put
+  // an append between the async writer's truncate and positional rewrite.
+  // Defer the whole sync write to the end of that critical section instead.
+  // There is deliberately no read-after-write guarantee in the caller's stack;
+  // this preserves mutual exclusion without self-ELOCKED or RMW corruption.
+  if (sessionFileLocksHeld.has(filePath)) {
+    const pending = pendingSessionFileSyncWrites.get(filePath) ?? []
+    pending.push(fn)
+    pendingSessionFileSyncWrites.set(filePath, pending)
+    return
+  }
+  ensureSessionFileExistsSync(filePath)
+  let release: (() => void) | undefined
+  const retryOptions = SESSION_FILE_LOCK_OPTIONS.retries
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // proper-lockfile rejects retries in its sync API (ESYNC), so apply the
+      // same bounded backoff explicitly around one-attempt lockSync calls.
+      release = lockfile.lockSync(filePath, {
+        stale: SESSION_FILE_LOCK_OPTIONS.stale,
+        retries: 0,
+      })
+      break
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== 'ELOCKED' ||
+        attempt >= retryOptions.retries
+      ) {
+        throw error
+      }
+      const timeout = Math.min(
+        retryOptions.minTimeout * 2 ** attempt,
+        retryOptions.maxTimeout,
+      )
+      Atomics.wait(syncLockWaitArray, 0, 0, timeout)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    release!()
+  }
+}
 
 class Project {
   // Minimal cache for current session only (not all sessions)
@@ -633,14 +760,15 @@ class Project {
   }
 
   private async appendToFile(filePath: string, data: string): Promise<void> {
-    try {
-      await fsAppendFile(filePath, data, { mode: 0o600 })
-    } catch {
-      // Directory may not exist — some NFS-like filesystems return
-      // unexpected error codes, so don't discriminate on code.
-      await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-      await fsAppendFile(filePath, data, { mode: 0o600 })
-    }
+    await withSessionFileLock(filePath, async () => {
+      try {
+        await fsAppendFile(filePath, data, { mode: 0o600 })
+      } catch {
+        // Directory may not exist (race) — recreate and try again
+        await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
+        await fsAppendFile(filePath, data, { mode: 0o600 })
+      }
+    })
   }
 
   private async drainWriteQueue(): Promise<void> {
@@ -720,123 +848,131 @@ class Project {
    * external-writer concern — their caches are authoritative.
    */
   reAppendSessionMetadata(skipTitleRefresh = false): void {
-    if (!this.sessionFile) return
+    const sessionFile = this.sessionFile
+    if (!sessionFile) return
     const sessionId = getSessionId() as UUID
     if (!sessionId) return
 
-    // One sync tail read to refresh SDK-mutable fields. Same
-    // LITE_READ_BUF_SIZE window readLiteMetadata uses. Empty string on
-    // failure → extract returns null → cache is the only source of truth.
-    const tail = readFileTailSync(this.sessionFile)
+    withSessionFileLockSync(sessionFile, () => {
+      // Refresh and batch in one critical section so another writer cannot
+      // append a newer title/tag between the tail read and our replacement.
+      // Same LITE_READ_BUF_SIZE window readLiteMetadata uses. Empty string on
+      // failure → extract returns null → cache is the only source of truth.
+      const tail = readFileTailSync(sessionFile)
 
-    // Absorb any fresher SDK-written title/tag into our cache. If the SDK
-    // wrote while we had the session open, our cache is stale — the tail
-    // value is authoritative. If the tail has nothing (evicted or never
-    // written externally), the cache stands.
-    //
-    // Filter with startsWith to match only top-level JSONL entries (col 0)
-    // and not "type":"tag" appearing inside a nested tool_use input that
-    // happens to be JSON-serialized into a message.
-    const tailLines = tail.split('\n')
-    if (!skipTitleRefresh) {
-      const titleLine = tailLines.findLast(l =>
-        l.startsWith('{"type":"custom-title"'),
-      )
-      if (titleLine) {
-        const tailTitle = extractLastJsonStringField(titleLine, 'customTitle')
-        // `!== undefined` distinguishes no-match from empty-string match.
-        // renameSession rejects empty titles, but the CLI is defensive: an
-        // external writer with customTitle:"" should clear the cache so the
-        // re-append below skips it (instead of resurrecting a stale title).
-        if (tailTitle !== undefined) {
-          this.currentSessionTitle = tailTitle || undefined
+      // Absorb any fresher SDK-written title/tag into our cache. If the SDK
+      // wrote while we had the session open, our cache is stale — the tail
+      // value is authoritative. If the tail has nothing (evicted or never
+      // written externally), the cache stands.
+      //
+      // Filter with startsWith to match only top-level JSONL entries (col 0)
+      // and not "type":"tag" appearing inside a nested tool_use input that
+      // happens to be JSON-serialized into a message.
+      const tailLines = tail.split('\n')
+      if (!skipTitleRefresh) {
+        const titleLine = tailLines.findLast(l =>
+          l.startsWith('{"type":"custom-title"'),
+        )
+        if (titleLine) {
+          const tailTitle = extractLastJsonStringField(titleLine, 'customTitle')
+          // `!== undefined` distinguishes no-match from empty-string match.
+          // renameSession rejects empty titles, but the CLI is defensive: an
+          // external writer with customTitle:"" should clear the cache so the
+          // re-append below skips it (instead of resurrecting a stale title).
+          if (tailTitle !== undefined) {
+            this.currentSessionTitle = tailTitle || undefined
+          }
         }
       }
-    }
-    const tagLine = tailLines.findLast(l => l.startsWith('{"type":"tag"'))
-    if (tagLine) {
-      const tailTag = extractLastJsonStringField(tagLine, 'tag')
-      // Same: tagSession(id, null) writes `tag:""` to clear.
-      if (tailTag !== undefined) {
-        this.currentSessionTag = tailTag || undefined
+      const tagLine = tailLines.findLast(l => l.startsWith('{"type":"tag"'))
+      if (tagLine) {
+        const tailTag = extractLastJsonStringField(tagLine, 'tag')
+        // Same: tagSession(id, null) writes `tag:""` to clear.
+        if (tailTag !== undefined) {
+          this.currentSessionTag = tailTag || undefined
+        }
       }
-    }
 
-    // lastPrompt is re-appended so readLiteMetadata can show what the
-    // user was most recently doing. Written first so customTitle/tag/etc
-    // land closer to EOF (they're the more critical fields for tail reads).
-    if (this.currentSessionLastPrompt) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'last-prompt',
-        lastPrompt: this.currentSessionLastPrompt,
-        sessionId,
-      })
-    }
-    // Unconditional: cache was refreshed from tail above; re-append keeps
-    // the entry at EOF so compaction-pushed content doesn't evict it.
-    if (this.currentSessionTitle) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'custom-title',
-        customTitle: this.currentSessionTitle,
-        sessionId,
-      })
-    }
-    if (this.currentSessionTag) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'tag',
-        tag: this.currentSessionTag,
-        sessionId,
-      })
-    }
-    if (this.currentSessionAgentName) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'agent-name',
-        agentName: this.currentSessionAgentName,
-        sessionId,
-      })
-    }
-    if (this.currentSessionAgentColor) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'agent-color',
-        agentColor: this.currentSessionAgentColor,
-        sessionId,
-      })
-    }
-    if (this.currentSessionAgentSetting) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'agent-setting',
-        agentSetting: this.currentSessionAgentSetting,
-        sessionId,
-      })
-    }
-    if (this.currentSessionMode) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'mode',
-        mode: this.currentSessionMode,
-        sessionId,
-      })
-    }
-    if (this.currentSessionWorktree !== undefined) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'worktree-state',
-        worktreeSession: this.currentSessionWorktree,
-        sessionId,
-      })
-    }
-    if (
-      this.currentSessionPrNumber !== undefined &&
-      this.currentSessionPrUrl &&
-      this.currentSessionPrRepository
-    ) {
-      appendEntryToFile(this.sessionFile, {
-        type: 'pr-link',
-        sessionId,
-        prNumber: this.currentSessionPrNumber,
-        prUrl: this.currentSessionPrUrl,
-        prRepository: this.currentSessionPrRepository,
-        timestamp: new Date().toISOString(),
-      })
-    }
+      const entries: Record<string, unknown>[] = []
+      // lastPrompt is re-appended so readLiteMetadata can show what the
+      // user was most recently doing. Written first so customTitle/tag/etc
+      // land closer to EOF (they're the more critical fields for tail reads).
+      if (this.currentSessionLastPrompt) {
+        entries.push({
+          type: 'last-prompt',
+          lastPrompt: this.currentSessionLastPrompt,
+          sessionId,
+        })
+      }
+      // Unconditional: cache was refreshed from tail above; re-append keeps
+      // the entry at EOF so compaction-pushed content doesn't evict it.
+      if (this.currentSessionTitle) {
+        entries.push({
+          type: 'custom-title',
+          customTitle: this.currentSessionTitle,
+          sessionId,
+        })
+      }
+      if (this.currentSessionTag) {
+        entries.push({
+          type: 'tag',
+          tag: this.currentSessionTag,
+          sessionId,
+        })
+      }
+      if (this.currentSessionAgentName) {
+        entries.push({
+          type: 'agent-name',
+          agentName: this.currentSessionAgentName,
+          sessionId,
+        })
+      }
+      if (this.currentSessionAgentColor) {
+        entries.push({
+          type: 'agent-color',
+          agentColor: this.currentSessionAgentColor,
+          sessionId,
+        })
+      }
+      if (this.currentSessionAgentSetting) {
+        entries.push({
+          type: 'agent-setting',
+          agentSetting: this.currentSessionAgentSetting,
+          sessionId,
+        })
+      }
+      if (this.currentSessionMode) {
+        entries.push({
+          type: 'mode',
+          mode: this.currentSessionMode,
+          sessionId,
+        })
+      }
+      if (this.currentSessionWorktree !== undefined) {
+        entries.push({
+          type: 'worktree-state',
+          worktreeSession: this.currentSessionWorktree,
+          sessionId,
+        })
+      }
+      if (
+        this.currentSessionPrNumber !== undefined &&
+        this.currentSessionPrUrl &&
+        this.currentSessionPrRepository
+      ) {
+        entries.push({
+          type: 'pr-link',
+          sessionId,
+          prNumber: this.currentSessionPrNumber,
+          prUrl: this.currentSessionPrUrl,
+          prRepository: this.currentSessionPrRepository,
+          timestamp: new Date().toISOString(),
+        })
+      }
+
+      // Do not call appendEntryToFile here: it acquires the same sync lock.
+      appendEntriesToFileUnlocked(sessionFile, entries)
+    })
   }
 
   async flush(): Promise<void> {
@@ -870,83 +1006,107 @@ class Project {
    * positional write + truncate instead of rewriting the whole file.
    */
   async removeMessageByUuid(targetUuid: UUID): Promise<void> {
+    const sessionFile = this.sessionFile
+    if (sessionFile === null) return
+
+    // Flush before trackWrite: flush() waits for pendingWriteCount to reach
+    // zero, so entering trackWrite first would make this operation wait for
+    // itself. It also persists an already-queued target before we remove it.
+    try {
+      await this.flush()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      logForDebugging(`Failed to flush before tombstone removal: ${error}`, {
+        level: 'error',
+      })
+      return
+    }
+
     return this.trackWrite(async () => {
-      if (this.sessionFile === null) return
       try {
-        let fileSize = 0
-        const fh = await fsOpen(this.sessionFile, 'r+')
-        try {
-          const { size } = await fh.stat()
-          fileSize = size
-          if (size === 0) return
-
-          const chunkLen = Math.min(size, LITE_READ_BUF_SIZE)
-          const tailStart = size - chunkLen
-          const buf = Buffer.allocUnsafe(chunkLen)
-          const { bytesRead } = await fh.read(buf, 0, chunkLen, tailStart)
-          const tail = buf.subarray(0, bytesRead)
-
-          // Entries are serialized via JSON.stringify (no key-value
-          // whitespace). Search for the full `"uuid":"..."` pattern, not
-          // just the bare UUID, so we do not match the same value sitting
-          // in `parentUuid` of a child entry. UUIDs are pure ASCII so a
-          // byte-level search is correct.
-          const needle = `"uuid":"${targetUuid}"`
-          const matchIdx = tail.lastIndexOf(needle)
-
-          if (matchIdx >= 0) {
-            // 0x0a never appears inside a UTF-8 multi-byte sequence, so
-            // byte-scanning for line boundaries is safe even if the chunk
-            // starts mid-character.
-            const prevNl = tail.lastIndexOf(0x0a, matchIdx)
-            // If the preceding newline is outside our chunk and we did not
-            // read from the start of the file, the line is longer than the
-            // window - fall through to the slow path.
-            if (prevNl >= 0 || tailStart === 0) {
-              const lineStart = prevNl + 1 // 0 when prevNl === -1
-              const nextNl = tail.indexOf(0x0a, matchIdx + needle.length)
-              const lineEnd = nextNl >= 0 ? nextNl + 1 : bytesRead
-
-              const absLineStart = tailStart + lineStart
-              const afterLen = bytesRead - lineEnd
-              // Truncate first, then re-append the trailing lines. In the
-              // common case (target is the last entry) afterLen is 0 and
-              // this is a single ftruncate.
-              await fh.truncate(absLineStart)
-              if (afterLen > 0) {
-                await fh.write(tail, lineEnd, afterLen, absLineStart)
-              }
-              return
-            }
-          }
-        } finally {
-          await fh.close()
-        }
-
-        // Slow path: target was not in the last 64KB. Rare - requires many
-        // large entries to have landed between the write and the tombstone.
-        if (fileSize > MAX_TOMBSTONE_REWRITE_BYTES) {
-          logForDebugging(
-            `Skipping tombstone removal: session file too large (${formatFileSize(fileSize)})`,
-            { level: 'warn' },
-          )
-          return
-        }
-        const content = await readFile(this.sessionFile, { encoding: 'utf-8' })
-        const lines = content.split('\n').filter((line: string) => {
-          if (!line.trim()) return true
+        // Do not materialize a new transcript solely for a tombstone. The
+        // shared lock wrapper creates files for writers; this stat preserves
+        // the remover's existing file-absence no-op.
+        await stat(sessionFile)
+        await withSessionFileLock(sessionFile, async () => {
+          let fileSize = 0
+          const fh = await fsOpen(sessionFile, 'r+')
           try {
-            const entry = jsonParse(line)
-            return entry.uuid !== targetUuid
-          } catch {
-            return true // Keep malformed lines
+            const { size } = await fh.stat()
+            fileSize = size
+            if (size === 0) return
+
+            const chunkLen = Math.min(size, LITE_READ_BUF_SIZE)
+            const tailStart = size - chunkLen
+            const buf = Buffer.allocUnsafe(chunkLen)
+            const { bytesRead } = await fh.read(buf, 0, chunkLen, tailStart)
+            const tail = buf.subarray(0, bytesRead)
+
+            // Entries are serialized via JSON.stringify (no key-value
+            // whitespace). Search for the full `"uuid":"..."` pattern, not
+            // just the bare UUID, so we do not match the same value sitting
+            // in `parentUuid` of a child entry. UUIDs are pure ASCII so a
+            // byte-level search is correct.
+            const needle = `"uuid":"${targetUuid}"`
+            const matchIdx = tail.lastIndexOf(needle)
+
+            if (matchIdx >= 0) {
+              // 0x0a never appears inside a UTF-8 multi-byte sequence, so
+              // byte-scanning for line boundaries is safe even if the chunk
+              // starts mid-character.
+              const prevNl = tail.lastIndexOf(0x0a, matchIdx)
+              // If the preceding newline is outside our chunk and we did not
+              // read from the start of the file, the line is longer than the
+              // window - fall through to the slow path.
+              if (prevNl >= 0 || tailStart === 0) {
+                const lineStart = prevNl + 1 // 0 when prevNl === -1
+                const nextNl = tail.indexOf(0x0a, matchIdx + needle.length)
+                const lineEnd = nextNl >= 0 ? nextNl + 1 : bytesRead
+
+                const absLineStart = tailStart + lineStart
+                const afterLen = bytesRead - lineEnd
+                // Truncate first, then re-append the trailing lines. In the
+                // common case (target is the last entry) afterLen is 0 and
+                // this is a single ftruncate.
+                await fh.truncate(absLineStart)
+                if (afterLen > 0) {
+                  await fh.write(tail, lineEnd, afterLen, absLineStart)
+                }
+                return
+              }
+            }
+          } finally {
+            await fh.close()
           }
+
+          // Slow path: target was not in the last 64KB. Rare - requires many
+          // large entries to have landed between the write and the tombstone.
+          if (fileSize > MAX_TOMBSTONE_REWRITE_BYTES) {
+            logForDebugging(
+              `Skipping tombstone removal: session file too large (${formatFileSize(fileSize)})`,
+              { level: 'warn' },
+            )
+            return
+          }
+          const content = await readFile(sessionFile, { encoding: 'utf-8' })
+          const lines = content.split('\n').filter((line: string) => {
+            if (!line.trim()) return true
+            try {
+              const entry = jsonParse(line)
+              return entry.uuid !== targetUuid
+            } catch {
+              return true // Keep malformed lines
+            }
+          })
+          await writeFile(sessionFile, lines.join('\n'), {
+            encoding: 'utf8',
+          })
         })
-        await writeFile(this.sessionFile, lines.join('\n'), {
-          encoding: 'utf8',
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+        logForDebugging(`Failed to remove transcript message: ${error}`, {
+          level: 'error',
         })
-      } catch {
-        // Silently ignore errors - the file might not exist yet
       }
     })
   }
@@ -998,6 +1158,12 @@ class Project {
     startingParentUuid?: UUID | null,
     teamInfo?: { teamName?: string; agentName?: string },
   ) {
+    // Rebind before trackWrite starts: flush() waits for active writers, so
+    // doing this inside appendEntry/trackWrite would self-deadlock.
+    if (this.sessionFile !== null && this.sessionFile !== getTranscriptPath()) {
+      await this.flush()
+      this.sessionFile = getTranscriptPath()
+    }
     return this.trackWrite(async () => {
       let parentUuid: UUID | null = startingParentUuid ?? null
 
@@ -1597,6 +1763,10 @@ export async function hydrateRemoteSession(
     const remoteLogs =
       (await sessionIngress.getSessionLogs(sessionId, ingressUrl)) || []
 
+    // Persist locally queued writes before the authoritative replacement, and
+    // serialize truncation with every other transcript mutation.
+    await project.flush()
+
     // Ensure the project directory and session file exist
     const projectDir = getProjectDir(getOriginalCwd())
     await mkdir(projectDir, { recursive: true, mode: 0o700 })
@@ -1606,7 +1776,9 @@ export async function hydrateRemoteSession(
     // Replace local logs with remote logs. writeFile truncates, so no
     // unlink is needed; an empty remoteLogs array produces an empty file.
     const content = remoteLogs.map(e => jsonStringify(e) + '\n').join('')
-    await writeFile(sessionFile, content, { encoding: 'utf8', mode: 0o600 })
+    await withSessionFileLock(sessionFile, async () => {
+      await writeFile(sessionFile, content, { encoding: 'utf8', mode: 0o600 })
+    })
 
     logForDebugging(`Hydrated ${remoteLogs.length} entries from remote`)
     return remoteLogs.length > 0
@@ -1655,10 +1827,14 @@ export async function hydrateFromCCRv2InternalEvents(
     const projectDir = getProjectDir(getOriginalCwd())
     await mkdir(projectDir, { recursive: true, mode: 0o700 })
 
-    // Write foreground transcript
+    // Write foreground transcript after all writes queued before the fetch
+    // have reached disk. Replacement remains authoritative, not a merge.
+    await project.flush()
     const sessionFile = getTranscriptPathForSession(sessionId)
     const fgContent = events.map(e => jsonStringify(e.payload) + '\n').join('')
-    await writeFile(sessionFile, fgContent, { encoding: 'utf8', mode: 0o600 })
+    await withSessionFileLock(sessionFile, async () => {
+      await writeFile(sessionFile, fgContent, { encoding: 'utf8', mode: 0o600 })
+    })
 
     logForDebugging(
       `Hydrated ${events.length} foreground entries from CCR v2 internal events`,
@@ -1684,16 +1860,20 @@ export async function hydrateFromCCRv2InternalEvents(
           list.push(e.payload)
         }
 
-        // Write each agent's transcript to its own file
+        // Write each agent's transcript to its own file. Each replacement is
+        // independently flushed and locked; this is not a multi-file transaction.
         for (const [agentId, entries] of byAgent) {
+          await project.flush()
           const agentFile = getAgentTranscriptPath(asAgentId(agentId))
           await mkdir(dirname(agentFile), { recursive: true, mode: 0o700 })
           const agentContent = entries
             .map(p => jsonStringify(p) + '\n')
             .join('')
-          await writeFile(agentFile, agentContent, {
-            encoding: 'utf8',
-            mode: 0o600,
+          await withSessionFileLock(agentFile, async () => {
+            await writeFile(agentFile, agentContent, {
+              encoding: 'utf8',
+              mode: 0o600,
+            })
           })
         }
 
@@ -2464,18 +2644,28 @@ export async function fetchLogs(limit?: number): Promise<LogOption[]> {
  * Append an entry to a session file. Creates the parent dir if missing.
  */
 /* eslint-disable custom-rules/no-sync-fs -- sync callers (exit cleanup, materialize) */
+function appendEntriesToFileUnlocked(
+  fullPath: string,
+  entries: Record<string, unknown>[],
+): void {
+  if (entries.length === 0) return
+  const fs = getFsImplementation()
+  const data = entries.map(entry => jsonStringify(entry) + '\n').join('')
+  try {
+    fs.appendFileSync(fullPath, data, { mode: 0o600 })
+  } catch {
+    fs.mkdirSync(dirname(fullPath), { mode: 0o700 })
+    fs.appendFileSync(fullPath, data, { mode: 0o600 })
+  }
+}
+
 function appendEntryToFile(
   fullPath: string,
   entry: Record<string, unknown>,
 ): void {
-  const fs = getFsImplementation()
-  const line = jsonStringify(entry) + '\n'
-  try {
-    fs.appendFileSync(fullPath, line, { mode: 0o600 })
-  } catch {
-    fs.mkdirSync(dirname(fullPath), { mode: 0o700 })
-    fs.appendFileSync(fullPath, line, { mode: 0o600 })
-  }
+  withSessionFileLockSync(fullPath, () => {
+    appendEntriesToFileUnlocked(fullPath, [entry])
+  })
 }
 
 /**

@@ -11,13 +11,26 @@
  *
  * The imports below (envUtils, oauth constants, crypto, os) are already
  * evaluated by startupProfiler.ts at main.tsx:5, so they add no module-init
- * cost when keychainPrefetch.ts pulls this file in.
+ * cost when keychainPrefetch.ts pulls this file in. The debug logger is loaded
+ * lazily on marker-error paths only, never during startup module evaluation.
  */
 
+import { randomUUID } from 'crypto'
 import { createHash } from 'crypto'
 import { userInfo } from 'os'
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs'
+import { dirname, join } from 'path'
 import { getOauthConfig } from 'src/constants/oauth.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
+import { lockSync } from '../lockfile.js'
 import type { SecureStorageData } from './types.js'
 
 // Suffix distinguishing the OAuth credentials keychain entry from the legacy
@@ -69,7 +82,7 @@ export function getUsername(): string {
 export const KEYCHAIN_CACHE_TTL_MS = 30_000
 
 export const keychainCacheState: {
-  cache: { data: SecureStorageData | null; cachedAt: number } // cachedAt 0 = invalid
+  cache: { data: SecureStorageData | null; cachedAt: number; cacheVersion: string | null } // cachedAt 0 = invalid
   // Incremented on every cache invalidation. readAsync() captures this before
   // spawning and skips its cache write if a newer generation exists, preventing
   // a stale subprocess result from overwriting fresh data written by update().
@@ -79,15 +92,160 @@ export const keychainCacheState: {
   // a stale in-flight promise.
   readInFlight: Promise<SecureStorageData | null> | null
 } = {
-  cache: { data: null, cachedAt: 0 },
+  cache: { data: null, cachedAt: 0, cacheVersion: null },
   generation: 0,
   readInFlight: null,
 }
 
+export function getKeychainCacheVersionPath(): string {
+  return join(getClaudeConfigHomeDir(), '.keychain-cache-version.json')
+}
+
+function logMarkerFailure(operation: string, error: unknown): void {
+  try {
+    // Keep debug.js and its transitive imports out of the startup prefetch path.
+    const { logForDebugging } = require('../debug.js') as typeof import('../debug.js')
+    const code = (error as { code?: unknown }).code
+    const suffix = typeof code === 'string' ? ` (${code})` : ''
+    // Log only the operation and filesystem code, never credential contents.
+    logForDebugging(`[keychain] ${operation} failed${suffix}`, { level: 'warn' })
+  } catch {
+    // Marker diagnostics are best-effort too.
+  }
+}
+
+const keychainMarkerLockWaitArray = new Int32Array(new SharedArrayBuffer(4))
+
+function acquireKeychainMarkerLock(
+  marker: string,
+  retries: number,
+): () => void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return lockSync(marker, { stale: 10_000, retries: 0 })
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== 'ELOCKED' ||
+        attempt >= retries
+      ) {
+        throw error
+      }
+      Atomics.wait(keychainMarkerLockWaitArray, 0, 0, 10 * 2 ** attempt)
+    }
+  }
+}
+
+export function readKeychainCacheVersion(): string | null {
+  try {
+    const marker = JSON.parse(readFileSync(getKeychainCacheVersionPath(), 'utf8'))
+    return typeof marker.version === 'string' && marker.version.length > 0
+      ? marker.version
+      : null
+  } catch {
+    return null
+  }
+}
+
+export function ensureKeychainCacheVersion(): string | null {
+  const existing = readKeychainCacheVersion()
+  if (existing) return existing
+
+  const marker = getKeychainCacheVersionPath()
+  const temporary = `${marker}.tmp-${process.pid}-${randomUUID()}`
+  try {
+    mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
+    const version = randomUUID()
+    writeFileSync(temporary, JSON.stringify({ version }), {
+      mode: 0o600,
+      flag: 'wx',
+    })
+    try {
+      linkSync(temporary, marker)
+      return version
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') return null
+
+      // Serialize the re-read and repair with touchKeychainCacheVersion. The
+      // re-read must happen inside the lock: otherwise a paused repair can
+      // overwrite a newer invalidation published after its unlocked read.
+      // Bounded retries let concurrent repairs adopt the winner; failure
+      // degrades to real keychain reads rather than throwing from read paths.
+      const release = acquireKeychainMarkerLock(marker, 5)
+      try {
+        const current = readKeychainCacheVersion()
+        if (current) return current
+        renameSync(temporary, marker)
+        return version
+      } finally {
+        release()
+      }
+    }
+  } catch {
+    return null
+  } finally {
+    try {
+      unlinkSync(temporary)
+    } catch {
+      // The temporary file may not have been created or may already be gone.
+    }
+  }
+}
+
+export function touchKeychainCacheVersion(): void {
+  let temporary: string | null = null
+  let release: (() => void) | null = null
+  try {
+    const marker = getKeychainCacheVersionPath()
+    // proper-lockfile requires its target to exist. First creation needs no
+    // repair/touch serialization; an existing marker is locked before write+
+    // rename so it cannot overtake or overwrite a concurrent repair section.
+    if (existsSync(marker)) {
+      release = acquireKeychainMarkerLock(marker, 0)
+    }
+    temporary = `${marker}.tmp-${process.pid}-${randomUUID()}`
+    writeFileSync(temporary, JSON.stringify({ version: randomUUID() }), {
+      mode: 0o600,
+      flag: 'wx',
+    })
+    renameSync(temporary, marker)
+  } catch (error) {
+    // Cross-process invalidation is best-effort; local storage must continue.
+    logMarkerFailure('cache-version marker update', error)
+  } finally {
+    if (release) {
+      try {
+        release()
+      } catch (error) {
+        logMarkerFailure('cache-version marker unlock', error)
+      }
+    }
+    if (temporary) {
+      try {
+        unlinkSync(temporary)
+      } catch {
+        // The temp was renamed or was never created.
+      }
+    }
+  }
+}
+
+export function isKeychainCacheVersionCurrent(cachedVersion: string | null): boolean {
+  return cachedVersion !== null && readKeychainCacheVersion() === cachedVersion
+}
+
 export function clearKeychainCache(): void {
-  keychainCacheState.cache = { data: null, cachedAt: 0 }
-  keychainCacheState.generation++
-  keychainCacheState.readInFlight = null
+  let currentVersion: string | null = null
+  try {
+    // Touch first to signal other processes, but never skip local invalidation.
+    touchKeychainCacheVersion()
+    currentVersion = readKeychainCacheVersion()
+  } catch (error) {
+    logMarkerFailure('cache invalidation', error)
+  } finally {
+    keychainCacheState.cache = { data: null, cachedAt: 0, cacheVersion: currentVersion }
+    keychainCacheState.generation++
+    keychainCacheState.readInFlight = null
+  }
 }
 
 /**
@@ -107,5 +265,9 @@ export function primeKeychainCacheFromPrefetch(stdout: string | null): void {
       return
     }
   }
-  keychainCacheState.cache = { data, cachedAt: Date.now() }
+  keychainCacheState.cache = {
+    data,
+    cachedAt: Date.now(),
+    cacheVersion: ensureKeychainCacheVersion(),
+  }
 }
