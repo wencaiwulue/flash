@@ -1,0 +1,1430 @@
+entries:
+  - id: setting:allowManagedPermissionRulesOnly
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/permissions/BashPermissionRequest/bashToolUseOptions.tsx
+      - src/components/permissions/FilePermissionDialog/permissionOptions.tsx
+      - src/components/permissions/PowerShellPermissionRequest/powershellToolUseOptions.tsx
+      - src/components/permissions/SkillPermissionRequest/SkillPermissionRequest.tsx
+      - src/utils/permissions/permissions.ts
+      - src/utils/permissions/permissionsLoader.ts
+    acceptanceScenarios:
+      - permission-allow-success
+      - managed-permission-success
+      - permission-denied-failure
+      - invalid-rule-failure
+    externalEvidence: none
+    owningSpec: upstream-security-execution
+  - id: setting:autoMode
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/cli/handlers/autoMode.ts
+      - src/components/PromptInput/PromptInput.tsx
+      - src/components/permissions/ExitPlanModePermissionRequest/ExitPlanModePermissionRequest.tsx
+      - src/components/permissions/rules/PermissionRuleList.tsx
+      - src/components/permissions/rules/RecentDenialsTab.tsx
+      - src/hooks/useCanUseTool.tsx
+      - src/hooks/useReplBridge.tsx
+      - src/main.tsx
+      - src/services/api/claude.ts
+      - src/services/api/promptCacheBreakDetection.ts
+      - src/services/mcp/vscodeSdkMcp.ts
+      - src/tools/ExitPlanModeTool/ExitPlanModeV2Tool.ts
+      - src/utils/attachments.ts
+      - src/utils/permissions/autoModeState.ts
+      - src/utils/permissions/bypassPermissionsKillswitch.ts
+      - src/utils/permissions/permissionSetup.ts
+      - src/utils/permissions/permissions.ts
+      - src/utils/permissions/yoloClassifier.ts
+      - src/utils/settings/settings.ts
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:autoMode.allow
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:autoMode.classifyAllShell
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:autoMode.environment
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/permissions/yoloClassifier.ts
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:autoMode.hard_deny
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:autoMode.soft_deny
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:bashEditDiffEnabled
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:bashOutputMaxChars
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:browserExternalPageTools
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - browser-tool-success
+      - external-navigation-success
+      - external-navigation-failure
+      - disabled-tool-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:defaultShell
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/frontmatterParser.ts
+      - src/utils/hooks.ts
+      - src/utils/processUserInput/processBashCommand.tsx
+      - src/utils/promptShellExecution.ts
+      - src/utils/shell/resolveDefaultShell.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:diffTool
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/FileEditToolDiff.tsx
+      - src/components/Settings/Config.tsx
+      - src/hooks/useDiffInIDE.ts
+      - src/utils/config.ts
+      - src/utils/ide.ts
+    acceptanceScenarios:
+      - allowed-execution-success
+      - managed-policy-success
+      - deny-no-execution-failure
+      - cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:disableAutoMode
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/permissions/permissionSetup.ts
+      - src/utils/settings/settings.ts
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:disableBrowserExternalNavigation
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - browser-tool-success
+      - external-navigation-success
+      - external-navigation-failure
+      - disabled-tool-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:disableMobileSimulatorTools
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - browser-tool-success
+      - external-navigation-success
+      - external-navigation-failure
+      - disabled-tool-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:disableSideloadFlags
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - allowed-execution-success
+      - managed-policy-success
+      - deny-no-execution-failure
+      - cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:permissions
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/QueryEngine.ts
+      - src/bootstrap/state.ts
+      - src/bridge/bridgeApi.ts
+      - src/bridge/bridgeMain.ts
+      - src/bridge/bridgeMessaging.ts
+      - src/bridge/bridgePermissionCallbacks.ts
+      - src/bridge/initReplBridge.ts
+      - src/bridge/remoteBridgeCore.ts
+      - src/bridge/replBridge.ts
+      - src/bridge/trustedDevice.ts
+      - src/cli/handlers/autoMode.ts
+      - src/cli/print.ts
+      - src/cli/structuredIO.ts
+      - src/cli/up.ts
+      - src/cli/update.ts
+      - src/commands.ts
+      - src/commands/add-dir/add-dir.tsx
+      - src/commands/add-dir/validation.ts
+      - src/commands/install-github-app/install-github-app.tsx
+      - src/commands/login/login.tsx
+      - src/commands/permissions/index.ts
+      - src/commands/permissions/permissions.tsx
+      - src/commands/plan/plan.tsx
+      - src/commands/plugin/PluginErrors.tsx
+      - src/components/AutoModeOptInDialog.tsx
+      - src/components/AutoUpdater.tsx
+      - src/components/BypassPermissionsModeDialog.tsx
+      - src/components/ClaudeCodeHint/PluginHintMenu.tsx
+      - src/components/DesktopUpsell/DesktopUpsellStartup.tsx
+      - src/components/EffortCallout.tsx
+      - src/components/FullscreenLayout.tsx
+      - src/components/GlobalSearchDialog.tsx
+      - src/components/LspRecommendation/LspRecommendationMenu.tsx
+      - src/components/ManagedSettingsSecurityDialog/ManagedSettingsSecurityDialog.tsx
+      - src/components/Messages.tsx
+      - src/components/PromptInput/PromptInput.tsx
+      - src/components/PromptInput/PromptInputFooterLeftSide.tsx
+      - src/components/RemoteCallout.tsx
+      - src/components/SessionPreview.tsx
+      - src/components/Settings/Config.tsx
+      - src/components/ShowInIDEPrompt.tsx
+      - src/components/StatusLine.tsx
+      - src/components/TrustDialog/TrustDialog.tsx
+      - src/components/TrustDialog/utils.ts
+      - src/components/design-system/Pane.tsx
+      - src/components/hooks/PromptDialog.tsx
+      - src/components/permissions/AskUserQuestionPermissionRequest/SubmitQuestionsView.tsx
+      - src/components/permissions/BashPermissionRequest/BashPermissionRequest.tsx
+      - src/components/permissions/BashPermissionRequest/bashToolUseOptions.tsx
+      - src/components/permissions/ComputerUseApproval/ComputerUseApproval.tsx
+      - src/components/permissions/ExitPlanModePermissionRequest/ExitPlanModePermissionRequest.tsx
+      - src/components/permissions/FallbackPermissionRequest.tsx
+      - src/components/permissions/FilePermissionDialog/permissionOptions.tsx
+      - src/components/permissions/FilePermissionDialog/useFilePermissionDialog.ts
+      - src/components/permissions/FilePermissionDialog/usePermissionHandler.ts
+      - src/components/permissions/PermissionDecisionDebugInfo.tsx
+      - src/components/permissions/PermissionExplanation.tsx
+      - src/components/permissions/PermissionRequest.tsx
+      - src/components/permissions/PermissionRuleExplanation.tsx
+      - src/components/permissions/PowerShellPermissionRequest/PowerShellPermissionRequest.tsx
+      - src/components/permissions/PowerShellPermissionRequest/powershellToolUseOptions.tsx
+      - src/components/permissions/SkillPermissionRequest/SkillPermissionRequest.tsx
+      - src/components/permissions/WebFetchPermissionRequest/WebFetchPermissionRequest.tsx
+      - src/components/permissions/hooks.ts
+      - src/components/permissions/rules/AddPermissionRules.tsx
+      - src/components/permissions/rules/PermissionRuleDescription.tsx
+      - src/components/permissions/rules/PermissionRuleInput.tsx
+      - src/components/permissions/rules/PermissionRuleList.tsx
+      - src/components/permissions/rules/RemoveWorkspaceDirectory.tsx
+      - src/components/permissions/shellPermissionHelpers.tsx
+      - src/components/sandbox/SandboxOverridesTab.tsx
+      - src/components/sandbox/SandboxSettings.tsx
+      - src/components/teams/TeamsDialog.tsx
+      - src/context.ts
+      - src/coordinator/coordinatorMode.ts
+      - src/entrypoints/init.ts
+      - src/entrypoints/mcp.ts
+      - src/external-stubs/computer-use-native.ts
+      - src/hooks/notifs/useAutoModeUnavailableNotification.ts
+      - src/hooks/toolPermission/PermissionContext.ts
+      - src/hooks/toolPermission/handlers/coordinatorHandler.ts
+      - src/hooks/toolPermission/handlers/interactiveHandler.ts
+      - src/hooks/toolPermission/handlers/swarmWorkerHandler.ts
+      - src/hooks/useCanUseTool.tsx
+      - src/hooks/useCancelRequest.ts
+      - src/hooks/useDiffInIDE.ts
+      - src/hooks/useDirectConnect.ts
+      - src/hooks/useInboxPoller.ts
+      - src/hooks/useOfficialMarketplaceNotification.tsx
+      - src/hooks/usePromptsFromClaudeInChrome.tsx
+      - src/hooks/useRemoteSession.ts
+      - src/hooks/useReplBridge.tsx
+      - src/hooks/useSSHSession.ts
+      - src/hooks/useSwarmPermissionPoller.ts
+      - src/ink/render-node-to-output.ts
+      - src/interactiveHelpers.tsx
+      - src/main.tsx
+      - src/migrations/migrateBypassPermissionsAcceptedToSettings.ts
+      - src/migrations/resetAutoModeOptInForDefaultOffer.ts
+      - src/open-runner/protocol.ts
+      - src/screens/REPL.tsx
+      - src/server/createDirectConnectSession.ts
+      - src/server/server.ts
+      - src/server/sessionManager.ts
+      - src/services/PromptSuggestion/speculation.ts
+      - src/services/SessionMemory/sessionMemory.ts
+      - src/services/SessionMemory/sessionMemoryUtils.ts
+      - src/services/api/adminRequests.ts
+      - src/services/api/claude.ts
+      - src/services/api/logging.ts
+      - src/services/api/promptCacheBreakDetection.ts
+      - src/services/autoDream/autoDream.ts
+      - src/services/compact/sessionMemoryCompact.ts
+      - src/services/mcp/channelPermissions.ts
+      - src/services/mcp/client.ts
+      - src/services/mcp/config.ts
+      - src/services/mcp/utils.ts
+      - src/services/oauth/auth-code-listener.ts
+      - src/services/remoteManagedSettings/index.ts
+      - src/services/tips/tipRegistry.ts
+      - src/services/tools/toolExecution.ts
+      - src/services/tools/toolHooks.ts
+      - src/setup.ts
+      - src/skills/bundled/skillify.ts
+      - src/skills/bundledSkills.ts
+      - src/ssh/SSHSessionManager.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/state/AppState.tsx
+      - src/state/AppStateStore.ts
+      - src/state/onChangeAppState.ts
+      - src/tools.ts
+      - src/tools/AgentTool/AgentTool.tsx
+      - src/tools/AgentTool/agentToolUtils.ts
+      - src/tools/AgentTool/built-in/claudeCodeGuideAgent.ts
+      - src/tools/AgentTool/loadAgentsDir.ts
+      - src/tools/AgentTool/runAgent.ts
+      - src/tools/AskUserQuestionTool/AskUserQuestionTool.tsx
+      - src/tools/BashTool/BashTool.tsx
+      - src/tools/BashTool/bashCommandHelpers.ts
+      - src/tools/BashTool/bashPermissions.ts
+      - src/tools/BashTool/bashSecurity.ts
+      - src/tools/BashTool/modeValidation.ts
+      - src/tools/BashTool/pathValidation.ts
+      - src/tools/BashTool/prompt.ts
+      - src/tools/BashTool/readOnlyValidation.ts
+      - src/tools/BashTool/sedValidation.ts
+      - src/tools/BashTool/utils.ts
+      - src/tools/ConfigTool/ConfigTool.ts
+      - src/tools/ConfigTool/prompt.ts
+      - src/tools/EnterPlanModeTool/EnterPlanModeTool.ts
+      - src/tools/EnterPlanModeTool/UI.tsx
+      - src/tools/ExitPlanModeTool/ExitPlanModeV2Tool.ts
+      - src/tools/ExitPlanModeTool/UI.tsx
+      - src/tools/ExitPlanModeTool/prompt.ts
+      - src/tools/FileEditTool/FileEditTool.ts
+      - src/tools/FileReadTool/FileReadTool.ts
+      - src/tools/FileWriteTool/FileWriteTool.ts
+      - src/tools/GlobTool/GlobTool.ts
+      - src/tools/GrepTool/GrepTool.ts
+      - src/tools/GrepTool/prompt.ts
+      - src/tools/LSPTool/LSPTool.ts
+      - src/tools/MCPTool/MCPTool.ts
+      - src/tools/McpAuthTool/McpAuthTool.ts
+      - src/tools/NotebookEditTool/NotebookEditTool.ts
+      - src/tools/PowerShellTool/PowerShellTool.tsx
+      - src/tools/PowerShellTool/modeValidation.ts
+      - src/tools/PowerShellTool/pathValidation.ts
+      - src/tools/PowerShellTool/powershellPermissions.ts
+      - src/tools/SendMessageTool/SendMessageTool.ts
+      - src/tools/SkillTool/SkillTool.ts
+      - src/tools/SyntheticOutputTool/SyntheticOutputTool.ts
+      - src/tools/TungstenTool/TungstenTool.ts
+      - src/tools/WebFetchTool/WebFetchTool.ts
+      - src/tools/WebSearchTool/WebSearchTool.ts
+      - src/tools/WorkflowTool/WorkflowPermissionRequest.ts
+      - src/tools/WorkflowTool/WorkflowTool.ts
+      - src/tools/WorkflowTool/createWorkflowCommand.ts
+      - src/tools/shared/spawnMultiAgent.ts
+      - src/utils/Shell.ts
+      - src/utils/api.ts
+      - src/utils/attachments.ts
+      - src/utils/autoModeDenials.ts
+      - src/utils/autoUpdater.ts
+      - src/utils/bash/ShellSnapshot.ts
+      - src/utils/bash/ast.ts
+      - src/utils/caCertsConfig.ts
+      - src/utils/classifierApprovals.ts
+      - src/utils/classifierApprovalsHook.ts
+      - src/utils/claudeInChrome/chromeNativeHost.ts
+      - src/utils/claudeInChrome/prompt.ts
+      - src/utils/claudemd.ts
+      - src/utils/computerUse/wrapper.tsx
+      - src/utils/config.ts
+      - src/utils/conversationRecovery.ts
+      - src/utils/doctorContextWarnings.ts
+      - src/utils/doctorDiagnostic.ts
+      - src/utils/file.ts
+      - src/utils/fileHistory.ts
+      - src/utils/forkedAgent.ts
+      - src/utils/fsOperations.ts
+      - src/utils/glob.ts
+      - src/utils/hooks.ts
+      - src/utils/hooks/execAgentHook.ts
+      - src/utils/ide.ts
+      - src/utils/inProcessTeammateHelpers.ts
+      - src/utils/markdownConfigLoader.ts
+      - src/utils/messageQueueManager.ts
+      - src/utils/messages.ts
+      - src/utils/model/agent.ts
+      - src/utils/model/model.ts
+      - src/utils/nativeInstaller/installer.ts
+      - src/utils/permissions/PermissionMode.ts
+      - src/utils/permissions/PermissionResult.ts
+      - src/utils/permissions/PermissionRule.ts
+      - src/utils/permissions/PermissionUpdate.ts
+      - src/utils/permissions/PermissionUpdateSchema.ts
+      - src/utils/permissions/bashClassifier.ts
+      - src/utils/permissions/filesystem.ts
+      - src/utils/permissions/getNextPermissionMode.ts
+      - src/utils/permissions/permissionSetup.ts
+      - src/utils/permissions/permissions.ts
+      - src/utils/permissions/permissionsLoader.ts
+      - src/utils/permissions/shadowedRuleDetection.ts
+      - src/utils/permissions/yoloClassifier.ts
+      - src/utils/plugins/pluginDirectories.ts
+      - src/utils/plugins/zipCache.ts
+      - src/utils/powershell/dangerousCmdlets.ts
+      - src/utils/processUserInput/processSlashCommand.tsx
+      - src/utils/processUserInput/processTextPrompt.ts
+      - src/utils/processUserInput/processUserInput.ts
+      - src/utils/promptShellExecution.ts
+      - src/utils/queryHelpers.ts
+      - src/utils/sandbox/sandbox-adapter.ts
+      - src/utils/sdkQuery.ts
+      - src/utils/sdkRemoteControl.ts
+      - src/utils/sessionStart.ts
+      - src/utils/sessionState.ts
+      - src/utils/settings/applySettingsChange.ts
+      - src/utils/settings/permissionValidation.ts
+      - src/utils/settings/settings.ts
+      - src/utils/settings/toolValidationConfig.ts
+      - src/utils/settings/validateEditTool.ts
+      - src/utils/settings/validation.ts
+      - src/utils/settings/validationTips.ts
+      - src/utils/shell/readOnlyCommandValidation.ts
+      - src/utils/status.tsx
+      - src/utils/swarm/backends/InProcessBackend.ts
+      - src/utils/swarm/backends/PaneBackendExecutor.ts
+      - src/utils/swarm/inProcessRunner.ts
+      - src/utils/swarm/leaderPermissionBridge.ts
+      - src/utils/swarm/permissionSync.ts
+      - src/utils/swarm/spawnUtils.ts
+      - src/utils/swarm/teamHelpers.ts
+      - src/utils/swarm/teammateInit.ts
+      - src/utils/task/diskOutput.ts
+      - src/utils/teleport.tsx
+    acceptanceScenarios:
+      - permission-allow-success
+      - managed-permission-success
+      - permission-denied-failure
+      - invalid-rule-failure
+    externalEvidence: none
+    owningSpec: upstream-security-execution
+  - id: setting:permissions.blockReadsOutsideWorkingDirectories
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: none
+    owningSpec: upstream-security-execution
+  - id: setting:permissions.disableAutoMode
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: none
+    owningSpec: upstream-security-execution
+  - id: setting:processWrapper
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - process-wrapper-success
+      - resource-limit-success
+      - wrapper-failure
+      - memory-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:respectGitignore
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/Settings/Config.tsx
+      - src/hooks/fileSuggestions.ts
+      - src/utils/config.ts
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:respondToBashCommands
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/bridge/bridgeMain.ts
+      - src/bridge/bridgeUI.ts
+      - src/bridge/replBridge.ts
+      - src/bridge/sessionRunner.ts
+      - src/bridge/workSecret.ts
+      - src/cli/print.ts
+      - src/cli/structuredIO.ts
+      - src/cli/up.ts
+      - src/commands.ts
+      - src/commands/add-dir/add-dir.tsx
+      - src/commands/init.ts
+      - src/commands/sandbox-toggle/index.ts
+      - src/commands/sandbox-toggle/sandbox-toggle.tsx
+      - src/components/BypassPermissionsModeDialog.tsx
+      - src/components/FallbackToolUseErrorMessage.tsx
+      - src/components/LogoV2/LogoV2.tsx
+      - src/components/PromptInput/SandboxPromptFooterHint.tsx
+      - src/components/SandboxViolationExpandedView.tsx
+      - src/components/design-system/Pane.tsx
+      - src/components/permissions/BashPermissionRequest/BashPermissionRequest.tsx
+      - src/components/permissions/PermissionDecisionDebugInfo.tsx
+      - src/components/permissions/PowerShellPermissionRequest/powershellToolUseOptions.tsx
+      - src/components/permissions/SandboxPermissionRequest.tsx
+      - src/components/permissions/hooks.ts
+      - src/components/permissions/rules/AddPermissionRules.tsx
+      - src/components/sandbox/SandboxConfigTab.tsx
+      - src/components/sandbox/SandboxDependenciesTab.tsx
+      - src/components/sandbox/SandboxDoctorSection.tsx
+      - src/components/sandbox/SandboxOverridesTab.tsx
+      - src/components/sandbox/SandboxSettings.tsx
+      - src/entrypoints/init.ts
+      - src/external-stubs/claude-for-chrome-mcp.ts
+      - src/hooks/toolPermission/permissionLogging.ts
+      - src/hooks/useInboxPoller.ts
+      - src/hooks/useSwarmPermissionPoller.ts
+      - src/main.tsx
+      - src/screens/REPL.tsx
+      - src/services/internalLogging.ts
+      - src/services/tools/toolExecution.ts
+      - src/setup.ts
+      - src/skills/bundled/scheduleRemoteAgents.ts
+      - src/state/AppStateStore.ts
+      - src/tools/AgentTool/prompt.ts
+      - src/tools/BashTool/BashTool.tsx
+      - src/tools/BashTool/BashToolResultMessage.tsx
+      - src/tools/BashTool/bashPermissions.ts
+      - src/tools/BashTool/prompt.ts
+      - src/tools/BashTool/readOnlyValidation.ts
+      - src/tools/BashTool/shouldUseSandbox.ts
+      - src/tools/MonitorTool/MonitorTool.ts
+      - src/tools/PowerShellTool/PowerShellTool.tsx
+      - src/tools/PowerShellTool/gitSafety.ts
+      - src/tools/PowerShellTool/pathValidation.ts
+      - src/tools/WebFetchTool/preapproved.ts
+      - src/upstreamproxy/upstreamproxy.ts
+      - src/utils/Shell.ts
+      - src/utils/attachments.ts
+      - src/utils/bash/ast.ts
+      - src/utils/commitAttribution.ts
+      - src/utils/doctorContextWarnings.ts
+      - src/utils/doctorDiagnostic.ts
+      - src/utils/git.ts
+      - src/utils/hooks.ts
+      - src/utils/hooks/execHttpHook.ts
+      - src/utils/hooks/ssrfGuard.ts
+      - src/utils/inProcessTeammateHelpers.ts
+      - src/utils/permissions/dangerousPatterns.ts
+      - src/utils/permissions/filesystem.ts
+      - src/utils/permissions/pathValidation.ts
+      - src/utils/permissions/permissions.ts
+      - src/utils/permissions/shadowedRuleDetection.ts
+      - src/utils/permissions/yoloClassifier.ts
+      - src/utils/processUserInput/processBashCommand.tsx
+      - src/utils/proxy.ts
+      - src/utils/sandbox/sandbox-adapter.ts
+      - src/utils/sandbox/sandbox-ui-utils.ts
+      - src/utils/settings/settings.ts
+      - src/utils/shell/bashProvider.ts
+      - src/utils/shell/powershellProvider.ts
+      - src/utils/shell/shellProvider.ts
+      - src/utils/status.tsx
+      - src/utils/swarm/permissionSync.ts
+      - src/utils/task/diskOutput.ts
+      - src/utils/teammateMailbox.ts
+      - src/utils/teleport.tsx
+      - src/utils/teleport/api.ts
+      - src/utils/tempfile.ts
+    acceptanceScenarios:
+      - allowed-execution-success
+      - managed-policy-success
+      - deny-no-execution-failure
+      - cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.allowAppleEvents
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - allowed-execution-success
+      - managed-policy-success
+      - deny-no-execution-failure
+      - cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.allowNestedUserNamespaces
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - allowed-execution-success
+      - managed-policy-success
+      - deny-no-execution-failure
+      - cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.bwrapPath
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - credential-injection-success
+      - credential-file-success
+      - plaintext-injection-failure
+      - credential-leak-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.allowPlaintextInject
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - credential-injection-success
+      - credential-file-success
+      - plaintext-injection-failure
+      - credential-leak-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.awsPairs
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - credential-injection-success
+      - credential-file-success
+      - plaintext-injection-failure
+      - credential-leak-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.envVars
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - credential-injection-success
+      - credential-file-success
+      - plaintext-injection-failure
+      - credential-leak-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.files
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - credential-injection-success
+      - credential-file-success
+      - plaintext-injection-failure
+      - credential-leak-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.sigv4
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - sigv4-signing-success
+      - presign-success
+      - unsigned-request-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.sigv4.presigned
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - sigv4-signing-success
+      - presign-success
+      - unsigned-request-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.sigv4.sigv4a
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - sigv4-signing-success
+      - presign-success
+      - unsigned-request-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.credentials.sigv4.streaming
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - sigv4-signing-success
+      - presign-success
+      - unsigned-request-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.filesystem
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/sandbox/sandbox-adapter.ts
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.filesystem.disabled
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/sandbox/sandbox-adapter.ts
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network.allowMachLookup
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network.deniedDomains
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network.strictAllowlist
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network.tlsTerminate
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network.tlsTerminate.caCertPath
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.network.tlsTerminate.caKeyPath
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:sandbox.socatPath
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:skipAutoPermissionPrompt
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/AutoModeOptInDialog.tsx
+      - src/migrations/resetAutoModeOptInForDefaultOffer.ts
+      - src/utils/permissions/permissionSetup.ts
+      - src/utils/settings/settings.ts
+    acceptanceScenarios:
+      - permission-allow-success
+      - managed-permission-success
+      - permission-denied-failure
+      - invalid-rule-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:skipDangerousModePermissionPrompt
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/BypassPermissionsModeDialog.tsx
+      - src/migrations/migrateBypassPermissionsAcceptedToSettings.ts
+      - src/services/mcp/utils.ts
+      - src/utils/settings/settings.ts
+    acceptanceScenarios:
+      - permission-allow-success
+      - managed-permission-success
+      - permission-denied-failure
+      - invalid-rule-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:skipWebFetchPreflight
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/main.tsx
+      - src/tools/WebFetchTool/utils.ts
+    acceptanceScenarios:
+      - allowed-execution-success
+      - managed-policy-success
+      - deny-no-execution-failure
+      - cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: setting:useAutoModeDuringPlan
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/Settings/Config.tsx
+      - src/utils/permissions/permissionSetup.ts
+      - src/utils/settings/settings.ts
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:worktree
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/bootstrap/state.ts
+      - src/bridge/bridgeMain.ts
+      - src/bridge/bridgePointer.ts
+      - src/bridge/bridgeUI.ts
+      - src/cli/bgArgs.ts
+      - src/cli/print.ts
+      - src/commands/autofix-pr/index.ts
+      - src/commands/clear/conversation.ts
+      - src/commands/exit/exit.tsx
+      - src/commands/ide/ide.tsx
+      - src/commands/init.ts
+      - src/commands/resume/resume.tsx
+      - src/components/LogSelector.tsx
+      - src/components/StatusLine.tsx
+      - src/components/WorktreeExitDialog.tsx
+      - src/components/teams/TeamsDialog.tsx
+      - src/dialogLaunchers.tsx
+      - src/entrypoints/cli.tsx
+      - src/hooks/fileSuggestions.ts
+      - src/main.tsx
+      - src/memdir/paths.ts
+      - src/screens/REPL.tsx
+      - src/screens/ResumeConversation.tsx
+      - src/services/autoDream/consolidationLock.ts
+      - src/services/tips/tipRegistry.ts
+      - src/services/voiceKeyterms.ts
+      - src/setup.ts
+      - src/skills/bundled/batch.ts
+      - src/state/AppStateStore.ts
+      - src/tasks/LocalAgentTask/LocalAgentTask.tsx
+      - src/tools.ts
+      - src/tools/AgentTool/AgentTool.tsx
+      - src/tools/AgentTool/agentDisplay.ts
+      - src/tools/AgentTool/agentToolUtils.ts
+      - src/tools/AgentTool/built-in/statuslineSetup.ts
+      - src/tools/AgentTool/forkSubagent.ts
+      - src/tools/AgentTool/loadAgentsDir.ts
+      - src/tools/AgentTool/prompt.ts
+      - src/tools/AgentTool/resumeAgent.ts
+      - src/tools/AgentTool/runAgent.ts
+      - src/tools/EnterWorktreeTool/EnterWorktreeTool.ts
+      - src/tools/EnterWorktreeTool/UI.tsx
+      - src/tools/EnterWorktreeTool/prompt.ts
+      - src/tools/ExitWorktreeTool/ExitWorktreeTool.ts
+      - src/tools/ExitWorktreeTool/UI.tsx
+      - src/tools/ExitWorktreeTool/prompt.ts
+      - src/tools/TeamDeleteTool/TeamDeleteTool.ts
+      - src/utils/bash/prefix.ts
+      - src/utils/claudemd.ts
+      - src/utils/cleanup.ts
+      - src/utils/commitAttribution.ts
+      - src/utils/config.ts
+      - src/utils/conversationRecovery.ts
+      - src/utils/crossProjectResume.ts
+      - src/utils/deepLink/banner.ts
+      - src/utils/getWorktreePaths.ts
+      - src/utils/getWorktreePathsPortable.ts
+      - src/utils/git.ts
+      - src/utils/git/gitFilesystem.ts
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+      - src/utils/listSessionsImpl.ts
+      - src/utils/markdownConfigLoader.ts
+      - src/utils/permissions/filesystem.ts
+      - src/utils/plugins/loadPluginAgents.ts
+      - src/utils/plugins/reconciler.ts
+      - src/utils/postCommitAttribution.ts
+      - src/utils/sandbox/sandbox-adapter.ts
+      - src/utils/sessionRestore.ts
+      - src/utils/sessionStorage.ts
+      - src/utils/sessionStoragePortable.ts
+      - src/utils/shell/readOnlyCommandValidation.ts
+      - src/utils/swarm/teamHelpers.ts
+      - src/utils/teamDiscovery.ts
+      - src/utils/worktree.ts
+      - src/utils/worktreeModeEnabled.ts
+    acceptanceScenarios:
+      - worktree-create-success
+      - worktree-isolation-success
+      - invalid-base-ref-failure
+      - worktree-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:worktree.baseRef
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - worktree-create-success
+      - worktree-isolation-success
+      - invalid-base-ref-failure
+      - worktree-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:worktree.bgIsolation
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - worktree-create-success
+      - worktree-isolation-success
+      - invalid-base-ref-failure
+      - worktree-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: setting:worktree.location
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - worktree-create-success
+      - worktree-isolation-success
+      - invalid-base-ref-failure
+      - worktree-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:BASH_DEFAULT_TIMEOUT_MS
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/timeouts.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:BASH_MAX_OUTPUT_LENGTH
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/shell/outputLimits.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:BASH_MAX_TIMEOUT_MS
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/timeouts.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_AUTO_MODE_SERVER
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_BASH_EDIT_DIFF
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_BG_STABLE_PATH
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/components/Settings/Config.tsx
+      - src/utils/config.ts
+      - src/utils/fileHistory.ts
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_FILE_MENTIONS
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - permission-allow-success
+      - managed-permission-success
+      - permission-denied-failure
+      - invalid-rule-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_POWERSHELL_CMD_RM_DENY
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_ENABLE_AUTO_MODE
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auto-mode-success
+      - auto-policy-success
+      - auto-mode-disabled-failure
+      - unsafe-auto-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - permission-allow-success
+      - managed-permission-success
+      - permission-denied-failure
+      - invalid-rule-failure
+    externalEvidence: none
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/tools/FileReadTool/limits.ts
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_GIT_BASH_PATH
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/windowsPaths.ts
+    acceptanceScenarios:
+      - read-write-success
+      - allowed-path-success
+      - path-escape-failure
+      - symlink-escape-failure
+      - deny-no-execution-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_PROCESS_WRAPPER
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - process-wrapper-success
+      - resource-limit-success
+      - wrapper-failure
+      - memory-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_SAFE_MODE
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - safe-mode-success
+      - restricted-execution-success
+      - unsafe-operation-failure
+      - invalid-mode-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_SHELL
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+      - src/utils/Shell.ts
+      - src/utils/hooks.ts
+      - src/utils/shell/bashProvider.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_SHELL_PREFIX
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+      - src/utils/hooks.ts
+      - src/utils/shell/bashProvider.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/subprocessEnv.ts
+    acceptanceScenarios:
+      - process-wrapper-success
+      - resource-limit-success
+      - wrapper-failure
+      - memory-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_TOOL_MEMORY_CGROUP_EXCLUDE
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - process-wrapper-success
+      - resource-limit-success
+      - wrapper-failure
+      - memory-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_TOOL_MEMORY_LIMIT
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - process-wrapper-success
+      - resource-limit-success
+      - wrapper-failure
+      - memory-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_USE_POWERSHELL_TOOL
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/services/tips/tipRegistry.ts
+      - src/utils/shell/shellToolUtils.ts
+    acceptanceScenarios:
+      - shell-execution-success
+      - timeout-success
+      - dangerous-command-failure
+      - shell-launch-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_WEBFETCH_DEADLINE_MS
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - network-allow-success
+      - domain-filter-success
+      - tls-terminate-success
+      - denied-domain-failure
+      - invalid-cert-failure
+    externalEvidence: live-required
+    owningSpec: upstream-security-execution
+  - id: env:ENABLE_TOOL_SEARCH
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/toolSearch.ts
+    acceptanceScenarios:
+      - tool-search-success
+      - tool-discovery-success
+      - invalid-query-failure
+      - tool-disabled-failure
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
