@@ -2370,10 +2370,10 @@ type CleanupFunction = () => void | Promise<void>
 └──────────────────────────────────┬───────────────────────────────────────────────┘
                                    │
                                    ├─ 快速路径匹配（见 4.8 节）
-                                   │   ├─ 匹配 --version → 直接输出，return exit ✅
-                                   │   ├─ 匹配 --internal-prepare-commit-msg-attribution → 处理后 return ✅
-                                   │   ├─ 匹配其他快速路径 → 动态 import + 处理后 return ✅
-                                   │   └─ 快速路径中动态 import 失败 → 抛出异常，Node 默认打印堆栈 ❌
+                                   │   ├─ 匹配 --version → 直接输出，return exit OK
+                                   │   ├─ 匹配 --internal-prepare-commit-msg-attribution → 处理后 return OK
+                                   │   ├─ 匹配其他快速路径 → 动态 import + 处理后 return OK
+                                   │   └─ 快速路径中动态 import 失败 → 抛出异常，Node 默认打印堆栈 NG
                                    │
                                    ▼ 不匹配
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -2381,7 +2381,7 @@ type CleanupFunction = () => void | Promise<void>
 │  startCapturingEarlyInput() 启动早期输入捕获                           │
 │  profileCheckpoint('cli_before_main_import')                           │
 │  动态 import('../main.js') → profileCheckpoint('cli_after_main_import')│
-│  (动态 import 失败 → 抛出异常 ❌)                                      │
+│  (动态 import 失败 → 抛出异常 NG)                                      │
 └──────────────────────────────────┬─────────────────────────────────────┘
                                    │
                                    ▼
@@ -2400,12 +2400,12 @@ type CleanupFunction = () => void | Promise<void>
 │  → preAction hook 触发：                                                               │
 │    ├─ profileCheckpoint('preAction_start')                                             │
 │    ├─ await Promise.all([ensureMdmSettingsLoaded(), ensureKeychainPrefetchCompleted()])│
-│    │  (预取失败 → 抛出异常 ❌)                                                         │
+│    │  (预取失败 → 抛出异常 NG)                                                         │
 │    ├─ await init() (memoized，仅执行一次)                                              │
 │    │  └─ init() 内部见 4.7 节                                                          │
-│    │     ├─ ConfigParseError → 捕获 → non-interactive: gracefulShutdownSync(1) ❌      │
-│    │     │                              interactive: 显示 InvalidConfigDialog ✅       │
-│    │     └─ 其他错误 → 重新抛出 ❌                                                     │
+│    │     ├─ ConfigParseError → 捕获 → non-interactive: gracefulShutdownSync(1) NG      │
+│    │     │                              interactive: 显示 InvalidConfigDialog OK       │
+│    │     └─ 其他错误 → 重新抛出 NG                                                     │
 │    ├─ profileCheckpoint('preAction_after_init')                                        │
 │    ├─ initSinks() → profileCheckpoint('preAction_after_sinks')                         │
 │    ├─ 处理 --plugin-dir → setInlinePlugins() + clearPluginCache()                      │
@@ -2420,13 +2420,13 @@ type CleanupFunction = () => void | Promise<void>
 │  ├─ 处理 --assistant → kairosEnabled, stash assistantTeamContext                │
 │  ├─ 提取各种 options                                                            │
 │  ├─ await setup() (见 4.7 节)                                                   │
-│  │  ├─ 检查 Node.js 版本 >= 18 → 不满足则 process.exit(1) ❌                    │
-│  │  ├─ 检查 --dangerously-skip-permissions → root/sudo 且非 sandbox → exit(1) ❌│
+│  │  ├─ 检查 Node.js 版本 >= 18 → 不满足则 process.exit(1) NG                    │
+│  │  ├─ 检查 --dangerously-skip-permissions → root/sudo 且非 sandbox → exit(1) NG│
 │  │  ├─ ... (其他 setup 步骤)                                                    │
-│  │  └─ process.env.NODE_ENV === 'test' → 提前 return ✅                         │
+│  │  └─ process.env.NODE_ENV === 'test' → 提前 return OK                         │
 │  ├─ startDeferredPrefetches() (不 await，后台启动)                              │
 │  ├─ await launchRepl() → profileCheckpoint('cli_after_main_complete')           │
-│  └─ REPL 渲染前出错 → 抛出异常，已 register 的 cleanup 执行 ❌                  │
+│  └─ REPL 渲染前出错 → 抛出异常，已 register 的 cleanup 执行 NG                  │
 └──────────────────────────────────┬──────────────────────────────────────────────┘
                                    │
                                    ▼
@@ -2434,7 +2434,7 @@ type CleanupFunction = () => void | Promise<void>
 │  用户使用 REPL → 正常对话 → 退出（SIGINT/SIGTERM/正常 exit）            │
 │  → gracefulShutdown() 触发 → 清理终端模式 → printResumeHint() (如果适用)│
 │  → await runCleanupFunctions() (注册逆序) → executeSessionEndHooks()    │
-│  → profileReport() → flush analytics → forceExit() ✅                   │
+│  → profileReport() → flush analytics → forceExit() OK                   │
 └─────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────

@@ -1305,17 +1305,17 @@ type APIProvider = 'firstParty' | 'bedrock' | 'vertex' | 'foundry'
 模型选择流程
 ┌───────────────────────────────────────────────────────────────────────────┐
 │  getMainLoopModel():                                                      │
-│  ├─ 检查会话覆盖：getMainLoopModelOverride() → 有则返回 ✅                │
-│  ├─ 检查环境变量：ANTHROPIC_MODEL → 有则 parseUserSpecifiedModel() 返回 ✅│
-│  ├─ 检查设置：settings.model → 有则 parseUserSpecifiedModel() 返回 ✅     │
-│  └─ 否则返回默认模型（Max/Team Premium→Opus，其他→Sonnet）✅              │
+│  ├─ 检查会话覆盖：getMainLoopModelOverride() → 有则返回 OK                │
+│  ├─ 检查环境变量：ANTHROPIC_MODEL → 有则 parseUserSpecifiedModel() 返回 OK│
+│  ├─ 检查设置：settings.model → 有则 parseUserSpecifiedModel() 返回 OK     │
+│  └─ 否则返回默认模型（Max/Team Premium→Opus，其他→Sonnet）OK              │
 │                                                                           │
 │  parseUserSpecifiedModel(modelInput):                                     │
 │  ├─ 识别别名：opus/sonnet/haiku/best/opusplan → 展开为完整 ID             │
 │  ├─ 识别 [1m] 后缀 → 保留在返回值中 (API 调用前 normalize 去除)           │
 │  ├─ 应用提供商特定默认模型（第三方稍旧版本）                              │
-│  ├─ 旧版模型重定向（Opus 4.0/4.1 → 当前版本）✅                           │
-│  └─ 返回完整模型 ID ✅                                                    │
+│  ├─ 旧版模型重定向（Opus 4.0/4.1 → 当前版本）OK                           │
+│  └─ 返回完整模型 ID OK                                                    │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
@@ -1330,13 +1330,13 @@ API 调用完整流程（queryModel）
 │  │  │  message_start → content_block_start → content_block_delta →   │
 │  │  │  content_block_stop → message_delta → message_stop             │
 │  │  ├─ 看门狗超时（STREAM_IDLE_TIMEOUT_MS）→ 中断 + 重试             │
-│  │  └─ 流式失败 → 内部捕获 → 降级到非流式重试 ✅                     │
+│  │  └─ 流式失败 → 内部捕获 → 降级到非流式重试 OK                     │
 │  │                                                                   │
 │  └─ 流式失败或禁用 → 非流式：queryModelWithoutStreaming(options)     │
 │     ├─ 构造请求参数（同流式）                                        │
 │     ├─ 获取客户端：withRetry(getClient, operation, retryOptions)     │
-│     ├─ 发起非流式请求 → 返回完整响应 ✅                              │
-│     └─ 非流式也失败 → 抛出异常 ❌                                    │
+│     ├─ 发起非流式请求 → 返回完整响应 OK                              │
+│     └─ 非流式也失败 → 抛出异常 NG                                    │
 └──────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
@@ -1349,10 +1349,10 @@ withRetry() 重试装饰器核心流程
 │  └─ client = null（首次获取）                                                                       │
 │                                                                                                     │
 │  尝试循环（attempt from 0 to maxRetries）：                                                         │
-│  ├─ 检查 signal.aborted → 是则抛出 ❌                                                               │
-│  ├─ 检查 mock 限流 → 是则模拟限流响应 ❌                                                            │
+│  ├─ 检查 signal.aborted → 是则抛出 NG                                                               │
+│  ├─ 检查 mock 限流 → 是则模拟限流响应 NG                                                            │
 │  ├─ 获取客户端：client = null 时调用 getClient()；认证错误后重建                                    │
-│  ├─ 执行 operation(client, attempt, retryContext) → 成功则返回 ✅                                   │
+│  ├─ 执行 operation(client, attempt, retryContext) → 成功则返回 OK                                   │
 │  └─ 失败 → 错误处理分支：                                                                           │
 │                                                                                                     │
 │     错误处理分支：                                                                                  │
@@ -1361,9 +1361,9 @@ withRetry() 重试装饰器核心流程
 │     │  ├─ 429/529 且 retry-after 长 → 进入 cooldown（禁用 fast mode）                               │
 │     │  └─ fast mode 不支持 → 禁用 + 重试                                                            │
 │     ├─ 529 处理：                                                                                   │
-│     │  ├─ querySource 在后台列表（非 FOREGROUND_529_RETRY_SOURCES）→ 直接抛出 ❌（CannotRetryError）│
+│     │  ├─ querySource 在后台列表（非 FOREGROUND_529_RETRY_SOURCES）→ 直接抛出 NG（CannotRetryError）│
 │     │  ├─ 否则 → consecutive529Errors++                                                             │
-│     │  ├─ Opus 且 consecutive529Errors >= 3 且 fallbackModel 已提供 → 抛出 FallbackTriggeredError ❌│
+│     │  ├─ Opus 且 consecutive529Errors >= 3 且 fallbackModel 已提供 → 抛出 FallbackTriggeredError NG│
 │     │  └─ 否则 → 继续重试流程                                                                       │
 │     ├─ 检查是否可重试：                                                                             │
 │     │  ├─ Persistent 模式：429/529 始终重试（无限，心跳）                                           │
@@ -1374,7 +1374,7 @@ withRetry() 重试装饰器核心流程
 │     │  ├─ 连接错误（ECONNRESET/EPIPE）→ 禁用 keep-alive + 重试                                      │
 │     │  ├─ 408/409 → 重试                                                                            │
 │     │  ├─ 5xx → 重试                                                                                │
-│     │  └─ 其他 → 不可重试 → 抛出 CannotRetryError ❌                                                │
+│     │  └─ 其他 → 不可重试 → 抛出 CannotRetryError NG                                                │
 │     ├─ Max tokens 溢出调整：                                                                        │
 │     │  ├─ 解析 error 获取 inputTokens/contextLimit                                                  │
 │     │  ├─ 计算 adjustedMaxTokens（预留 safety buffer + thinking budget）                            │
@@ -1385,7 +1385,7 @@ withRetry() 重试装饰器核心流程
 │     │  ├─ 加随机抖动                                                                                │
 │     │  ├─ Persistent 模式：429 可等待到 reset time，上限 6h                                         │
 │     │  ├─ Persistent 模式且延迟 > 60s → 每 30s yield SystemAPIErrorMessage（心跳）                  │
-│     └─ 超过 maxRetries → 抛出 CannotRetryError ❌                                                   │
+│     └─ 超过 maxRetries → 抛出 CannotRetryError NG                                                   │
 └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
@@ -1406,18 +1406,18 @@ withRetry() 重试装饰器核心流程
 │  │  ├─ error: 错误分类字符串                                                   │
 │  │  ├─ errorDetails: 原始错误详情（可选）                                      │
 │  │  └─ requestId: 请求 ID（可选）                                              │
-│  └─ 返回 AssistantMessage ✅                                                   │
+│  └─ 返回 AssistantMessage OK                                                   │
 └────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 模型验证流程（validateModel）
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  检查 validModelCache 缓存 → 命中则直接返回 ✅                             │
-│  → 检查 allowlist：isModelAllowed() → 不允许则返回 {valid: false, error} ❌│
-│  → 检查已知别名：MODEL_ALIASES → 识别则验证对应模型 ✅                     │
-│  → 检查自定义模型：ANTHROPIC_CUSTOM_MODEL_OPTION → 识别则跳过 API 验证 ✅  │
-│  → 实际 API 调用验证：sideQuery(max_tokens=1) → 成功则缓存返回 ✅          │
-│  → 失败则返回 {valid: false, error} ❌                                     │
+│  检查 validModelCache 缓存 → 命中则直接返回 OK                             │
+│  → 检查 allowlist：isModelAllowed() → 不允许则返回 {valid: false, error} NG│
+│  → 检查已知别名：MODEL_ALIASES → 识别则验证对应模型 OK                     │
+│  → 检查自定义模型：ANTHROPIC_CUSTOM_MODEL_OPTION → 识别则跳过 API 验证 OK  │
+│  → 实际 API 调用验证：sideQuery(max_tokens=1) → 成功则缓存返回 OK          │
+│  → 失败则返回 {valid: false, error} NG                                     │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
