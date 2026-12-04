@@ -52,31 +52,28 @@ flowchart TD
 
 %% @diagram d005
 flowchart TD
-  A["用户调用 claude update"] --> B{package manager 安装？}
-  B -->|否| D["installLatest(channel, forceReinstall?)"]
-  B -->|是| C["提示用户用包管理器"]
-  D --> E{inFlightInstall 已存在？}
-  E -->|不存在| G["getLatestVersion()"]
-  E -->|已存在| F["复用"]
-  G --> H["check maxVersion（目标 > maxVersion → 降级到 maxVersion）"]
-  H --> J{已运行且已安装？}
-  J -->|否| L["tryWithVersionLock()"]
-  J -->|是| K["跳过下载，仅更新 symlink（仍需获取版本锁）"]
-  L -->|成功| N["performVersionUpdate()（见下图）"]
-  L -->|失败| M["lockFailed=true：提示另一个 Claude 进程正在运行"]
-
-%% @diagram d007
-flowchart TD
-  O["performVersionUpdate()"] --> P{need download?}
-  P -->|是| Q["downloadVersion()（stall → 重试最多3次，超限抛错）"]
-  P -->|否| R["跳过下载，仅更新 symlink"]
+  A["用户调用 claude update"] --> B["package manager 安装？"]
+  B --> D["否 → installLatest(channel, forceReinstall?)"]
+  B --> C["是 → 提示用户用包管理器"]
+  D --> E["inFlightInstall 已存在？"]
+  E --> G["不存在 → getLatestVersion()"]
+  E --> F["已存在 → 复用"]
+  G --> H["check maxVersion<br/>目标 > maxVersion → 降级到 maxVersion"]
+  H --> J["已运行且已安装？"]
+  J --> L["否 → tryWithVersionLock()"]
+  J --> K["是 → 跳过下载，仅更新 symlink（仍需获取版本锁）"]
+  L --> N["成功 → performVersionUpdate()"]
+  L --> M["失败 → lockFailed=true<br/>提示另一个 Claude 进程正在运行"]
+  N --> P["performVersionUpdate()：need download?"]
+  P --> Q["是 → downloadVersion()<br/>stall → 重试最多3次，超限抛错"]
+  P --> R2["否 → 跳过下载，仅更新 symlink"]
   Q --> S["installVersion()"]
-  Q -->|checksum 不匹配| Q2["抛错退出"]
+  Q --> Q2["checksum 不匹配 → 抛错退出"]
   S --> T["atomicMoveToInstallPath()"]
   T --> U["updateSymlink()<br/>Windows：复制，旧文件重命名为 .old<br/>Unix：临时 symlink 原子 rename"]
-  T -->|失败（磁盘满等）| T1["清理临时文件，抛错"]
+  T --> T1["失败（磁盘满等）→ 清理临时文件，抛错"]
   U --> V["cleanup staging directory"]
-  U -->|验证失败| U3["保留旧版本，抛错"]
+  U --> U3["验证失败 → 保留旧版本，抛错"]
   V --> W["后台 cleanupOldVersions()<br/>- 清理 >1 小时的 staging<br/>- 清理 stale 锁<br/>- 清理 Windows .old 文件<br/>- 删除 > 2 个未锁定版本"]
 
 %% @diagram d006

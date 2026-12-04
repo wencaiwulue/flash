@@ -3,7 +3,7 @@ flowchart TD
   UI["User Input Attachments<br/>- @file<br/>- @mcp<br/>- @agent<br/>- skill disc"]
   TS["Thread-safe Attachments<br/>- queued cmd<br/>- date change<br/>- memories<br/>- skills<br/>- plan/auto"]
   MT["Main Thread Only Attachments<br/>- IDE select<br/>- diagnostics<br/>- clipboard<br/>- unified tasks<br/>- token usage"]
-  MW["Claude Code Main Process<br/>getAttachments()<br/>maybe() Wrapper<br/>- try/catch per type<br/>- 5% sampling telemetry"]
+  MW["Claude Code Main Process<br/>getAttachments() + maybe() Wrapper<br/>- try/catch per type<br/>- 5% sampling telemetry"]
   UI --> MW
   TS --> MW
   MT --> MW
@@ -12,26 +12,22 @@ flowchart TD
   MW --> MC["MCP Servers<br/>(readResource)"]
   FS --> SS
   GR --> SS
-  MC --> SS["External Dependencies & State<br/>Shared State<br/>readFileState (LRU Cache) - file content<br/>sentSkillNames (Map) - skill transmission state<br/>loadedNestedMemoryPaths (Set) - deduplication<br/>lastEmittedDate (string) - date change tracking"]
-  PC["Paste Cache<br/>~/.claude/paste-cache/<br/>(cross-session)"]
-  IC["Image Cache<br/>~/.claude/image-cache/<br/>(session isolated)<br/>0o600 permissions"]
+  MC --> SS
+  SS["External Dependencies + State - Shared State<br/>- readFileState (LRU Cache) - file content<br/>- sentSkillNames (Map) - skill transmission state<br/>- loadedNestedMemoryPaths (Set) - deduplication<br/>- lastEmittedDate (string) - date change tracking<br/>- Paste Cache: ~/.claude/paste-cache/ (cross-session)<br/>- Image Cache: ~/.claude/image-cache/ (session isolated, 0o600)"]
 
 %% @diagram d002
 flowchart TD
-  A["1. Quick Path Check<br/>CLAUDE_CODE_DISABLE_ATTACHMENTS=1<br/>OR SIMPLE=1"]
-  A -->|Yes| R["Return only queued-commands"]
-  A -->|No| B["2. Create AbortController<br/>setTimeout(1000, ac.abort)"]
-  B --> T["1s Global Timeout<br/>Abort when done<br/>clearTimeout()"]
+  A["1. Quick Path Check<br/>CLAUDE_CODE_DISABLE_ATTACHMENTS=1 OR SIMPLE=1"]
+  A --> B["No → 2. Create AbortController<br/>setTimeout(1000, ac.abort)<br/>- 1s Global Timeout<br/>- Abort when done<br/>- clearTimeout()"]
+  A --> R["Yes → Return only queued-commands"]
   B --> C["3. Step 1: User Input Attachments (Parallel)<br/>maybe(at-mentioned-files)<br/>maybe(mcp-resources)<br/>maybe(agent-mentions)<br/>maybe(skill-discovery)<br/>triggers nestedMemoryAttachmentTriggers"]
   C --> D["4. Step 2: Thread-safe Attachments (Parallel)<br/>maybe(queued-commands)<br/>maybe(date-change)<br/>maybe(ultrathink-effort)<br/>maybe(deferred-tools-delta)<br/>maybe(agent-listing-delta)<br/>maybe(mcp-instructions-delta)<br/>maybe(companion-intro)<br/>maybe(changed-files)<br/>maybe(nested-memory)<br/>maybe(dynamic-skills)<br/>maybe(skill-listing)<br/>maybe(plan-mode)<br/>maybe(plan-mode-exit)<br/>maybe(auto-mode)<br/>maybe(auto-mode-exit)<br/>maybe(todo-reminders)<br/>maybe(teammate-mailbox)<br/>maybe(team-context)<br/>maybe(agent-pending-messages)<br/>maybe(critical-system-reminder)<br/>maybe(compaction-reminder)<br/>maybe(context-efficiency)"]
   D --> E["5. Step 3: Main Thread Only (Parallel, if isMainThread)<br/>maybe(ide-selection)<br/>maybe(ide-opened-file)<br/>maybe(output-style)<br/>maybe(diagnostics)<br/>maybe(lsp-diagnostics)<br/>maybe(unified-tasks)<br/>maybe(async-hook-responses)<br/>maybe(token-usage)<br/>maybe(budget-usd)<br/>maybe(output-token-usage)<br/>maybe(verify-plan-reminder)"]
-  E --> F["6. Step 4: Wait for all + Clear Timeout"]
+  E --> F["6. Step 4: Wait for all + Clear Timeout<br/>- Individual failure returns []; doesn't block other types<br/>- 5% Sampling Telemetry: tengu_attachment_compute_duration<br/>　(success/failure + duration)"]
   F --> G["7. Step 5: Merge + Filter (remove undefined/null)"]
   G --> H["Return Attachment[]"]
-  N1["Individual failure<br/>returns []; doesn't<br/>block other types"]
-  N2["5% Sampling Telemetry<br/>tengu_attachment_compute_duration<br/>success/failure + duration"]
-  M["maybe() Failure & Recovery Path<br/>maybe(label, fn)<br/>- const startTime = Date.now()<br/>- try { await fn() }<br/>- Success: duration, 5% sample → logEvent(...)<br/>- Error: duration, 5% sample → logEvent(...) + logError()<br/>- return [] (ALWAYS, never rethrow)"]
-  M --> K["Key Failure Guarantees:<br/>- Single attachment type never blocks others<br/>- 1s timeout abandons slow attachments<br/>- No user-visible error (only debug logs)<br/>- Other attachment types continue to work"]
+  D --> M["maybe() Failure + Recovery Path<br/>maybe(label, fn)<br/>- const startTime = Date.now()<br/>- try { await fn() }<br/>- Success: duration, 5% sample → logEvent(...)<br/>- Error: duration, 5% sample → logEvent(...) + logError()<br/>- return [] (ALWAYS, never rethrow)"]
+  M --> K["Key Failure Guarantees<br/>- Single attachment type never blocks others<br/>- 1s timeout abandons slow attachments<br/>- No user-visible error (only debug logs)<br/>- Other attachment types continue to work"]
 
 %% @diagram d003
 flowchart TD
