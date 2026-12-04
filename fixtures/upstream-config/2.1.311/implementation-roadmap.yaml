@@ -622,6 +622,483 @@ originalGapIds:
   - setting:worktree.location
   - setting:wslInheritsWindowsSettings
 entries:
+  - id: env:ANTHROPIC_API_KEY
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/cli/handlers/auth.ts
+      - src/commands/install-github-app/CheckExistingSecretStep.tsx
+      - src/commands/install-github-app/SuccessStep.tsx
+      - src/commands/install-github-app/install-github-app.tsx
+      - src/commands/install-github-app/setupGitHubActions.ts
+      - src/components/ApproveApiKey.tsx
+      - src/components/Onboarding.tsx
+      - src/components/Settings/Config.tsx
+      - src/constants/github-app.ts
+      - src/env.d.ts
+      - src/interactiveHelpers.tsx
+      - src/main.tsx
+      - src/open-runner/worker.ts
+      - src/server/backends/processBackend.ts
+      - src/services/analytics/growthbook.ts
+      - src/services/api/client.ts
+      - src/services/api/errors.ts
+      - src/services/mcp/claudeai.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/ssh/sshAuthProxy.ts
+      - src/tools/BashTool/bashPermissions.ts
+      - src/tools/PowerShellTool/pathValidation.ts
+      - src/tools/PowerShellTool/powershellPermissions.ts
+      - src/utils/auth.ts
+      - src/utils/envUtils.ts
+      - src/utils/managedEnv.ts
+      - src/utils/statusNoticeDefinitions.tsx
+      - src/utils/subprocessEnv.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_AUTH_TOKEN
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/open-runner/worker.ts
+      - src/server/backends/processBackend.ts
+      - src/services/api/client.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/ssh/sshAuthProxy.ts
+      - src/utils/auth.ts
+      - src/utils/managedEnv.ts
+      - src/utils/statusNoticeDefinitions.tsx
+      - src/utils/subprocessEnv.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_AWS_API_KEY
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_AWS_BASE_URL
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_AWS_WORKSPACE_ID
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_BASE_URL
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands.ts
+      - src/env.d.ts
+      - src/main.tsx
+      - src/open-runner/worker.ts
+      - src/server/backends/processBackend.ts
+      - src/services/analytics/firstPartyEventLoggingExporter.ts
+      - src/services/analytics/growthbook.ts
+      - src/services/api/filesApi.ts
+      - src/services/api/logging.ts
+      - src/services/remoteManagedSettings/syncCacheState.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/tools/BriefTool/upload.ts
+      - src/upstreamproxy/upstreamproxy.ts
+      - src/utils/api.ts
+      - src/utils/apiPreconnect.ts
+      - src/utils/managedEnv.ts
+      - src/utils/model/providers.ts
+      - src/utils/status.tsx
+      - src/utils/swarm/spawnUtils.ts
+      - src/utils/toolSearch.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_BEDROCK_BASE_URL
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/server/backends/processBackend.ts
+      - src/utils/model/bedrock.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_BEDROCK_MANTLE_BASE_URL
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_BEDROCK_REGION_PREFIX
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_BEDROCK_SERVICE_TIER
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_BETAS
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/betas.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_CUSTOM_HEADERS
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/subprocessEnv.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - capability-metadata-success
+      - model-picker-success
+      - invalid-capability-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_FABLE_MODEL
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - capability-metadata-success
+      - model-picker-success
+      - invalid-capability-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/model/modelSupportOverrides.ts
+    acceptanceScenarios:
+      - capability-metadata-success
+      - model-picker-success
+      - invalid-capability-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_MODEL
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/model/modelSupportOverrides.ts
+    acceptanceScenarios:
+      - capability-metadata-success
+      - model-picker-success
+      - invalid-capability-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/model/modelSupportOverrides.ts
+    acceptanceScenarios:
+      - capability-metadata-success
+      - model-picker-success
+      - invalid-capability-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_FEDERATION_RULE_ID
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_FOUNDRY_API_KEY
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/subprocessEnv.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_FOUNDRY_AUTH_TOKEN
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_FOUNDRY_BASE_URL
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/status.tsx
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_FOUNDRY_RESOURCE
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/status.tsx
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_GOOGLE_CLOUD_BASE_URL
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_GOOGLE_CLOUD_LOCATION
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_GOOGLE_CLOUD_PROJECT
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_ORGANIZATION_ID
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_PROFILE
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_SMALL_FAST_MODEL
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/services/api/logging.ts
+      - src/services/tokenEstimation.ts
+      - src/utils/model/model.ts
+    acceptanceScenarios:
+      - fast-mode-success
+      - request-option-success
+      - unsupported-model-failure
+      - invalid-mode-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_VERTEX_BASE_URL
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/server/backends/processBackend.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_VERTEX_PROJECT_ID
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/status.tsx
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:ANTHROPIC_WORKSPACE_ID
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:API_FORCE_IDLE_TIMEOUT
     workPackage: WP2
     capability: missing
@@ -648,6 +1125,20 @@ entries:
       - retry-exhausted-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:AWS_BEARER_TOKEN_BEDROCK
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/model/bedrock.ts
+      - src/utils/subprocessEnv.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
     workPackage: WP2
     capability: partial
@@ -671,6 +1162,30 @@ entries:
       - stalled-stream-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_ALWAYS_ENABLE_EFFORT
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/effort.ts
+    acceptanceScenarios:
+      - effort-selection-success
+      - request-option-success
+      - invalid-effort-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_API_KEY_HELPER_TTL_MS
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/auth.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
     workPackage: WP2
     capability: partial
@@ -683,6 +1198,17 @@ entries:
       - compact-disabled-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_AWS_CHAIN_RESOLVE_TIMEOUT_MS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING
     workPackage: WP2
     capability: partial
@@ -695,6 +1221,50 @@ entries:
       - unsupported-model-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_DISABLE_BEDROCK_CONTENT_TYPE_DEFAULT
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_DISABLE_BEDROCK_CONTENT_TYPE_GUARD
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - fallback-success
+      - fallback-model-success
+      - fallback-disabled-failure
+      - model-unavailable-failure
+    externalEvidence: offline
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK
     workPackage: WP2
     capability: partial
@@ -731,6 +1301,30 @@ entries:
       - unsupported-model-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_EFFORT_LEVEL
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/effort/effort.tsx
+      - src/utils/effort.ts
+    acceptanceScenarios:
+      - effort-selection-success
+      - request-option-success
+      - invalid-effort-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
     workPackage: WP2
     capability: partial
@@ -755,6 +1349,17 @@ entries:
       - stream-abort-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - gateway-discovery-success
+      - gateway-auth-success
+      - gateway-timeout-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_FORCE_SESSION_PERSISTENCE
     workPackage: WP2
     capability: missing
@@ -766,6 +1371,28 @@ entries:
       - persistence-write-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_GATEWAY_HINT_HEADERS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - gateway-discovery-success
+      - gateway-auth-success
+      - gateway-timeout-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - gateway-discovery-success
+      - gateway-auth-success
+      - gateway-timeout-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
     workPackage: WP2
     capability: missing
@@ -836,6 +1463,59 @@ entries:
       - timeout-retry-exhausted-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_OAUTH_REFRESH_TOKEN
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/cli/handlers/auth.ts
+      - src/services/oauth/client.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_OAUTH_SCOPES
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/cli/handlers/auth.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_OAUTH_TOKEN
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/bridge/bridgeEnabled.ts
+      - src/bridge/sessionRunner.ts
+      - src/commands/install-github-app/install-github-app.tsx
+      - src/commands/install-github-app/setupGitHubActions.ts
+      - src/components/ConsoleOAuthFlow.tsx
+      - src/open-runner/worker.ts
+      - src/services/remoteManagedSettings/syncCache.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/ssh/sshAuthProxy.ts
+      - src/tools/BriefTool/attachments.ts
+      - src/tools/BriefTool/upload.ts
+      - src/utils/auth.ts
+      - src/utils/authFileDescriptor.ts
+      - src/utils/managedEnv.ts
+      - src/utils/subprocessEnv.ts
+      - src/utils/teleport.tsx
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS
     workPackage: WP2
     capability: missing
@@ -973,6 +1653,100 @@ entries:
       - plugin-timeout-exclusion-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_AWS_CRED_CACHE
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_BEDROCK_AUTH
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/main.tsx
+      - src/services/api/client.ts
+      - src/utils/model/bedrock.ts
+      - src/utils/status.tsx
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - fast-mode-success
+      - request-option-success
+      - unsupported-model-failure
+      - invalid-mode-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_FOUNDRY_AUTH
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/status.tsx
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_MANTLE_AUTH
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SKIP_MODEL_ACCESS_MEMORY
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - model-access-success
+      - access-memory-success
+      - access-denied-failure
+      - fallback-disabled-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_SKIP_PROMPT_HISTORY
     workPackage: WP2
     capability: partial
@@ -986,6 +1760,31 @@ entries:
       - history-write-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_SKIP_VERTEX_AUTH
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/main.tsx
+      - src/services/api/client.ts
+      - src/utils/status.tsx
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_SUBAGENT_MODEL_FORCE
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
     workPackage: WP2
     capability: missing
@@ -997,6 +1796,103 @@ entries:
       - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_USE_ANTHROPIC_AWS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_USE_BEDROCK
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/feedback/feedbackAvailability.ts
+      - src/main.tsx
+      - src/services/analytics/config.ts
+      - src/services/api/client.ts
+      - src/services/api/errors.ts
+      - src/services/api/withRetry.ts
+      - src/services/remoteManagedSettings/syncCacheState.ts
+      - src/services/tokenEstimation.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/utils/apiPreconnect.ts
+      - src/utils/auth.ts
+      - src/utils/errorLogSink.ts
+      - src/utils/log.ts
+      - src/utils/managedEnv.ts
+      - src/utils/model/providers.ts
+      - src/utils/swarm/spawnUtils.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_USE_FOUNDRY
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/feedback/feedbackAvailability.ts
+      - src/services/analytics/config.ts
+      - src/services/api/client.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/utils/apiPreconnect.ts
+      - src/utils/auth.ts
+      - src/utils/errorLogSink.ts
+      - src/utils/log.ts
+      - src/utils/model/providers.ts
+      - src/utils/swarm/spawnUtils.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_USE_VERTEX
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/feedback/feedbackAvailability.ts
+      - src/main.tsx
+      - src/services/analytics/config.ts
+      - src/services/api/client.ts
+      - src/services/api/withRetry.ts
+      - src/services/tokenEstimation.ts
+      - src/ssh/argv.ts
+      - src/ssh/createSSHSession.ts
+      - src/utils/apiPreconnect.ts
+      - src/utils/auth.ts
+      - src/utils/errorLogSink.ts
+      - src/utils/log.ts
+      - src/utils/model/providers.ts
+      - src/utils/swarm/spawnUtils.ts
+    acceptanceScenarios:
+      - provider-request-success
+      - credential-resolution-success
+      - provider-mismatch-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_CONFIG_DIR
     workPackage: WP1
     capability: present
@@ -1009,6 +1905,17 @@ entries:
       - cache-isolation-failure
     externalEvidence: none
     owningSpec: upstream-settings-runtime
+  - id: env:CLAUDE_EFFORT
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - effort-selection-success
+      - request-option-success
+      - invalid-effort-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: env:CLAUDE_ENABLE_BYTE_WATCHDOG
     workPackage: WP2
     capability: missing
@@ -1120,6 +2027,30 @@ entries:
       - unsupported-model-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:DISABLE_LOGIN_COMMAND
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/login/index.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:DISABLE_LOGOUT_COMMAND
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/logout/index.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: env:DISABLE_PROMPT_CACHING
     workPackage: WP2
     capability: partial
@@ -1238,6 +2169,250 @@ entries:
       - unsupported-model-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:VERTEX_REGION_CLAUDE_3_5_HAIKU
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_3_5_SONNET
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_3_7_SONNET
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_0_OPUS
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_0_SONNET
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_1_OPUS
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_5_OPUS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_5_SONNET
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_6_OPUS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_6_SONNET
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_7_OPUS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_4_8_OPUS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_5_5_OPUS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_5_5_SONNET
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_5_OPUS
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_5_SONNET
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_FABLE_5
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_FABLE_5_1
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_FABLE_5_2
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_HAIKU_4_5
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/services/api/client.ts
+      - src/utils/envUtils.ts
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: env:VERTEX_REGION_CLAUDE_HAIKU_5_5
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - vertex-region-success
+      - model-routing-success
+      - unknown-model-failure
+      - missing-region-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: hook:ConfigChange
     workPackage: WP2
     capability: present
@@ -1721,6 +2896,37 @@ entries:
       - resource-unregister-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: setting:advisorModel
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/advisor.ts
+      - src/components/Message.tsx
+      - src/components/messages/AdvisorMessage.tsx
+      - src/main.tsx
+      - src/query.ts
+      - src/services/api/claude.ts
+      - src/state/AppStateStore.ts
+      - src/utils/advisor.ts
+      - src/utils/messages.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:allowedProviders
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: setting:alwaysThinkingEnabled
     workPackage: WP2
     capability: partial
@@ -1733,6 +2939,38 @@ entries:
       - unsupported-model-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: setting:apiKeyHelper
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/bridge/bridgeEnabled.ts
+      - src/cli/handlers/auth.ts
+      - src/components/PromptInput/Notifications.tsx
+      - src/components/TrustDialog/TrustDialog.tsx
+      - src/components/TrustDialog/utils.ts
+      - src/hooks/useApiKeyVerification.ts
+      - src/main.tsx
+      - src/services/analytics/firstPartyEventLoggingExporter.ts
+      - src/services/analytics/growthbook.ts
+      - src/services/api/errors.ts
+      - src/services/remoteManagedSettings/index.ts
+      - src/services/remoteManagedSettings/syncCache.ts
+      - src/setup.ts
+      - src/ssh/sshAuthProxy.ts
+      - src/state/onChangeAppState.ts
+      - src/utils/auth.ts
+      - src/utils/config.ts
+      - src/utils/envUtils.ts
+      - src/utils/settings/validationTips.ts
+      - src/utils/statusNoticeDefinitions.tsx
+      - src/utils/telemetry/bigqueryExporter.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: setting:autoCompactWindow
     workPackage: WP2
     capability: missing
@@ -1744,6 +2982,100 @@ entries:
       - compact-disabled-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: setting:availableModels
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/utils/model/aliases.ts
+      - src/utils/model/model.ts
+      - src/utils/model/modelAllowlist.ts
+      - src/utils/model/modelOptions.ts
+      - src/utils/model/validateModel.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:availableModelsMatch
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:awsAuthRefresh
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/components/TrustDialog/utils.ts
+      - src/utils/auth.ts
+      - src/utils/memoize.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: setting:awsCredentialExport
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/components/TrustDialog/utils.ts
+      - src/utils/auth.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: setting:deniedModels
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:effortLevel
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/commands/effort/effort.tsx
+      - src/components/EffortCallout.tsx
+      - src/components/EffortIndicator.ts
+      - src/components/ModelPicker.tsx
+      - src/services/tips/tipRegistry.ts
+      - src/utils/effort.ts
+      - src/utils/settings/applySettingsChange.ts
+    acceptanceScenarios:
+      - effort-selection-success
+      - request-option-success
+      - invalid-effort-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:enforceAvailableModels
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: setting:env
     workPackage: WP1
     capability: partial
@@ -1758,6 +3090,125 @@ entries:
       - write-failure-rollback
     externalEvidence: none
     owningSpec: upstream-settings-runtime
+  - id: setting:fallbackModel
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/QueryEngine.ts
+      - src/cli/print.ts
+      - src/entrypoints/sdk/runtimeTypes.ts
+      - src/main.tsx
+      - src/query.ts
+      - src/services/api/claude.ts
+      - src/services/api/withRetry.ts
+      - src/utils/sdkQuery.ts
+    acceptanceScenarios:
+      - fallback-success
+      - fallback-model-success
+      - fallback-disabled-failure
+      - model-unavailable-failure
+    externalEvidence: offline
+    owningSpec: upstream-model-provider-auth
+  - id: setting:fastMode
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/QueryEngine.ts
+      - src/bootstrap/state.ts
+      - src/cli/print.ts
+      - src/commands/fast/fast.tsx
+      - src/commands/fast/index.ts
+      - src/commands/login/login.tsx
+      - src/commands/model/model.tsx
+      - src/components/FastIcon.tsx
+      - src/components/ModelPicker.tsx
+      - src/components/PromptInput/PromptInput.tsx
+      - src/components/PromptInput/PromptInputHelpMenu.tsx
+      - src/components/Settings/Config.tsx
+      - src/cost-tracker.ts
+      - src/hooks/notifs/useFastModeNotification.tsx
+      - src/hooks/useReplBridge.tsx
+      - src/keybindings/defaultBindings.ts
+      - src/keybindings/schema.ts
+      - src/main.tsx
+      - src/migrations/migrateFennecToOpus.ts
+      - src/query.ts
+      - src/query/config.ts
+      - src/screens/REPL.tsx
+      - src/services/api/claude.ts
+      - src/services/api/logging.ts
+      - src/services/api/promptCacheBreakDetection.ts
+      - src/services/api/withRetry.ts
+      - src/services/rateLimitMocking.ts
+      - src/state/AppStateStore.ts
+      - src/utils/fastMode.ts
+      - src/utils/messages/systemInit.ts
+      - src/utils/model/model.ts
+      - src/utils/model/modelOptions.ts
+      - src/utils/modelCost.ts
+      - src/utils/permissions/bypassPermissionsKillswitch.ts
+      - src/utils/permissions/permissionSetup.ts
+      - src/utils/telemetry/sessionTracing.ts
+      - src/utils/theme.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:fastModePerSessionOptIn
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/cli/print.ts
+      - src/utils/fastMode.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:forceLoginGatewayUrl
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - gateway-discovery-success
+      - gateway-auth-success
+      - gateway-timeout-failure
+      - credential-missing-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: setting:forceLoginMethod
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/cli/handlers/auth.ts
+      - src/components/ConsoleOAuthFlow.tsx
+      - src/components/TeleportError.tsx
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
+  - id: setting:gcpAuthRefresh
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/components/TrustDialog/utils.ts
+      - src/services/api/client.ts
+      - src/utils/auth.ts
+    acceptanceScenarios:
+      - auth-refresh-success
+      - login-success
+      - credential-missing-failure
+      - auth-refresh-failure
+    externalEvidence: live-required
+    owningSpec: upstream-model-provider-auth
   - id: setting:idleCompaction
     workPackage: WP2
     capability: missing
@@ -1780,6 +3231,100 @@ entries:
       - managed-corrupt-failure
     externalEvidence: live-required
     owningSpec: upstream-settings-runtime
+  - id: setting:maxEffortLevel
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - effort-selection-success
+      - request-option-success
+      - invalid-effort-failure
+      - unsupported-model-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelPicker
+    workPackage: WP3
+    capability: partial
+    consumers:
+      - src/components/ModelPicker.tsx
+      - src/components/PromptInput/PromptInput.tsx
+      - src/components/PromptInput/PromptInputHelpMenu.tsx
+      - src/keybindings/defaultBindings.ts
+      - src/keybindings/schema.ts
+      - src/skills/bundled/keybindings.ts
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelPicker.options
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelPicker.replaceBuiltInOptions
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelPricing
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelPricing.multiplier
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelPricing.overrides
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
+  - id: setting:modelSettings
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
   - id: setting:parentSettingsBehavior
     workPackage: WP1
     capability: missing
@@ -1857,3 +3402,14 @@ entries:
       - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: setting:switchModelsOnFlag
+    workPackage: WP3
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - alias-resolution-success
+      - model-selection-success
+      - model-unavailable-failure
+      - allow-deny-failure
+    externalEvidence: none
+    owningSpec: upstream-model-provider-auth
