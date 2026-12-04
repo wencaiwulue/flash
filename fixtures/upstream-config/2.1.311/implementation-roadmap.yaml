@@ -1357,10 +1357,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - rm-prompt-success
+      - default-denial-success
+      - launch-env-only-success
+      - flag-disabled-no-bypass-failure
+      - unsafe-rm-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1374,26 +1375,10 @@ entries:
       - src/utils/config.ts
       - src/utils/fileHistory.ts
     acceptanceScenarios:
-      - read-write-success
-      - allowed-path-success
-      - path-escape-failure
-      - symlink-escape-failure
-      - deny-no-execution-failure
-      - invalid-managed-fail-closed
-      - process-abort-failure
-      - cleanup-success
-    externalEvidence: offline
-    owningSpec: upstream-security-execution
-  - id: env:CLAUDE_CODE_DISABLE_FILE_MENTIONS
-    workPackage: WP4
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - read-write-success
-      - allowed-path-success
-      - path-escape-failure
-      - symlink-escape-failure
-      - deny-no-execution-failure
+      - checkpoint-create-success
+      - checkpoint-disable-success
+      - history-restore-success
+      - checkpoint-write-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1404,10 +1389,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - rm-prompt-success
+      - default-denial-success
+      - launch-env-only-success
+      - flag-disabled-no-bypass-failure
+      - unsafe-rm-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1429,10 +1415,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - rm-prompt-success
+      - default-denial-success
+      - launch-env-only-success
+      - flag-disabled-no-bypass-failure
+      - unsafe-rm-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1469,10 +1456,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - rm-prompt-success
+      - default-denial-success
+      - launch-env-only-success
+      - flag-disabled-no-bypass-failure
+      - unsafe-rm-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1494,10 +1482,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - rm-prompt-success
+      - default-denial-success
+      - launch-env-only-success
+      - flag-disabled-no-bypass-failure
+      - unsafe-rm-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -3501,9 +3490,8 @@ entries:
     owningSpec: upstream-security-execution
   - id: setting:autoMode.classifyAllShell
     workPackage: WP4
-    capability: partial
-    consumers:
-      - src/utils/permissions/yoloClassifier.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - auto-mode-success
       - auto-policy-success
@@ -3518,7 +3506,8 @@ entries:
     workPackage: WP4
     capability: partial
     consumers:
-      - src/utils/permissions/permissionSetup.ts
+      - src/utils/permissions/yoloClassifier.ts
+      - src/utils/settings/settings.ts
     acceptanceScenarios:
       - auto-mode-success
       - auto-policy-success
@@ -3531,9 +3520,8 @@ entries:
     owningSpec: upstream-security-execution
   - id: setting:autoMode.hard_deny
     workPackage: WP4
-    capability: partial
-    consumers:
-      - src/utils/permissions/yoloClassifier.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - auto-mode-success
       - auto-policy-success
@@ -3735,10 +3723,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - browser-tool-success
-      - external-navigation-success
-      - external-navigation-failure
-      - disabled-tool-failure
+      - simulator-register-success
+      - simulator-disabled-success
+      - simulator-execution-failure
+      - invalid-platform-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4187,11 +4175,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - read-write-success
-      - allowed-path-success
-      - path-escape-failure
-      - symlink-escape-failure
-      - deny-no-execution-failure
+      - bwrap-resolution-success
+      - custom-executable-success
+      - missing-dependency-failure
+      - invalid-executable-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4484,10 +4471,10 @@ entries:
       - src/utils/permissions/permissionSetup.ts
       - src/utils/settings/settings.ts
     acceptanceScenarios:
-      - permission-allow-success
-      - managed-permission-success
-      - permission-denied-failure
-      - invalid-rule-failure
+      - prompt-shown-success
+      - prompt-skipped-success
+      - trusted-consent-success
+      - untrusted-source-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4518,10 +4505,10 @@ entries:
       - src/main.tsx
       - src/tools/WebFetchTool/utils.ts
     acceptanceScenarios:
-      - allowed-execution-success
-      - managed-policy-success
-      - deny-no-execution-failure
-      - cleanup-failure
+      - preflight-executed-success
+      - preflight-skipped-success
+      - invalid-source-failure
+      - preflight-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -4583,9 +4570,8 @@ entries:
     owningSpec: upstream-security-execution
   - id: setting:worktree.baseRef
     workPackage: WP4
-    capability: partial
-    consumers:
-      - src/utils/worktree.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - worktree-create-success
       - worktree-isolation-success
@@ -4598,9 +4584,8 @@ entries:
     owningSpec: upstream-security-execution
   - id: setting:worktree.bgIsolation
     workPackage: WP4
-    capability: partial
-    consumers:
-      - src/utils/worktree.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - worktree-create-success
       - worktree-isolation-success
@@ -4613,9 +4598,8 @@ entries:
     owningSpec: upstream-security-execution
   - id: setting:worktree.location
     workPackage: WP4
-    capability: partial
-    consumers:
-      - src/utils/worktree.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - worktree-create-success
       - worktree-isolation-success
