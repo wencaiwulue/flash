@@ -1609,10 +1609,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - workflow-start-success
-      - workflow-concurrency-success
-      - invalid-workflow-failure
-      - workflow-cancel-failure
+      - org-disable-success
+      - disable-precedence-success
+      - enable-cannot-reactivate-success
+      - workflow-enable-failure
     externalEvidence: offline
     owningSpec: upstream-code-mode-workflows
   - id: env:CLAUDE_CODE_EFFORT_LEVEL
@@ -3599,6 +3599,8 @@ entries:
     consumers:
       - src/main.tsx
     acceptanceScenarios:
+      - cli-precedence-success
+      - main-thread-agent-success
       - agent-definition-success
       - agent-spawn-success
       - invalid-agent-failure
@@ -3985,7 +3987,7 @@ entries:
     acceptanceScenarios:
       - org-disable-success
       - disable-precedence-success
-      - workflow-disabled-success
+      - enable-cannot-reactivate-success
       - workflow-enable-failure
     externalEvidence: live-required
     owningSpec: upstream-code-mode-workflows
@@ -4835,9 +4837,9 @@ entries:
     consumers: []
     acceptanceScenarios:
       - pro-default-success
+      - non-pro-default-success
       - settings-precedence-success
       - size-guidance-success
-      - account-gate-failure
       - invalid-size-failure
     externalEvidence: live-required
     owningSpec: upstream-code-mode-workflows
