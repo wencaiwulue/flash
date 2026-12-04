@@ -701,10 +701,10 @@ entries:
     consumers:
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - watchdog-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - stalled-stream-failure
+      - nonstreaming-fallback-success
+      - fallback-disabled-success
+      - timeout-failure
+      - fallback-exhausted-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_DISABLE_STRUCTURED_OUTPUTS
@@ -731,16 +731,39 @@ entries:
       - unsupported-model-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/sessionState.ts
+    acceptanceScenarios:
+      - sdk-event-success
+      - print-stream-success
+      - invalid-flag-failure
+      - event-write-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING
     workPackage: WP2
     capability: partial
     consumers:
       - src/utils/api.ts
     acceptanceScenarios:
-      - watchdog-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - stalled-stream-failure
+      - fine-grained-stream-success
+      - tool-input-stream-success
+      - invalid-event-failure
+      - stream-abort-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_FORCE_SESSION_PERSISTENCE
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - persistence-success
+      - session-save-success
+      - invalid-flag-failure
+      - persistence-write-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
@@ -807,10 +830,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - watchdog-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - stalled-stream-failure
+      - nonstreaming-retry-success
+      - zero-retry-success
+      - invalid-retry-failure
+      - timeout-retry-exhausted-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS
@@ -880,15 +903,37 @@ entries:
       - interrupt-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_RESUME_PROMPT
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - resume-prompt-success
+      - custom-prompt-success
+      - empty-prompt-failure
+      - resume-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_RESUME_SHOWS_CUT_OFF_CALLS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - resume-rendering-success
+      - cutoff-call-success
+      - invalid-flag-failure
+      - missing-history-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_RETRY_WATCHDOG
     workPackage: WP2
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - watchdog-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - stalled-stream-failure
+      - indefinite-retry-success
+      - maximum-wait-success
+      - spend-limit-failure
+      - max-wait-expiry-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS
@@ -896,10 +941,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - watchdog-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - stalled-stream-failure
+      - indefinite-retry-success
+      - maximum-wait-success
+      - spend-limit-failure
+      - max-wait-expiry-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS
@@ -907,11 +952,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - usage-recheck-success
-      - subscription-eligibility-success
-      - disabled-traffic-failure
-      - below-60000-failure
-      - above-10800000-failure
+      - indefinite-retry-success
+      - maximum-wait-success
+      - spend-limit-failure
+      - max-wait-expiry-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
@@ -926,6 +970,19 @@ entries:
       - automatic-budget-raise-success
       - invalid-timeout-failure
       - plugin-timeout-exclusion-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_SKIP_PROMPT_HISTORY
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/history.ts
+      - src/utils/sessionStorage.ts
+    acceptanceScenarios:
+      - history-opt-out-success
+      - history-empty-success
+      - invalid-flag-failure
+      - history-write-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
@@ -1068,11 +1125,10 @@ entries:
     consumers:
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:DISABLE_PROMPT_CACHING_FABLE
@@ -1080,11 +1136,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:DISABLE_PROMPT_CACHING_HAIKU
@@ -1093,11 +1148,10 @@ entries:
     consumers:
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:DISABLE_PROMPT_CACHING_OPUS
@@ -1106,11 +1160,10 @@ entries:
     consumers:
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:DISABLE_PROMPT_CACHING_SONNET
@@ -1119,24 +1172,21 @@ entries:
     consumers:
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:ENABLE_PROMPT_CACHING_1H
     workPackage: WP2
-    capability: partial
-    consumers:
-      - src/services/api/claude.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:ENABLE_PROMPT_CACHING_1H_BEDROCK
@@ -1145,11 +1195,10 @@ entries:
     consumers:
       - src/services/api/claude.ts
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:FORCE_PROMPT_CACHING_5M
@@ -1157,11 +1206,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - api-timeout-success
-      - retry-success
-      - stream-recovery-success
-      - invalid-timeout-failure
-      - retry-exhausted-failure
+      - cache-ttl-success
+      - provider-ttl-success
+      - invalid-ttl-failure
+      - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:MAX_STRUCTURED_OUTPUT_RETRIES
@@ -1305,7 +1353,7 @@ entries:
     workPackage: WP2
     capability: partial
     consumers:
-      - src/utils/messageQueueManager.ts
+      - src/services/notifier.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -1532,7 +1580,7 @@ entries:
     workPackage: WP2
     capability: partial
     consumers:
-      - src/query/stopHooks.ts
+      - src/query.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -1596,7 +1644,7 @@ entries:
     workPackage: WP2
     capability: partial
     consumers:
-      - src/tools/TaskUpdateTool/TaskUpdateTool.ts
+      - src/tools/TaskCreateTool/TaskCreateTool.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -1686,9 +1734,8 @@ entries:
     owningSpec: upstream-query-hooks
   - id: setting:autoCompactWindow
     workPackage: WP2
-    capability: partial
-    consumers:
-      - src/services/compact/autoCompact.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - compact-success
       - threshold-success
