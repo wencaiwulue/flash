@@ -1005,6 +1005,34 @@ entries:
       - cleanup-success
     externalEvidence: offline
     owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_ULTRAREVIEW_TRUST_CHECK
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - trust-check-success
+      - trust-check-disabled-success
+      - untrusted-review-failure
+      - invalid-flag-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_DISABLE_WEB_FETCH
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - webfetch-enabled-success
+      - webfetch-disabled-success
+      - webfetch-disabled-no-execute-failure
+      - invalid-flag-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
   - id: env:CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER
     workPackage: WP4
     capability: missing
@@ -1074,6 +1102,51 @@ entries:
       - executable-path-success
       - invalid-path-failure
       - shell-launch-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_GLOB_HIDDEN
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/glob.ts
+    acceptanceScenarios:
+      - hidden-glob-success
+      - hidden-excluded-success
+      - invalid-pattern-failure
+      - glob-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_GLOB_NO_IGNORE
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/glob.ts
+    acceptanceScenarios:
+      - ignore-rules-success
+      - ignore-disabled-success
+      - invalid-pattern-failure
+      - glob-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_GLOB_TIMEOUT_SECONDS
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/ripgrep.ts
+    acceptanceScenarios:
+      - glob-success
+      - custom-timeout-success
+      - invalid-timeout-failure
+      - glob-timeout-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1257,6 +1330,21 @@ entries:
       - tool-discovery-success
       - invalid-query-failure
       - tool-disabled-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:USE_BUILTIN_RIPGREP
+    workPackage: WP4
+    capability: partial
+    consumers:
+      - src/utils/ripgrep.ts
+    acceptanceScenarios:
+      - builtin-ripgrep-success
+      - system-ripgrep-success
+      - missing-ripgrep-failure
+      - invalid-binary-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success

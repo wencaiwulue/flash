@@ -146,6 +146,29 @@ entries:
       - background-spawn-failure
     externalEvidence: offline
     owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_DISABLE_BG_EXIT_HANDOFF
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - bg-handoff-success
+      - handoff-disabled-success
+      - background-exit-failure
+      - handoff-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_DISABLE_CRON
+    workPackage: WP5
+    capability: partial
+    consumers:
+      - src/tools/ScheduleCronTool/prompt.ts
+    acceptanceScenarios:
+      - cron-enable-success
+      - cron-disabled-success
+      - cron-schedule-failure
+      - cron-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
   - id: env:CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS
     workPackage: WP5
     capability: missing
