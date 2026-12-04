@@ -622,6 +622,80 @@ originalGapIds:
   - setting:worktree.location
   - setting:wslInheritsWindowsSettings
 entries:
+  - id: env:API_FORCE_IDLE_TIMEOUT
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:API_TIMEOUT_MS
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/services/api/claude.ts
+      - src/services/api/client.ts
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_PROJECT_DIR_NAME
     workPackage: WP1
     capability: missing
@@ -633,6 +707,66 @@ entries:
       - path-collision-failure
     externalEvidence: none
     owningSpec: upstream-settings-runtime
+  - id: env:CLAUDE_CODE_RETRY_WATCHDOG
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/gracefulShutdown.ts
+    acceptanceScenarios:
+      - session-end-hook-success
+      - shutdown-success
+      - invalid-timeout-failure
+      - hook-timeout-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - cache-ttl-success
+      - request-cache-success
+      - invalid-ttl-failure
+      - provider-fallback-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CONFIG_DIR
     workPackage: WP1
     capability: present
@@ -660,6 +794,316 @@ entries:
       - malformed-env-failure
     externalEvidence: none
     owningSpec: upstream-settings-runtime
+  - id: env:CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_STREAM_IDLE_TIMEOUT_MS
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/services/api/claude.ts
+    acceptanceScenarios:
+      - api-timeout-success
+      - retry-success
+      - stream-recovery-success
+      - invalid-timeout-failure
+      - retry-exhausted-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:ConfigChange
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: &a1
+      - real-trigger-success
+      - matcher-success
+      - stdout-success
+      - invalid-hook-failure
+      - exit-code-failure
+      - timeout-abort-failure
+      - resource-unregister-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:CwdChanged
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:DirectoryAdded
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:Elicitation
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:ElicitationResult
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:FileChanged
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:InstructionsLoaded
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:Notification
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PermissionDenied
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PermissionRequest
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PostCompact
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PostModelSwitch
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios:
+      - real-trigger-success
+      - matcher-success
+      - stdout-success
+      - invalid-hook-failure
+      - exit-code-failure
+      - timeout-abort-failure
+      - resource-unregister-failure
+      - query-next-request-success
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PostToolUse
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PostToolUseFailure
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PreCompact
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PreModelSwitch
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:PreToolUse
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:SessionEnd
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:SessionStart
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:Setup
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:Stop
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:StopFailure
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:SubagentStart
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:SubagentStop
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:TaskCompleted
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:TaskCreated
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:TeammateIdle
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:UserPromptSubmit
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:WorktreeCreate
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
+  - id: hook:WorktreeRemove
+    workPackage: WP2
+    capability: partial
+    consumers:
+      - src/utils/hooks.ts
+      - src/utils/hooks/hooksConfigManager.ts
+    acceptanceScenarios: *a1
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
   - id: setting:env
     workPackage: WP1
     capability: partial
@@ -740,3 +1184,14 @@ entries:
       - helper-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-settings-runtime
+  - id: setting:subagentPromptCacheTtl
+    workPackage: WP2
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - cache-ttl-success
+      - request-cache-success
+      - invalid-ttl-failure
+      - provider-fallback-failure
+    externalEvidence: offline
+    owningSpec: upstream-query-hooks
