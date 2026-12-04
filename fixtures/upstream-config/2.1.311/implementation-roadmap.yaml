@@ -1282,12 +1282,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - browser-auto-open-success
+      - auto-open-suppress-success
+      - browser-open-failure
+      - artifact-override-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_ARTIFACT_COMMENTS
@@ -1295,12 +1293,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - comment-read-success
+      - comment-disabled-success
+      - comment-read-failure
+      - artifact-override-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_ARTIFACT_COMMENTS_AUTOREACT
@@ -1308,12 +1304,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - comment-autoreact-success
+      - comment-read-only-success
+      - autoreact-disabled-success
+      - autoreact-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_ARTIFACT_PUBLISH_EDITS
@@ -1321,12 +1315,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - publish-inline-edit-success
+      - separate-edit-success
+      - publish-edit-disabled-success
+      - publish-edit-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -1341,6 +1333,17 @@ entries:
       - compact-disabled-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:CLAUDE_CODE_AUTO_CONNECT_IDE
+    workPackage: WP7
+    capability: partial
+    consumers:
+      - src/hooks/useIDEIntegration.tsx
+    acceptanceScenarios:
+      - auto-connect-success
+      - auto-connect-disabled-success
+      - ide-connect-failure
+    externalEvidence: live-required
+    owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_AUTO_MODE_SERVER
     workPackage: WP4
     capability: missing
@@ -1398,21 +1401,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - session-create-success
-      - session-resume-success
-      - session-reconnect-success
-      - session-cleanup-failure
-    externalEvidence: live-required
-    owningSpec: upstream-remote-integrations
-  - id: env:CLAUDE_CODE_CHILD_SESSION
-    workPackage: WP7
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - session-create-success
-      - session-resume-success
-      - session-reconnect-success
-      - session-cleanup-failure
+      - bridge-resume-success
+      - reconnect-dedupe-success
+      - stream-interrupt-failure
+      - archive-cleanup-success
+      - bridge-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING
@@ -1444,12 +1437,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - disable-invariant-success
+      - disable-not-overridden-success
+      - artifact-disable-success
+      - artifact-override-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK
@@ -2013,11 +2004,11 @@ entries:
     consumers:
       - src/utils/ide.ts
     acceptanceScenarios:
-      - ide-connect-success
-      - ide-install-success
-      - ide-disabled-failure
-      - ide-install-failure
-    externalEvidence: live-required
+      - wsl-host-routing-success
+      - host-override-success
+      - invalid-host-failure
+      - ide-connect-failure
+    externalEvidence: offline
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL
     workPackage: WP7
@@ -2025,11 +2016,22 @@ entries:
     consumers:
       - src/utils/ide.ts
     acceptanceScenarios:
-      - ide-connect-success
-      - ide-install-success
-      - ide-disabled-failure
+      - ide-install-skip-success
+      - ide-install-disabled-success
       - ide-install-failure
-    externalEvidence: live-required
+    externalEvidence: offline
+    owningSpec: upstream-remote-integrations
+  - id: env:CLAUDE_CODE_IDE_SKIP_VALID_CHECK
+    workPackage: WP7
+    capability: partial
+    consumers:
+      - src/utils/ide.ts
+    acceptanceScenarios:
+      - valid-check-success
+      - valid-check-skip-success
+      - invalid-extension-failure
+      - ide-connect-failure
+    externalEvidence: offline
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
     workPackage: WP2
@@ -2474,42 +2476,17 @@ entries:
     workPackage: WP7
     capability: partial
     consumers:
-      - src/cli/print.ts
-      - src/cli/transports/WebSocketTransport.ts
-      - src/commands/reload-plugins/reload-plugins.ts
-      - src/components/PromptInput/Notifications.tsx
-      - src/context.ts
-      - src/entrypoints/cli.tsx
-      - src/entrypoints/init.ts
       - src/main.tsx
-      - src/memdir/paths.ts
-      - src/services/analytics/metadata.ts
-      - src/services/api/claude.ts
-      - src/services/api/client.ts
-      - src/services/api/errors.ts
-      - src/services/api/withRetry.ts
-      - src/services/voice.ts
-      - src/tools/AgentTool/agentMemory.ts
-      - src/tools/FileEditTool/FileEditTool.ts
-      - src/tools/FileWriteTool/FileWriteTool.ts
-      - src/upstreamproxy/upstreamproxy.ts
-      - src/utils/attribution.ts
-      - src/utils/auth.ts
-      - src/utils/authFileDescriptor.ts
-      - src/utils/filePersistence/filePersistence.ts
-      - src/utils/hooks/hookEvents.ts
       - src/utils/permissions/permissionSetup.ts
-      - src/utils/plugins/marketplaceManager.ts
-      - src/utils/plugins/pluginLoader.ts
-      - src/utils/queryHelpers.ts
-      - src/utils/sessionActivity.ts
-      - src/utils/swarm/spawnUtils.ts
+      - src/services/api/claude.ts
     acceptanceScenarios:
       - remote-start-success
       - remote-stop-success
-      - remote-reconnect-success
+      - reconnect-dedupe-success
+      - stream-interrupt-failure
+      - environment-unavailable-failure
+      - archive-cleanup-success
       - remote-auth-failure
-      - remote-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_REMOTE_SESSION_ID
@@ -2523,11 +2500,11 @@ entries:
       - src/utils/attribution.ts
       - src/utils/filePersistence/filePersistence.ts
     acceptanceScenarios:
-      - remote-start-success
-      - remote-stop-success
-      - remote-reconnect-success
+      - session-resume-success
+      - reconnect-dedupe-success
+      - stream-interrupt-failure
+      - archive-cleanup-success
       - remote-auth-failure
-      - remote-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_RESUME_INTERRUPTED_TURN
@@ -2623,19 +2600,6 @@ entries:
       - cleanup-success
     externalEvidence: offline
     owningSpec: upstream-security-execution
-  - id: env:CLAUDE_CODE_SESSION_ID
-    workPackage: WP7
-    capability: partial
-    consumers:
-      - src/commands/clear/conversation.ts
-      - src/utils/Shell.ts
-    acceptanceScenarios:
-      - session-create-success
-      - session-resume-success
-      - session-reconnect-success
-      - session-cleanup-failure
-    externalEvidence: live-required
-    owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
     workPackage: WP2
     capability: partial
@@ -3084,6 +3048,17 @@ entries:
       - credential-missing-failure
     externalEvidence: live-required
     owningSpec: upstream-model-provider-auth
+  - id: env:CLAUDE_CODE_WEB_SEARCH_REFILLS_PER_HOUR
+    workPackage: WP7
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - refill-success
+      - hourly-refill-success
+      - invalid-refill-failure
+      - search-budget-failure
+    externalEvidence: live-required
+    owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS
     workPackage: WP4
     capability: missing
@@ -3112,17 +3087,6 @@ entries:
       - cleanup-success
     externalEvidence: live-required
     owningSpec: upstream-security-execution
-  - id: env:CLAUDE_CODE_WORKER_CHECKIN_SCHEDULE
-    workPackage: WP7
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - worker-checkin-success
-      - worker-schedule-success
-      - checkin-failure
-      - worker-cleanup-failure
-    externalEvidence: live-required
-    owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS
     workPackage: WP5
     capability: missing
@@ -3235,11 +3199,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - session-name-prefix-success
       - remote-start-success
-      - remote-stop-success
-      - remote-reconnect-success
+      - reconnect-dedupe-success
+      - archive-cleanup-success
       - remote-auth-failure
-      - remote-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS
@@ -3297,25 +3261,11 @@ entries:
     consumers:
       - src/commands/install-github-app/index.ts
     acceptanceScenarios:
-      - github-install-success
-      - github-auth-success
-      - install-disabled-failure
-      - github-install-failure
-    externalEvidence: live-required
-    owningSpec: upstream-remote-integrations
-  - id: env:DISABLE_INSTALLATION_CHECKS
-    workPackage: WP7
-    capability: partial
-    consumers:
-      - src/hooks/notifs/useNpmDeprecationNotification.tsx
-      - src/utils/doctorDiagnostic.ts
-      - src/utils/nativeInstaller/installer.ts
-    acceptanceScenarios:
-      - session-create-success
-      - session-resume-success
-      - session-reconnect-success
-      - session-cleanup-failure
-    externalEvidence: live-required
+      - command-visible-success
+      - command-hidden-success
+      - third-party-hidden-success
+      - command-execute-failure
+    externalEvidence: none
     owningSpec: upstream-remote-integrations
   - id: env:DISABLE_INTERLEAVED_THINKING
     workPackage: WP2
@@ -3492,6 +3442,40 @@ entries:
       - cache-disable-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
+  - id: env:HTTP_PROXY
+    workPackage: WP7
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+      - src/utils/apiPreconnect.ts
+      - src/utils/hooks/execHttpHook.ts
+      - src/utils/proxy.ts
+      - src/utils/swarm/spawnUtils.ts
+    acceptanceScenarios:
+      - proxy-env-success
+      - proxy-bypass-success
+      - host-resolution-success
+      - proxy-failure
+    externalEvidence: offline
+    owningSpec: upstream-remote-integrations
+  - id: env:HTTPS_PROXY
+    workPackage: WP7
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+      - src/upstreamproxy/upstreamproxy.ts
+      - src/utils/apiPreconnect.ts
+      - src/utils/hooks/execHttpHook.ts
+      - src/utils/proxy.ts
+      - src/utils/subprocessEnv.ts
+      - src/utils/swarm/spawnUtils.ts
+    acceptanceScenarios:
+      - proxy-env-success
+      - proxy-bypass-success
+      - host-resolution-success
+      - proxy-failure
+    externalEvidence: offline
+    owningSpec: upstream-remote-integrations
   - id: env:MAX_MCP_OUTPUT_TOKENS
     workPackage: WP6
     capability: partial
@@ -3694,6 +3678,22 @@ entries:
       - disconnect-recovery-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
+  - id: env:NO_PROXY
+    workPackage: WP7
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+      - src/upstreamproxy/upstreamproxy.ts
+      - src/utils/hooks/execHttpHook.ts
+      - src/utils/proxy.ts
+      - src/utils/swarm/spawnUtils.ts
+    acceptanceScenarios:
+      - no-proxy-success
+      - proxy-bypass-success
+      - host-resolution-success
+      - proxy-failure
+    externalEvidence: offline
+    owningSpec: upstream-remote-integrations
   - id: env:VERTEX_REGION_CLAUDE_3_5_HAIKU
     workPackage: WP3
     capability: partial
@@ -4464,10 +4464,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - chrome-connect-success
-      - managed-mcp-success
-      - chrome-disabled-failure
-      - chrome-disconnect-failure
+      - device-local-managed-success
+      - device-policy-success
+      - server-managed-reject-failure
+      - user-hkcu-reject-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:allowedChannelPlugins
@@ -4477,9 +4477,8 @@ entries:
       - src/components/LogoV2/ChannelsNotice.tsx
       - src/services/mcp/channelNotification.ts
     acceptanceScenarios:
+      - channel-plugin-policy-success
       - channel-connect-success
-      - cross-session-message-success
-      - message-dedupe-success
       - untrusted-channel-failure
       - channel-disconnect-failure
     externalEvidence: live-required
@@ -4834,10 +4833,10 @@ entries:
       - src/utils/claudeInChrome/setup.ts
       - src/utils/config.ts
     acceptanceScenarios:
-      - chrome-connect-success
-      - managed-mcp-success
-      - chrome-disabled-failure
-      - chrome-disconnect-failure
+      - chrome-default-success
+      - chrome-flag-precedence-success
+      - no-chrome-precedence-success
+      - chrome-startup-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:crossSessionInbound
@@ -4845,11 +4844,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - channel-connect-success
-      - cross-session-message-success
-      - message-dedupe-success
-      - untrusted-channel-failure
-      - channel-disconnect-failure
+      - accept-notice-success
+      - refuse-success
+      - invalid-value-hold-failure
+      - stricter-source-precedence-success
+      - cross-machine-prompt-success
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:defaultShell
@@ -4901,10 +4900,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - desktop-session-success
+      - default-zero-success
+      - whole-number-success
       - desktop-cleanup-success
-      - desktop-disabled-failure
-      - desktop-cleanup-failure
+      - invalid-cleanup-days-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:diffTool
@@ -4931,12 +4930,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - disable-invariant-success
+      - disable-not-overridden-success
+      - artifact-disable-success
+      - artifact-override-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:disableAutoMode
@@ -5002,9 +4999,9 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - desktop-disabled-success
       - desktop-session-success
       - desktop-cleanup-success
-      - desktop-disabled-failure
       - desktop-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
@@ -5039,11 +5036,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - remote-start-success
+      - remote-disable-success
       - remote-stop-success
-      - remote-reconnect-success
-      - remote-auth-failure
-      - remote-cleanup-failure
+      - archive-cleanup-success
+      - remote-start-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:disableRemotePreviewScripts
@@ -5133,12 +5129,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - artifact-publish-success
-      - artifact-comment-success
-      - artifact-edit-success
-      - artifact-open-success
-      - artifact-disabled-failure
-      - publish-failure
+      - artifact-enable-success
+      - disable-invariant-success
+      - disable-not-overridden-success
+      - artifact-override-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:enabledMcpjsonServers
@@ -5304,9 +5298,9 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - managed-fetch-success
+      - startup-blocking-success
+      - admin-any-source-success
       - managed-refresh-success
-      - managed-invalid-failure
       - remote-fetch-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
@@ -5351,11 +5345,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - channel-connect-success
-      - cross-session-message-success
-      - message-dedupe-success
-      - untrusted-channel-failure
-      - channel-disconnect-failure
+      - cross-machine-prompt-success
+      - true-any-scope-success
+      - stricter-source-precedence-success
+      - peer-isolation-success
+      - invalid-value-hold-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:managedMcpServers
@@ -5640,11 +5634,11 @@ entries:
       - src/tools/ConfigTool/ConfigTool.ts
       - src/utils/config.ts
     acceptanceScenarios:
+      - legacy-migration-success
+      - explicit-cli-precedence-success
       - remote-start-success
-      - remote-stop-success
-      - remote-reconnect-success
-      - remote-auth-failure
-      - remote-cleanup-failure
+      - remote-start-failure
+      - reconnect-dedupe-success
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:respondToBashCommands
@@ -6085,9 +6079,8 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - ssh-connect-success
+      - ssh-config-success
       - host-allowlist-success
-      - host-command-success
       - untrusted-host-failure
       - ssh-disconnect-failure
     externalEvidence: live-required
@@ -6097,11 +6090,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - ssh-connect-success
+      - managed-merge-success
+      - managed-empty-list-success
       - host-allowlist-success
-      - host-command-success
       - untrusted-host-failure
-      - ssh-disconnect-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:sshHostCommands
@@ -6109,11 +6101,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - ssh-connect-success
-      - host-allowlist-success
-      - host-command-success
-      - untrusted-host-failure
-      - ssh-disconnect-failure
+      - argument-array-success
+      - no-shell-interpretation-success
+      - local-managed-success
+      - untrusted-command-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:strictKnownMarketplaces
