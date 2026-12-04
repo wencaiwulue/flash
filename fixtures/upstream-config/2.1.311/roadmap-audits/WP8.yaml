@@ -10,7 +10,7 @@ entries:
       - push-disabled-success
       - push-delivery-failure
       - invalid-source-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:askUserQuestionTimeout
     workPackage: WP8
@@ -127,7 +127,7 @@ entries:
       - clipboard-success
       - copy-disabled-failure
       - clipboard-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: setting:copyOnSelect
     workPackage: WP8
@@ -142,7 +142,7 @@ entries:
       - clipboard-success
       - copy-disabled-failure
       - clipboard-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: setting:defaultToAgentsView
     workPackage: WP8
@@ -198,7 +198,7 @@ entries:
       - deep-link-disabled-success
       - deep-link-registration-failure
       - platform-unsupported-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:emojiCompletionEnabled
     workPackage: WP8
@@ -316,7 +316,7 @@ entries:
       - push-disabled-success
       - push-delivery-failure
       - invalid-source-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:keybindingFlavor
     workPackage: WP8
@@ -375,7 +375,7 @@ entries:
       - update-available-success
       - version-too-old-failure
       - update-service-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:otelHeadersHelper
     workPackage: WP8
@@ -455,13 +455,15 @@ entries:
     workPackage: WP8
     capability: partial
     consumers:
-      - src/hooks/usePromptSuggestion.ts
+      - src/services/PromptSuggestion/promptSuggestion.ts
+      - src/state/AppStateStore.ts
+      - src/main.tsx
     acceptanceScenarios:
       - suggestion-success
       - suggestion-disabled-success
       - suggestion-failure
       - suggestion-disabled-no-call-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: setting:requiredMaximumVersion
     workPackage: WP8
@@ -472,7 +474,7 @@ entries:
       - version-ceiling-success
       - startup-refusal-success
       - invalid-version-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:requiredMinimumVersion
     workPackage: WP8
@@ -483,7 +485,7 @@ entries:
       - version-floor-success
       - startup-refusal-success
       - invalid-version-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:respectGitignore
     workPackage: WP8
@@ -820,7 +822,7 @@ entries:
       - wsl-disabled-success
       - wsl-unsupported-failure
       - settings-write-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:BETA_TRACING_ENDPOINT
     workPackage: WP8
@@ -938,10 +940,12 @@ entries:
     consumers:
       - src/constants/system.ts
     acceptanceScenarios:
-      - attribution-success
-      - attribution-disabled-success
-      - co-author-disabled-failure
-      - attribution-write-failure
+      - header-present-success
+      - header-omitted-success
+      - zero-override-success
+      - custom-connection-exception-success
+      - classifier-exception-success
+      - invalid-header-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_BS_AS_CTRL_BACKSPACE
@@ -1111,7 +1115,7 @@ entries:
       - nonessential-disabled-success
       - network-call-failure
       - privacy-filter-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_NOTIFICATION_PRESENCE_CHECK
     workPackage: WP8
@@ -1185,7 +1189,7 @@ entries:
       - suggestion-disabled-success
       - suggestion-failure
       - suggestion-disabled-no-call-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ENABLE_SHARE_BUNDLE
     workPackage: WP8
@@ -1242,7 +1246,7 @@ entries:
       - stdout-flush-success
       - stdout-blocked-failure
       - write-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_FORCE_TERMINAL_IMAGES
     workPackage: WP8
@@ -1275,7 +1279,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_NEW_INIT
     workPackage: WP8
@@ -1298,7 +1302,7 @@ entries:
       - stdout-flush-success
       - stdout-blocked-failure
       - write-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_NO_FLICKER
     workPackage: WP8
@@ -1312,7 +1316,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH
     workPackage: WP8
@@ -1399,10 +1403,12 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
+      - model-traceparent-success
+      - mcp-traceparent-success
+      - bash-traceparent-success
+      - powershell-hook-traceparent-success
+      - custom-base-url-gate-success
+      - invalid-traceparent-failure
     externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_SCROLL_SPEED
@@ -1688,10 +1694,11 @@ entries:
       - src/tools/ScheduleCronTool/prompt.ts
       - src/utils/privacyLevel.ts
     acceptanceScenarios:
-      - telemetry-zero-success
-      - telemetry-disabled-success
+      - zero-still-disabled-success
+      - nonempty-opt-out-success
+      - feature-flag-fetch-success
       - no-export-success
-      - invalid-flag-failure
+      - feature-flag-fetch-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_UPDATES
@@ -1722,10 +1729,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - do-not-track-success
+      - zero-stays-enabled-success
+      - nonempty-opt-out-success
+      - feature-flag-fetch-success
       - no-export-success
-      - invalid-flag-failure
-      - privacy-filter-failure
+      - feature-flag-fetch-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:ENABLE_BETA_TRACING_DETAILED
@@ -1750,7 +1758,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: none
+    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:IS_DEMO
     workPackage: WP8

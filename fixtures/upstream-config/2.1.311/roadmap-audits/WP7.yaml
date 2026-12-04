@@ -320,10 +320,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - cfc-prompt-success
+      - chrome-tools-available-success
+      - chrome-guidance-omitted-success
       - cfc-prompt-disabled-success
-      - chrome-disabled-failure
-      - invalid-flag-failure
+      - chrome-prompt-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_ENABLE_CFC
@@ -333,10 +333,11 @@ entries:
       - src/main.tsx
       - src/utils/claudeInChrome/setup.ts
     acceptanceScenarios:
-      - chrome-cfc-success
-      - chrome-integration-success
-      - cfc-disabled-failure
-      - chrome-unavailable-failure
+      - cli-precedence-success
+      - env-precedence-success
+      - settings-precedence-success
+      - cfc-disable-success
+      - chrome-integration-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_IDE_HOST_OVERRIDE
