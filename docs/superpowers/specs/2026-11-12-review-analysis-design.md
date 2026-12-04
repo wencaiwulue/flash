@@ -512,124 +512,46 @@ type Output = z.infer<typeof outputSchema>;
 
 **审查流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d001 -->
-```text
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│                  reviewArtifact(                  │
-│                                                   │
-│       　input, context, canUseTool, runner):      │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│            readArtifact(input): string            │
-│                                                   │
-│               - 如果 content 存在：               │
-│                                                   │
-│     　- 检查 Buffer.byteLength ≤ 1MB，直接返回    │
-│                                                   │
-│            - 如果 artifact_path 存在：            │
-│                                                   │
-│            　- resolve(getCwd(), path)            │
-│                                                   │
-│               　- lstat() 验证是文件              │
-│                                                   │
-│                　- 检查 size ≤ 1MB                │
-│                                                   │
-│                 　- readFile(utf8)                │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│                  构建审查 prompt                  │
-│                                                   │
-│              - 嵌入 JSON schema 示例              │
-│                                                   │
-│             - 说明审查规则：证据优先、            │
-│                                                   │
-│        　标记 unverified、无发现返回空数组        │
-│                                                   │
-│          - 包含 focus（默认：correctness,         │
-│                                                   │
-│              　regressions, security,             │
-│                                                   │
-│              　missing verification）             │
-│                                                   │
-│               - 包含 context（默认：              │
-│                                                   │
-│      　No additional requirements supplied）      │
-│                                                   │
-│       - 标记 artifact 来源（文件路径或内联）      │
-│                                                   │
-│            - 用 artifact 标签对包裹内容           │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│    runner(prompt, context, canUseTool): string    │
-│                                                   │
-│              - 默认 defaultReviewer：             │
-│                                                   │
-│              　- 动态导入 runAgent、              │
-│                                                   │
-│     　　GENERAL_PURPOSE_AGENT、asSystemPrompt     │
-│                                                   │
-│           　- 工具过滤：availableTools =          │
-│                                                   │
-│ 　　context.options.tools 中仅保留 Read/Grep/Glob │
-│                                                   │
-│           　- 构造独立审查 system prompt          │
-│                                                   │
-│                　- 调用 runAgent：                │
-│                                                   │
-│    　　- agentDefinition: GENERAL_PURPOSE_AGENT   │
-│                                                   │
-│                 　　- maxTurns: 8                 │
-│                                                   │
-│         　　- querySource: 'agent:custom'         │
-│                                                   │
-│                　　- isAsync: false               │
-│                                                   │
-│          　- 收集所有 assistant 消息文本          │
-│                                                   │
-│            　- 返回最后一条（index -1）           │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│             parseReviewerOutput(text):            │
-│                                                   │
-│          　（返回不含 message 的 Output）         │
-│                                                   │
-│            - 查找第一个 '{' 索引 start            │
-│                                                   │
-│            - 查找最后一个 '}' 索引 end            │
-│                                                   │
-│          - 提取 text.slice(start, end+1)          │
-│                                                   │
-│                - JSON.parse() 解析                │
-│                                                   │
-│        - reviewerOutputSchema.parse() 验证        │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│                 返回 { ...parsed,                 │
-│                                                   │
-│      　message: “Artifact review completed” }     │
-│                                                   │
-└───────────────────────────────────────────────────┘
+```
+reviewArtifact(input, context, canUseTool, runner):
+  ├─ readArtifact(input): string
+  │   ├─ 如果 content 存在：
+  │   │   └─ 检查 Buffer.byteLength ≤ 1MB，直接返回
+  │   └─ 如果 artifact_path 存在：
+  │       ├─ resolve(getCwd(), path)
+  │       ├─ lstat() 验证是文件
+  │       ├─ 检查 size ≤ 1MB
+  │       └─ readFile(utf8)
+  │
+  ├─ 构建审查 prompt
+  │   ├─ 嵌入 JSON schema 示例
+  │   ├─ 说明审查规则：证据优先、标记 unverified、无发现返回空数组
+  │   ├─ 包含 focus（默认：correctness, regressions, security, missing verification）
+  │   ├─ 包含 context（默认：No additional requirements supplied）
+  │   ├─ 标记 artifact 来源（文件路径或 <inline>）
+  │   └─ 用 <artifact>...</artifact> 包裹内容
+  │
+  ├─ runner(prompt, context, canUseTool): string
+  │   └─ 默认 defaultReviewer：
+  │       ├─ 动态导入 runAgent、GENERAL_PURPOSE_AGENT、asSystemPrompt
+  │       ├─ 工具过滤：availableTools = context.options.tools 中仅保留 Read/Grep/Glob
+  │       ├─ 构造独立审查 system prompt
+  │       ├─ 调用 runAgent：
+  │       │   ├─ agentDefinition: GENERAL_PURPOSE_AGENT
+  │       │   ├─ maxTurns: 8
+  │       │   ├─ querySource: 'agent:custom'
+  │       │   └─ isAsync: false
+  │       ├─ 收集所有 assistant 消息文本
+  │       └─ 返回最后一条（index -1）
+  │
+  ├─ parseReviewerOutput(text): Omit<Output, 'message'>
+  │   ├─ 查找第一个 '{' 索引 start
+  │   ├─ 查找最后一个 '}' 索引 end
+  │   ├─ 提取 text.slice(start, end+1)
+  │   ├─ JSON.parse() 解析
+  │   └─ reviewerOutputSchema.parse() 验证
+  │
+  └─ 返回 { ...parsed, message: "Artifact review completed" }
 ```
 
 **artifact_path/focus/context 传递**
@@ -732,69 +654,18 @@ const reviewerOutputSchema = z.object({
 
 **JSON 解析流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d002 -->
-```text
-┌──────────────────────────────────────────────────────┐
-│                                                      │
-│              parseReviewerOutput(text):              │
-│                                                      │
-└───────────────────────────┬──────────────────────────┘
-                            │
-                            ▼
-┌──────────────────────────────────────────────────────┐
-│                                                      │
-│              start = text.indexOf('{')               │
-│                                                      │
-└───────────────────────────┬──────────────────────────┘
-                            │
-                            ▼
-┌──────────────────────────────────────────────────────┐
-│                                                      │
-│             end = text.lastIndexOf('}')              ├───────────────────────┐
-│                                                      │                       │
-└───────────────────────────┬──────────────────────────┘                       │
-                            │                                                  │
-                            ▼                                                  ▼
-┌──────────────────────────────────────────────────────┐    ┌────────────────────────────────────┐
-│                                                      │    │                                    │
-│             若 start < 0 或 end <= start             │    │ jsonStr = text.slice(start, end+1) │
-│                                                      │    │                                    │
-└───────────────────────────┬──────────────────────────┘    └──────────────────┬─────────────────┘
-                            │                                                  │
-                            ▼                                                  ▼
-┌──────────────────────────────────────────────────────┐    ┌────────────────────────────────────┐
-│                                                      │    │                                    │
-│ throw Error(“Reviewer did not return a JSON object”) │    │    parsed = JSON.parse(jsonStr)    │
-│                                                      │    │                                    │
-└──────────────────────────────────────────────────────┘    └──────────────────┬─────────────────┘
-                                                                               │
-                                                                               │
-┌──────────────────────────────────────────────────────┐                       │
-│                                                      │                       │
-│       返回 reviewerOutputSchema.parse(parsed)        │◄──────────────────────┘
-│                                                      │
-└───────────────────────────┬──────────────────────────┘
-                            │
-                            ▼
-┌──────────────────────────────────────────────────────┐
-│                                                      │
-│                    schema 处理：                     ├───────────────────────┐
-│                                                      │                       │
-└───────────────────────────┬──────────────────────────┘                       │
-                            │                                                  │
-                            ▼                                                  ▼
-┌──────────────────────────────────────────────────────┐    ┌────────────────────────────────────┐
-│                                                      │    │                                    │
-│               findings 数组中每个元素                │    │  其他字段严格验证（strictObject）  │
-│                                                      │    │                                    │
-└───────────────────────────┬──────────────────────────┘    └────────────────────────────────────┘
-                            │
-                            ▼
-┌──────────────────────────────────────────────────────┐
-│                                                      │
-│        status 字段缺省时默认设为 'unverified'        │
-│                                                      │
-└──────────────────────────────────────────────────────┘
+```
+parseReviewerOutput(text):
+  ├─ start = text.indexOf('{')
+  ├─ end = text.lastIndexOf('}')
+  ├─ 若 start < 0 或 end <= start → throw Error("Reviewer did not return a JSON object")
+  ├─ jsonStr = text.slice(start, end+1)
+  ├─ parsed = JSON.parse(jsonStr)
+  └─ 返回 reviewerOutputSchema.parse(parsed)
+     └─ schema 处理：
+        ├─ findings 数组中每个元素
+        │   └─ status 字段缺省时默认设为 'unverified'
+        └─ 其他字段严格验证（strictObject）
 ```
 
 **发现排序**
@@ -906,91 +777,30 @@ type ContextData = {
 
 **分析流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d003 -->
-```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│    CtxInspectTool.call(_input, context):    │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│         动态导入 collectContextData         │
-│                                             │
-│          　- 来自 commands/context/         │
-│                                             │
-│       　　context-noninteractive 模块       │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│      data = collectContextData(context)     │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│    report = formatContextInspection(data)   │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│          返回 { data: { report } }          │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│        formatContextInspection(data):       │
-│                                             │
-│               - 构造输出对象：              │
-│                                             │
-│            　- model: data.model            │
-│                                             │
-│      　- totalTokens: data.totalTokens      │
-│                                             │
-│        　- maxTokens: data.maxTokens        │
-│                                             │
-│     　- rawMaxTokens: data.rawMaxTokens     │
-│                                             │
-│       　- percentage: data.percentage       │
-│                                             │
-│     　- categories: data.categories.map     │
-│                                             │
-│            　　每个 cat 转换为：            │
-│                                             │
-│            　　　- name: cat.name           │
-│                                             │
-│          　　　- tokens: cat.tokens         │
-│                                             │
-│  　　　- deferred: cat.isDeferred === true  │
-│                                             │
-│           　　　　（确保是布尔值）          │
-│                                             │
-│ 　- messageBreakdown: data.messageBreakdown │
-│                                             │
-│         　- apiUsage: data.apiUsage         │
-│                                             │
-│       　- contextCollapse: getStats()       │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│          返回 jsonStringify(output)         │
-│                                             │
-│         - 注意：不包含 data.gridRows        │
-│                                             │
-└─────────────────────────────────────────────┘
+```
+CtxInspectTool.call(_input, context):
+  ├─ 动态导入 collectContextData from '../../commands/context/context-noninteractive'
+  ├─ data = collectContextData(context)
+  ├─ report = formatContextInspection(data)
+  └─ 返回 { data: { report } }
+
+formatContextInspection(data):
+  ├─ 构造输出对象：
+  │   ├─ model: data.model
+  │   ├─ totalTokens: data.totalTokens
+  │   ├─ maxTokens: data.maxTokens
+  │   ├─ rawMaxTokens: data.rawMaxTokens
+  │   ├─ percentage: data.percentage
+  │   ├─ categories: data.categories.map(cat => ({
+  │   │   name: cat.name,
+  │   │   tokens: cat.tokens,
+  │   │   deferred: cat.isDeferred === true  // 确保是布尔值
+  │   │ }))
+  │   ├─ messageBreakdown: data.messageBreakdown
+  │   ├─ apiUsage: data.apiUsage
+  │   └─ contextCollapse: getStats()
+  └─ 返回 jsonStringify(output)
+     └─ 注意：不包含 data.gridRows
 ```
 
 **错误与权限**
@@ -1117,247 +927,78 @@ export type SessionMeta = {
 
 **extractToolStats 分析流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d004 -->
-```text
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│              extractToolStats(log):              │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│              初始化所有计数器和集合              │
-│                                                  │
-│       - toolCounts, languages, gitCommits,       │
-│                                                  │
-│      　gitPushes, inputTokens, outputTokens      │
-│                                                  │
-│     - userInterruptions, userResponseTimes,      │
-│                                                  │
-│        　toolErrors, toolErrorCategories         │
-│                                                  │
-│            - usesTaskAgent, usesMcp,             │
-│                                                  │
-│          　usesWebSearch, usesWebFetch           │
-│                                                  │
-│           - linesAdded, linesRemoved,            │
-│                                                  │
-│              　filesModified (Set)               │
-│                                                  │
-│      - messageHours, userMessageTimestamps       │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│        遍历 log.messages 中每条消息 msg：        │
-│                                                  │
-│    - 取 msgTimestamp = (msg as any).timestamp    │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│  如果 msg.type === 'assistant' 且 msg.message：  │
-│                                                  │
-│    　- lastAssistantTimestamp = msgTimestamp     │
-│                                                  │
-│        　- 累加 inputTokens/outputTokens         │
-│                                                  │
-│          　　（来自 msg.message.usage）          │
-│                                                  │
-│        　- 遍历 msg.message.content 数组         │
-│                                                  │
-│               　　（如果是数组）：               │
-│                                                  │
-│       　　- 如果 block.type === 'tool_use'       │
-│                                                  │
-│            　　　且 'name' in block：            │
-│                                                  │
-│         　　　- toolCounts[block.name]++         │
-│                                                  │
-│            　　　- 标记特殊工具使用：            │
-│                                                  │
-│           　　　　- AGENT_TOOL_NAME /            │
-│                                                  │
-│         　　　　　LEGACY_AGENT_TOOL_NAME         │
-│                                                  │
-│         　　　　　→ usesTaskAgent = true         │
-│                                                  │
-│    　　　　- 以 'mcp__' 开头 → usesMcp = true    │
-│                                                  │
-│   　　　　- 'WebSearch' → usesWebSearch = true   │
-│                                                  │
-│    　　　　- 'WebFetch' → usesWebFetch = true    │
-│                                                  │
-│      　　　- 如果 block.input?.file_path：       │
-│                                                  │
-│     　　　　- getLanguageFromPath(file_path)     │
-│                                                  │
-│          　　　　　→ languages[lang]++           │
-│                                                  │
-│              　　　　- Edit/Write →              │
-│                                                  │
-│      　　　　　filesModified.add(file_path)      │
-│                                                  │
-│       　　　- 如果 block.name === 'Edit'：       │
-│                                                  │
-│   　　　　- diffLines(old_string, new_string)    │
-│                                                  │
-│     　　　　　→ 累加 linesAdded/linesRemoved     │
-│                                                  │
-│      　　　- 如果 block.name === 'Write'：       │
-│                                                  │
-│ 　　　　- countCharInString(content, 换行符) + 1 │
-│                                                  │
-│              　　　　　→ linesAdded              │
-│                                                  │
-│      　　　- 如果 block.input?.command 包含      │
-│                                                  │
-│        　　　　'git commit'/'git push' →         │
-│                                                  │
-│          　　　　gitCommits/gitPushes++          │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│    如果 msg.type === 'user' 且 msg.message：     │
-│                                                  │
-│            　- 检查是否是实际人类消息            │
-│                                                  │
-│        　　（有文本，非仅 tool_result）：        │
-│                                                  │
-│     　　- content 为字符串且 trim 非空 → 是      │
-│                                                  │
-│            　　- content 为数组且存在            │
-│                                                  │
-│         　　　type === 'text' 的块 → 是          │
-│                                                  │
-│               　- 如果是人类消息：               │
-│                                                  │
-│          　　- 如果 msgTimestamp 有效：          │
-│                                                  │
-│    　　　- new Date(msgTimestamp).getHours()     │
-│                                                  │
-│          　　　　→ messageHours.push()           │
-│                                                  │
-│              　　　- msgTimestamp →              │
-│                                                  │
-│       　　　　userMessageTimestamps.push()       │
-│                                                  │
-│     　　- 如果 lastAssistantTimestamp 存在：     │
-│                                                  │
-│                　　　- 计算 gap =                │
-│                                                  │
-│   　　　　(userTime - assistantTime) / 1000 秒   │
-│                                                  │
-│      　　　- 如果 gap 在 2 到 3600 秒之间 →      │
-│                                                  │
-│       　　　　userResponseTimes.push(gap)        │
-│                                                  │
-│            　- 如果 content 是数组：             │
-│                                                  │
-│        　　- 遍历块，如果 block.type ===         │
-│                                                  │
-│         　　　'tool_result' 且 isError：         │
-│                                                  │
-│               　　　- toolErrors++               │
-│                                                  │
-│            　　　- 根据错误内容分类：            │
-│                                                  │
-│     　　　　- 'exit code' → 'Command Failed'     │
-│                                                  │
-│      　　　　- 'rejected' 或 “doesn't want”      │
-│                                                  │
-│           　　　　　→ 'User Rejected'            │
-│                                                  │
-│    　　　　- 'string to replace not found' 或    │
-│                                                  │
-│      　　　　　'no changes' → 'Edit Failed'      │
-│                                                  │
-│         　　　　- 'modified since read'          │
-│                                                  │
-│            　　　　　→ 'File Changed'            │
-│                                                  │
-│    　　　　- 'exceeds maximum' 或 'too large'    │
-│                                                  │
-│           　　　　　→ 'File Too Large'           │
-│                                                  │
-│          　　　　- 'file not found' 或           │
-│                                                  │
-│  　　　　　'does not exist' → 'File Not Found'   │
-│                                                  │
-│             　　　　- 其他 → 'Other'             │
-│                                                  │
-│     　　　- toolErrorCategories[category]++      │
-│                                                  │
-│                  　- 检查中断：                  │
-│                                                  │
-│  　　- 文本包含 “[Request interrupted by user”   │
-│                                                  │
-│           　　　→ userInterruptions++            │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│                   返回所有统计                   │
-│                                                  │
-└──────────────────────────────────────────────────┘
+```
+extractToolStats(log):
+  ├─ 初始化所有计数器和集合
+  │   ├─ toolCounts, languages, gitCommits, gitPushes, inputTokens, outputTokens
+  │   ├─ userInterruptions, userResponseTimes, toolErrors, toolErrorCategories
+  │   ├─ usesTaskAgent, usesMcp, usesWebSearch, usesWebFetch
+  │   ├─ linesAdded, linesRemoved, filesModified (Set)
+  │   └─ messageHours, userMessageTimestamps
+  │
+  ├─ 遍历 log.messages 中每条消息 msg：
+  │   ├─ 取 msgTimestamp = (msg as any).timestamp
+  │   │
+  │   ├─ 如果 msg.type === 'assistant' && msg.message：
+  │   │   ├─ lastAssistantTimestamp = msgTimestamp
+  │   │   ├─ 累加 inputTokens/outputTokens from msg.message.usage
+  │   │   └─ 遍历 msg.message.content 数组（如果是数组）：
+  │   │       └─ 如果 block.type === 'tool_use' && 'name' in block：
+  │   │           ├─ toolCounts[block.name]++
+  │   │           ├─ 标记特殊工具使用：
+  │   │           │   ├─ AGENT_TOOL_NAME/LEGACY_AGENT_TOOL_NAME → usesTaskAgent = true
+  │   │           │   ├─ 以 'mcp__' 开头 → usesMcp = true
+  │   │           │   ├─ 'WebSearch' → usesWebSearch = true
+  │   │           │   └─ 'WebFetch' → usesWebFetch = true
+  │   │           ├─ 如果 block.input?.file_path：
+  │   │           │   ├─ getLanguageFromPath(file_path) → languages[lang]++
+  │   │           │   └─ Edit/Write → filesModified.add(file_path)
+  │   │           ├─ 如果 block.name === 'Edit'：
+  │   │           │   └─ diffLines(old_string, new_string) → 累加 linesAdded/linesRemoved
+  │   │           ├─ 如果 block.name === 'Write'：
+  │   │           │   └─ countCharInString(content, '\\n') + 1 → linesAdded
+  │   │           └─ 如果 block.input?.command 包含 'git commit'/'git push' → gitCommits/gitPushes++
+  │   │
+  │   └─ 如果 msg.type === 'user' && msg.message：
+  │       ├─ 检查是否是实际人类消息（有文本，非仅 tool_result）：
+  │       │   ├─ typeof content === 'string' && content.trim() → 是
+  │       │   └─ Array.isArray(content) 且存在 type === 'text' 的块 → 是
+  │       ├─ 如果是人类消息：
+  │       │   ├─ 如果 msgTimestamp 有效：
+  │       │   │   ├─ new Date(msgTimestamp).getHours() → messageHours.push()
+  │       │   │   └─ msgTimestamp → userMessageTimestamps.push()
+  │       │   └─ 如果 lastAssistantTimestamp 存在：
+  │       │       ├─ 计算 gap = (userTime - assistantTime) / 1000 秒
+  │       │       └─ 如果 gap > 2 && gap < 3600 → userResponseTimes.push(gap)
+  │       ├─ 如果 content 是数组：
+  │       │   └─ 遍历块：
+  │       │       └─ 如果 block.type === 'tool_result' && isError：
+  │       │           ├─ toolErrors++
+  │       │           ├─ 根据错误内容分类：
+  │       │           │   ├─ 'exit code' → 'Command Failed'
+  │       │           │   ├─ 'rejected' 或 "doesn't want" → 'User Rejected'
+  │       │           │   ├─ 'string to replace not found' 或 'no changes' → 'Edit Failed'
+  │       │           │   ├─ 'modified since read' → 'File Changed'
+  │       │           │   ├─ 'exceeds maximum' 或 'too large' → 'File Too Large'
+  │       │           │   ├─ 'file not found' 或 'does not exist' → 'File Not Found'
+  │       │           │   └─ 其他 → 'Other'
+  │       │           └─ toolErrorCategories[category]++
+  │       └─ 检查中断：
+  │           └─ 文本包含 "[Request interrupted by user" → userInterruptions++
+  │
+  └─ 返回所有统计
 ```
 
 **deduplicateSessionBranches 去重流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d005 -->
-```text
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│         deduplicateSessionBranches(entries):        ├──────────────────────┐
-│                                                     │                      │
-└──────────────────────────┬──────────────────────────┘                      │
-                           │                                                 │
-                           ▼                                                 ▼
-┌─────────────────────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                                     │    │                                  │
-│      构造 bestBySession: Map<sessionId, entry>      │    │ 返回 [...bestBySession.values()] │
-│                                                     │    │                                  │
-└──────────────────────────┬──────────────────────────┘    └──────────────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                   遍历每个 entry：                  │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│ existing = bestBySession.get(entry.meta.session_id) │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│             如果 !existing，或 entry 的             │
-│                                                     │
-│              user_message_count 更大，              │
-│                                                     │
-│       或 count 相等但 duration_minutes 更长：       │
-│                                                     │
-│                  bestBySession.set(                 │
-│                                                     │
-│           　entry.meta.session_id, entry)           │
-│                                                     │
-└─────────────────────────────────────────────────────┘
+```
+deduplicateSessionBranches(entries):
+  ├─ 构造 bestBySession: Map<sessionId, entry>
+  ├─ 遍历每个 entry：
+  │   ├─ existing = bestBySession.get(entry.meta.session_id)
+  │   ├─ 如果 !existing，或 entry 的 user_message_count 更大，或 count 相等但 duration_minutes 更长：
+  │   │   └─ bestBySession.set(entry.meta.session_id, entry)
+  └─ 返回 [...bestBySession.values()]
 ```
 
 **错误与权限**
@@ -1451,133 +1092,41 @@ type SessionFacets = {
 
 **facet 提取流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d006 -->
-```text
-┌──────────────────────────────────────────────┐
-│                                              │
-│    extractFacetsFromAPI(log, sessionId):     │
-│                                              │
-│  - 异常捕获：任何错误 → logError，返回 null  │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│                 transcript =                 │
-│                                              │
-│   　formatTranscriptWithSummarization(log)   │
-│                                              │
-│    - 如果 formatTranscriptForFacets(log)     │
-│                                              │
-│          　≤ 30000 字符 → 直接返回           │
-│                                              │
-│          - 否则：按 25000 字符分块           │
-│                                              │
-│              　Promise.all 并行              │
-│                                              │
-│       　summarizeTranscriptChunk 每块        │
-│                                              │
-│                  　合并摘要                  │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│                构造 prompt =                 │
-│                                              │
-│    　FACET_EXTRACTION_PROMPT + transcript    │
-│                                              │
-│             　+ JSON schema 说明             │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│            调用 queryWithModel：             │
-│                                              │
-│      - model: getAnalysisModel() (Opus)      │
-│                                              │
-│          - querySource: 'insights'           │
-│                                              │
-│       - isNonInteractiveSession: true        │
-│                                              │
-│       - maxOutputTokensOverride: 4096        │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│                    text =                    │
-│                                              │
-│ 　extractTextContent(result.message.content) │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│    jsonMatch = text.match(/\{[\s\S]*\}/)     ├───────────────────────┐
-│                                              │                       │
-└───────────────────────┬──────────────────────┘                       │
-                        │                                              │
-                        ▼                                              ▼
-┌──────────────────────────────────────────────┐    ┌────────────────────────────────────┐
-│                                              │    │                                    │
-│       parsed = jsonParse(jsonMatch[0])       ├──┐ │    如果 !jsonMatch → 返回 null     │
-│                                              │  │ │                                    │
-└───────────────────────┬──────────────────────┘  │ └────────────────────────────────────┘
-                        │                         │
-                        ▼                         └────────────────────▼
-┌──────────────────────────────────────────────┐    ┌────────────────────────────────────┐
-│                                              │    │                                    │
-│                                              │    │ 如果 !isValidSessionFacets(parsed) │
-│  返回 { ...parsed, session_id: sessionId }   │    │                                    │
-│                                              │    │           　→ 返回 null            │
-│                                              │    │                                    │
-└──────────────────────────────────────────────┘    └────────────────────────────────────┘
+```
+extractFacetsFromAPI(log, sessionId):
+  ├─ transcript = formatTranscriptWithSummarization(log)
+  │   ├─ 如果 formatTranscriptForFacets(log) ≤ 30000 字符 → 直接返回
+  │   └─ 否则：
+  │       ├─ 按 25000 字符分块
+  │       ├─ Promise.all 并行 summarizeTranscriptChunk 每块
+  │       └─ 合并摘要
+  │
+  ├─ 构造 prompt = FACET_EXTRACTION_PROMPT + transcript + JSON schema 说明
+  │
+  ├─ 调用 queryWithModel：
+  │   ├─ model: getAnalysisModel() (Opus)
+  │   ├─ querySource: 'insights'
+  │   ├─ isNonInteractiveSession: true
+  │   └─ maxOutputTokensOverride: 4096
+  │
+  ├─ text = extractTextContent(result.message.content)
+  ├─ jsonMatch = text.match(/\{[\s\S]*\}/)
+  ├─ 如果 !jsonMatch → 返回 null
+  ├─ parsed = jsonParse(jsonMatch[0])
+  ├─ 如果 !isValidSessionFacets(parsed) → 返回 null
+  └─ 返回 { ...parsed, session_id: sessionId }
+  └─ 异常捕获：任何错误 → logError，返回 null
 ```
 
 **facet 并发流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d007 -->
-```text
-┌────────────────────────────────────────────┐
-│                                            │
-│            insights 主流程中：             │
-│                                            │
-└──────────────────────┬─────────────────────┘
-                       │
-                       ▼
-┌────────────────────────────────────────────┐
-│                                            │
-│ 收集所有需要提取 facets 的会话（无缓存的） │
-│                                            │
-└──────────────────────┬─────────────────────┘
-                       │
-                       ▼
-┌────────────────────────────────────────────┐
-│                                            │
-│        分批处理，每批最多 50 个并发        │
-│                                            │
-└──────────────────────┬─────────────────────┘
-                       │
-                       ▼
-┌────────────────────────────────────────────┐
-│                                            │
-│     Promise.allSettled 处理部分失败：      ├─────────────────────────────┐
-│                                            │                             │
-└──────────────────────┬─────────────────────┘                             │
-                       │                                                   │
-                       ▼                                                   ▼
-┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                            │    │                                                │
-│         成功 → saveFacets(facets)          │    │ 失败 → 跳过，该会话无 facets，但仍包含在统计中 │
-│                                            │    │                                                │
-└────────────────────────────────────────────┘    └────────────────────────────────────────────────┘
+```
+insights 主流程中：
+  ├─ 收集所有需要提取 facets 的会话（无缓存的）
+  ├─ 分批处理，每批最多 50 个并发
+  └─ Promise.allSettled 处理部分失败：
+     ├─ 成功 → saveFacets(facets)
+     └─ 失败 → 跳过，该会话无 facets，但仍包含在统计中
 ```
 
 **JSON 解析策略**
@@ -1675,183 +1224,58 @@ type MultiClaudeStats = {
 
 **检测流程**
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d008 -->
-```text
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│          detectMultiClauding(sessions):         │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│        allSessionMessages 初始化为空数组        │
-│                                                 │
-│            　元素形如 {ts, sessionId}           │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                  遍历每个会话：                 │
-│                                                 │
-│         - 遍历 user_message_timestamps：        │
-│                                                 │
-│         　- 尝试 new Date(ts).getTime()         │
-│                                                 │
-│      　- 有效则 push 到 allSessionMessages      │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│             allSessionMessages.sort             │
-│                                                 │
-│          　（按 a.ts - b.ts 升序排序）          │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                   初始化状态：                  │
-│                                                 │
-│      - multiClaudeSessionPairs：字符串 Set      │
-│                                                 │
-│     - messagesDuringMulticlaude：字符串 Set     │
-│                                                 │
-│                - windowStart = 0                │
-│                                                 │
-│   - sessionLastIndex：Map（sessionId → 索引）   │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                 遍历 i from 0 to                │
-│                                                 │
-│        　allSessionMessages.length - 1：        │
-│                                                 │
-│          - msg = allSessionMessages[i]          │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                  收缩窗口左侧：                 │
-│                                                 │
-│          - while windowStart 小于 i 且          │
-│                                                 │
-│  　msg.ts - allSessionMessages[windowStart].ts  │
-│                                                 │
-│            　大于 OVERLAP_WINDOW_MS：           │
-│                                                 │
-│  　- expiring = allSessionMessages[windowStart] │
-│                                                 │
-│          　- 如果 sessionLastIndex.get(         │
-│                                                 │
-│    　　　expiring.sessionId) === windowStart    │
-│                                                 │
-│         　　　→ sessionLastIndex.delete(        │
-│                                                 │
-│           　　　　expiring.sessionId)           │
-│                                                 │
-│                　- windowStart++                │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                   prevIndex =                   │
-│                                                 │
-│      　sessionLastIndex.get(msg.sessionId)      │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│          如果 prevIndex !== undefined：         │
-│                                                 │
-│      - 遍历 j from prevIndex + 1 to i - 1：     │
-│                                                 │
-│       　- between = allSessionMessages[j]       │
-│                                                 │
-│            　- 如果 between.sessionId           │
-│                                                 │
-│            　　　!== msg.sessionId：            │
-│                                                 │
-│           　　- pair = [msg.sessionId,          │
-│                                                 │
-│    　　　between.sessionId].sort().join(':')    │
-│                                                 │
-│     　　- multiClaudeSessionPairs.add(pair)     │
-│                                                 │
-│      　　- messagesDuringMulticlaude.add：      │
-│                                                 │
-│     　　　- allSessionMessages[prevIndex].ts    │
-│                                                 │
-│          　　　　+ ':' + msg.sessionId          │
-│                                                 │
-│   　　　- between.ts + ':' + between.sessionId  │
-│                                                 │
-│       　　　- msg.ts + ':' + msg.sessionId      │
-│                                                 │
-│                   　　- break                   │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│      sessionLastIndex.set(msg.sessionId, i)     │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│          sessionsWithOverlaps = new Set         │
-│                                                 │
-│                 　（字符串集合）                │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│      遍历 pair in multiClaudeSessionPairs：     │
-│                                                 │
-│          - [id1, id2] = pair.split(':')         │
-│                                                 │
-│       　→ add both to sessionsWithOverlaps      │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                      返回 {                     │
-│                                                 │
-│ - overlap_events: multiClaudeSessionPairs.size, │
-│                                                 │
-│               - sessions_involved:              │
-│                                                 │
-│           　sessionsWithOverlaps.size           │
-│                                                 │
-│             - user_messages_during:             │
-│                                                 │
-│         　messagesDuringMulticlaude.size        │
-│                                                 │
-│                        }                        │
-│                                                 │
-└─────────────────────────────────────────────────┘
+```
+detectMultiClauding(sessions):
+  ├─ allSessionMessages: Array<{ts: number, sessionId: string}> = []
+  ├─ 遍历每个会话：
+  │   └─ 遍历 user_message_timestamps：
+  │       ├─ 尝试 new Date(ts).getTime()
+  │       └─ 有效则 push 到 allSessionMessages
+  │
+  ├─ allSessionMessages.sort((a, b) => a.ts - b.ts)
+  │
+  ├─ multiClaudeSessionPairs = new Set<string>()
+  ├─ messagesDuringMulticlaude = new Set<string>()
+  ├─ windowStart = 0
+  ├─ sessionLastIndex = new Map<string, number>()
+  │
+  ├─ 遍历 i from 0 to allSessionMessages.length - 1：
+  │   ├─ msg = allSessionMessages[i]
+  │   │
+  │   ├─ 收缩窗口左侧：
+  │   │   └─ while windowStart < i && msg.ts - allSessionMessages[windowStart].ts > OVERLAP_WINDOW_MS
+  │   │       ├─ expiring = allSessionMessages[windowStart]
+  │   │       ├─ 如果 sessionLastIndex.get(expiring.sessionId) === windowStart
+  │   │       │   └─ sessionLastIndex.delete(expiring.sessionId)
+  │   │       └─ windowStart++
+  │   │
+  │   ├─ prevIndex = sessionLastIndex.get(msg.sessionId)
+  │   ├─ 如果 prevIndex !== undefined：
+  │   │   └─ 遍历 j from prevIndex + 1 to i - 1：
+  │   │       ├─ between = allSessionMessages[j]
+  │   │       ├─ 如果 between.sessionId !== msg.sessionId：
+  │   │           ├─ pair = [msg.sessionId, between.sessionId].sort().join(':')
+  │   │           ├─ multiClaudeSessionPairs.add(pair)
+  │   │           ├─ messagesDuringMulticlaude.add(
+  │   │           │   `${allSessionMessages[prevIndex].ts}:${msg.sessionId}`
+  │   │           │ )
+  │   │           ├─ messagesDuringMulticlaude.add(
+  │   │           │   `${between.ts}:${between.sessionId}`
+  │   │           │ )
+  │   │           ├─ messagesDuringMulticlaude.add(`${msg.ts}:${msg.sessionId}`)
+  │   │           └─ break
+  │   │
+  │   └─ sessionLastIndex.set(msg.sessionId, i)
+  │
+  ├─ sessionsWithOverlaps = new Set<string>()
+  ├─ 遍历 pair in multiClaudeSessionPairs：
+  │   └─ [id1, id2] = pair.split(':') → add both to sessionsWithOverlaps
+  │
+  └─ 返回 {
+       overlap_events: multiClaudeSessionPairs.size,
+       sessions_involved: sessionsWithOverlaps.size,
+       user_messages_during: messagesDuringMulticlaude.size
+     }
 ```
 
 **重叠检测逻辑**
@@ -2120,110 +1544,80 @@ type SessionFacets = {
 
 ### 4.8 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d009 -->
 ```text
-┌──────────────────────────────────────────────┐
-│                                              │
-│              Claude Code 主会话              ├─────────────────────────┐
-│                                              │                         │
-└───────────────────────┬──────────────────────┘                         │
-                        │                                                │
-                        ▼                                                ▼
-┌──────────────────────────────────────────────┐    ┌─────────────────────────────────────────┐
-│                                              │    │                                         │
-│                                              │    │         CtxInspectTool (无状态)         │
-│                                              │    │                                         │
-│                                              │    │         • 输入: 无 (严格空对象)         │
-│          Query Engine / ToolRunner           ├──┐ │                                         │
-│                                              │  │ │ • 调用: collectContextData() (查询核心) │
-│                                              │  │ │                                         │
-│                                              │  │ │   • 返回: JSON 字符串 (不含 gridRows)   │
-│                                              │  │ │                                         │
-└───────────────────────┬──────────────────────┘  │ └─────────────────────────────────────────┘
-                        │                         │
-                        ▼                         └──────────────────────▼
-┌──────────────────────────────────────────────┐    ┌─────────────────────────────────────────┐
-│                                              │    │                                         │
-│              ReviewArtifactTool              │    │                                         │
-│                                              │    │            /insights command            │
-│ • Input: artifact_path XOR content (max 1MB) │    │                                         │
-│                                              │    │             • 扫描会话日志:             │
-│      • Reuses FileReadTool permissions       │    │                                         │
-│                                              │    │     　~/.claude/projects/**/*.jsonl     │
-│             　for artifact_path              │    │                                         │
-│                                              │    │                                         │
-└───────────────────────┬──────────────────────┘    └────────────────────┬────────────────────┘
-                        │                                                │
-                        ▼                                                ▼
-┌──────────────────────────────────────────────┐    ┌─────────────────────────────────────────┐
-│                                              │    │                                         │
-│      独立 GENERAL_PURPOSE_AGENT (只读)       │    │        sessionMeta 提取 (纯函数)        │
-│                                              │    │                                         │
-│             • 经 runAgent() 启动             │    │         • 消息计数 / Token 用量         │
-│                                              │    │                                         │
-│        • 工具限制: Read / Grep / Glob        │    │          • 工具统计 / Git 操作          │
-│                                              │    │                                         │
-│                • 最大回合: 8                 │    │   • 用户中断 / 响应时间 / 工具错误分类  │
-│                                              │    │                                         │
-│         • System Prompt: “You are an         │    │         • MCP/WebSearch/WebFetch        │
-│                                              │    │                                         │
-│     　independent artifact reviewer...”      │    │    • 行数变更 / 多 Claude 检测时间戳    │
-│                                              │    │                                         │
-└───────────────────────┬──────────────────────┘    └────────────────────┬────────────────────┘
-                        │                                                │
-                        ▼                                                ▼
-┌──────────────────────────────────────────────┐    ┌─────────────────────────────────────────┐
-│                                              │    │                                         │
-│             parseReviewerOutput              │    │    ~/.claude/usage-data/session-meta/   │
-│                                              │    │                                         │
-│             　（解析 JSON 输出）             │    │            　session-id.json            │
-│                                              │    │                                         │
-│         • 提取 first '{' to last '}'         │    │   • 经 saveSessionMeta（原子写）写入：  │
-│                                              │    │                                         │
-│              • Zod schema 验证               │    │   　临时文件 + rename (防止崩溃时损坏)  │
-│                                              │    │                                         │
-│         　(summary + findings array)         │    │         • 权限: 0o600 (用户只读)        │
-│                                              │    │                                         │
-└──────────────────────────────────────────────┘    └────────────────────┬────────────────────┘
-                                                                         │
-                                                                         │
-┌──────────────────────────────────────────────┐                         │
-│                                              │                         │
-│            facets 提取 (调用模型)            │                         │
-│                                              │                         │
-│      • 先 loadCachedSessionMeta（优先）      │                         │
-│                                              │                         │
-│    • 大模型 (Opus) 调用 queryWithModel()     │                         │
-│                                              │◄────────────────────────┘
-│            • 最大输出 token: 4096            │
-│                                              │
-│        • JSON 直接输出 (不用工具调用)        │
-│                                              │
-│           • 并发限制: 50 个 (分批)           │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│         ~/.claude/usage-data/facets/         │
-│                                              │
-│              　session-id.json               │
-│                                              │
-│      • 经 saveFacets 直接写入（非原子）      │
-│                                              │
-│                • 权限: 0o600                 │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│       ~/.claude/usage-data/report.html       │
-│                                              │
-│  • generate HTML report + upload (ant-only)  │
-│                                              │
-└──────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                          Claude Code 主会话                                     │
+│                                                                                 │
+│  ┌───────────────────────────────────────────────────────────────────────────┐  │
+│  │  Query Engine / ToolRunner                                                │  │
+│  │                                                                           │  │
+│  │  ┌───────────────────────────────────────────────────────────────────┐    │  │
+│  │  │ ReviewArtifactTool                                                │    │  │
+│  │  │ • Input: artifact_path XOR content (max 1MB)                      │    │  │
+│  │  │ • Reuses FileReadTool permissions for artifact_path               │    │  │
+│  │  └────────────────────────┬──────────────────────────────────────────┘    │  │
+│  │                           │ runAgent()                                    │  │
+│  │                           ▼                                               │  │
+│  │  ┌───────────────────────────────────────────────────────────────────┐    │  │
+│  │  │ 独立 GENERAL_PURPOSE_AGENT (只读)                                 │    │  │
+│  │  │ • 工具限制: Read / Grep / Glob                                    │    │  │
+│  │  │ • 最大回合: 8                                                     │    │  │
+│  │  │ • System Prompt: "You are an independent artifact reviewer..."    │    │  │
+│  │  └────────────────────────┬──────────────────────────────────────────┘    │  │
+│  │                           │ parse JSON output                             │  │
+│  │                           ▼                                               │  │
+│  │  ┌───────────────────────────────────────────────────────────────────┐    │  │
+│  │  │ parseReviewerOutput                                               │    │  │
+│  │  │ • 提取 first '{' to last '}'                                      │    │  │
+│  │  │ • Zod schema 验证 (summary + findings array)                      │    │  │
+│  │  └────────────────────────┬──────────────────────────────────────────┘    │  │
+│  └───────────────────────────┼───────────────────────────────────────────────┘  │
+│                              │                                                  │
+│  ┌───────────────────────────▼───────────────────────────────────────────┐      │
+│  │ /insights command                                                     │      │
+│  │ • 扫描会话日志: ~/.claude/projects/**/*.jsonl                         │      │
+│  │ ┌─────────────────────────────────────────────────────────────────┐   │      │
+│  │ │ sessionMeta 提取 (纯函数)                                       │   │      │
+│  │ │ • 消息计数 / Token 用量 / 工具统计 / Git 操作                   │   │      │
+│  │ │ • 用户中断 / 响应时间 / 工具错误分类 / MCP/WebSearch/WebFetch   │   │      │
+│  │ │ • 行数变更 / 多 Claude 检测时间戳                               │   │      │
+│  │ └──────────┬──────────────────────────────────────────────────────┘   │      │
+│  │            │ saveSessionMeta (原子写)                                 │      │
+│  │            ▼                                                          │      │
+│  │ ┌─────────────────────────────────────────────────────────────────┐   │      │
+│  │ │ ~/.claude/usage-data/session-meta/<session-id>.json             │   │      │
+│  │ │ • 临时文件 + rename (原子性: 防止崩溃时损坏)                    │   │      │
+│  │ │ • 权限: 0o600 (用户只读)                                        │   │      │
+│  │ └──────────┬──────────────────────────────────────────────────────┘   │      │
+│  │            │ loadCachedSessionMeta (优先)                             │      │
+│  │            ▼                                                          │      │
+│  │ ┌─────────────────────────────────────────────────────────────────┐   │      │
+│  │ │ facets 提取 (调用模型)                                          │   │      │
+│  │ │ • 大模型 (Opus) 调用 queryWithModel()                           │   │      │
+│  │ │ • 最大输出 token: 4096                                          │   │      │
+│  │ │ • JSON 直接输出 (不用工具调用)                                  │   │      │
+│  │ │ • 并发限制: 50 个 (分批)                                        │   │      │
+│  │ └──────────┬──────────────────────────────────────────────────────┘   │      │
+│  │            │ saveFacets (直接写, 非原子)                              │      │
+│  │            ▼                                                          │      │
+│  │ ┌─────────────────────────────────────────────────────────────────┐   │      │
+│  │ │ ~/.claude/usage-data/facets/<session-id>.json                   │   │      │
+│  │ │ • 权限: 0o600                                                   │   │      │
+│  │ └──────────┬──────────────────────────────────────────────────────┘   │      │
+│  │            │ generate HTML report + upload (ant-only)                 │      │
+│  │            ▼                                                          │      │
+│  │ ┌─────────────────────────────────────────────────────────────────┐   │      │
+│  │ │ ~/.claude/usage-data/report.html                                │   │      │
+│  │ └─────────────────────────────────────────────────────────────────┘   │      │
+│  └───────────────────────────────────────────────────────────────────────┘      │
+│                                                                                 │
+│  ┌───────────────────────────────────────────────────────────────────────────┐  │
+│  │ CtxInspectTool (无状态)                                                   │  │
+│  │ • 输入: 无 (严格空对象)                                                   │  │
+│  │ • 调用: collectContextData() (查询核心)                                   │  │
+│  │ • 返回: JSON 字符串 (不含 gridRows)                                       │  │
+│  └───────────────────────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 关键边界说明：
@@ -2238,225 +1632,88 @@ type SessionFacets = {
 
 #### ReviewArtifactTool 主流程与失败路径
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d010 -->
 ```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│       用户/模型调用 ReviewArtifactTool      │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│                validateInput                │
-│                                             │
-│         - artifact_path XOR content?        │
-│                                             │
-│            　- 两者都有 / 都无 →            │
-│                                             │
-│      　　返回 {result:false} (明确错误)     │
-│                                             │
-│                　- OK → 继续                │
-│                                             │
-│                - 大小 ≤ 1MB?                │
-│                                             │
-│            　- 超过 → 抛出 Error            │
-│                                             │
-│                　- OK → 继续                │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│     checkPermissions (仅 artifact_path)     │
-│                                             │
-│     - 复用 FileReadTool.checkPermissions    │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│                 readArtifact                │
-│                                             │
-│               - content 存在?               │
-│                                             │
-│  　- 是 → 检查 Buffer.byteLength → OK 返回  │
-│                                             │
-│             　- 否 → lstat(path)            │
-│                                             │
-│        　　- 非普通文件 → 抛出 Error        │
-│                                             │
-│       　　- 文件大于 1MB → 抛出 Error       │
-│                                             │
-│              - readFile (utf8)              │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│          defaultReviewer (子 agent)         │
-│                                             │
-│ - 动态导入 runAgent / GENERAL_PURPOSE_AGENT │
-│                                             │
-│        - 工具过滤 → 仅 Read/Grep/Glob       │
-│                                             │
-│         - 调用 runAgent (maxTurns=8)        │
-│                                             │
-│           　- 无响应 → 抛出 Error           │
-│                                             │
-│       - 返回最后一条 assistant message      │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│             parseReviewerOutput             │
-│                                             │
-│         - 查找 first '{' / last '}'         │
-│                                             │
-│           　- 未找到 → 抛出 Error           │
-│                                             │
-│                 - JSON.parse                │
-│                                             │
-│       　- 解析失败 → 抛出 SyntaxError       │
-│                                             │
-│              - Zod schema 验证              │
-│                                             │
-│           　- 失败 → 抛出 ZodError          │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│              返回 { ...parsed,              │
-│                                             │
-│   　message: “Artifact review completed” }  │
-│                                             │
-└─────────────────────────────────────────────┘
+用户/模型调用 ReviewArtifactTool
+         │
+         ├─► validateInput
+         │   ├─ artifact_path XOR content?
+         │   │   ├─ 两者都有 / 都无 → 返回 {result:false} (明确错误)
+         │   │   └─ OK → 继续
+         │   └─ 大小 ≤ 1MB?
+         │       ├─ 超过 → 抛出 Error
+         │       └─ OK → 继续
+         │
+         ├─► checkPermissions (仅 artifact_path)
+         │   └─ 复用 FileReadTool.checkPermissions
+         │
+         ├─► readArtifact
+         │   ├─ content 存在?
+         │   │   ├─ 是 → 检查 Buffer.byteLength → OK 返回
+         │   │   └─ 否 → lstat(path)
+         │   │       ├─ 非普通文件 → 抛出 Error
+         │   │       └─ 文件 > 1MB → 抛出 Error
+         │   └─ readFile (utf8)
+         │
+         ├─► defaultReviewer (子 agent)
+         │   ├─ 动态导入 runAgent / GENERAL_PURPOSE_AGENT
+         │   ├─ 工具过滤 → 仅 Read/Grep/Glob
+         │   ├─ 调用 runAgent (maxTurns=8)
+         │   │   └─ 无响应 → 抛出 Error
+         │   └─ 返回最后一条 assistant message
+         │
+         ├─► parseReviewerOutput
+         │   ├─ 查找 first '{' / last '}'
+         │   │   └─ 未找到 → 抛出 Error
+         │   ├─ JSON.parse
+         │   │   └─ 解析失败 → 抛出 SyntaxError
+         │   └─ Zod schema 验证
+         │       └─ 失败 → 抛出 ZodError
+         │
+         └─► 返回 { ...parsed, message: "Artifact review completed" }
 ```
 
 #### insights 命令主流程与失败路径
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-review-analysis-design.mmd#d011 -->
 ```text
-┌───────────────────────────────────────────────┐
-│                                               │
-│       用户输入 /insights [--homespaces]       │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│ [ant-only] 收集远程 homespace 会话 → SCP 复制 │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│             Lite scan (不解析内容)            │
-│                                               │
-│      - 遍历 ~/.claude/projects/**/*.jsonl     │
-│                                               │
-│              　→ mtime/size 排序              │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│            加载 SessionMeta (分批)            │
-│                                               │
-│                - for each 会话:               │
-│                                               │
-│           　- loadCachedSessionMeta?          │
-│                                               │
-│          　　- 缓存存在且有效 → 使用          │
-│                                               │
-│        　　- 无效/不存在 → 解析 JSONL →       │
-│                                               │
-│    　　　logToSessionMeta → saveSessionMeta   │
-│                                               │
-│   　　　（原子写：临时文件 路径.8位hex.tmp、  │
-│                                               │
-│   　　　writeFile + fsync、rename 原子替换、  │
-│                                               │
-│         　　　失败 → 抛出，清理 tmp）         │
-│                                               │
-│    - 未缓存会话超过 200? → 停止 (资源限制)    │
-│                                               │
-│          - deduplicateSessionBranches         │
-│                                               │
-│          　（保留用户消息最多的分支）         │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│               提取 Facets (分批)              │
-│                                               │
-│           - for each 会话 (无缓存):           │
-│                                               │
-│     　- formatTranscriptWithSummarization     │
-│                                               │
-│    　　（≤30k 字符直接，超过 30k 分块摘要）   │
-│                                               │
-│           　- queryWithModel (Opus)           │
-│                                               │
-│          　　- 失败 → logError → skip         │
-│                                               │
-│            　　　（不中断整体流程）           │
-│                                               │
-│           　　- 成功 → JSON 正则匹配          │
-│                                               │
-│             　　　- 无匹配 → skip             │
-│                                               │
-│         　　　- JSON.parse 失败 → skip        │
-│                                               │
-│         　　　- isValidSessionFacets?         │
-│                                               │
-│              　　　　- 否 → skip              │
-│                                               │
-│           　　　　- 是 → saveFacets           │
-│                                               │
-│     - saveFacets (直接 writeFile, 非原子)     │
-│                                               │
-│           　- 失败 → logError → skip          │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│    aggregateData + generateParallelInsights   │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│           generateHtmlReport → 写入           │
-│                                               │
-│       　~/.claude/usage-data/report.html      │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│            [ant-only] upload to S3            │
-│                                               │
-│             　- 失败回退到本地 URL            │
-│                                               │
-└───────────────────────────────────────────────┘
+用户输入 /insights [--homespaces]
+         │
+         ├─► [ant-only] 收集远程 homespace 会话 → SCP 复制
+         │
+         ├─► Lite scan (不解析内容)
+         │   └─ 遍历 ~/.claude/projects/**/*.jsonl → mtime/size 排序
+         │
+         ├─► 加载 SessionMeta (分批)
+         │   ├─ for each 会话:
+         │   │   ├─ loadCachedSessionMeta?
+         │   │   │   ├─ 缓存存在 & 有效 → 使用
+         │   │   │   └─ 无效/不存在 → 解析 JSONL → logToSessionMeta → saveSessionMeta
+         │   │   │       └─ saveSessionMeta (原子写)
+         │   │   │           ├─ 临时文件: <path>.<8-hex>.tmp
+         │   │   │           ├─ writeFile + fsync
+         │   │   │           ├─ rename (原子替换)
+         │   │   │           └─ 失败 → 抛出, 清理 tmp
+         │   │   └─ 未缓存会话 > 200? → 停止 (资源限制)
+         │   └─ deduplicateSessionBranches (保留用户消息最多的分支)
+         │
+         ├─► 提取 Facets (分批)
+         │   └─ for each 会话 (无缓存):
+         │       ├─ formatTranscriptWithSummarization (≤30k 字符直接, >30k 分块摘要)
+         │       ├─ queryWithModel (Opus)
+         │       │   ├─ 失败 → logError → skip (不中断整体流程)
+         │       │   └─ 成功 → JSON 正则匹配
+         │       │       ├─ 无匹配 → skip
+         │       │       ├─ JSON.parse 失败 → skip
+         │       │       └─ isValidSessionFacets?
+         │       │           ├─ 否 → skip
+         │       │           └─ 是 → saveFacets
+         │       └─ saveFacets (直接 writeFile, 非原子)
+         │           └─ 失败 → logError → skip
+         │
+         ├─► aggregateData + generateParallelInsights
+         │
+         ├─► generateHtmlReport → write to ~/.claude/usage-data/report.html
+         │
+         └─► [ant-only] upload to S3 → 失败回退到本地 URL
 ```
 
 关键失败处理：

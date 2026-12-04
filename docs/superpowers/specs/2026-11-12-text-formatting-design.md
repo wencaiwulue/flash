@@ -244,73 +244,27 @@ function padAligned(
 - 内部缓存：markedConfigured 布尔值，避免重复配置
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d001 -->
-```text
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│          1. configureMarked（首次调用）         │
-│                                                 │
-│    - marked.use 禁用 strikethrough tokenizer    │
-│                                                 │
-│             　（del 返回 undefined）            │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│             2. applyMarkdown 主入口             │
-│                                                 │
-│          - stripPromptXMLTags(content)          │
-│                                                 │
-│                　→ 先剥离系统标签               │
-│                                                 │
-│         - marked.lexer → 生成 Token 数组        │
-│                                                 │
-│            - tokens.map(formatToken)            │
-│                                                 │
-│              　→ 递归处理每个 token             │
-│                                                 │
-│           - join 后 .trim() → 合并结果          │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│             3. formatToken 递归分发             │
-│                                                 │
-│   - heading: H1→bold+italic+underline+双换行;   │
-│                                                 │
-│               　H2/H3→bold+双换行               │
-│                                                 │
-│             - code: 有 highlight 则             │
-│                                                 │
-│    　cliHighlight.highlight，否则原样 + 换行    │
-│                                                 │
-│         - codespan: permission theme 色         │
-│                                                 │
-│     - link: mailto 特殊处理（只显示邮箱），     │
-│                                                 │
-│              　否则 createHyperlink             │
-│                                                 │
-│     - list: 递归处理 items，传递 listDepth/     │
-│                                                 │
-│               　orderedListNumber               │
-│                                                 │
-│    - list_item: 缩进 + 数字/符号 + text 处理    │
-│                                                 │
-│    - table: 计算列宽 → padAligned 对齐 → 边框   │
-│                                                 │
-│  - blockquote: 每行前缀 dim 竖线 + italic 内容  │
-│                                                 │
-│ - text: 非 link 父节点时 linkifyIssueReferences │
-│                                                 │
-│           - 其他: escape 返回原字符，           │
-│                                                 │
-│              　def/del/html 返回空              │
-│                                                 │
-└─────────────────────────────────────────────────┘
+```
+1. configureMarked（首次调用）
+   └─ marked.use 禁用 strikethrough tokenizer（del 返回 undefined）
+   
+2. applyMarkdown 主入口
+   ├─ stripPromptXMLTags(content) → 先剥离系统标签
+   ├─ marked.lexer → 生成 Token 数组
+   ├─ tokens.map(formatToken) → 递归处理每个 token
+   └─ .join('').trim() → 合并结果
+
+3. formatToken 递归分发
+   ├─ heading: H1→bold+italic+underline+双换行; H2/H3→bold+双换行
+   ├─ code: 有 highlight 则 cliHighlight.highlight，否则原样 + 换行
+   ├─ codespan: permission theme 色
+   ├─ link: mailto 特殊处理（只显示邮箱），否则 createHyperlink
+   ├─ list: 递归处理 items，传递 listDepth/orderedListNumber
+   ├─ list_item: 缩进 + 数字/符号 + text token 处理
+   ├─ table: 计算列宽 → padAligned 对齐 → 边框
+   ├─ blockquote: 每行前缀 dim 竖线 + italic 内容
+   ├─ text: 非 link 父节点时 linkifyIssueReferences
+   └─ 其他：escape 返回原字符，def/del/html 返回空
 ```
 
 **错误与兼容**
@@ -369,75 +323,31 @@ function wrapText(text: string, width: number): string[]
 - 内部状态：getGraphemeSegmenter（来自 intl.ts，可能有缓存）
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d002 -->
-```text
-┌──────────────────────────────────────────────┐
-│                                              │
-│            1. stringWidth（核心）            │
-│                                              │
-│    - 优先使用 Bun.stringWidth（如果可用）    │
-│                                              │
-│      　{ ambiguousIsNarrow: true } 选项      │
-│                                              │
-│      - 否则 stringWidthJavaScript 回退:      │
-│                                              │
-│ 　- Fast Path 1: 纯 ASCII → 直接数可打印字符 │
-│                                              │
-│        　- 有 ANSI → stripAnsi 后计算        │
-│                                              │
-│    　- Fast Path 2: 简单 Unicode → 逐字符    │
-│                                              │
-│              　　eastAsianWidth              │
-│                                              │
-│      　- 复杂情况 → GraphemeSegmenter +      │
-│                                              │
-│             　　emojiRegex 处理              │
-│                                              │
-│               　　- 字素簇分割               │
-│                                              │
-│               　　- emoji 检测               │
-│                                              │
-│    　　　（regional indicator 特殊处理）     │
-│                                              │
-│         　　- 非 emoji 字素取第一个          │
-│                                              │
-│             　　　非零宽字符宽度             │
-│                                              │
-│     - 零宽字符过滤：控制字符、组合标记、     │
-│                                              │
-│            　ZWJ、VS16 等不计宽度            │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│              2. truncateToWidth              │
-│                                              │
-│  - stringWidth(text) ≤ maxWidth → 原样返回   │
-│                                              │
-│          - maxWidth ≤ 1 → 返回 '…'           │
-│                                              │
-│        - GraphemeSegmenter 逐字素累加        │
-│                                              │
-│  - 剩余空间大于 ellipsis(1) 时才截断 + '…'   │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│            3. truncatePathMiddle             │
-│                                              │
-│               - 先尝试完整显示               │
-│                                              │
-│       - 提取 filename（最后 / 后部分）       │
-│                                              │
-│    - filename 过长 → truncateStartToWidth    │
-│                                              │
-│    - 否则 truncated dir + '…' + filename     │
-│                                              │
-└──────────────────────────────────────────────┘
+```
+1. stringWidth（核心）
+   ├─ 优先使用 Bun.stringWidth（如果可用）
+   │   └─ { ambiguousIsNarrow: true } 选项
+   ├─ 否则 stringWidthJavaScript 回退
+   │   ├─ Fast Path 1: 纯 ASCII → 直接数可打印字符
+   │   ├─ 有 ANSI → stripAnsi 后计算
+   │   ├─ Fast Path 2: 简单 Unicode → 逐字符 eastAsianWidth
+   │   └─ 复杂情况 → GraphemeSegmenter + emojiRegex 处理
+   │       ├─ 字素簇分割
+   │       ├─ emoji 检测（regional indicator 特殊处理）
+   │       └─ 非 emoji 字素取第一个非零宽字符宽度
+   └─ 零宽字符过滤：控制字符、组合标记、ZWJ、VS16 等不计宽度
+
+2. truncateToWidth
+   ├─ stringWidth(text) ≤ maxWidth → 原样返回
+   ├─ maxWidth ≤ 1 → 返回 "…"
+   ├─ GraphemeSegmenter 逐字素累加
+   └─ 剩余空间 > ellipsis(1) 时才截断 + "…"
+
+3. truncatePathMiddle
+   ├─ 先尝试完整显示
+   ├─ 提取 filename（最后 / 后部分）
+   ├─ filename 过长 → truncateStartToWidth
+   ├─ 否则 truncated dir + "…" + filename
 ```
 
 **错误与兼容**
@@ -494,67 +404,19 @@ function highlightMatch(text: string, query: string): React.ReactNode
 - React key：使用匹配起始索引 idx（位置稳定）
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d003 -->
-```text
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│      1. 快速路径：!query → 直接返回原 text      │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│    2. 准备：queryLower = query.toLowerCase(),   │
-│                                                 │
-│          textLower = text.toLowerCase()         │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│                   3. 循环匹配                   │
-│                                                 │
-│                   - offset = 0                  │
-│                                                 │
-│  - idx = textLower.indexOf(queryLower, offset)  │
-│                                                 │
-│                 - 当 idx !== -1:                │
-│                                                 │
-│              　- idx 大于 offset →              │
-│                                                 │
-│  　　push text.slice(offset, idx)（未匹配片段） │
-│                                                 │
-│    　- push 反色 Text 组件 (key=idx)，内容为    │
-│                                                 │
-│      　　text.slice(idx, idx+query.length)      │
-│                                                 │
-│         　- offset = idx + query.length         │
-│                                                 │
-│ 　- idx = textLower.indexOf(queryLower, offset) │
-│                                                 │
-│                   　- 重复循环                  │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│        4. 收尾：offset 小于 text.length →       │
-│                                                 │
-│               push 最后未匹配片段               │
-│                                                 │
-└────────────────────────┬────────────────────────┘
-                         │
-                         ▼
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│           5. 返回：单片段 → 直接返回，          │
-│                                                 │
-│           多片段 → Fragment 包裹 parts          │
-│                                                 │
-└─────────────────────────────────────────────────┘
+```
+1. 快速路径：!query → 直接返回原 text
+2. 准备：queryLower = query.toLowerCase(), textLower = text.toLowerCase()
+3. 循环匹配：
+   ├─ offset = 0
+   ├─ idx = textLower.indexOf(queryLower, offset)
+   └─ 当 idx !== -1：
+       ├─ idx > offset → push text.slice(offset, idx)（未匹配片段）
+       ├─ push <Text inverse key={idx}>{text.slice(idx, idx+query.length)}</Text>
+       ├─ offset = idx + query.length
+       └─ idx = textLower.indexOf(queryLower, offset)
+4. 收尾：offset < text.length → push 最后未匹配片段
+5. 返回：单片段 → 直接返回，多片段 → <>{parts}</>
 ```
 
 **错误与兼容**
@@ -603,45 +465,20 @@ function stripIdeContextTags(text: string): string
 - 无内部缓存
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d004 -->
-```text
-┌───────────────────────────────────────────┐
-│                                           │
-│     1. XML_TAG_BLOCK_PATTERN 正则匹配     │
-│                                           │
-│      - 只匹配小写标签名 [a-z][\\w-]*      │
-│                                           │
-│               - 允许标签属性              │
-│                                           │
-│                - 非贪婪内容               │
-│                                           │
-│        - 反向引用关闭标签，可选换行       │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│            2. stripDisplayTags            │
-│                                           │
-│ - text.replace(XML_TAG_BLOCK_PATTERN, '') │
-│                                           │
-│               - trim() 结果               │
-│                                           │
-│         - result 为空 → 返回原文本        │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│           3. stripIdeContextTags          │
-│                                           │
-│      - IDE_CONTEXT_TAGS_PATTERN 匹配      │
-│                                           │
-│   　ide_opened_file / ide_selection 标签  │
-│                                           │
-└───────────────────────────────────────────┘
+```
+1. XML_TAG_BLOCK_PATTERN 正则匹配
+   └─ /<([a-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\n?/g
+       ├─ 只匹配小写标签名 [a-z][\w-]*
+       ├─ 允许标签属性 (?:\s[^>]*)?
+       ├─ 非贪婪内容 [\s\S]*?
+       └─ 反向引用关闭标签 <\/\1>，可选换行
+
+2. stripDisplayTags
+   ├─ text.replace(XML_TAG_BLOCK_PATTERN, '').trim()
+   └─ result || text → 空则返回原文本
+
+3. stripIdeContextTags
+   └─ IDE_CONTEXT_TAGS_PATTERN: /<(ide_opened_file|ide_selection).../
 ```
 
 **错误与兼容**
@@ -704,42 +541,18 @@ function supportsHyperlinks(options?: {
 - 无内部缓存（supportsHyperlinks 由调用方决定是否缓存）
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d005 -->
-```text
-┌───────────────────────────────────────────┐
-│                                           │
-│         1. supportsHyperlinks 检测        │
-│                                           │
-│      - 先检查 supports-hyperlinks 库      │
-│                                           │
-│           　（stdoutSupported）           │
-│                                           │
-│           - 再检查 TERM_PROGRAM           │
-│                                           │
-│ 　（ghostty/Hyper/kitty/alacritty/iTerm） │
-│                                           │
-│    - 再检查 LC_TERMINAL（tmux 内保留）    │
-│                                           │
-│       - 最后检查 TERM（xterm-kitty）      │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│          2. createHyperlink 创建          │
-│                                           │
-│         - 不支持超链接 → 返回 url         │
-│                                           │
-│         - content 可选，默认 = url        │
-│                                           │
-│      - chalk.blue(content) → 蓝色着色     │
-│                                           │
-│      - OSC8_START + url + OSC8_END +      │
-│                                           │
-│   　coloredText + OSC8_START + OSC8_END   │
-│                                           │
-└───────────────────────────────────────────┘
+```
+1. supportsHyperlinks 检测
+   ├─ 先检查 supports-hyperlinks 库（stdoutSupported）
+   ├─ 再检查 TERM_PROGRAM（ghostty/Hyper/kitty/alacritty/iTerm）
+   ├─ 再检查 LC_TERMINAL（tmux 内保留）
+   └─ 最后检查 TERM（xterm-kitty）
+
+2. createHyperlink 创建
+   ├─ !supportsHyperlinks → 返回 url
+   ├─ content 可选，默认 = url
+   ├─ chalk.blue(content) → 蓝色着色
+   └─ OSC8_START + url + OSC8_END + coloredText + OSC8_START + OSC8_END
 ```
 
 **错误与兼容**
@@ -795,83 +608,34 @@ function generateHeatmap(dailyActivity: DailyActivity[], options?: HeatmapOption
 - 内部状态：activityMap (date → activity)、percentiles 预计算
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d006 -->
-```text
-┌───────────────────────────────────────────┐
-│                                           │
-│                1. 参数处理                │
-│                                           │
-│          - terminalWidth 默认 80          │
-│                                           │
-│  - 可用宽度 = terminalWidth - 4（日标签） │
-│                                           │
-│    - width = min(52, max(10, 可用宽度))   │
-│                                           │
-│         　→ 最多 1 年，最少 10 周         │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│                2. 数据准备                │
-│                                           │
-│ - activityMap = Map(date → DailyActivity) │
-│                                           │
-│    - percentiles = calculatePercentiles   │
-│                                           │
-│             　（p25/p50/p75）             │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│                3. 日期范围                │
-│                                           │
-│         - 结束 = today（00:00:00）        │
-│                                           │
-│           - 当前周开始 = 本周日           │
-│                                           │
-│     - 开始 = 当前周开始 - (width-1) 周    │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│                4. 网格生成                │
-│                                           │
-│      - 7 行（周日 → 周六）× width 列      │
-│                                           │
-│               - 逐周逐天填充              │
-│                                           │
-│             　- 未来日期 → ' '            │
-│                                           │
-│          　- 强度 = getIntensity          │
-│                                           │
-│      　　(messageCount, percentiles)      │
-│                                           │
-│    　- 字符 = getHeatmapChar(intensity)   │
-│                                           │
-│   - 同时跟踪 monthStarts（月份变化位置）  │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│                5. 输出组装                │
-│                                           │
-│      - Month labels（可选）：均匀分布     │
-│                                           │
-│      - Day labels：只显示 Mon/Wed/Fri     │
-│                                           │
-│   - Grid：每行 = label + ' ' + grid row   │
-│                                           │
-│        - Legend：Less ░ ▒ ▓ █ More        │
-│                                           │
-└───────────────────────────────────────────┘
+```
+1. 参数处理
+   ├─ terminalWidth 默认 80
+   ├─ 可用宽度 = terminalWidth - 4（日标签）
+   └─ width = min(52, max(10, 可用宽度)) → 最多 1 年，最少 10 周
+
+2. 数据准备
+   ├─ activityMap = Map(date → DailyActivity)
+   └─ percentiles = calculatePercentiles（p25/p50/p75）
+
+3. 日期范围
+   ├─ 结束 = today（00:00:00）
+   ├─ 当前周开始 = 本周日
+   └─ 开始 = 当前周开始 - (width-1) 周
+
+4. 网格生成
+   ├─ 7 行（周日 → 周六）× width 列
+   ├─ 逐周逐天填充：
+   │   ├─ 未来日期 → ' '
+   │   ├─ 强度 = getIntensity(messageCount, percentiles)
+   │   └─ 字符 = getHeatmapChar(intensity)
+   └─ 同时跟踪 monthStarts（月份变化位置）
+
+5. 输出组装
+   ├─ Month labels（可选）：均匀分布
+   ├─ Day labels：只显示 Mon/Wed/Fri
+   ├─ Grid：每行 = label + ' ' + grid row
+   └─ Legend：Less ░ ▒ ▓ █ More
 ```
 
 **错误与兼容**
@@ -947,82 +711,31 @@ function formatModelAndBilling(
 - 内部缓存：cachedActivity（最近会话列表）、cachePromise（加载 Promise）
 
 **解析/格式化/渲染流程**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d007 -->
-```text
-┌───────────────────────────────────────────────┐
-│                                               │
-│                  1. 布局决策                  │
-│                                               │
-│  - getLayoutMode: columns ≥70 → horizontal，  │
-│                                               │
-│                 　否则 compact                │
-│                                               │
-│          - calculateOptimalLeftWidth:         │
-│                                               │
-│  　max(welcome, cwd, modelLine, 20) → min(50) │
-│                                               │
-│          - calculateLayoutDimensions          │
-│                                               │
-│        　- horizontal: left = optimal，       │
-│                                               │
-│         　　right = 剩余空间，min(30)         │
-│                                               │
-│                  　- compact:                 │
-│                                               │
-│  　　left/right = total = min(columns-4, 70)  │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│    2. 路径截断（不同于 truncatePathMiddle）   │
-│                                               │
-│     - stringWidth(path) ≤ maxLength → 原样    │
-│                                               │
-│           - 单部分 → truncateToWidth          │
-│                                               │
-│          - 从右向左尝试保留更多部分:          │
-│                                               │
-│              　- first + … + last             │
-│                                               │
-│    　- first + … + middle parts + … + last    │
-│                                               │
-│                　　（尽可能多）               │
-│                                               │
-│     - Unix 特殊处理：first 为空 → /…/last     │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│                3. 最近活动缓存                │
-│                                               │
-│ - getRecentActivity: 返回 cachePromise 或新建 │
-│                                               │
-│ - 加载 10 条 → 过滤非 sidechain、非当前会话、 │
-│                                               │
-│    　不含 'I apologize'、有 summary/prompt    │
-│                                               │
-│          - 取前 3 条 → cachedActivity         │
-│                                               │
-│     - getRecentActivitySync: 同步返回缓存     │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│           4. Model + Billing 格式化           │
-│                                               │
-│           - 合起来宽度 ≤ available →          │
-│                                               │
-│        　model · billing（model 截断）        │
-│                                               │
-│        - 否则 → split 为两行，各自截断        │
-│                                               │
-└───────────────────────────────────────────────┘
+```
+1. 布局决策
+   ├─ getLayoutMode: columns ≥70 → horizontal，否则 compact
+   ├─ calculateOptimalLeftWidth: max(welcome, cwd, modelLine, 20) → min(50)
+   └─ calculateLayoutDimensions:
+       ├─ horizontal: left = optimal, right = 剩余空间，min(30)
+       └─ compact: left/right = total = min(columns-4, 70)
+
+2. 路径截断（不同于 truncatePathMiddle）
+   ├─ stringWidth(path) ≤ maxLength → 原样
+   ├─ 单部分 → truncateToWidth
+   ├─ 从右向左尝试保留更多部分：
+   │   ├─ first + … + last
+   │   └─ first + … + middle parts + … + last（尽可能多）
+   └─ Unix 特殊处理：first 为空 → /…/last
+
+3. 最近活动缓存
+   ├─ getRecentActivity: 返回 cachePromise 或新建
+   ├─ 加载 10 条 → 过滤非 sidechain、非当前会话、不含 "I apologize"、有 summary/prompt
+   └─ 取前 3 条 → cachedActivity
+   └─ getRecentActivitySync: 同步返回缓存
+
+4. Model + Billing 格式化
+   ├─ 合起来宽度 ≤ available → model · billing（model 截断）
+   └─ 否则 → split 为两行，各自截断
 ```
 
 **错误与兼容**
@@ -1055,56 +768,21 @@ function formatModelAndBilling(
 
 #### Markdown 渲染流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d008 -->
-```text
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│      applyMarkdown(content, theme, highlight)     │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│             configureMarked()（首次）             │
-│                                                   │
-│                - 禁用 strikethrough               │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│     marked.lexer(stripPromptXMLTags(content))     │
-│                                                   │
-│                 - 得到 token 数组                 │
-│                                                   │
-│         　（heading、code、paragraph 等）         │
-│                                                   │
-└─────────────────────────┬─────────────────────────┘
-                          │
-                          ▼
-┌───────────────────────────────────────────────────┐
-│                                                   │
-│              tokens.map(formatToken)              │
-│                                                   │
-│           - heading → 粗体/下划线 + 换行          │
-│                                                   │
-│ - code → cliHighlight.highlight（如果可用）+ 换行 │
-│                                                   │
-│       - codespan → color(permission, theme)       │
-│                                                   │
-│    - link → createHyperlink（mailto 特殊处理）    │
-│                                                   │
-│        - list → 递归 formatToken 每个 item        │
-│                                                   │
-│           - list_item → 缩进 + 项目符号           │
-│                                                   │
-│       - table → 计算列宽 + padAligned + 边框      │
-│                                                   │
-│          - text → linkifyIssueReferences          │
-│                                                   │
-└───────────────────────────────────────────────────┘
+```
+applyMarkdown(content, theme, highlight)
+  ├─ configureMarked()（首次）
+  │   └─ 禁用 strikethrough
+  ├─ marked.lexer(stripPromptXMLTags(content))
+  │   └─ 得到 token 数组（heading、code、paragraph 等）
+  └─ tokens.map(formatToken)
+      ├─ heading → 粗体/下划线 + 换行
+      ├─ code → cliHighlight.highlight（如果可用）+ 换行
+      ├─ codespan → color(permission, theme)
+      ├─ link → createHyperlink（mailto 特殊处理）
+      ├─ list → 递归 formatToken 每个 item
+      ├─ list_item → 缩进 + 项目符号
+      ├─ table → 计算列宽 + padAligned + 边框
+      └─ text → linkifyIssueReferences
 ```
 
 关键细节：
@@ -1114,36 +792,12 @@ function formatModelAndBilling(
 
 #### 宽度截断流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d009 -->
-```text
-┌──────────────────────────────────┐
-│                                  │
-│   truncateToWidth(text, width,   │
-│                                  │
-│     { ellipsis = '…' } = {})     │
-│                                  │
-└─────────────────┬────────────────┘
-                  │
-                  ▼
-┌──────────────────────────────────┐
-│                                  │
-│ stringWidth(text) → 计算当前宽度 ├────────────────────┐
-│                                  │                    │
-└─────────────────┬────────────────┘                    │
-                  │                                     │
-                  ▼                                     ▼
-┌──────────────────────────────────┐    ┌──────────────────────────────┐
-│                                  │    │                              │
-│      如果 ≤ width，直接返回      │    │ GraphemeSegmenter 逐字素累加 │
-│                                  │    │                              │
-└──────────────────────────────────┘    └───────────────┬──────────────┘
-                                                        │
-                                                        │
-┌──────────────────────────────────┐                    │
-│                                  │                    │
-│     返回截断文本 + ellipsis      │◄───────────────────┘
-│                                  │
-└──────────────────────────────────┘
+```
+truncateToWidth(text, width, { ellipsis = '…' } = {})
+  ├─ stringWidth(text) → 计算当前宽度
+  ├─ 如果 ≤ width，直接返回
+  └─ GraphemeSegmenter 逐字素累加
+      └─ 返回截断文本 + ellipsis
 ```
 
 关键细节：
@@ -1153,37 +807,18 @@ function formatModelAndBilling(
 
 #### 搜索高亮流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d010 -->
-```text
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│           highlightMatch(text, query)           │
-│                                                 │
-│             - 如果 !query，返回 text            │
-│                                                 │
-│        - queryLower = query.toLowerCase()       │
-│                                                 │
-│         - textLower = text.toLowerCase()        │
-│                                                 │
-│                   - offset = 0                  │
-│                                                 │
-│  - idx = textLower.indexOf(queryLower, offset)  │
-│                                                 │
-│              - 循环直到 idx === -1:             │
-│                                                 │
-│            　- 如果 idx 大于 offset，           │
-│                                                 │
-│         　　push text.slice(offset, idx)        │
-│                                                 │
-│             　- push 反色 Text 组件             │
-│                                                 │
-│         　　（key=idx，内容为匹配片段）         │
-│                                                 │
-│         　- offset = idx + query.length         │
-│                                                 │
-│ 　- idx = textLower.indexOf(queryLower, offset) │
-│                                                 │
-└─────────────────────────────────────────────────┘
+```
+highlightMatch(text, query)
+  ├─ 如果 !query，返回 text
+  ├─ queryLower = query.toLowerCase()
+  ├─ textLower = text.toLowerCase()
+  ├─ offset = 0
+  ├─ idx = textLower.indexOf(queryLower, offset)
+  └─ 循环直到 idx === -1
+      ├─ 如果 idx > offset，push text.slice(offset, idx)
+      ├─ push <Text inverse key={idx}>{text.slice(idx, idx+query.length)}</Text>
+      ├─ offset = idx + query.length
+      └─ idx = textLower.indexOf(queryLower, offset)
 ```
 
 关键细节：
@@ -1195,192 +830,117 @@ function formatModelAndBilling(
 
 ### 4.4 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d011 -->
 ```text
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│             Public API Layer (Entry Points)             │
-│                                                         │
-│   - applyMarkdown(content, theme, highlight) → string   │
-│                                                         │
-│     - truncateToWidth(text, width, options) → string    │
-│                                                         │
-│        - truncatePathMiddle(path, width) → string       │
-│                                                         │
-│     - highlightMatch(text, query) → React.ReactNode     │
-│                                                         │
-│            - stripDisplayTags(text) → string            │
-│                                                         │
-│       - stripDisplayTagsAllowEmpty(text) → string       │
-│                                                         │
-│           - stripIdeContextTags(text) → string          │
-│                                                         │
-│    - createHyperlink(url, content, options) → string    │
-│                                                         │
-│       - getCliHighlightPromise() → Promise 或 null      │
-│                                                         │
-│    - getLanguageName(filePath) → string 或 undefined    │
-│                                                         │
-│             - generateHeatmap(dailyActivity,            │
-│                                                         │
-│                   　options) → string                   │
-│                                                         │
-└────────────────────────────┬────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│                 Core Formatting Modules                 │
-│                                                         │
-│            - markdown.ts: configureMarked()、           │
-│                                                         │
-│     　applyMarkdown()、formatToken()、padAligned()、    │
-│                                                         │
-│      　linkifyIssueReferences()、ISSUE_REF_PATTERN      │
-│                                                         │
-│            - truncate.ts: truncateToWidth()、           │
-│                                                         │
-│     　truncatePathMiddle()、truncateStartToWidth()、    │
-│                                                         │
-│   　truncateToWidthNoEllipsis()、stripPromptXMLTags()   │
-│                                                         │
-│        - displayTags.ts: XML_TAG_BLOCK_PATTERN、        │
-│                                                         │
-│      　stripDisplayTags()、stripIdeContextTags()、      │
-│                                                         │
-│                　IDE_CONTEXT_TAGS_PATTERN               │
-│                                                         │
-│          - hyperlink.ts: OSC8_START、OSC8_END、         │
-│                                                         │
-│        　supportsHyperlinks()、createHyperlink()        │
-│                                                         │
-│    - cliHighlight.ts: cliHighlightPromise (cached)、    │
-│                                                         │
-│         　loadCliHighlight()、getLanguageName()         │
-│                                                         │
-│          - highlightMatch.tsx: highlightMatch()         │
-│                                                         │
-│                 　（反色 Text 组件输出）                │
-│                                                         │
-│            - heatmap.ts: generateHeatmap()、            │
-│                                                         │
-│        　calculatePercentiles()、getIntensity()、       │
-│                                                         │
-│             　getHeatmapChar()、claudeOrange            │
-│                                                         │
-│           - logoV2Utils.ts: getLayoutMode()、           │
-│                                                         │
-│             　calculateLayoutDimensions()、             │
-│                                                         │
-│             　calculateOptimalLeftWidth()、             │
-│                                                         │
-│        　formatWelcomeMessage()、truncatePath()、       │
-│                                                         │
-│                  　getRecentActivity()                  │
-│                                                         │
-└────────────────────────────┬────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│       Ink Platform Utilities (Shared Dependencies)      │
-│                                                         │
-│         - stringWidth (from ink/stringWidth.ts):        │
-│                                                         │
-│             　- Bun.stringWidth (preferred，            │
-│                                                         │
-│               　　ambiguousIsNarrow: true)              │
-│                                                         │
-│            　- stringWidthJavaScript fallback           │
-│                                                         │
-│          　　（GraphemeSegmenter + emojiRegex）         │
-│                                                         │
-│               　- isZeroWidth() predicate               │
-│                                                         │
-│        　　（control chars, combining marks 等）        │
-│                                                         │
-│          - sliceAnsi (from utils/sliceAnsi.ts):         │
-│                                                         │
-│              　- @alcalzone/ansi-tokenizer              │
-│                                                         │
-│                 　　切分 ANSI/OSC 8 序列                │
-│                                                         │
-│           　- 跟踪活跃 ANSI 状态，切片起点重建          │
-│                                                         │
-│             　- 正确处理零宽字符（组合标记）            │
-│                                                         │
-│   - supports-hyperlinks (ink/supports-hyperlinks.ts):   │
-│                                                         │
-│           　- 检查 stdout.isTTY、TERM_PROGRAM           │
-│                                                         │
-│           　　（ghostty/kitty/alacritty/...）           │
-│                                                         │
-│     　- 检查 LC_TERMINAL (tmux)、TERM (xterm-kitty)     │
-│                                                         │
-│     - marked (external, configured in markdown.ts):     │
-│                                                         │
-│ 　- marked.use({ tokenizer: { del: () => undefined } }) │
-│                                                         │
-│           　- marked.lexer() 切词但不完整渲染           │
-│                                                         │
-│      - cli-highlight + highlight.js (lazy loaded):      │
-│                                                         │
-│           　- 首次使用时动态 import，非启动时           │
-│                                                         │
-│            - chalk (for coloring hyperlinks)            │
-│                                                         │
-│     - React (only for highlightMatch.tsx JSX output)    │
-│                                                         │
-└────────────────────────────┬────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│             Cached State 和 Global Constants            │
-│                                                         │
-│             - Global Caches (Module-level):             │
-│                                                         │
-│             　- cliHighlightPromise: Promise            │
-│                                                         │
-│                 　　（shared singleton）                │
-│                                                         │
-│      　- cachedActivity: LogOption[] (logoV2Utils)      │
-│                                                         │
-│          　- cachePromise: LogOption[] 或 null          │
-│                                                         │
-│              　- markedConfigured: boolean              │
-│                                                         │
-│              　　（configureMarked 已调用）             │
-│                                                         │
-│           　- StylePool/CharPool/HyperlinkPool          │
-│                                                         │
-│               　　来自 ink.tsx（非本模块）              │
-│                                                         │
-│          - Constants (Module-level, immutable):         │
-│                                                         │
-│       　- XML_TAG_BLOCK_PATTERN（匹配小写标签块）       │
-│                                                         │
-│               　- IDE_CONTEXT_TAGS_PATTERN              │
-│                                                         │
-│       　　（匹配 ide_opened_file / ide_selection）      │
-│                                                         │
-│       　- ISSUE_REF_PATTERN（匹配 owner/repo#123）      │
-│                                                         │
-│               　- OSC8_START = '\\x1b]8;;'              │
-│                                                         │
-│       　- OSC8_END = '\\x07'（BEL，比 ST 更兼容）       │
-│                                                         │
-│       　- claudeOrange: '#da7756' (heatmap color)       │
-│                                                         │
-│                　- PASTE_THRESHOLD: 10000               │
-│                                                         │
-│        　　（from repl-input spec, shared const）       │
-│                                                         │
-│        - Filesystem Paths (Read-only references):       │
-│                                                         │
-│     　- ~/.claude/（config 目录引用，非本模块使用）     │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                        Public API Layer (Entry Points)                            │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  applyMarkdown(content, theme, highlight) → string                    │        │
+│  │  truncateToWidth(text, width, options) → string                       │        │
+│  │  truncatePathMiddle(path, width) → string                             │        │
+│  │  highlightMatch(text, query) → React.ReactNode                        │        │
+│  │  stripDisplayTags(text) → string                                      │        │
+│  │  stripDisplayTagsAllowEmpty(text) → string                            │        │
+│  │  stripIdeContextTags(text) → string                                   │        │
+│  │  createHyperlink(url, content, options) → string                      │        │
+│  │  getCliHighlightPromise() → Promise<CliHighlight|null>                │        │
+│  │  getLanguageName(filePath) → string|undefined                         │        │
+│  │  generateHeatmap(dailyActivity, options) → string                     │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+└───────────────────────────────────────────────────────────────────────────────────┘
+                                     │
+                                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                        Core Formatting Modules                                                    │
+│  ┌────────────────────────────┐  ┌───────────────────────────────┐  ┌────────────────────────────┐│
+│  │ markdown.ts                │  │ truncate.ts                   │  │ displayTags.ts             ││
+│  │  • configureMarked()       │  │  • truncateToWidth()          │  │  • XML_TAG_BLOCK_PATTERN   ││
+│  │  • applyMarkdown()         │  │  • truncatePathMiddle()       │  │  • stripDisplayTags()      ││
+│  │  • formatToken()           │  │  • truncateStartToWidth()     │  │  • stripIdeContextTags()   ││
+│  │  • padAligned()            │  │  • truncateToWidthNoEllipsis()│  │  • IDE_CONTEXT_TAGS_PATTERN││
+│  │  • linkifyIssueReferences()│  │  • stripPromptXMLTags()       │  │                            ││
+│  │  • ISSUE_REF_PATTERN       │  │                               │  │                            ││
+│  └────────────────────────────┘  └───────────────────────────────┘  └────────────────────────────┘│
+│  ┌─────────────────────────┐  ┌────────────────────────────────┐  ┌────────────────────┐          │
+│  │ hyperlink.ts            │  │ cliHighlight.ts                │  │ highlightMatch.tsx │          │
+│  │  • OSC8_START           │  │  • cliHighlightPromise (cached)│  │  • highlightMatch()│          │
+│  │  • OSC8_END             │  │  • loadCliHighlight()          │  │  • <Text inverse>  │          │
+│  │  • supportsHyperlinks() │  │  • getLanguageName()           │  │                    │          │
+│  │  • createHyperlink()    │  │                                │  │                    │          │
+│  └─────────────────────────┘  └────────────────────────────────┘  └────────────────────┘          │
+│  ┌──────────────────────────┐  ┌───────────────────────────────┐                                  │
+│  │ heatmap.ts               │  │ logoV2Utils.ts                │                                  │
+│  │  • generateHeatmap()     │  │  • getLayoutMode()            │                                  │
+│  │  • calculatePercentiles()│  │  • calculateLayoutDimensions()│                                  │
+│  │  • getIntensity()        │  │  • calculateOptimalLeftWidth()│                                  │
+│  │  • getHeatmapChar()      │  │  • formatWelcomeMessage()     │                                  │
+│  │  • claudeOrange          │  │  • truncatePath()             │                                  │
+│  │                          │  │  • getRecentActivity()        │                                  │
+│  └──────────────────────────┘  └───────────────────────────────┘                                  │
+└───────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                     │
+                                     ▼
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                   Ink Platform Utilities (Shared Dependencies)                    │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  stringWidth (from ink/stringWidth.ts)                                │        │
+│  │  • Bun.stringWidth (preferred, with ambiguousIsNarrow: true)          │        │
+│  │  • stringWidthJavaScript fallback (GraphemeSegmenter + emojiRegex)    │        │
+│  │  • isZeroWidth() predicate (control chars, combining marks, etc.)     │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  sliceAnsi (from utils/sliceAnsi.ts)                                  │        │
+│  │  • @alcalzone/ansi-tokenizer for tokenizing ANSI/OSC 8 sequences      │        │
+│  │  • tracks active ANSI state, reconstructs at slice start              │        │
+│  │  • properly handles zero-width characters (combining marks)           │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  supports-hyperlinks (from ink/supports-hyperlinks.ts)                │        │
+│  │  • checks stdout.isTTY, TERM_PROGRAM (ghostty/kitty/alacritty/...)    │        │
+│  │  • checks LC_TERMINAL (tmux), TERM (xterm-kitty)                      │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────────────┐│
+│  │  marked (external library, configured in markdown.ts)                         ││
+│  │  • marked.use({ tokenizer: { del: () => undefined } }) (disable strikethrough)││
+│  │  • marked.lexer() for tokenizing markdown without full render                 ││
+│  └───────────────────────────────────────────────────────────────────────────────┘│
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  cli-highlight + highlight.js (lazy loaded)                           │        │
+│  │  • dynamically imported on first use, not at startup                  │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  chalk (for coloring hyperlinks)                                      │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+│  ┌───────────────────────────────────────────────────────────────────────┐        │
+│  │  React (only for highlightMatch.tsx JSX output)                       │        │
+│  └───────────────────────────────────────────────────────────────────────┘        │
+└───────────────────────────────────────────────────────────────────────────────────┘
+                                     │
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│                   Cached State & Global Constants                                   │
+│  ┌─────────────────────────────────────────────────────────────────────────────────┐│
+│  │  Global Caches (Module-level)                                                   ││
+│  │  • cliHighlightPromise: Promise<CliHighlight|null> (shared singleton)           ││
+│  │  • cachedActivity: LogOption[] (logoV2Utils)                                    ││
+│  │  • cachePromise: Promise<LogOption[]>|null (logoV2Utils)                        ││
+│  │  • markedConfigured: boolean (tracks configureMarked() already called)          ││
+│  │  • StylePool/CharPool/HyperlinkPool are from ink.tsx (not here)                 ││
+│  └─────────────────────────────────────────────────────────────────────────────────┘│
+│  ┌─────────────────────────────────────────────────────────────────────────────────┐│
+│  │  Constants (Module-level, immutable)                                            ││
+│  │  • XML_TAG_BLOCK_PATTERN: RegExp (matches <lower-case-tag>...</lower-case-tag>) ││
+│  │  • IDE_CONTEXT_TAGS_PATTERN: RegExp (matches <ide_opened_file>, <ide_selection>)││
+│  │  • ISSUE_REF_PATTERN: RegExp (matches owner/repo#123)                           ││
+│  │  • OSC8_START: '\x1b]8;;'                                                       ││
+│  │  • OSC8_END: '\x07' (BEL, more compatible than ST '\x1b\\')                     ││
+│  │  • claudeOrange: '#da7756' (heatmap color)                                      ││
+│  │  • PASTE_THRESHOLD: 10000 (from repl-input spec, shared const)                  ││
+│  └─────────────────────────────────────────────────────────────────────────────────┘│
+│  ┌───────────────────────────────────────────────────────────────────────┐          │
+│  │  Filesystem Paths (Read-only references)                              │          │
+│  │  • ~/.claude/ (reference to config directory, not used here)          │          │
+│  └───────────────────────────────────────────────────────────────────────┘          │
+└─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/utils/markdown.ts` (markdown核心), `src/utils/truncate.ts` (截断), `src/utils/displayTags.ts` (标签剥离), `src/utils/hyperlink.ts` (超链接), `src/utils/cliHighlight.ts` (代码高亮), `src/utils/highlightMatch.tsx` (搜索高亮), `src/utils/heatmap.ts` (热图), `src/utils/logoV2Utils.ts` (Logo布局)
@@ -1389,422 +949,195 @@ function formatModelAndBilling(
 
 ### 4.5 关键流程与失败路径
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-text-formatting-design.mmd#d012 -->
 ```text
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│               主流程 1: Markdown渲染流程               │
-│                                                        │
-│     调用 applyMarkdown(content, theme, highlight)      │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│            configureMarked()（首次调用时）             │
-│                                                        │
-│ - marked.use({ tokenizer: { del: () => undefined } })  │
-│                                                        │
-│             - 禁用 strikethrough tokenizer             │
-│                                                        │
-│              　（模型常用 ~ 表示'大约'）               │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                       词法与分发                       │
-│                                                        │
-│             - stripPromptXMLTags(content)              │
-│                                                        │
-│         　→ 先剥离系统标签（来自 messages.ts）         │
-│                                                        │
-│              - marked.lexer → token 数组               │
-│                                                        │
-│            　（heading/code/paragraph/...）            │
-│                                                        │
-│         - tokens.map(formatToken(token, theme,         │
-│                                                        │
-│  　highlight, listDepth, orderedListNumber, parent))   │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│               formatToken 各 token 处理                │
-│                                                        │
-│        - heading → bold/underline + 2 newlines         │
-│                                                        │
-│                        - code:                         │
-│                                                        │
-│ 　- 有 highlight → cliHighlight.highlight(code, lang)  │
-│                                                        │
-│              　- 否则 → 原样 + 2 newlines              │
-│                                                        │
-│            - codespan → permission theme 色            │
-│                                                        │
-│                        - link:                         │
-│                                                        │
-│         　- mailto: → 只显示 email，不加超链接         │
-│                                                        │
-│        　- 否则 → createHyperlink(url, content)        │
-│                                                        │
-│            - list → 递归 items，listDepth+1            │
-│                                                        │
-│      - list_item → 缩进 + bullet/number + 子处理       │
-│                                                        │
-│                        - table:                        │
-│                                                        │
-│                 　- 每列计算 max width                 │
-│                                                        │
-│                 　- padAligned() 对齐                  │
-│                                                        │
-│                      　- 加边框行                      │
-│                                                        │
-│       - blockquote → 每行 dim 竖线前缀 + italic        │
-│                                                        │
-│               - text（parent 非 link）→                │
-│                                                        │
-│               　linkifyIssueReferences()               │
-│                                                        │
-│           　（owner/repo#123 → OSC 8 链接）            │
-│                                                        │
-│          - escape/def/del/html → 忽略/返回空           │
-│                                                        │
-│       - 未知 token 类型 → 返回空串（fail safe）        │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                          收尾                          │
-│                                                        │
-│            - join formatted tokens with ''             │
-│                                                        │
-│          - trim() → 返回渲染后的 ANSI string           │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                        失败分支                        │
-│                                                        │
-│               - cli-highlight 加载失败:                │
-│                                                        │
-│         　- loadCliHighlight 动态 import 失败          │
-│                                                        │
-│       　　（网络/打包问题）→ catch → return null       │
-│                                                        │
-│         　- applyMarkdown 收到 highlight: null         │
-│                                                        │
-│           　- code blocks 无高亮显示原始代码           │
-│                                                        │
-│                  　- 不抛错，优雅降级                  │
-│                                                        │
-│                   - 未知 token 类型:                   │
-│                                                        │
-│         　- marked.lexer 返回未处理 token.type         │
-│                                                        │
-│          　- formatToken switch 落入 default           │
-│                                                        │
-│                  　- 返回空串而非抛错                  │
-│                                                        │
-│              　- 该 token 被省略，不崩溃               │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│             主流程 2: 字符串宽度计算与截断             │
-│                                                        │
-│          调用 truncateToWidth(text, maxWidth,          │
-│                                                        │
-│                { ellipsis = '…' } = {})                │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                        宽度计算                        │
-│                                                        │
-│             - stringWidth(text) → 可见宽度             │
-│                                                        │
-│                　- 优先 Bun.stringWidth                │
-│                                                        │
-│         　　（ambiguousIsNarrow: true，最快）          │
-│                                                        │
-│            　- 回退 stringWidthJavaScript:             │
-│                                                        │
-│                  　　- 先 strip ANSI                   │
-│                                                        │
-│           　　- GraphemeSegmenter 处理字素簇           │
-│                                                        │
-│            　　- emojiRegex 处理 emoji 序列            │
-│                                                        │
-│           　　- isZeroWidth() 跳过控制字符/            │
-│                                                        │
-│                 　　　组合标记/ZWNJ 等                 │
-│                                                        │
-│             　　- CJK/emoji 记 2，其他记 1             │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                        截断决策                        │
-│                                                        │
-│       - stringWidth(text) ≤ maxWidth → 原样返回        │
-│                                                        │
-│               - maxWidth ≤ 1 → 返回 '…'                │
-│                                                        │
-│                      - 否则截断:                       │
-│                                                        │
-│   　- targetWidth = maxWidth - stringWidth(ellipsis)   │
-│                                                        │
-│              　- 逐字素累加至 targetWidth              │
-│                                                        │
-│       　- 内部用 sliceAnsi() 安全截断（带 ANSI）       │
-│                                                        │
-│           　- 返回 truncatedText + ellipsis            │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│              失败分支: sliceAnsi 半开序列              │
-│                                                        │
-│       - sliceAnsi() 跟踪切片边界的活跃 ANSI 状态       │
-│                                                        │
-│           - 在切片字符串开头重建必要 ANSI 码           │
-│                                                        │
-│                  - 确保输出无半开序列                  │
-│                                                        │
-│         - 极少失败，即使失败也只是轻微视觉瑕疵         │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│             主流程 3: 搜索高亮 (React输出)             │
-│                                                        │
-│            调用 highlightMatch(text, query)            │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                        高亮循环                        │
-│                                                        │
-│          - if !query → 返回原 text（无数组）           │
-│                                                        │
-│        - queryLower / textLower = toLowerCase()        │
-│                                                        │
-│                  - offset = 0，循环:                   │
-│                                                        │
-│    　- idx = textLower.indexOf(queryLower, offset)     │
-│                                                        │
-│                 　- idx === -1 → break                 │
-│                                                        │
-│         　- idx 大于 offset → push 纯文本片段          │
-│                                                        │
-│       　- push 反色 Text 组件 (key=idx)，内容为        │
-│                                                        │
-│         　　text.slice(idx, idx+query.length)          │
-│                                                        │
-│         　- offset = idx + query.length，重复          │
-│                                                        │
-│       - offset 小于 text.length → push 剩余片段        │
-│                                                        │
-│        - 多片段 → Fragment 包裹返回，否则单片段        │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│             失败分支: query 含正则特殊字符             │
-│                                                        │
-│           - 无问题：使用 indexOf() 而非正则            │
-│                                                        │
-│           - 搜索 'file.txt' 即字面字符串搜索           │
-│                                                        │
-│                 - 无需转义，安全可预期                 │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                   主流程 4: 标签剥离                   │
-│                                                        │
-│              调用 stripDisplayTags(text)               │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                        剥离逻辑                        │
-│                                                        │
-│       - text.replace(XML_TAG_BLOCK_PATTERN, '')        │
-│                                                        │
-│                　- 只匹配小写开头标签名                │
-│                                                        │
-│                     　- 非贪婪内容                     │
-│                                                        │
-│                　- 反向引用匹配关闭标签                │
-│                                                        │
-│                     - trim() 结果                      │
-│                                                        │
-│                - 结果为空 → 返回原文本                 │
-│                                                        │
-│              　（防止全是标签时输出为空）              │
-│                                                        │
-│          - stripDisplayTagsAllowEmpty(text):           │
-│                                                        │
-│               　- 同样的 replace 逻辑，                │
-│                                                        │
-│                　　但结果为空时返回空串                │
-│                                                        │
-│              　- 用于检测内容是否全是标签              │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                  失败分支: 标签未闭合                  │
-│                                                        │
-│                 - 正则不匹配未闭合标签                 │
-│                                                        │
-│                - 标签留在输出中（泄漏）                │
-│                                                        │
-│                 - 但好过误剥离用户内容                 │
-│                                                        │
-│              - 系统标签设计上总是正确闭合              │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                  主流程 5: 超链接创建                  │
-│                                                        │
-│ 调用 createHyperlink(url, content = url, options = {}) │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                     支持检测与构造                     │
-│                                                        │
-│          - check supportsHyperlinks(options):          │
-│                                                        │
-│                    　- stdout.isTTY                    │
-│                                                        │
-│ 　- TERM_PROGRAM（ghostty/kitty/alacritty/iterm/...）  │
-│                                                        │
-│                 　- LC_TERMINAL (tmux)                 │
-│                                                        │
-│                 　- TERM (xterm-kitty)                 │
-│                                                        │
-│         - 不支持 → 返回 content（纯文本回退）          │
-│                                                        │
-│                        - 支持:                         │
-│                                                        │
-│        　- coloredContent = chalk.blue(content)        │
-│                                                        │
-│         　- 返回 OSC8_START + url + OSC8_END +         │
-│                                                        │
-│       　　coloredContent + OSC8_START + OSC8_END       │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                 失败分支: 终端误判支持                 │
-│                                                        │
-│                - 声称支持但实际不支持:                 │
-│                                                        │
-│           　用户看到 OSC 8 原始序列（乱码）            │
-│                                                        │
-│                - 声称不支持但实际支持:                 │
-│                                                        │
-│            　用户看到纯 URL 而非可点击链接             │
-│                                                        │
-│                  - 不崩溃，仅 UX 降级                  │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                   主流程 6: 热图生成                   │
-│                                                        │
-│      调用 generateHeatmap(dailyActivity, options)      │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                       数据与范围                       │
-│                                                        │
-│  - calculatePercentiles(dailyActivity) → p25/p50/p75   │
-│                                                        │
-│                      - 日期范围:                       │
-│                                                        │
-│              　- end = today（00:00:00）               │
-│                                                        │
-│          　- start = 本周周日 - (width-1) 周           │
-│                                                        │
-│      　- width = min(52, max(10, availableWidth))      │
-│                                                        │
-│             　　（最少 10 周，最多 52 周）             │
-│                                                        │
-└────────────────────────────┬───────────────────────────┘
-                             │
-                             ▼
-┌────────────────────────────────────────────────────────┐
-│                                                        │
-│                       网格与输出                       │
-│                                                        │
-│          - 网格: 7 行（周日到周六）× width 列          │
-│                                                        │
-│                   　- 未来日期 → ' '                   │
-│                                                        │
-│           　- 否则 intensity = getIntensity            │
-│                                                        │
-│            　　(count, percentiles)（0-4）             │
-│                                                        │
-│          　- char = getHeatmapChar(intensity)          │
-│                                                        │
-│                   　　（·/░/▒/▓/█）                    │
-│                                                        │
-│            　- 跟踪月份起点用于可选月份标签            │
-│                                                        │
-│                      - 组装输出:                       │
-│                                                        │
-│             　- 可选月份标签行（均匀分布）             │
-│                                                        │
-│          　- 日标签（仅 Mon/Wed/Fri）+ 网格行          │
-│                                                        │
-│            　- 图例行: 'Less ░ ▒ ▓ █ More'             │
-│                                                        │
-└────────────────────────────────────────────────────────┘
+[主流程 1: Markdown渲染流程]
+
+调用方调用 applyMarkdown(content, theme, highlight)
+  │
+  ├─> configureMarked() (首次调用时)
+  │       └─> marked.use({ tokenizer: { del: () => undefined } })
+  │           └─> 禁用 strikethrough tokenizer (模型常用 ~ 表示"大约")
+  │
+  ├─> stripPromptXMLTags(content) → 先剥离系统标签 (来自 messages.ts)
+  │
+  ├─> marked.lexer(strippedContent) → token数组 (heading/code/paragraph/...)
+  │
+  ├─> tokens.map(formatToken(token, theme, highlight, listDepth, orderedListNumber, parent))
+  │       │
+  │       ├─> heading token → format with bold/underline + 2 newlines
+  │       ├─> code token:
+  │       │   ├─> if highlight available → cliHighlight.highlight(code, lang)
+  │       │   └─> else → use code as-is + 2 newlines
+  │       ├─> codespan token → color with permission theme color
+  │       ├─> link token:
+  │       │   ├─> if mailto: → show email only, no hyperlink
+  │       │   └─> else → createHyperlink(url, content)
+  │       ├─> list token → recurse on list items with listDepth+1
+  │       ├─> list_item token → indent + bullet/number + format child
+  │       ├─> table token:
+  │       │   ├─> calculate max width per column
+  │       │   ├─> padAligned() for each cell alignment
+  │       │   └─> add border lines
+  │       ├─> blockquote token → prefix each line with dim "│" + italic content
+  │       ├─> text token (parent not link):
+  │       │   └─> linkifyIssueReferences() → replace owner/repo#123 with OSC 8 link
+  │       ├─> escape/def/del/html tokens → ignore/return empty
+  │       └─> unknown token type → return empty string (fail safe)
+  │
+  └─> join formatted tokens with '' → trim() → return rendered ANSI string
+
+
+[失败分支: cli-highlight加载失败]
+  ├─ loadCliHighlight() tries dynamic import('cli-highlight') + import('highlight.js')
+  ├─ if import fails (network? bundle issue?) → catch error → return null
+  ├─ applyMarkdown() receives highlight: null
+  ├─ code blocks render without syntax highlighting (raw code)
+  └─ no error thrown, graceful degradation to plain code display
+
+
+[失败分支: 未知token类型]
+  ├─ marked.lexer() returns token.type we don't handle
+  ├─ formatToken() switch hits default case
+  ├─ return empty string '' instead of throwing
+  └─ that token is omitted from output, no crash
+
+
+[主流程 2: 字符串宽度计算与截断]
+
+调用方调用 truncateToWidth(text, maxWidth, { ellipsis = '…' } = {})
+  │
+  ├─> stringWidth(text) → calculate visible width
+  │       │
+  │       ├─> try Bun.stringWidth(text, { ambiguousIsNarrow: true }) (fastest)
+  │       └─> fall back to stringWidthJavaScript(text) if Bun not available
+  │           ├─> strip ANSI first
+  │           ├─> GraphemeSegmenter for Unicode grapheme clusters
+  │           ├─> emojiRegex for emoji sequences
+  │           ├─> isZeroWidth() skips control chars/combining marks/ZWNJ/etc.
+  │           └─> counts CJK/emoji as 2, others as 1
+  │
+  ├─> if stringWidth(text) ≤ maxWidth → return text as-is
+  │
+  ├─> if maxWidth ≤ 1 → return '…' (always enough space for ellipsis)
+  │
+  └─> else (need truncation):
+      ├─> targetWidth = maxWidth - stringWidth(ellipsis) (reserve space)
+      ├─> iterate graphemes, accumulate until targetWidth reached
+      │   └─> sliceAnsi() used internally to safely truncate with ANSI
+      └─> return truncatedText + ellipsis
+
+
+[失败分支: sliceAnsi半开序列]
+  ├─ sliceAnsi() implementation tracks active ANSI state at slice boundaries
+  ├─ reconstructs necessary ANSI codes at start of sliced string
+  ├─ ensures no half-open sequences in output
+  └─ very unlikely to fail, but if it does, minor visual glitches only
+
+
+[主流程 3: 搜索高亮 (React输出)]
+
+调用方调用 highlightMatch(text, query)
+  │
+  ├─> if !query (empty/undefined) → return text as-is (no array)
+  │
+  ├─> queryLower = query.toLowerCase(), textLower = text.toLowerCase()
+  │
+  ├─> offset = 0
+  │
+  └─> loop:
+      ├─> idx = textLower.indexOf(queryLower, offset)
+      ├─> if idx === -1 → break loop
+      ├─> if idx > offset → push text.slice(offset, idx) (plain string)
+      ├─> push <Text inverse key={idx}>{text.slice(idx, idx+query.length)}</Text>
+      ├─> offset = idx + query.length
+      └─> repeat loop
+  │
+  ├─> if offset < text.length → push text.slice(offset) (remaining)
+  │
+  └─> return <>{parts}</> if multiple parts, else single string/node
+
+
+[失败分支: query包含正则特殊字符]
+  ├─ NOT a problem: we use indexOf(), not regex
+  ├─ so searching for "file.txt" just searches for literal string
+  └─ no escaping needed, safe and predictable
+
+
+[主流程 4: 标签剥离]
+
+调用方调用 stripDisplayTags(text)
+  │
+  ├─> text.replace(XML_TAG_BLOCK_PATTERN, '') → remove lowercase tags
+  │       │
+  │       └─> XML_TAG_BLOCK_PATTERN: /<([a-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\n?/g
+  │           ├─> only matches tag names starting with [a-z] (lower-case only)
+  │           ├─> non-greedy [\s\S]*? for content
+  │           └─> \1 back-reference to match closing tag
+  │
+  ├─> trim() result
+  │
+  └─> if result is empty string → return original text instead
+      └─> prevents empty output when entire content is tags
+
+
+[失败分支: 标签未闭合]
+  ├─ regex doesn't match unclosed tags
+  ├─ tags are left in output (leak)
+  └─> but better than accidentally stripping user content
+  └─> system tags in practice are always properly closed by design
+
+
+[成功分支: stripDisplayTagsAllowEmpty(text)]
+  ├─ same replace logic, but returns empty string if result is empty
+  └─> used for detecting if content is all tags
+
+
+[主流程 5: 超链接创建]
+
+调用方调用 createHyperlink(url, content = url, options = {})
+  │
+  ├─> check supportsHyperlinks(options):
+  │       ├─> checks stdout.isTTY
+  │       ├─> checks TERM_PROGRAM (ghostty/kitty/alacritty/iterm/...)
+  │       ├─> checks LC_TERMINAL (tmux)
+  │       └─> checks TERM (xterm-kitty)
+  │
+  ├─> if NOT supported → return content (fallback: plain text only)
+  │
+  └─> if supported:
+      ├─> coloredContent = chalk.blue(content)
+      └─> return `${OSC8_START}${url}${OSC8_END}${coloredContent}${OSC8_START}${OSC8_END}`
+
+
+[失败分支: 终端误判支持]
+  ├─ rare, can happen if terminal lies about capabilities
+  ├─> if claims support but doesn't: user sees OSC 8 raw sequences (garbage)
+  ├─> if claims no support but does: user sees plain URLs instead of clickable links
+  └─> no crash, just degraded UX
+
+
+[主流程 6: 热图生成]
+
+调用方调用 generateHeatmap(dailyActivity, options)
+  │
+  ├─> calculatePercentiles(dailyActivity) → p25/p50/p75
+  │
+  ├─> determine date range:
+  │       ├─> end = today (00:00:00)
+  │       ├─> start = this week's Sunday minus (width-1) weeks
+  │       └─> width = min(52, max(10, availableWidth)) (10 weeks min, 52 weeks max)
+  │
+  ├─> build grid: 7 rows (Sun-Sat) × width columns
+  │       ├─> for each date:
+  │       │   ├─> if future date → ' '
+  │       │   ├─> else intensity = getIntensity(count, percentiles) (0-4)
+  │       │   └─> char = getHeatmapChar(intensity) (·/░/▒/▓/█)
+  │       └─> track month starts for optional month labels
+  │
+  └─> assemble output:
+      ├─> optional month labels line (spaced evenly)
+      ├─> day labels (Mon/Wed/Fri only) + grid rows
+      └─> legend line: "Less ░ ▒ ▓ █ More"
 ```
 
 **证据来源**: `src/utils/markdown.ts:21-280` (Markdown流程), `src/utils/truncate.ts` (截断), `src/utils/displayTags.ts` (标签剥离), `src/utils/hyperlink.ts` (超链接), `src/utils/heatmap.ts` (热图)

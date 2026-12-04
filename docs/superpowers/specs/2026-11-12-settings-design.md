@@ -345,194 +345,71 @@ function downloadUserSettings(): Promise<boolean>
 
 完整设置加载与合并流（端到端）：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-settings-design.mmd#d001 -->
 ```text
-┌──────────────────────────────────────────────┐
-│                                              │
-│                  启动初始化                  │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│    initializePolicyLimitsLoadingPromise()    │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│         loadRemoteManagedSettings()          │
-│                                              │
-│ - 检查 isEligibleForRemoteManagedSettings()  │
-│                                              │
-│          - 读取本地缓存文件（如有）          │
-│                                              │
-│    - fetch 远程设置（带 checksum ETag）:     │
-│                                              │
-│       　- 304 Not Modified → 使用缓存        │
-│                                              │
-│      　- 200 → 验证 schema → 安全检查 →      │
-│                                              │
-│               　　保存本地缓存               │
-│                                              │
-│      　- 失败 → 使用缓存（如有）或 null      │
-│                                              │
-│ - notifyChange('policySettings')（如有变更） │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│              loadPolicyLimits()              │
-│                                              │
-│              - 类似远程设置流程              │
-│                                              │
-│           - 缓存到 session 和文件            │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│     settingsChangeDetector.initialize()      │
-│                                              │
-│              - 扫描现有设置文件              │
-│                                              │
-│             - 启动 chokidar 监听             │
-│                                              │
-│          - 启动 MDM 轮询（30 分钟）          │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│        首次读取 getInitialSettings()         │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│           getSettingsWithErrors()            │
-│                                              │
-│     - 检查 sessionSettings 缓存 → 未命中     │
-│                                              │
-│          - 按优先级顺序读取各来源:           │
-│                                              │
-│   　- userSettings → parseSettingsFile() →   │
-│                                              │
-│           　　验证 → 过滤无效规则            │
-│                                              │
-│ 　- projectSettings → parseSettingsFile() →  │
-│                                              │
-│           　　验证 → 过滤无效规则            │
-│                                              │
-│  　- localSettings → parseSettingsFile() →   │
-│                                              │
-│           　　验证 → 过滤无效规则            │
-│                                              │
-│   　- flagSettings → parseSettingsFile() +   │
-│                                              │
-│           　　合并 inline settings           │
-│                                              │
-│    　- policySettings → 依次尝试 remote →    │
-│                                              │
-│     　　MDM → file → HKCU → 取第一个非空     │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│              从低到高合并各来源              │
-│                                              │
-│               - 对象：深度合并               │
-│                                              │
-│           - 数组：concat + dedupe            │
-│                                              │
-│      - 字段值为 undefined → 从目标删除       │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│               收集所有验证错误               │
-│                                              │
-│            缓存到 sessionSettings            │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│          返回合并后的 SettingsJson           │
-│                                              │
-└──────────────────────────────────────────────┘
+启动初始化
+  ↓
+initializePolicyLimitsLoadingPromise()
+  ↓
+loadRemoteManagedSettings()
+  ├─ 检查 isEligibleForRemoteManagedSettings()
+  ├─ 读取本地缓存文件（如有）
+  ├─ fetch 远程设置（带 checksum ETag）
+  │   ├─ 304 Not Modified → 使用缓存
+  │   ├─ 200 → 验证 schema → 安全检查 → 保存本地缓存
+  │   └─ 失败 → 使用缓存（如有）或 null
+  └─ notifyChange('policySettings')（如有变更）
+  ↓
+loadPolicyLimits()
+  ├─ 类似远程设置流程
+  └─ 缓存到 session 和文件
+  ↓
+settingsChangeDetector.initialize()
+  ├─ 扫描现有设置文件
+  ├─ 启动 chokidar 监听
+  └─ 启动 MDM 轮询（30 分钟）
+  ↓
+首次读取 getInitialSettings()
+  ↓
+getSettingsWithErrors()
+  ├─ 检查 sessionSettings 缓存 → 未命中
+  ├─ 按优先级顺序读取各来源：
+  │   ├─ userSettings → parseSettingsFile() → 验证 → 过滤无效规则
+  │   ├─ projectSettings → parseSettingsFile() → 验证 → 过滤无效规则
+  │   ├─ localSettings → parseSettingsFile() → 验证 → 过滤无效规则
+  │   ├─ flagSettings → parseSettingsFile() + 合并 inline settings
+  │   └─ policySettings → 依次尝试 remote → MDM → file → HKCU → 取第一个非空
+  ├─ 从低到高合并各来源
+  │   ├─ 对象：深度合并
+  │   ├─ 数组：concat + dedupe
+  │   └─ 字段值为 undefined → 从目标删除
+  ├─ 收集所有验证错误
+  └─ 缓存到 sessionSettings
+  ↓
+返回合并后的 SettingsJson
 ```
 
 配置变更检测与通知流：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-settings-design.mmd#d002 -->
 ```text
-┌───────────────────────────────────────────┐
-│                                           │
-│        外部编辑器修改 settings.json       │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│   chokidar 检测到 'change' 或 'add' 事件  │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│    检查是否为 internalWrite（5 秒窗口）   │
-│                                           │
-│                - 是 → 忽略                │
-│                                           │
-│     - 否 → executeConfigChangeHooks()     │
-│                                           │
-│              　先运行 hooks:              │
-│                                           │
-│    　- hook 返回 exit code 2 → 阻塞变更   │
-│                                           │
-│       　- hook 通过 → fanOut(source)      │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│               fanOut(source)              │
-│                                           │
-│      - resetSettingsCache() 清空缓存      │
-│                                           │
-│ - settingsChanged.emit(source) 通知订阅者 │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│    订阅者重新读取 getInitialSettings()    │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│  应用新配置（如更新环境变量、刷新权限等） │
-│                                           │
-└───────────────────────────────────────────┘
+外部编辑器修改 settings.json
+  ↓
+chokidar 检测到 'change' 或 'add' 事件
+  ↓
+检查是否为 internalWrite（5 秒窗口）
+  ├─ 是 → 忽略
+  └─ 否 → 继续
+  ↓
+executeConfigChangeHooks() 先运行 hooks
+  ├─ hook 返回 exit code 2 → 阻塞变更
+  └─ hook 通过 → 继续
+  ↓
+fanOut(source)
+  ├─ resetSettingsCache() 清空缓存
+  └─ settingsChanged.emit(source) 通知订阅者
+  ↓
+订阅者重新读取 getInitialSettings()
+  ↓
+应用新配置（如更新环境变量、刷新权限等）
 ```
 
 删除-重建模式的特殊处理：
@@ -644,462 +521,314 @@ const PermissionsSchema = z.object({
 
 ### 4.12 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-settings-design.mmd#d003 -->
 ```text
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│            Claude Code Settings System             │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│           External Configuration Sources           │
-│                                                    │
-│                 （优先级从高到低）                 │
-│                                                    │
-│         - Policy Settings (Highest Prio):          │
-│                                                    │
-│                　- Remote: SkillHub                │
-│                                                    │
-│         　- MDM: macOS Config, Windows Reg         │
-│                                                    │
-│          　- File: managed-settings.json           │
-│                                                    │
-│       　- Drop-in: managed-settings.d/*.json       │
-│                                                    │
-│            - Flag Settings (--settings)            │
-│                                                    │
-│    - Environment Variables (not primary source)    │
-│                                                    │
-│ - Local Settings (cwd/.claude/settings.local.json) │
-│                                                    │
-│          　gitignored, overrides project           │
-│                                                    │
-│   - Project Settings (cwd/.claude/settings.json)   │
-│                                                    │
-│                 　checked into git                 │
-│                                                    │
-│     - User Settings (~/.claude/settings.json)      │
-│                                                    │
-│       　(Lowest priority except plugin/base)       │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│     Settings Core Layer (src/utils/settings/)      │
-│                                                    │
-│            - Constants (constants.ts):             │
-│                                                    │
-│         　SETTING_SOURCES priority order、         │
-│                                                    │
-│                　SettingSource enum                │
-│                                                    │
-│             - Settings (settings.ts):              │
-│                                                    │
-│    　getSettingsWithErrors() - main read entry     │
-│                                                    │
-│    　getInitialSettings() - convenience wrapper    │
-│                                                    │
-│     　updateSettingsForSource() - write entry      │
-│                                                    │
-│      　settingsMergeCustomizer - deep merge +      │
-│                                                    │
-│                 　　concat arrays                  │
-│                                                    │
-│    　parseSettingsFile() - Zod 验证 + fail-open    │
-│                                                    │
-│               - Types 和 Validation                │
-│                                                    │
-│            　(types.ts, validation.ts,             │
-│                                                    │
-│           　　permissionValidation.ts):            │
-│                                                    │
-│               　SettingsSchema (Zod)               │
-│                                                    │
-│   　filterInvalidPermissionRules() - pre-filter    │
-│                                                    │
-│         　formatZodError() - 友好错误信息          │
-│                                                    │
-│            - Cache (settingsCache.ts):             │
-│                                                    │
-│           　sessionSettings - 模块级缓存           │
-│                                                    │
-│                　parsedFiles cache                 │
-│                                                    │
-│         　resetSettingsCache() - 全部失效          │
-│                                                    │
-│       - Change Detector (changeDetector.ts):       │
-│                                                    │
-│        　chokidar 文件监听（Bun 上用轮询）         │
-│                                                    │
-│     　300ms debounce + 1000ms awaitWriteFinish     │
-│                                                    │
-│             　6.5s delete-rebuild 窗口             │
-│                                                    │
-│          　internalWrite 追踪（5s 窗口）           │
-│                                                    │
-│              　ConfigChange hook 支持              │
-│                                                    │
-│       - Internal Writes (internalWrites.ts):       │
-│                                                    │
-│          　markInternalWrite() - 记录自写          │
-│                                                    │
-│       　consumeInternalWrite() - 窗口内检查        │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│               Remote Services Layer                │
-│                                                    │
-│             - Remote Managed Settings              │
-│                                                    │
-│      　(src/services/remoteManagedSettings/):      │
-│                                                    │
-│   　- loadRemoteManagedSettings() - SHA-256 缓存   │
-│                                                    │
-│    　- refreshRemoteManagedSettings() - 1h 轮询    │
-│                                                    │
-│         　- checkManagedSettingsSecurity()         │
-│                                                    │
-│                 　　- 确认风险变更                 │
-│                                                    │
-│    　- 本地缓存: ~/.claude/remote-settings.json    │
-│                                                    │
-│   - Policy Limits (src/services/policyLimits/):    │
-│                                                    │
-│       　- loadPolicyLimits() - 从服务器拉取        │
-│                                                    │
-│   　- isPolicyAllowed() - fail-open（默认 true）   │
-│                                                    │
-│     　- 本地缓存: ~/.claude/policy-limits.json     │
-│                                                    │
-│   - Settings Sync (src/services/settingsSync/):    │
-│                                                    │
-│  　- uploadUserSettingsInBackground() - 异步上传   │
-│                                                    │
-│      　- downloadUserSettings() - 启动时下载       │
-│                                                    │
-│               　- 每文件 500KB 上限                │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│              Global Config（独立域）               │
-│                                                    │
-│                  - ~/.claude.json                  │
-│                                                    │
-│        - Auth 凭据（绝不出现在 settings!）         │
-│                                                    │
-│              - User ID、session state              │
-│                                                    │
-│               - 迁移: autoUpdates、                │
-│                                                    │
-│     　bypassPermissionsAccepted 移入 settings      │
-│                                                    │
-│                　（保留兼容旧位置）                │
-│                                                    │
-└────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                          Claude Code Settings System                        │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │                     External Configuration Sources                     │ │
+│  │  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────────┐  │ │
+│  │  │ Policy Settings  │  │ Flag Settings    │  │ Environment Variables│  │ │
+│  │  │ (Highest Prio)   │  │ (--settings)     │  │ (not primary source) │  │ │
+│  │  │  • Remote:       │  │                  │  └──────────────────────┘  │ │
+│  │  │    SkillHub      │  └──────────────────┘                            │ │
+│  │  │  • MDM:          │                                                  │ │
+│  │  │    macOS Config  │  ┌──────────────────────────────────────────┐    │ │
+│  │  │    Windows Reg   │  │ Local Settings (cwd/.claude/settings.    │    │ │
+│  │  │  • File:         │  │ local.json) - gitignored, overrides      │    │ │
+│  │  │    managed-      │  │ project                                  │    │ │
+│  │  │    settings.json │  └──────────────────────────────────────────┘    │ │
+│  │  │  • Drop-in:      │                                                  │ │
+│  │  │    managed-      │  ┌──────────────────────────────────────────┐    │ │
+│  │  │    settings.d/*. │  │ Project Settings (cwd/.claude/settings.  │    │ │
+│  │  │    json          │  │ json) - checked into git                 │    │ │
+│  │  └──────────────────┘  └──────────────────────────────────────────┘    │ │
+│  │                                                                        │ │
+│  │                           ┌──────────────────────────────────────────┐ │ │
+│  │                           │ User Settings (~/.claude/settings.json)  │ │ │
+│  │                           │ (Lowest priority except plugin/base)     │ │ │
+│  │                           └──────────────────────────────────────────┘ │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                                       │                                     │
+│                                       ▼                                     │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │                  Settings Core Layer (src/utils/settings/)             │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Constants (constants.ts)                                        │  │ │
+│  │  │  • SETTING_SOURCES priority order                                │  │ │
+│  │  │  • SettingSource enum                                            │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Settings (settings.ts)                                          │  │ │
+│  │  │  • getSettingsWithErrors() - main read entry                     │  │ │
+│  │  │  • getInitialSettings() - convenience wrapper                    │  │ │
+│  │  │  • updateSettingsForSource() - write entry                       │  │ │
+│  │  │  • settingsMergeCustomizer - deep merge + concat arrays          │  │ │
+│  │  │  • parseSettingsFile() - Zod validation + fail-open              │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Types & Validation (types.ts, validation.ts,                    │  │ │
+│  │  │                      permissionValidation.ts)                    │  │ │
+│  │  │  • SettingsSchema (Zod)                                          │  │ │
+│  │  │  • filterInvalidPermissionRules() - pre-filter                   │  │ │
+│  │  │  • formatZodError() - user-friendly messages                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Cache (settingsCache.ts)                                        │  │ │
+│  │  │  • sessionSettings - module-level cache                          │  │ │
+│  │  │  • parsedFiles cache                                             │  │ │
+│  │  │  • resetSettingsCache() - invalidate all                         │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Change Detector (changeDetector.ts)                             │  │ │
+│  │  │  • chokidar file watcher (or polling on Bun)                     │  │ │
+│  │  │  • 300ms debounce + 1000ms awaitWriteFinish                      │  │ │
+│  │  │  • 6.5s delete-rebuild window                                    │  │ │
+│  │  │  • internalWrite tracking (5s window)                            │  │ │
+│  │  │  • ConfigChange hook support                                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Internal Writes (internalWrites.ts)                             │  │ │
+│  │  │  • markInternalWrite() - track self-writes                       │  │ │
+│  │  │  • consumeInternalWrite() - check within window                  │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                                       │                                     │
+│                                       ▼                                     │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │                    Remote Services Layer                               │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Remote Managed Settings (src/services/remoteManagedSettings/)   │  │ │
+│  │  │  • loadRemoteManagedSettings() - SHA-256 checksum cache          │  │ │
+│  │  │  • refreshRemoteManagedSettings() - 1hr polling                  │  │ │
+│  │  │  • checkManagedSettingsSecurity() - user confirm risky changes   │  │ │
+│  │  │  • Local cache: ~/.claude/remote-settings.json                   │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Policy Limits (src/services/policyLimits/)                      │  │ │
+│  │  │  • loadPolicyLimits() - fetch from server                        │  │ │
+│  │  │  • isPolicyAllowed() - fail-open (default true)                  │  │ │
+│  │  │  • Local cache: ~/.claude/policy-limits.json                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Settings Sync (src/services/settingsSync/)                      │  │ │
+│  │  │  • uploadUserSettingsInBackground() - async upload               │  │ │
+│  │  │  • downloadUserSettings() - startup download                     │  │ │
+│  │  │  • 500KB file size limit per file                                │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                                       │                                     │
+│                                       ▼                                     │
+│  ┌────────────────────────────────────────────────────────────────────────┐ │
+│  │                    Global Config (Separate Domain!)                    │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  ~/.claude.json                                                  │  │ │
+│  │  │  • Auth credentials (NEVER in settings!)                         │  │ │
+│  │  │  • User ID, session state                                        │  │ │
+│  │  │  • Migrations: autoUpdates, bypassPermissionsAccepted moved to   │  │ │
+│  │  │    settings but kept for compatibility                           │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  └────────────────────────────────────────────────────────────────────────┘ │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.13 关键流程与失败路径
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-settings-design.mmd#d004 -->
 ```text
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│       Settings Initialization 和 Read Flow       │
-│                                                  │
-│                     Startup                      │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│                      初始化                      │
-│                                                  │
-│     - initializePolicyLimitsLoadingPromise()     │
-│                                                  │
-│   - loadRemoteManagedSettings()（仅合格用户）:   │
-│                                                  │
-│       　- 资格检查（Console API key = 是；       │
-│                                                  │
-│         　　OAuth = 仅 Team/Enterprise）         │
-│                                                  │
-│              　- 读本地缓存（如有）              │
-│                                                  │
-│  　- 带 SHA-256 checksum 的 If-None-Match 拉取:  │
-│                                                  │
-│        　　- 304 Not Modified → 使用缓存         │
-│                                                  │
-│           　　- 200 OK → 验证 schema →           │
-│                                                  │
-│             　　　安全检查危险变更:              │
-│                                                  │
-│      　　　- 用户确认 → 应用新设置，存缓存       │
-│                                                  │
-│          　　　- 用户拒绝 → 保留旧缓存           │
-│                                                  │
-│         　　- 失败（5 次指数退避重试）→          │
-│                                                  │
-│             　　　如有缓存则使用缓存             │
-│                                                  │
-│   　- 有变更 → notifyChange('policySettings')    │
-│                                                  │
-│     - loadPolicyLimits()（类似远程设置流程）     │
-│                                                  │
-│      - settingsChangeDetector.initialize()       │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│                     监听配置                     │
-│                                                  │
-│     - 收集监听目标（~/.claude、cwd/.claude、     │
-│                                                  │
-│                   　附加目录）                   │
-│                                                  │
-│                 - 启动 chokidar                  │
-│                                                  │
-│       　（Bun: usePolling=true, 2s 间隔）        │
-│                                                  │
-│      - awaitWriteFinish: 1000ms, 500ms poll      │
-│                                                  │
-│         - 启动 MDM 轮询定时器（30 分钟）         │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│          首次读取 getInitialSettings()           │
-│                                                  │
-│            → getSettingsWithErrors()             │
-│                                                  │
-│      - 命中 sessionSettings 缓存 → 立即返回      │
-│                                                  │
-│         - 未命中 → 按优先级从低到高加载:         │
-│                                                  │
-│     　- Plugin Settings（base 层，仅白名单）     │
-│                                                  │
-│     　- User Settings: parseSettingsFile()、     │
-│                                                  │
-│        　　filterInvalidPermissionRules()        │
-│                                                  │
-│            　　　（去坏规则并警告）、            │
-│                                                  │
-│         　　SettingsSchema.safeParse():          │
-│                                                  │
-│              　　- 合法 → 使用设置               │
-│                                                  │
-│       　　- 非法 → 跳过该源，保留原文件，        │
-│                                                  │
-│                  　　　记录错误                  │
-│                                                  │
-│       　- Project / Local / Flag Settings        │
-│                                                  │
-│              　　（同样的解析流程）              │
-│                                                  │
-│    　- Policy Settings（最高优先级，不合并）:    │
-│                                                  │
-│         　　依次尝试 Remote → MDM → File         │
-│                                                  │
-│ 　　（managed-settings.json + 按序的 .d/*.json） │
-│                                                  │
-│       　　→ HKCU（Windows），取第一个非空        │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│                    合并与返回                    │
-│                                                  │
-│              - 合并所有已加载来源:               │
-│                                                  │
-│    　- 对象: settingsMergeCustomizer 深度合并    │
-│                                                  │
-│  　　（srcValue 为 undefined → 从 target 删除）  │
-│                                                  │
-│            　- 数组: concat + dedupe             │
-│                                                  │
-│      　　（无法从低优先级删除单个数组元素）      │
-│                                                  │
-│             - 收集所有来源的验证错误             │
-│                                                  │
-│             - 缓存到 sessionSettings             │
-│                                                  │
-│        - 返回 { settings: mergedSettings,        │
-│                                                  │
-│           　errors: validationErrors }           │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│    Settings Change Detection 和 Notification     │
-│                                                  │
-│       外部编辑器修改 project/settings.json       │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│      chokidar 检测到 'change' 或 'add' 事件      │
-│                                                  │
-│       - consumeInternalWrite(path, 5000)?        │
-│                                                  │
-│         　- YES（5 秒内自己写入）→ 忽略          │
-│                                                  │
-│               　- NO（外部变更）:                │
-│                                                  │
-│       　　- 加入 pendingChangedPaths 集合        │
-│                                                  │
-│      　　- 启动/重启 300ms debounce 定时器       │
-│                                                  │
-│       　　- 300ms 静默后处理所有待处理路径       │
-│                                                  │
-│     　　- executeConfigChangeHooks(source):      │
-│                                                  │
-│      　　　- hook 退出码 2 → 阻塞变更，停止      │
-│                                                  │
-│        　　　- hook 通过 → fanOut(source)        │
-│                                                  │
-│     　　　　- resetSettingsCache() 清空缓存      │
-│                                                  │
-│      　　　　- settingsChanged.emit(source)      │
-│                                                  │
-│               　　　　　通知订阅者               │
-│                                                  │
-│    　　　　- 订阅者重读 getInitialSettings()     │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│        特殊模式: Delete-rebuild（vim 等）        │
-│                                                  │
-│              - 检测到 'unlink' 事件              │
-│                                                  │
-│                - 启动 6.5s 定时器                │
-│                                                  │
-│          - 窗口内出现 'add'/'change' →           │
-│                                                  │
-│             　取消定时器，按变更处理             │
-│                                                  │
-│         - 定时器到期 → 按真实删除处理，          │
-│                                                  │
-│                   　通知订阅者                   │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│  Settings Write Flow (updateSettingsForSource)   │
-│                                                  │
-│          调用 updateSettingsForSource(           │
-│                                                  │
-│       EditableSettingSource, newSettings)        │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│                     写入流程                     │
-│                                                  │
-│   - 可编辑源: userSettings、projectSettings、    │
-│                                                  │
-│   　localSettings（不含 policy/flagSettings）    │
-│                                                  │
-│           - 读取当前源设置（绕过缓存）           │
-│                                                  │
-│              - 合并新设置到当前设置              │
-│                                                  │
-│      - markInternalWrite(filePath) 防自触发      │
-│                                                  │
-│                   - 写入磁盘:                    │
-│                                                  │
-│    　- localSettings: 需要时自动加 .gitignore    │
-│                                                  │
-│   　- 失败 → 返回 { error: Error }，缓存不更新   │
-│                                                  │
-│     　- 成功 → resetSettingsCache() 失效缓存     │
-│                                                  │
-│            　　→ 返回 { error: null }            │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│       Settings Sync Flow (Upload/Download)       │
-│                                                  │
-│             Upload（仅交互式 CLI）:              │
-│                                                  │
-│         uploadUserSettingsInBackground()         │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│                       上传                       │
-│                                                  │
-│   - 资格检查（仅 OAuth、交互式、feature flag）   │
-│                                                  │
-│      - 构建条目: userSettings、userMemory、      │
-│                                                  │
-│   　project localSettings、project localMemory   │
-│                                                  │
-│         - 文件大小检查（每个最大 500KB）         │
-│                                                  │
-│                - 拉取远端版本比较                │
-│                                                  │
-│                  - 仅上传变更项                  │
-│                                                  │
-│      - fail open: 错误静默记录，无用户影响       │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│            Download（CCR 模式启动）:             │
-│                                                  │
-│              downloadUserSettings()              │
-│                                                  │
-│              - 资格检查（仅 OAuth）              │
-│                                                  │
-│                   - 带重试拉取                   │
-│                                                  │
-│                   - 每个条目:                    │
-│                                                  │
-│         　- markInternalWrite(filePath)          │
-│                                                  │
-│                   　- 写入磁盘                   │
-│                                                  │
-│          　- clearMemoryFileCaches() /           │
-│                                                  │
-│             　　resetSettingsCache()             │
-│                                                  │
-│        - 应用了设置返回 true，否则 false         │
-│                                                  │
-└──────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                   Settings Initialization & Read Flow                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+Startup
+   │
+   ├─→ initializePolicyLimitsLoadingPromise()
+   │
+   ├─→ loadRemoteManagedSettings() [eligible users only]
+   │     │
+   │     ├─→ Check eligibility (Console API key = yes; OAuth = Team/Enterprise only)
+   │     │
+   │     ├─→ Read local cache (~/.claude/remote-settings.json) if exists
+   │     │
+   │     ├─→ Fetch from server with SHA-256 checksum in If-None-Match
+   │     │     │
+   │     │     ├─→ 304 Not Modified → Use cache
+   │     │     ├─→ 200 OK → Validate schema → Security check dangerous changes
+   │     │     │     │
+   │     │     │     ├─→ USER CONFIRMS → Apply new settings, save to cache
+   │     │     │     └─→ USER REJECTS → Keep old cache
+   │     │     │
+   │     │     └─→ FETCH FAILED (5 retries exponential backoff) → Use cache if exists
+   │     │
+   │     └─→ notifyChange('policySettings') if changed
+   │
+   ├─→ loadPolicyLimits() [similar flow to remote managed settings]
+   │
+   └─→ settingsChangeDetector.initialize()
+         │
+         ├─→ Collect watch targets (~/.claude, cwd/.claude, additional dirs)
+         ├─→ Start chokidar (Bun: usePolling=true, 2s interval)
+         ├─→ Configure awaitWriteFinish: 1000ms, 500ms poll
+         └─→ Start MDM poll timer (30 minutes)
+         │
+First call to getInitialSettings() → getSettingsWithErrors()
+   │
+   ├─→ Check sessionSettings cache → HIT? Return immediately
+   │
+   ├─→ MISS: Load sources in priority order (LOW to HIGH):
+   │     │
+   │     ├─→ Plugin Settings (base layer, whitelist only)
+   │     │
+   │     ├─→ User Settings (~/.claude/settings.json)
+   │     │     ├─→ parseSettingsFile()
+   │     │     │     ├─→ filterInvalidPermissionRules() - remove bad rules, warn
+   │     │     │     └─→ SettingsSchema.safeParse()
+   │     │     │           │
+   │     │     │           ├─→ VALID → Use settings
+   │     │     │           └─→ INVALID → Skip source, keep original file, log errors
+   │     │
+   │     ├─→ Project Settings (cwd/.claude/settings.json) [same parsing flow]
+   │     │
+   │     ├─→ Local Settings (cwd/.claude/settings.local.json) [same parsing flow]
+   │     │
+   │     ├─→ Flag Settings (--settings) [same parsing flow]
+   │     │
+   │     └─→ Policy Settings (HIGHEST PRIORITY):
+   │           ├─→ Try Remote first
+   │           ├─→ Then MDM
+   │           ├─→ Then File (managed-settings.json + managed-settings.d/*.json sorted)
+   │           ├─→ Then HKCU (Windows)
+   │           └─→ Take FIRST NON-EMPTY, NO MERGE
+   │
+   ├─→ Merge all loaded sources:
+   │     │
+   │     ├─→ Objects: deep merge with settingsMergeCustomizer
+   │     │     └─→ srcValue === undefined → DELETE key from target
+   │     │
+   │     └─→ Arrays: concat + dedupe (uniq([...target, ...source]))
+   │           NOTE: Cannot delete individual array items from lower sources
+   │
+   ├─→ Collect all validation errors from all sources
+   │
+   ├─→ Cache result in sessionSettings
+   │
+   └─→ Return { settings: mergedSettings, errors: validationErrors }
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                   Settings Change Detection & Notification                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+External Editor: Modifies project/settings.json
+   │
+   ▼
+chokidar detects 'change' or 'add' event
+   │
+   ▼
+Check: consumeInternalWrite(path, 5000)?
+   │
+   ├─→ YES (we wrote this ourselves in last 5s) → IGNORE
+   │
+   └─→ NO (external change) → Continue
+         │
+         ▼
+   Add path to pendingChangedPaths set
+         │
+         ▼
+   Start/Restart 300ms debounce timer
+         │
+         ▼
+   After 300ms quiet: Process all pending paths
+         │
+         ▼
+   executeConfigChangeHooks(source)
+         │
+         ├─→ Hook returns exit code 2 → BLOCK CHANGE, STOP
+         │
+         └─→ Hooks pass → Continue
+               │
+               ▼
+         fanOut(source)
+               │
+               ├─→ resetSettingsCache() - clear all caches
+               └─→ settingsChanged.emit(source) - notify subscribers
+               │
+               ▼
+         Subscribers re-read getInitialSettings()
+
+
+Special: Delete-rebuild pattern (vim, etc.)
+   │
+   ├─→ 'unlink' event detected
+   │     │
+   │     ├─→ Start 6.5s timer
+   │     │
+   │     └─→ If 'add'/'change' arrives within window → CANCEL timer, treat as change
+   │
+   └─→ Timer expires → Treat as real delete, notify subscribers
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                   Settings Write Flow (updateSettingsForSource)             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+Call: updateSettingsForSource(EditableSettingSource, newSettings)
+   │
+   ├─→ Editable sources: userSettings, projectSettings, localSettings
+   │     (NOT policySettings or flagSettings)
+   │
+   ├─→ Read current source settings (bypass cache)
+   │
+   ├─→ Merge new settings into current
+   │
+   ├─→ markInternalWrite(filePath) - prevent self-trigger
+   │
+   ├─→ Write to disk
+   │     │
+   │     ├─→ localSettings: Auto-add to .gitignore if needed
+   │     │
+   │     └─→ FAILURE → Return { error: Error }, cache NOT updated
+   │
+   ├─→ resetSettingsCache() - invalidate
+   │
+   └─→ Return { error: null }
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                   Settings Sync Flow (Upload/Download)                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+Upload (interactive CLI only):
+   uploadUserSettingsInBackground()
+   │
+   ├─→ Check eligibility (OAuth only, interactive, feature flag)
+   │
+   ├─→ Build entries: userSettings, userMemory, project localSettings, project localMemory
+   │
+   ├─→ Check file sizes (max 500KB each)
+   │
+   ├─→ Fetch remote version to compare
+   │
+   ├─→ Upload only changed items
+   │
+   └─→ Fail open: errors logged silently, no user impact
+
+
+Download (CCR mode startup):
+   downloadUserSettings()
+   │
+   ├─→ Check eligibility (OAuth only)
+   │
+   ├─→ Fetch with retries
+   │
+   ├─→ For each entry:
+   │     │
+   │     ├─→ markInternalWrite(filePath)
+   │     ├─→ Write to disk
+   │     └─→ clearMemoryFileCaches() / resetSettingsCache()
+   │
+   └─→ Return true if settings applied, false otherwise
 ```
 
 ### 4.14 核心对象生命周期

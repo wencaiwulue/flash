@@ -180,101 +180,29 @@ type Entry = TranscriptMessage | CustomTitleEntry | AiTitleEntry | LastPromptEnt
 
 #### 写入流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d001 -->
-```text
-┌─────────────────────────────────────────┐
-│                                         │
-│                  调用方                 │
-│                                         │
-│ (insertMessageChain / recordTranscript) │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            appendEntry(entry)           ├────┬─────────────────┐
-│                                         │    │                 │
-└────────────────────┬────────────────────┘    └─────────────────┼───────────────────────────────────────┐
-                     │                                           │                                       │
-                     ▼                                           ▼                                       ▼
-┌─────────────────────────────────────────┐    ┌──────────────────────────────────┐    ┌───────────────────────────────────┐
-│                                         │    │                                  │    │                                   │
-│      enqueueWrite(filePath, entry)      │    │                                  │    │                                   │
-│                                         │    │      sessionFile === null →      │    │             需要去重 →            │
-│         - 创建 Promise，推入队列        ├──┐ │                                  │    │                                   │
-│                                         │  │ │ pendingEntries 暂存（惰性创建）  │    │ 检查 messageSet，已有 UUID 则跳过 │
-│   - scheduleDrain() 启动 100ms 定时器   │  │ │                                  │    │                                   │
-│                                         │  │ │                                  │    │                                   │
-└────────────────────┬────────────────────┘  │ └──────────────────────────────────┘    └───────────────────────────────────┘
-                     │                       │
-                     ▼                       └───────────────────▼
-┌─────────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                         │    │                                  │
-│       100ms timer 触发或显式 flush      │    │           返回 Promise           │
-│                                         │    │                                  │
-└────────────────────┬────────────────────┘    └──────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            drainWriteQueue()            │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│      遍历 writeQueues 中的所有文件      │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│     对每个文件，收集队列中的所有条目    │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│   batch 组装：将条目序列化为 JSONL 行   │
-│                                         │
-│      - jsonStringify(entry) + 换行      │
-│                                         │
-│   - lazy stringify，在 drain 时才执行   │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│      大文件分块：检查 content 长度      │
-│                                         ├────┬─────────────────┐
-│       超过 MAX_CHUNK_BYTES 则分片       │    │                 │
-│                                         │    │                 │
-└────────────────────┬────────────────────┘    └─────────────────┼───────────────────────────────────────┐
-                     │                                           │                                       │
-                     ▼                                           ▼                                       ▼
-┌─────────────────────────────────────────┐    ┌──────────────────────────────────┐    ┌───────────────────────────────────┐
-│                                         │    │                                  │    │                                   │
-│     appendToFile(filePath, content)     │    │                                  │    │                                   │
-│                                         │    │                                  │    │                                   │
-│      - fsAppendFile(filePath, data,     │    │ resolve 批次中所有条目的 Promise │    │             清理空队列            │
-│                                         │    │                                  │    │                                   │
-│                mode: 0o600)             │    │                                  │    │                                   │
-│                                         │    │                                  │    │                                   │
-└────────────────────┬────────────────────┘    └──────────────────────────────────┘    └───────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│                 ENOENT →                │
-│                                         │
-│         mkdir 递归创建目录，重试        │
-│                                         │
-└─────────────────────────────────────────┘
+```
+调用方 (insertMessageChain / recordTranscript)
+  ↓
+appendEntry(entry)
+  ├─ [sessionFile === null] → pendingEntries暂存（惰性创建）
+  ├─ [需要去重] → 检查messageSet，已有UUID则跳过
+  ├─ enqueueWrite(filePath, entry)
+  │   └─ 创建Promise，推入队列，scheduleDrain()
+  └─ 返回Promise
+       ↓
+    [100ms timer触发或显式flush]
+       ↓
+    drainWriteQueue()
+       ├─ 遍历writeQueues中的所有文件
+       ├─ 对每个文件，收集队列中的所有条目
+       ├─ batch组装：将条目序列化为JSONL行
+       │   └─ jsonStringify(entry) + '\n'（lazy stringify，在drain时才执行）
+       ├─ 大文件分块：检查content长度，超过MAX_CHUNK_BYTES则分片
+       ├─ appendToFile(filePath, content)
+       │   ├─ fsAppendFile(filePath, data, { mode: 0o600 })
+       │   └─ [ENOENT] → mkdir递归创建目录，重试
+       ├─ resolve批次中所有条目的Promise
+       └─ 清理空队列
 ```
 
 **关键优化**：
@@ -403,81 +331,25 @@ JSONL文件尾部：
 
 #### flush流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d002 -->
-```text
-┌──────────────────────────────────────────┐
-│                                          │
-│ 显式调用 flush() 或 cleanup 时自动 flush │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│        cleanup handler（退出时）         │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│                 flush()                  ├────┬──────────────────────┐
-│                                          │    │                      │
-└─────────────────────┬────────────────────┘    └──────────────────────┼──────────────────────────────────────────┐
-                      │                                                │                                          │
-                      ▼                                                ▼                                          ▼
-┌──────────────────────────────────────────┐    ┌─────────────────────────────────────────────┐    ┌────────────────────────────┐
-│                                          │    │                                             │    │                            │
-│                                          │    │                flush 前置检查               │    │                            │
-│            drainWriteQueue()             │    │                                             │    │ pendingWriteCount 超过 0 → │
-│                                          │    │ - flushTimer 存在 → clearTimeout 取消定时器 │    │                            │
-│          排空队列中所有剩余条目          │    │                                             │    │   返回 Promise，等待归零   │
-│                                          │    │     - activeDrain 存在 → await 等待完成     │    │                            │
-│                                          │    │                                             │    │                            │
-└─────────────────────┬────────────────────┘    └─────────────────────────────────────────────┘    └────────────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│        reAppendSessionMetadata()         │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│      readFileTailSync(sessionFile)       │
-│                                          │
-│              读取最后 64KB               │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│           提取 SDK 写入的最新            │
-│                                          │
-│       custom-title/tag → 刷新缓存        │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│    追加 last-prompt/custom-title/tag     │
-│                                          │
-│              等元数据到尾部              │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│     确保元数据在 LITE_READ_BUF_SIZE      │
-│                                          │
-│                  窗口内                  │
-│                                          │
-└──────────────────────────────────────────┘
+```
+显式调用flush() 或 cleanup时自动flush
+  ↓
+flush()
+  ├─ [flushTimer存在] → clearTimeout取消定时器
+  ├─ [activeDrain存在] → await activeDrain等待完成
+  ├─ drainWriteQueue() → 排空队列中所有剩余条目
+  └─ [pendingWriteCount > 0]
+      └─ 返回Promise，等待pendingWriteCount归零
+           ↓
+cleanup handler（退出时）
+  ↓
+flush()
+  ↓
+reAppendSessionMetadata()
+  ├─ readFileTailSync(sessionFile) → 读取最后64KB
+  ├─ 提取SDK写入的最新custom-title/tag → 刷新缓存
+  ├─ 追加last-prompt/custom-title/tag等元数据到尾部
+  └─ 确保元数据在LITE_READ_BUF_SIZE窗口内
 ```
 
 **preservedSegment tail flush**：
@@ -580,89 +452,21 @@ export const SKIP_PRECOMPACT_THRESHOLD = 5 * 1024 * 1024  // 5MB
 #### 状态与文件布局
 
 **文件读取策略**：
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d003 -->
-```text
-┌───────────────────────────────────────┐
-│                                       │
-│             文件大小 ≤ 5MB            │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│                完整读取               │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│               parseJSONL              │
-│                                       │
-│             无压缩边界跳过            │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│    文件大小 超过 5MB（大文件路径）    │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│ readTranscriptForLoad（分块前向读取） │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│             1MB 块迭代读取            │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│       搜索 compact boundary 标记      │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│             跳过边界前内容            │
-│                                       │
-│       （保留 preserved segment）      │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│       跳过 attribution-snapshot       │
-│                                       │
-│           （仅保留最后一个）          │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│          输出 postBoundaryBuf         │
-│                                       │
-└───────────────────┬───────────────────┘
-                    │
-                    ▼
-┌───────────────────────────────────────┐
-│                                       │
-│      parseJSONL(postBoundaryBuf)      │
-│                                       │
-└───────────────────────────────────────┘
+```
+文件大小 ≤ 5MB：
+  ↓
+完整读取 → parseJSONL → 无压缩边界跳过
+
+文件大小 > 5MB：
+  ↓
+readTranscriptForLoad（分块前向读取）
+  ├─ 1MB块迭代读取
+  ├─ 搜索compact boundary标记
+  ├─ 跳过边界前内容（保留preserved segment）
+  ├─ 跳过attribution-snapshot（仅保留最后一个）
+  └─ 输出postBoundaryBuf
+       ↓
+parseJSONL(postBoundaryBuf)
 ```
 
 **头尾读取**：
@@ -672,122 +476,45 @@ export const SKIP_PRECOMPACT_THRESHOLD = 5 * 1024 * 1024  // 5MB
 
 #### 恢复流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d004 -->
-```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│         loadTranscriptFile(filePath)        │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│                stat(fileSize)               ├─────────────────────┐
-│                                             │                     │
-└──────────────────────┬──────────────────────┘                     │
-                       │                                            │
-                       ▼                                            ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                             │    │                                │
-│             fileSize 超过 5MB →             │    │                                │
-│                                             │    │                                │
-│            readTranscriptForLoad            │    │ fileSize ≤ 5MB → 完整 readFile │
-│                                             │    │                                │
-│             （分块，跳压缩边界）            │    │                                │
-│                                             │    │                                │
-└──────────────────────┬──────────────────────┘    └────────────────┬───────────────┘
-                       │                                            │
-                       ▼                                            │
-┌─────────────────────────────────────────────┐                     │
-│                                             │                     │
-│     parseJSONL → 逐行解析，跳过无效 JSON    │◄────────────────────┘
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│                 分类构建 Map                │
-│                                             │
-│   - messages: Map UUID → TranscriptMessage  │
-│                                             │
-│         - customTitles/tags: 取每个         │
-│                                             │
-│              sessionId 的最后一个           │
-│                                             │
-│ - fileHistorySnapshots/attributionSnapshots │
-│                                             │
-│   - contentReplacements: 按 sessionId 分组  │
-│                                             │
-│               - worktreeStates              │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│    applyPreservedSegmentRelinks(messages)   │
-│                                             │
-│       - 定位最后一个 compact boundary       │
-│                                             │
-│          - 验证 tail → head 链完整          │
-│                                             │
-│           - 修改 preserved 消息的           │
-│                                             │
-│              parentUuid → anchor            │
-│                                             │
-│         - anchor 的其他子节点 → tail        │
-│                                             │
-│     - 删除 boundary 前非 preserved 消息     │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│         applySnipRemovals(messages)         │
-│                                             │
-│             - 查找 snip boundary            │
-│                                             │
-│               - 删除指定 UUID               │
-│                                             │
-│       - 重链接跨过删除区的 parentUuid       │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│              findLatestMessage              │
-│                                             │
-│        (hasVisibleUserContent) → leaf       │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│    buildConversationChain(messages, leaf)   │
-│                                             │
-│     - 从 leaf 沿 parentUuid 回溯到 root     │
-│                                             │
-│         - 反转得到 root → leaf 顺序         │
-│                                             │
-│     - recoverOrphanedParallelToolResults    │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│        progress bridge（旧会话兼容）        │
-│                                             │
-│         - 识别 legacy progress 条目         │
-│                                             │
-│         - 跨过它们重建 parentUuid 链        │
-│                                             │
-└─────────────────────────────────────────────┘
+```
+loadTranscriptFile(filePath)
+  ↓
+stat(fileSize)
+  ├─ [fileSize > 5MB] → readTranscriptForLoad（分块，跳压缩边界）
+  └─ [fileSize ≤ 5MB] → 完整readFile
+       ↓
+parseJSONL → 逐行解析，跳过无效JSON
+  ↓
+分类构建Map
+  ├─ messages: Map<UUID, TranscriptMessage>
+  ├─ customTitles/tags: 取每个sessionId的最后一个
+  ├─ fileHistorySnapshots/attributionSnapshots
+  ├─ contentReplacements: 按sessionId分组
+  └─ worktreeStates
+       ↓
+applyPreservedSegmentRelinks(messages)
+  ├─ 定位最后一个compact boundary
+  ├─ [有preservedSegment]
+  │   ├─ 验证tail→head链完整
+  │   ├─ 修改preserved消息的parentUuid→anchor
+  │   └─ anchor的其他子节点→tail
+  └─ 删除boundary前非preserved消息
+       ↓
+applySnipRemovals(messages)
+  ├─ 查找snip boundary
+  ├─ 删除指定UUID
+  └─ 重链接跨过删除区的parentUuid
+       ↓
+findLatestMessage(hasVisibleUserContent) → leaf
+  ↓
+buildConversationChain(messages, leaf)
+  ├─ 从leaf沿parentUuid回溯到root
+  ├─ 反转得到root→leaf顺序
+  └─ recoverOrphanedParallelToolResults
+       ↓
+progress bridge（旧会话兼容）
+  ├─ 识别legacy progress条目
+  └─ 跨过它们重建parentUuid链
 ```
 
 **parentUuid链重建**：
@@ -926,215 +653,68 @@ JSONL快照条目：
 #### 快照/rewind流程
 
 **快照流程**：
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d005 -->
-```text
-┌──────────────────────────────────────┐
-│                                      │
-│       fileHistoryMakeSnapshot        │
-│                                      │
-│       (updateState, messageId)       │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│        禁用?（是 → 提前返回）        │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│        该 messageId 已有快照?        │
-│                                      │
-│          （是 → 去重跳过）           │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│      Phase1: 无操作 updateState      │
-│                                      │
-│          capture 当前 state          │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│    Phase2: async IO（外部 state）    │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│         对每个 tracked file          │
-│                                      │
-│      - 上一版本未变 → 重用备份       │
-│                                      │
-│      - 已变/新增 → createBackup      │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│    createBackup(path, version+1)     │
-│                                      │
-│ - stat 原文件，ENOENT 记录 null 备份 │
-│                                      │
-│ - copyFile 到备份路径（lazy mkdir）  │
-│                                      │
-│           - chmod 保留权限           │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│         构建新 snapshot 对象         │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│       Phase3: updateState 提交       │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│    - 继承 fileHistoryTrackEdit 在    │
-│                                      │
-│         Phase2 期间添加的备份        │
-│                                      │
-│    - snapshots.push(新 snapshot)     │
-│                                      │
-│  - snapshots 超过 100 → slice(-100)  │
-│                                      │
-│         - snapshotSequence++         │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│ recordFileHistorySnapshot 写入 JSONL │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│   notifyVscodeSnapshotFilesUpdated   │
-│                                      │
-│         （fire-and-forget）          │
-│                                      │
-└──────────────────────────────────────┘
+```
+fileHistoryMakeSnapshot(updateState, messageId)
+  ↓
+[禁用?] → 提前返回
+  ↓
+[该messageId已有快照?] → 去重跳过
+  ↓
+Phase1: 无操作updateState → capture当前state
+  ↓
+Phase2: async IO（外部state）
+  ├─ 对每个tracked file
+  │   ├─ [上一版本未变?] → 重用备份
+  │   └─ [已变/新增] → createBackup(path, version+1)
+  │       ├─ stat原文件 → [ENOENT]记录null备份
+  │       ├─ copyFile到备份路径（lazy mkdir）
+  │       └─ chmod保留权限
+  └─ 构建新snapshot对象
+       ↓
+Phase3: updateState提交
+  ├─ 继承fileHistoryTrackEdit在Phase2期间添加的备份
+  ├─ snapshots.push(新snapshot)
+  ├─ [snapshots > 100] → slice(-100)
+  ├─ snapshotSequence++
+  └─ recordFileHistorySnapshot写入JSONL
+       ↓
+notifyVscodeSnapshotFilesUpdated（fire-and-forget）
 ```
 
 **rewind流程**：
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d006 -->
-```text
-┌───────────────────────────────────────────┐
-│                                           │
-│             fileHistoryRewind             │
-│                                           │
-│          (updateState, messageId)         │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│       capture state（无操作 update）      │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│ findLast snapshot.messageId === messageId ├────────────────┐
-│                                           │                │
-└─────────────────────┬─────────────────────┘                │
-                      │                                      │
-                      ▼                                      ▼
-┌───────────────────────────────────────────┐    ┌──────────────────────┐
-│                                           │    │                      │
-│                   找到 →                  │    │                      │
-│                                           │    │ 未找到 → throw Error │
-│    applySnapshot(state, targetSnapshot)   │    │                      │
-│                                           │    │                      │
-└─────────────────────┬─────────────────────┘    └──────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│            对每个 tracked file            │
-│                                           │
-│       - 备份是 null → unlink 原文件       │
-│                                           │
-│             　（ENOENT 忽略）             │
-│                                           │
-│    - 备份存在 → checkOriginFileChanged    │
-│                                           │
-│            　（mtime+content）            │
-│                                           │
-│              　- 未变 → 跳过              │
-│                                           │
-│   　- 已变 → restoreBackup（lazy mkdir）  │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│          返回 changed files 列表          │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│          logEvent（不修改 state）         │
-│                                           │
-└───────────────────────────────────────────┘
+```
+fileHistoryRewind(updateState, messageId)
+  ↓
+capture state（无操作update）
+  ↓
+findLast snapshot.messageId === messageId
+  ↓
+[未找到?] → throw Error
+  ↓
+applySnapshot(state, targetSnapshot)
+  ├─ 对每个tracked file
+  │   ├─ [备份是null]
+  │   │   └─ unlink原文件（ENOENT忽略）
+  │   └─ [备份存在]
+  │       ├─ checkOriginFileChanged（mtime+content）
+  │       ├─ [未变] → 跳过
+  │       └─ [已变] → restoreBackup（lazy mkdir）
+  └─ 返回changed files列表
+       ↓
+logEvent（不修改state）
 ```
 
 **checkpoint dry-run/错误分支**：
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d007 -->
-```text
-┌──────────────────────────────────────────────┐
-│                                              │
-│     fileHistoryHasAnyChanges（dry-run）      │
-│                                              │
-│     - 只做 stat/content 比较，不修改磁盘     │
-│                                              │
-│      - 早期退出：第一个变化就返回 true       │
-│                                              │
-│              - 不调用 diffLines              │
-│                                              │
-│     　（比 fileHistoryGetDiffStats 快）      │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│                   错误分支                   │
-│                                              │
-│   - backup 文件缺失 → 跳过该文件，logEvent   │
-│                                              │
-│   - copy/restore 失败 → 抛出，caller 处理    │
-│                                              │
-│ - json 写入失败 → appendEntry 去重，下次重试 │
-│                                              │
-└──────────────────────────────────────────────┘
+```
+fileHistoryHasAnyChanges（dry-run）
+  ├─ 只做stat/content比较，不修改磁盘
+  ├─ 早期退出：第一个变化就返回true
+  └─ 不调用diffLines（比fileHistoryGetDiffStats快）
+
+错误分支：
+  ├─ backup文件缺失 → 跳过该文件，logEvent
+  ├─ copy/restore失败 → 抛出，caller处理
+  └─ json写入失败 → appendEntry去重，下次重试
 ```
 
 #### 并发与崩溃边界
@@ -1287,39 +867,20 @@ export function isTranscriptMessage(entry: Entry): entry is TranscriptMessage
 
 #### 边界划分
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d008 -->
-```text
-┌─────────────────────────────────────────┐
-│                                         │
-│                SDK API 层               │
-│                                         │
-│ sdkQuerySessions.ts / fileCheckpoint.ts │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│                共享格式层               │
-│                                         │
-│               JSONL schema              │
-│                                         │
-│          sessionStoragePortable         │
-│                                         │
-│             (纯函数，无状态)            │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│              CLI 底层存储层             │
-│                                         │
-│     sessionStorage.ts (Project 单例)    │
-│                                         │
-│              fileHistory.ts             │
-│                                         │
-└─────────────────────────────────────────┘
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    SDK API层                                │
+│  sdkQuerySessions.ts / fileCheckpoint.ts                    │
+├───────────────────────────┬─────────────────────────────────┤
+│       共享格式层          │                                 │
+│  JSONL schema            │                                  │
+│  sessionStoragePortable  │                                  │
+│  (纯函数，无状态)        │                                  │
+├───────────────────────────┴─────────────────────────────────┤
+│                  CLI底层存储层                              │
+│  sessionStorage.ts (Project单例)                            │
+│  fileHistory.ts                                             │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 **共享部分**：
@@ -1376,190 +937,54 @@ SDK: listSessions/readSession
 
 完整写入队列与 flush 流：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d009 -->
 ```text
-┌─────────────────────────────────────────┐
-│                                         │
-│     调用方（如 insertMessageChain）     │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│              appendEntry()              ├────┬───────────────┐
-│                                         │    │               │
-└────────────────────┬────────────────────┘    └───────────────┼─────────────────────────────────────┐
-                     │                                         │                                     │
-                     ▼                                         ▼                                     ▼
-┌─────────────────────────────────────────┐    ┌───────────────────────────────┐    ┌─────────────────────────────────┐
-│                                         │    │                               │    │                                 │
-│             scheduleDrain()             │    │ enqueueWrite(filePath, entry) │    │      sessionFile 为 null →      │
-│                                         │    │                               │    │                                 │
-│ [timer] → setTimeout(FLUSH_INTERVAL_MS) │    │         → 返回 Promise        │    │ 存入 pendingEntries（惰性创建） │
-│                                         │    │                               │    │                                 │
-└────────────────────┬────────────────────┘    └───────────────────────────────┘    └─────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            drainWriteQueue()            │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            收集队列中所有条目           │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│         组装成 ≤ 100MB 的 chunk         │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│    fsAppendFile（mkdir 按需递归创建）   │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│        resolve 所有等待的 Promise       │
-│                                         │
-└─────────────────────────────────────────┘
+调用方（如 insertMessageChain）
+  ↓
+appendEntry()
+  ├─ [sessionFile 为 null] → 存入 pendingEntries（惰性创建）
+  ├─ [队列] → enqueueWrite(filePath, entry) → 返回 Promise
+  └─ scheduleDrain()
+      ↓
+  [timer] → setTimeout(FLUSH_INTERVAL_MS)
+      ↓
+  drainWriteQueue()
+      ├─ 收集队列中所有条目
+      ├─ 组装成 ≤ 100MB 的 chunk
+      ├─ fsAppendFile（mkdir 按需递归创建）
+      └─ resolve 所有等待的 Promise
 ```
 
 会话加载与 DAG 恢复流：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d010 -->
 ```text
-┌───────────────────────────────────────────┐
-│                                           │
-│            loadTranscriptFile()           │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│    读取文件头尾 64KB（readHeadAndTail）   │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│ 提取 customTitle/tag/last-prompt 等元数据 │
-│                                           │
-│   - 快速决定列表展示内容（不解析全文件）  │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│   对超过 5MB 的大文件，执行分块前向读取   │
-│                                           │
-│         （readTranscriptForLoad）         │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│       定位最后一个 compact_boundary       │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│            截断到 boundary 之后           │
-│                                           │
-│        （除非有 preservedSegment）        │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│         跳过 attribution-snapshot         │
-│                                           │
-│             （只保留最后一个）            │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│    输出 postBoundaryBuf（避免全量解析）   │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│                解析所有消息               │
-│                                           │
-│     构建 Map UUID → TranscriptMessage     │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│      应用 preservedSegment（如果有）      │
-│                                           │
-│            - 定位 anchor point            │
-│                                           │
-│            - 恢复保存的 segment           │
-│                                           │
-│           - 重新链接 parentUuid           │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│        应用 snip removals（如果有）       │
-│                                           │
-│           - 删除指定 UUID 的消息          │
-│                                           │
-│     - 重链接跨过删除区域的 parentUuid     │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│                找到叶子消息               │
-│                                           │
-│          （最晚时间戳的可见消息）         │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│        从叶子回溯 root，构建 chain        │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│ 运行 recoverOrphanedParallelToolResults() │
-│                                           │
-│                恢复并行分支               │
-│                                           │
-└───────────────────────────────────────────┘
+loadTranscriptFile()
+  ↓
+读取文件头尾 64KB（readHeadAndTail）
+  ├─ 提取 customTitle、tag、last-prompt 等元数据
+  └─ 快速决定列表展示内容（不解析全文件）
+  ↓
+对 > 5MB 的大文件，执行分块前向读取（readTranscriptForLoad）
+  ├─ 定位最后一个 compact_boundary
+  ├─ 截断到 boundary 之后（除非有 preservedSegment）
+  ├─ 跳过 attribution-snapshot（只保留最后一个）
+  └─ 输出 postBoundaryBuf（避免全量解析）
+  ↓
+解析所有消息，构建 Map<UUID, TranscriptMessage>
+  ↓
+应用 preservedSegment（如果有）
+  ├─ 定位 anchor point
+  ├─ 恢复保存的 segment
+  └─ 重新链接 parentUuid
+  ↓
+应用 snip removals（如果有）
+  ├─ 删除指定 UUID 的消息
+  └─ 重链接跨过删除区域的 parentUuid
+  ↓
+找到叶子消息（最晚时间戳的可见消息）
+  ↓
+从叶子回溯 root，构建 chain
+  ↓
+运行 recoverOrphanedParallelToolResults() 恢复并行分支
 ```
 
 ### 4.10 数据结构与持久化
@@ -1633,49 +1058,40 @@ type TranscriptMessage = {
 
 ### 4.12 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d011 -->
 ```text
-┌────────────────────────────────────────────┐
-│                                            │
-│               Project (单例)               │
-│                                            │
-│        - writeQueues: 按 path 分组         │
-│                                            │
-│        　（{entry, resolve} 队列）         │
-│                                            │
-│      - flushTimer: setTimeout (100ms)      │
-│                                            │
-│       - activeDrain: Promise | null        │
-│                                            │
-│       - pendingEntries: Array | null       │
-│                                            │
-│            　（惰性创建前缓存）            │
-│                                            │
-│ - sessionFile: string | null（JSONL 路径） │
-│                                            │
-└──────────────────────┬─────────────────────┘
-                       │
-                       ▼
-┌────────────────────────────────────────────┐
-│                                            │
-│        Filesystem Storage (实际 IO)        ├────┬──────────────────┐
-│                                            │    │                  │
-└──────────────────────┬─────────────────────┘    └──────────────────┼───────────────────────────────────────┐
-                       │                                             │                                       │
-                       ▼                                             ▼                                       ▼
-┌────────────────────────────────────────────┐    ┌────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                            │    │                                    │    │                                │
-│            ~/.claude/projects/             │    │                                    │    │                                │
-│                                            │    │                                    │    │     External Dependencies      │
-│      sanitized-path/session-id.jsonl       │    │ ~/.claude/file-history/session-id/ │    │                                │
-│                                            │    │                                    │    │ - SDK Query Sess（共享 JSONL） │
-│     - 追加模式写入（O_APPEND on POSIX,     │    │      - hash16@v版本: 文件备份      │    │                                │
-│                                            │    │                                    │    │ - File History（快照/rewind）  │
-│               'w' on Windows）             │    │       　（硬链接共享 fork）        │    │                                │
-│                                            │    │                                    │    │       - Settings（只读）       │
-│       - 权限 0o600（仅用户可读/写）        │    │                                    │    │                                │
-│                                            │    │                                    │    │                                │
-└────────────────────────────────────────────┘    └────────────────────────────────────┘    └────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                          Project (单例)                                     │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ writeQueues: Map<path, Array<{entry, resolve}>>                       │  │
+│  │ flushTimer: setTimeout (100ms)                                        │  │
+│  │ activeDrain: Promise<void> | null                                     │  │
+│  │ pendingEntries: Array<Entry> | null (惰性创建前缓存)                  │  │
+│  │ sessionFile: string | null (JSONL 路径)                               │  │
+│  └───────────────────────────────┬───────────────────────────────────────┘  │
+└───────────────────────────────────┼─────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    Filesystem Storage (实际 IO)                             │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ ~/.claude/projects/<sanitized-path>/<session-id>.jsonl                │  │
+│  │   • 追加模式写入 (O_APPEND on POSIX, 'w' on Windows)                  │  │
+│  │   • 权限 0o600 (仅用户可读/写)                                        │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ ~/.claude/file-history/<session-id>/                                  │  │
+│  │   • <hash>@v<version>: 文件备份 (硬链接共享 fork)                     │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    External Dependencies                                    │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐              │
+│  │ SDK Query Sess  │  │ File History    │  │ Settings (只读) │              │
+│  │ (共享 JSONL)    │  │ (快照/rewind)   │  │                 │              │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘              │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **边界说明：**
@@ -1686,248 +1102,83 @@ type TranscriptMessage = {
 ### 4.13 关键流程与失败路径
 
 #### 完整写入-队列-flush 流程 (主路径)
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d012 -->
 ```text
-┌─────────────────────────────────────────┐
-│                                         │
-│                  调用方                 │
-│                                         │
-│ (insertMessageChain / recordTranscript) │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            appendEntry(entry)           ├────┬────────────────┐
-│                                         │    │                │
-└────────────────────┬────────────────────┘    └────────────────┼─────────────────────────────────────────┐
-                     │                                          │                                         │
-                     ▼                                          ▼                                         ▼
-┌─────────────────────────────────────────┐    ┌─────────────────────────────────┐    ┌──────────────────────────────────────┐
-│                                         │    │                                 │    │                                      │
-│      enqueueWrite(filePath, entry)      │    │                                 │    │                                      │
-│                                         │    │                                 │    │      否 → 检查 messageSet 去重       │
-│       - 推入 writeQueues[filePath]      │    │    sessionFile === null? 是 →   │    │                                      │
-│                                         │    │                                 │    │ - 有重复 UUID（非 Agent sidechain）? │
-│    - Promise 立即 resolve（队列化后）   │    │ pendingEntries 缓存（惰性创建） │    │                                      │
-│                                         │    │                                 │    │             　是 → 跳过              │
-│  - scheduleDrain()（启动 100ms 定时器） │    │                                 │    │                                      │
-│                                         │    │                                 │    │                                      │
-└────────────────────┬────────────────────┘    └─────────────────────────────────┘    └──────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│           100ms 后或显式 flush          │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            drainWriteQueue()            │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│                暂停定时器               │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│           遍历所有 file paths           │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│              对每个 path：              │
-│                                         │
-│          - 收集队列所有 entries         │
-│                                         │
-│   - lazy jsonStringify（仅此时序列化）  │
-│                                         │
-│  - 超过 MAX_CHUNK_BYTES (100MB) → 分块  │
-│                                         │
-│  - appendToFile(): fsAppendFile (0o600) │
-│                                         │
-│     - ENOENT → mkdir -p 递归创建目录    │
-│                                         │
-│           - 重试 fsAppendFile           │
-│                                         │
-│          - resolve 所有 Promise         │
-│                                         │
-│                - 清空队列               │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│                   清理                  │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│          cleanup handler 退出时         │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│   flush() → reAppendSessionMetadata()   │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            先 drain 所有队列            │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│     readFileTailSync（读最后 64KB）     │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│   提取 SDK 写入的最新 custom-title/tag  │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│   追加最新元数据（确保在 tail 窗口内）  │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│                   完成                  │
-│                                         │
-└─────────────────────────────────────────┘
+调用方 (insertMessageChain / recordTranscript)
+│
+▼
+appendEntry(entry)
+├─ sessionFile === null
+│   ├─ 是 → pendingEntries 缓存 (惰性创建)
+│   └─ 否 → 检查 messageSet 去重
+├─ 有重复 UUID (非 Agent sidechain) → 跳过
+└─ enqueueWrite(filePath, entry)
+    ├─ 推入 writeQueues[filePath]
+    ├─ Promise<void> 立即 resolve (队列化后)
+    └─ scheduleDrain() (启动 100ms 定时器)
+
+▼ (100ms 后或显式 flush)
+
+drainWriteQueue()
+├─ 暂停定时器
+├─ 遍历所有 file paths
+├─ 对每个 path：
+│   ├─ 收集队列所有 entries
+│   ├─ lazy jsonStringify (仅此时序列化)
+│   ├─ 检查大小 > MAX_CHUNK_BYTES (100MB) → 分块
+│   ├─ appendToFile():
+│   │   ├─ 尝试 fsAppendFile (0o600)
+│   │   ├─ ENOENT → mkdir -p 递归创建目录
+│   │   └─ 重试 fsAppendFile
+│   ├─ resolve 所有 Promise
+│   └─ 清空队列
+└─ 清理
+
+▼ (cleanup handler 退出时)
+
+flush() → reAppendSessionMetadata()
+├─ 先 drain 所有队列
+├─ readFileTailSync (读最后 64KB)
+├─ 提取 SDK 写入的最新 custom-title/tag
+├─ 追加最新元数据 (确保在 tail 窗口内)
+└─ 完成
 ```
 
 #### 加载-恢复流程 (大文件)
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-session-persistence-design.mmd#d013 -->
 ```text
-┌───────────────────────────────────────────┐
-│                                           │
-│        loadTranscriptFile(filePath)       │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│               stat(fileSize)              ├────────────────┐
-│                                           │                │
-└─────────────────────┬─────────────────────┘                │
-                      │                                      │
-                      ▼                                      ▼
-┌───────────────────────────────────────────┐    ┌───────────────────────┐
-│                                           │    │                       │
-│     超过 5MB → readTranscriptForLoad()    │    │                       │
-│                                           │    │                       │
-│          - 分块读取 1MB 前向扫描          │    │                       │
-│                                           │    │                       │
-│      - 寻找最后一个 compact_boundary      │    │                       │
-│                                           │    │ ≤ 5MB → 完整 readFile │
-│              - 跳过边界前内容             │    │                       │
-│                                           │    │                       │
-│       　（除非有 preservedSegment）       │    │                       │
-│                                           │    │                       │
-│           - 输出 postBoundaryBuf          │    │                       │
-│                                           │    │                       │
-└─────────────────────┬─────────────────────┘    └───────────┬───────────┘
-                      │                                      │
-                      ▼                                      │
-┌───────────────────────────────────────────┐                │
-│                                           │                │
-│        parseJSONL(postBoundaryBuf)        │◄───────────────┘
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│               逐行解析 JSON               │
-│                                           │
-│      - 跳过无效行（JSON.parse 失败）      │
-│                                           │
-│            - 分类构建 Map/集合            │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│  applyPreservedSegmentRelinks()（如果有） │
-│                                           │
-│         - 验证 tail → head 链完整         │
-│                                           │
-│ - 修改 preserved 消息 parentUuid → anchor │
-│                                           │
-│         - anchor 其他子节点 → tail        │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│       applySnipRemovals()（如果有）       │
-│                                           │
-│            - 查找 snip boundary           │
-│                                           │
-│              - 删除指定 UUID              │
-│                                           │
-│      - 重链接 parentUuid 跨过删除区域     │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│   findLatestMessage()（有可见用户内容）   │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│   buildConversationChain(messages, leaf)  │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│    recoverOrphanedParallelToolResults()   │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│       progress bridge（旧会话兼容）       │
-│                                           │
-└───────────────────────────────────────────┘
+loadTranscriptFile(filePath)
+│
+▼
+stat(fileSize)
+├─ ≤ 5MB → 完整 readFile
+└─ > 5MB → readTranscriptForLoad()
+    ├─ 分块读取 1MB 前向扫描
+    ├─ 寻找最后一个 compact_boundary
+    ├─ 跳过边界前内容 (除非有 preservedSegment)
+    └─ 输出 postBoundaryBuf
+
+▼
+parseJSONL(postBoundaryBuf)
+├─ 逐行解析 JSON
+├─ 跳过无效行 (JSON.parse 失败)
+└─ 分类构建 Map/集合
+
+▼
+applyPreservedSegmentRelinks() (如果有)
+├─ 验证 tail → head 链完整
+├─ 修改 preserved 消息 parentUuid → anchor
+└─ anchor 其他子节点 → tail
+
+▼
+applySnipRemovals() (如果有)
+├─ 查找 snip boundary
+├─ 删除指定 UUID
+└─ 重链接 parentUuid 跨过删除区域
+
+▼
+findLatestMessage() (有可见用户内容)
+→ buildConversationChain(messages, leaf)
+→ recoverOrphanedParallelToolResults()
+→ progress bridge (旧会话兼容)
 ```
 
 #### 失败路径：崩溃未 flush

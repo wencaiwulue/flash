@@ -261,146 +261,52 @@ function useStartupNotification<T>(
 
 横幅通知采用队列 + 当前展示的双层结构：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d001 -->
-```text
-┌──────────────────────────────────────────────┐
-│                                              │
-│           useNotifications() Hook            │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│              addNotification()               │
-│                                              │
-│  - immediate 优先级：立即替换当前，重新计时  │
-│                                              │
-│ - 非 immediate：检查 fold、invalidates、去重 │
-│                                              │
-│       - 加入队列，触发 processQueue()        │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│             removeNotification()             │
-│                                              │
-│   - 从队列或当前移除，触发 processQueue()    │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│                processQueue()                │
-│                                              │
-│            - 当前为空且队列非空：            │
-│                                              │
-│        　取出最高优先级，设置 timeout        │
-│                                              │
-│    - timeout 到期：清除当前，继续处理队列    │
-│                                              │
-└───────────────────────┬──────────────────────┘
-                        │
-                        ▼
-┌──────────────────────────────────────────────┐
-│                                              │
-│           AppState: notifications            │
-│                                              │
-│        - current: Notification | null        │
-│                                              │
-│           - queue: Notification[]            │
-│                                              │
-└──────────────────────────────────────────────┘
+```
+useNotifications() Hook
+  ├─ addNotification()
+  │   ├─ immediate 优先级：立即替换当前，重新计时
+  │   ├─ 非 immediate：检查 fold、invalidates、去重
+  │   └─ 加入队列，触发 processQueue()
+  ├─ removeNotification()
+  │   └─ 从队列或当前移除，触发 processQueue()
+  └─ processQueue()
+      ├─ 当前为空且队列非空：取出最高优先级，设置 timeout
+      └─ timeout 到期：清除当前，继续处理队列
+
+AppState: notifications
+  ├─ current: Notification | null
+  └─ queue: Notification[]
 ```
 
 ### 4.3 OS 通知架构
 
 OS 通知通过多通道分发，支持配置和自动检测：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d002 -->
-```text
-┌────────────────────────────────────────┐
-│                                        │
-│           sendNotification()           ├─────────────┐
-│                                        │             │
-└────────────────────┬───────────────────┘             │
-                     │                                 │
-                     ▼                                 ▼
-┌────────────────────────────────────────┐    ┌─────────────────┐
-│                                        │    │                 │
-│       executeNotificationHooks()       │    │                 │
-│                                        │    │ sendToChannel() │
-│         先执行用户配置的 hooks         │    │                 │
-│                                        │    │                 │
-└────────────────────────────────────────┘    └────────┬────────┘
-                                                       │
-                                                       │
-┌────────────────────────────────────────┐             │
-│                                        │             │
-│            channel 专属处理            │             │
-│                                        │             │
-│  - auto：自动检测终端类型选择最优方案  │             │
-│                                        │             │
-│     - iterm2：使用 iTerm2 专有通知     │             │
-│                                        │             │
-│ - iterm2_with_bell：iTerm2 通知 + 响铃 │             │
-│                                        │             │
-│      - kitty：使用 Kitty 终端通知      │◄────────────┘
-│                                        │
-│    - ghostty：使用 Ghostty 终端通知    │
-│                                        │
-│        - terminal_bell：仅响铃         │
-│                                        │
-│     　（Apple Terminal 降级方案）      │
-│                                        │
-│   - notifications_disabled：完全禁用   │
-│                                        │
-└────────────────────────────────────────┘
+```
+sendNotification()
+  ├─ executeNotificationHooks()：先执行用户配置的 hooks
+  └─ sendToChannel()
+      ├─ auto：自动检测终端类型选择最优方案
+      ├─ iterm2：使用 iTerm2 专有通知
+      ├─ iterm2_with_bell：iTerm2 通知 + 响铃
+      ├─ kitty：使用 Kitty 终端通知
+      ├─ ghostty：使用 Ghostty 终端通知
+      ├─ terminal_bell：仅响铃（Apple Terminal 降级方案）
+      └─ notifications_disabled：完全禁用
 ```
 
 ### 4.4 任务通知折叠架构
 
 后台任务通知在消息渲染时折叠，减少视觉噪声：
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d003 -->
-```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│    collapseBackgroundBashNotifications()    │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│ fullscreen 模式检查：非 fullscreen 直接返回 │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│      verbose 模式检查：verbose 直接返回     │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│                 扫描消息序列                │
-│                                             │
-│      - 识别连续的完成后台 bash 任务通知     │
-│                                             │
-│             - 单条任务：原样保留            │
-│                                             │
-│      - N 条任务（N 大于 1）：合成为单条     │
-│                                             │
-│   　'N background commands completed' 通知  │
-│                                             │
-└─────────────────────────────────────────────┘
+```
+collapseBackgroundBashNotifications()
+  ├─ fullscreen 模式检查：非 fullscreen 直接返回
+  ├─ verbose 模式检查：verbose 直接返回
+  └─ 扫描消息序列
+      ├─ 识别连续的完成后台 bash 任务通知
+      ├─ 单条任务：原样保留
+      └─ N 条任务（N>1）：合成为单条 "N background commands completed" 通知
 ```
 
 ### 4.5 模块设计卡：横幅通知核心 (`useNotifications`)
@@ -565,622 +471,255 @@ OS 通知通过多通道分发，支持配置和自动检测：
 
 #### 添加通知流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d004 -->
-```text
-┌──────────────────────────────────────────┐
-│                                          │
-│      addNotification(notification)       │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│              如果 immediate              ├───────────────────────────┐
-│                                          │                           │
-└─────────────────────┬────────────────────┘                           │
-                      │                                                │
-                      ▼                                                ▼
-┌──────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
-│                                          │    │                                            │
-│                                          │    │ 否则 → fold 检查：如果新通知有 fold 函数， │
-│    是 → 清除当前 timeout（如果存在）     │    │                                            │
-│                                          │    │   检查当前和队列中是否有相同 key 的通知    │
-│                                          │    │                                            │
-└─────────────────────┬────────────────────┘    └──────────────────────┬─────────────────────┘
-                      │                                                │
-                      ▼                                                ▼
-┌──────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
-│                                          │    │                                            │
-│                                          │    │               fold 匹配结果                │
-│                                          │    │                                            │
-│                                          │    │    - 当前匹配：调用 fold(current, new)     │
-│                                          │    │                                            │
-│                                          │    │          　更新当前，重置 timeout          │
-│ 保存原 current（如果存在且非 immediate） │    │                                            │
-│                                          │    │     - 队列匹配：调用 fold(queued, new)     │
-│                                          │    │                                            │
-│                                          │    │                　更新队列项                │
-│                                          │    │                                            │
-│                                          │    │           - 无匹配：继续去重检查           │
-│                                          │    │                                            │
-└─────────────────────┬────────────────────┘    └──────────────────────┬─────────────────────┘
-                      │                                                │
-                      ▼                                                ▼
-┌──────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
-│                                          │    │                                            │
-│                                          │    │          去重检查（仅无匹配时）：          │
-│                                          │    │                                            │
-│      设置新 notification 为 current      │    │ 检查当前和队列中是否已有相同 key 的通知，  │
-│                                          │    │                                            │
-│                                          │    │                  有则跳过                  │
-│                                          │    │                                            │
-└─────────────────────┬────────────────────┘    └──────────────────────┬─────────────────────┘
-                      │                                                │
-                      ▼                                                ▼
-┌──────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
-│                                          │    │                                            │
-│                                          │    │             invalidates 处理：             │
-│                                          │    │                                            │
-│                                          │    │     - 从队列移除被 invalidates 的通知      │
-│             重新设置 timeout             │    │                                            │
-│                                          │    │    - 如果 invalidates 当前且当前存在，     │
-│                                          │    │                                            │
-│                                          │    │        　则清除当前（及其 timeout）        │
-│                                          │    │                                            │
-└─────────────────────┬────────────────────┘    └──────────────────────┬─────────────────────┘
-                      │                                                │
-                      ▼                                                ▼
-┌──────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
-│                                          │    │                                            │
-│          将原 current 重新入队           │    │                                            │
-│                                          │    │         加入队列：将新通知加入队尾         │
-│  （过滤 immediate 和被 invalidates 的）  │    │                                            │
-│                                          │    │                                            │
-└─────────────────────┬────────────────────┘    └──────────────────────┬─────────────────────┘
-                      │                                                │
-                      ▼                                                ▼
-┌──────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
-│                                          │    │                                            │
-│                                          │    │            触发 processQueue()             │
-│           触发 processQueue()            │    │                                            │
-│                                          │    │                  （结束）                  │
-│                                          │    │                                            │
-└──────────────────────────────────────────┘    └────────────────────────────────────────────┘
+```
+addNotification(notification)
+  ├─ 如果 immediate
+  │   ├─ 清除当前 timeout（如果存在）
+  │   ├─ 保存原 current（如果存在且非 immediate）
+  │   ├─ 设置新 notification 为 current
+  │   ├─ 重新设置 timeout
+  │   ├─ 将原 current 重新入队（过滤 immediate 和被 invalidates 的）
+  │   └─ 触发 processQueue()
+  ├─ 否则
+  │   ├─ fold 检查：如果新通知有 fold 函数，检查当前和队列中是否有相同 key 的通知
+  │   │   ├─ 当前匹配：调用 fold(current, new) 更新当前，重置 timeout
+  │   │   └─ 队列匹配：调用 fold(queued, new) 更新队列项
+  │   ├─ 去重检查：检查当前和队列中是否已有相同 key 的通知，有则跳过
+  │   ├─ invalidates 处理：从队列移除被 invalidates 的通知；如果 invalidates 当前且当前存在，则清除当前（及其 timeout）
+  │   ├─ 加入队列：将新通知加入队尾
+  │   └─ 触发 processQueue()
+  └─ 结束
 ```
 
 #### processQueue 流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d005 -->
-```text
-┌─────────────────────────────────────────┐
-│                                         │
-│              processQueue()             │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│ 如果 current 不为空或队列为空，直接返回 │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│ 使用 getNext() 从队列取出最高优先级通知 │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│ 设置 timeout（timeoutMs 或默认 8000ms） │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│            将通知移至 current           │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│              timeout 到期时             │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│     再次检查 key 匹配（防止被替换）     │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│               清空 current              │
-│                                         │
-└────────────────────┬────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────┐
-│                                         │
-│         递归调用 processQueue()         │
-│                                         │
-└─────────────────────────────────────────┘
+```
+processQueue()
+  ├─ 如果 current 不为空或队列为空，直接返回
+  ├─ 使用 getNext() 从队列取出最高优先级通知
+  ├─ 设置 timeout（timeoutMs 或默认 8000ms）
+  ├─ 将通知移至 current
+  └─ timeout 到期时
+      ├─ 再次检查 key 匹配（防止被替换）
+      ├─ 清空 current
+      └─ 递归调用 processQueue()
 ```
 
 #### sendNotification 流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d006 -->
-```text
-┌────────────────────────────────────────┐
-│                                        │
-│     sendNotification(title, text)      ├────────────────────────┐
-│                                        │                        │
-└────────────────────┬───────────────────┘                        │
-                     │                                            │
-                     ▼                                            ▼
-┌────────────────────────────────────────┐    ┌──────────────────────────────────────┐
-│                                        │    │                                      │
-│       executeNotificationHooks()       │    │ sendToChannel(preferredNotifChannel, │
-│                                        │    │                                      │
-│         先执行用户配置的 hooks         │    │            　title, text)            │
-│                                        │    │                                      │
-└────────────────────────────────────────┘    └───────────────────┬──────────────────┘
-                                                                  │
-                                                                  │
-┌────────────────────────────────────────┐                        │
-│                                        │                        │
-│         auto → 调用 sendAuto()         │                        │
-│                                        │                        │
-│            - 检测终端类型：            │                        │
-│                                        │                        │
-│         　- iTerm.app → iterm2         │                        │
-│                                        │                        │
-│           　- kitty → kitty            │◄───────────────────────┘
-│                                        │
-│         　- ghostty → ghostty          │
-│                                        │
-│  　- Apple_Terminal → 检查 bell 配置   │
-│                                        │
-│           - 选择对应通道发送           │
-│                                        │
-└────────────────────┬───────────────────┘
-                     │
-                     ▼
-┌────────────────────────────────────────┐
-│                                        │
-│         其余 channel 专属处理          │
-│                                        │
-│     - iterm2：使用 iTerm2 专有通知     │
-│                                        │
-│ - iterm2_with_bell：iTerm2 通知 + 响铃 │
-│                                        │
-│      - kitty：使用 Kitty 终端通知      │
-│                                        │
-│    - ghostty：使用 Ghostty 终端通知    │
-│                                        │
-│        - terminal_bell：仅响铃         │
-│                                        │
-│   - notifications_disabled：完全禁用   │
-│                                        │
-└────────────────────────────────────────┘
+```
+sendNotification(title, text)
+  ├─ executeNotificationHooks()：先执行用户配置的 hooks
+  └─ sendToChannel(preferredNotifChannel, title, text)
+      ├─ auto：调用 sendAuto()
+      │   ├─ 检测终端类型：iTerm.app → iterm2；kitty → kitty；ghostty → ghostty；Apple_Terminal → 检查 bell 配置
+      │   └─ 选择对应通道发送
+      ├─ iterm2：使用 iTerm2 专有通知
+      ├─ iterm2_with_bell：iTerm2 通知 + 响铃
+      ├─ kitty：使用 Kitty 终端通知
+      ├─ ghostty：使用 Ghostty 终端通知
+      ├─ terminal_bell：仅响铃
+      └─ notifications_disabled：完全禁用
 ```
 
 #### collapseBackgroundBashNotifications 流程
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d007 -->
-```text
-┌───────────────────────────────────────────────┐
-│                                               │
-│ collapseBackgroundBashNotifications(messages) │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│        检查 isFullscreenEnvEnabled()：        │
-│                                               │
-│             非 fullscreen 直接返回            │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│         检查 verbose：verbose 直接返回        │
-│                                               │
-└───────────────────────┬───────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│                  扫描消息序列                 │
-│                                               │
-│      - 识别连续的完成后台 bash 任务通知：     │
-│                                               │
-│              　- 消息类型为 user              │
-│                                               │
-│      　- 内容包含 task-notification 标签      │
-│                                               │
-│            　- status 为 completed            │
-│                                               │
-│ 　- summary 以 BACKGROUND_BASH_SUMMARY_PREFIX │
-│                                               │
-│                   　　　开头                  │
-│                                               │
-│              - 单条任务：原样保留             │
-│                                               │
-│       - N 条任务（N 大于 1）：合成为单条      │
-│                                               │
-│    　'N background commands completed' 通知   │
-│                                               │
-└───────────────────────────────────────────────┘
+```
+collapseBackgroundBashNotifications(messages)
+  ├─ 检查 isFullscreenEnvEnabled()：非 fullscreen 直接返回
+  ├─ 检查 verbose：verbose 直接返回
+  └─ 扫描消息序列
+      ├─ 识别连续的完成后台 bash 任务通知
+      │   ├─ 消息类型为 user
+      │   ├─ 内容包含 <task-notification> 标签
+      │   ├─ <status> 为 completed
+      │   └─ <summary> 以 BACKGROUND_BASH_SUMMARY_PREFIX 开头
+      ├─ 单条任务：原样保留
+      └─ N 条任务（N>1）：合成为单条 "N background commands completed" 通知
 ```
 
 ### 4.15 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d008 -->
 ```text
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│               Claude Code User Session              │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│         Notifications Context (src/context/)        │
-│                                                     │
-│               useNotifications() Hook               │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                    React UI Layer                   │
-│                                                     │
-│     - Banner Notification (single, prioritized):    │
-│                                                     │
-│ 　- immediate (preempts), high/medium/low (queued), │
-│                                                     │
-│           　　timeout (default 8s, custom)          │
-│                                                     │
-│    - Task Notification (inline in conversation):    │
-│                                                     │
-│            　- background bash completion           │
-│                                                     │
-│   　- may be collapsed (fullscreen + non-verbose)   │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│            addNotification(notification)            │
-│                                                     │
-│                - key (unique, dedupe)               │
-│                                                     │
-│        - priority (immediate/high/medium/low)       │
-│                                                     │
-│                 - text/jsx (content)                │
-│                                                     │
-│              - timeoutMs (default 8000)             │
-│                                                     │
-│            - invalidates (array of keys)            │
-│                                                     │
-│            - fold (function for merging)            │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│               removeNotification(key)               │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                   Internal State:                   │
-│                                                     │
-│    - current: Notification | null (displayed now)   │
-│                                                     │
-│               - queue: Notification[]               │
-│                                                     │
-│         　(prioritized, FIFO same priority)         │
-│                                                     │
-│          - currentTimeoutId: number | null          │
-│                                                     │
-│              　(closure-scoped module)              │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                    Key Functions:                   │
-│                                                     │
-│     - processQueue() [select next, set timeout]     │
-│                                                     │
-│        - getNext() [select highest priority,        │
-│                                                     │
-│                　FIFO same priority]                │
-│                                                     │
-│        - immediate handling [preempt current,       │
-│                                                     │
-│               　requeue non-immediate]              │
-│                                                     │
-│           - fold handling [merge same key,          │
-│                                                     │
-│                   　reset timeout]                  │
-│                                                     │
-│    - invalidates handling [remove specified keys]   │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│        Notification Hooks (src/hooks/notifs/)       │
-│                                                     │
-│              - useStartupNotification()             │
-│                                                     │
-│             - useFastModeNotification()             │
-│                                                     │
-│             - useRateLimitWarningNotif()            │
-│                                                     │
-│              - useSettingsErrorsNotif()             │
-│                                                     │
-│                  - ...more hooks...                 │
-│                                                     │
-│                   ALL hooks check:                  │
-│                                                     │
-│           　getIsRemoteMode() → YES: skip           │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│             OS Notifier (src/services/)             │
-│                                                     │
-│   sendNotification(), sendToChannel(), sendAuto()   │
-│                                                     │
-│                      Channels:                      │
-│                                                     │
-│          - auto / iterm2 / iterm2_with_bell         │
-│                                                     │
-│          - kitty / ghostty / terminal_bell          │
-│                                                     │
-│               - notifications_disabled              │
-│                                                     │
-│     Apple Terminal: check bell conf if disabled     │
-│                                                     │
-│          　send bell (triggers Dock badge!)         │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│            PushNotificationTool (webhook)           │
-│                                                     │
-│        Input: message, title (opt), url (opt)       │
-│                                                     │
-│            Output: deliveredVia, message            │
-│                                                     │
-│            Fail: throws, no auto-degrade            │
-│                                                     │
-│     Environment: CLAUDE_NOTIFICATION_WEBHOOK_URL    │
-│                                                     │
-│                     Timeout: 10s                    │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│             Task Notification Collapsing            │
-│                                                     │
-│                     (src/utils/                     │
-│                                                     │
-│      　collapseBackgroundBashNotifications.ts)      │
-│                                                     │
-│         collapseBackgroundBashNotifications(        │
-│                                                     │
-│                 　messages, verbose)                │
-│                                                     │
-│         - checks: isFullscreenEnvEnabled()?         │
-│                                                     │
-│                   　且 非 verbose?                  │
-│                                                     │
-│      - identifies: continuous task-notification     │
-│                                                     │
-│               　with status completed               │
-│                                                     │
-│               - single: passes through              │
-│                                                     │
-│               - N 大于 1: synthesizes               │
-│                                                     │
-│         　'N background commands completed'         │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                   App State Store                   │
-│                                                     │
-│                    notifications:                   │
-│                                                     │
-│            - current: Notification | null           │
-│                                                     │
-│               - queue: Notification[]               │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│               Configuration and Gates               │
-│                                                     │
-│        - getIsRemoteMode() [disables banners]       │
-│                                                     │
-│        - preferredNotifChannel (user config)        │
-│                                                     │
-│     - CLAUDE_NOTIFICATION_WEBHOOK_URL (env var)     │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│         Terminal (iTerm2 / Kitty / Ghostty /        │
-│                                                     │
-│                  　Apple Terminal)                  │
-│                                                     │
-│          - native notifs, bell, Dock badge          │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│           Webhook Endpoint (if configured)          │
-│                                                     │
-│            (user-provided URL, POST JSON)           │
-│                                                     │
-│             Timeout: 10s, No auto-retry             │
-│                                                     │
-│           No auto-degrade (throws on fail)          │
-│                                                     │
-└─────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         Claude Code User Session                            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                     React UI Layer                                   │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ Banner Notification (single, prioritized)                      │  │   │
+│  │  │   - immediate (preempts)                                       │  │   │
+│  │  │   - high/medium/low (queued)                                   │  │   │
+│  │  │   - timeout (default 8s, custom)                               │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ Task Notification (inline in conversation)                     │  │   │
+│  │  │   - background bash completion                                 │  │   │
+│  │  │   - may be collapsed (fullscreen + non-verbose)                │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    ▲                                        │
+│                                    │ useNotifications()                     │
+│                                    │                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │               Notifications Context (src/context/)                   │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ useNotifications() Hook                                        │  │   │
+│  │  │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│  │  │  │ addNotification(notification)                            │  │  │   │
+│  │  │  │  - key (unique, dedupe)                                  │  │  │   │
+│  │  │  │  - priority (immediate/high/medium/low)                  │  │  │   │
+│  │  │  │  - text/jsx (content)                                    │  │  │   │
+│  │  │  │  - timeoutMs (default 8000)                              │  │  │   │
+│  │  │  │  - invalidates (array of keys)                           │  │  │   │
+│  │  │  │  - fold (function for merging)                           │  │  │   │
+│  │  │  └──────────────────────────────────────────────────────────┘  │  │   │
+│  │  │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│  │  │  │ removeNotification(key)                                  │  │  │   │
+│  │  │  └──────────────────────────────────────────────────────────┘  │  │   │
+│  │  │                                                                │  │   │
+│  │  │ Internal State:                                                │  │   │
+│  │  │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│  │  │  │ current: Notification | null (displayed now)             │  │  │   │
+│  │  │  │ queue: Notification[] (prioritized, FIFO same priority)  │  │  │   │
+│  │  │  │ currentTimeoutId: number | null (closure-scoped module)  │  │  │   │
+│  │  │  └──────────────────────────────────────────────────────────┘  │  │   │
+│  │  │                                                                │  │   │
+│  │  │ Key Functions:                                                 │  │   │
+│  │  │  - processQueue() [select next, set timeout]                   │  │   │
+│  │  │  - getNext() [select highest priority, FIFO same priority]     │  │   │
+│  │  │  - immediate handling [preempt current, requeue non-immediate] │  │   │
+│  │  │  - fold handling [merge same key, reset timeout]               │  │   │
+│  │  │  - invalidates handling [remove specified keys]                │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│        ┌───────────────────────────┼───────────────────────────┐            │
+│        │                           │                           │            │
+│        ▼                           ▼                           ▼            │
+│  ┌────────────────────┐     ┌───────────────────┐     ┌──────────────────┐  │
+│  │ Notification Hooks │     │   OS Notifier     │     │PushNotification  │  │
+│  │ (src/hooks/notifs/)│     │ (src/services/)   │     │      Tool        │  │
+│  │                    │     │                   │     │                  │  │
+│  │ ┌──────────────┐   │     │ sendNotification()│     │ PushNotification │  │
+│  │ │useStartupNot │   │     │ sendToChannel()   │     │  Tool (webhook)  │  │
+│  │ │ification()   │   │     │ sendAuto()        │     │                  │  │
+│  │ └──────────────┘   │     │                   │     │ Input:           │  │
+│  │ ┌──────────────┐   │     │ Channels:         │     │  - message       │  │
+│  │ │useFastModeNot│   │     │  - auto           │     │  - title (opt)   │  │
+│  │ │ification()   │   │     │  - iterm2         │     │  - url (opt)     │  │
+│  │ └──────────────┘   │     │  - iterm2_with_   │     │                  │  │
+│  │ ┌──────────────┐   │     │    bell           │     │ Output:          │  │
+│  │ │useRateLimitW │   │     │  - kitty          │     │  - deliveredVia  │  │
+│  │ │arningNotif() │   │     │  - ghostty        │     │  - message       │  │
+│  │ └──────────────┘   │     │  - terminal_bell  │     │                  │  │
+│  │ ┌──────────────┐   │     │  - notifications_ │     │ Fail: throws, no │  │
+│  │ │useSettingsErr│   │     │    disabled       │     │ auto-degrade     │  │
+│  │ │orsNotif()    │   │     │                   │     │                  │  │
+│  │ └──────────────┘   │     │ Apple Terminal:   │     │ Environment:     │  │
+│  │ ...more hooks...   │     │  check bell conf  │     │ CLAUDE_NOTIFICA  │  │
+│  │                    │     │  if disabled send │     │ TION_WEBHOOK_URL │  │
+│  │ ALL hooks check:   │     │  bell (triggers   │     │ Timeout: 10s     │  │
+│  │ getIsRemoteMode()  │     │  Dock badge!)     │     │                  │  │
+│  │ → YES: skip        │     │                   │     │                  │  │
+│  └────────────────────┘     └───────────────────┘     └──────────────────┘  │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │              Task Notification Collapsing                            │   │
+│  │              (src/utils/collapseBackgroundBashNotifications.ts)      │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ collapseBackgroundBashNotifications(messages, verbose)         │  │   │
+│  │  │  - checks: isFullscreenEnvEnabled()? && !verbose?              │  │   │
+│  │  │  - identifies: continuous task-notification with status=compl  │  │   │
+│  │  │  - single: passes through                                      │  │   │
+│  │  │  - N>1: synthesizes "N background commands completed"          │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                                                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                              App State Store                                │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ notifications: { current: Notification | null, queue: Notification[] }│  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                          Configuration & Gates                              │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │ - getIsRemoteMode() [disables banners]                               │   │
+│  │ - preferredNotifChannel (user config)                                │   │
+│  │ - CLAUDE_NOTIFICATION_WEBHOOK_URL (env var)                          │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                        External Integrations                                │
+│  ┌──────────────────────┐  ┌───────────────────────────────────────────┐    │
+│  │  Terminal (iTerm2/   │  │  Webhook Endpoint (if configured)         │    │
+│  │  Kitty/Ghostty/      │  │  (user-provided URL, POST JSON)           │    │
+│  │  Apple Terminal)     │  │                                           │    │
+│  │  - native notifs     │  │  Timeout: 10s                             │    │
+│  │  - bell              │  │  No auto-retry                            │    │
+│  │  - Dock badge        │  │  No auto-degrade (throws on fail)         │    │
+│  └──────────────────────┘  └───────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.16 关键流程与失败路径
 
 #### addNotification 主流程（含 immediate 抢占）
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d009 -->
 ```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│        addNotification(notification)        │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│         Is priority == 'immediate'?         ├─────────────────────────────┐
-│                                             │                             │
-└──────────────────────┬──────────────────────┘                             │
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│                                             │    │          NO → Does notification have           │
-│                                             │    │                                                │
-│   YES → clear currentTimeoutId (if exists)  │    │              　a 'fold' function?              │
-│                                             │    │                                                │
-│                                             │    │          - 无 fold → 直接进入去重检查          │
-│                                             │    │                                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────┬───────────────────────┘
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│                                             │    │                 YES → check if                 │
-│                                             │    │                                                │
-│          save oldCurrent = current          │    │       　current.key == notification.key?       │
-│                                             │    │                                                │
-│    (if exists 且 priority != 'immediate')   │    │ - 匹配: current = fold(current, notification), │
-│                                             │    │                                                │
-│                                             │    │    　reset timeout (clear + set new), exit     │
-│                                             │    │                                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────┬───────────────────────┘
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│                                             │    │            NO → check queue for any            │
-│                                             │    │                                                │
-│                                             │    │        　item.key == notification.key?         │
-│        set current = new notification       │    │                                                │
-│                                             │    │      - YES → queueItem = fold(queueItem,       │
-│                                             │    │                                                │
-│                                             │    │            　　notification), exit             │
-│                                             │    │                                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────┬───────────────────────┘
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│                                             │    │            NO → continue to dedupe             │
-│                                             │    │                                                │
-│                                             │    │         （无 fold 函数时直接进入此处）         │
-│                                             │    │                                                │
-│                                             │    │                 Dedupe check:                  │
-│                                             │    │                                                │
-│               set new timeout               │    │       - current.key == notification.key?       │
-│                                             │    │                                                │
-│       (notification.timeoutMs || 8000)      │    │              　→ YES: skip, exit               │
-│                                             │    │                                                │
-│                                             │    │    - any queueItem.key == notification.key?    │
-│                                             │    │                                                │
-│                                             │    │              　→ YES: skip, exit               │
-│                                             │    │                                                │
-│                                             │    │                 - NO: continue                 │
-│                                             │    │                                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────┬───────────────────────┘
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│                                             │    │             Invalidates handling:              │
-│                                             │    │                                                │
-│                                             │    │        notification.invalidates exists?        │
-│                                             │    │                                                │
-│                filter queue:                │    │       YES: for each key in invalidates:        │
-│                                             │    │                                                │
-│        - remove 'immediate' priority        │    │              - remove from queue               │
-│                                             │    │                                                │
-│          - remove invalidated keys          │    │            - if current.key == key:            │
-│                                             │    │                                                │
-│                                             │    │  　clear currentTimeoutId, set current = null  │
-│                                             │    │                                                │
-│                                             │    │                  NO: continue                  │
-│                                             │    │                                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────┬───────────────────────┘
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│            if oldCurrent exists:            │    │           Add notification to queue            │
-│                                             │    │                                                │
-│ add oldCurrent to queue (front? back? FIFO) │    │          　(tail, FIFO same priority)          │
-│                                             │    │                                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────┬───────────────────────┘
-                       │                                                    │
-                       ▼                                                    ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                             │    │                                                │
-│            trigger processQueue()           │    │                                                │
-│                                             │    │             trigger processQueue()             │
-│                     exit                    │    │                                                │
-│                                             │    │                                                │
-└─────────────────────────────────────────────┘    └────────────────────────────────────────────────┘
+addNotification(notification)
+│
+├─ Is priority == 'immediate'?
+│   ├─ YES:
+│   │   ├─ clear currentTimeoutId (if exists)
+│   │   ├─ save oldCurrent = current (if exists && oldCurrent.priority != 'immediate')
+│   │   ├─ set current = new notification
+│   │   ├─ set new timeout (notification.timeoutMs || 8000)
+│   │   ├─ filter queue: remove 'immediate' priority + remove invalidated keys
+│   │   ├─ if oldCurrent exists:
+│   │   │   └─ add oldCurrent to queue (front? back? FIFO)
+│   │   ├─ trigger processQueue()
+│   │   └─ exit
+│   │
+│   └─ NO: continue
+│
+├─ Does notification have a 'fold' function?
+│   ├─ YES:
+│   │   ├─ check if current.key == notification.key?
+│   │   │   ├─ YES:
+│   │   │   │   ├─ current = fold(current, notification)
+│   │   │   │   ├─ reset timeout (clear + set new)
+│   │   │   │   └─ exit
+│   │   │   │
+│   │   └─ check queue for any item.key == notification.key?
+│   │       ├─ YES:
+│   │       │   ├─ queueItem = fold(queueItem, notification)
+│   │       │   └─ exit
+│   │       │
+│   │       └─ NO: continue to dedupe
+│   │
+│   └─ NO: continue to dedupe
+│
+├─ Dedupe check:
+│   ├─ current.key == notification.key? → YES: skip, exit
+│   ├─ any queueItem.key == notification.key? → YES: skip, exit
+│   │
+│   └─ NO: continue
+│
+├─ Invalidates handling:
+│   ├─ notification.invalidates exists?
+│   │   ├─ YES:
+│   │   │   ├─ for each key in invalidates:
+│   │   │   │   ├─ remove from queue
+│   │   │   │   └─ if current.key == key:
+│   │   │   │       ├─ clear currentTimeoutId
+│   │   │   │       └─ set current = null
+│   │   │   │
+│   │   └─ NO: continue
+│
+├─ Add notification to queue (tail, FIFO same priority)
+│
+└─ trigger processQueue()
 ```
 
 **失败路径：**
@@ -1191,88 +730,33 @@ OS 通知通过多通道分发，支持配置和自动检测：
 ---
 
 #### processQueue 流程
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d010 -->
 ```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│                processQueue()               │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│               current != null?              ├─────────────────────┐
-│                                             │                     │
-└──────────────────────┬──────────────────────┘                     │
-                       │                                            │
-                       ▼                                            ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                             │    │                                │
-│             NO → queue is empty?            ├──┐ │ YES → exit (wait for timeout)  │
-│                                             │  │ │                                │
-└──────────────────────┬──────────────────────┘  │ └────────────────────────────────┘
-                       │                         │
-                       ▼                         └──────────────────▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                             │    │                                │
-│      NO → nextNotification = getNext()      │    │                                │
-│                                             │    │                                │
-│         - selects highest priority:         │    │                                │
-│                                             │    │                                │
-│        　immediate, high, medium, low       │    │           YES → exit           │
-│                                             │    │                                │
-│            - same priority: FIFO            │    │                                │
-│                                             │    │                                │
-│         　(first in queue first out)        │    │                                │
-│                                             │    │                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│        set current = nextNotification       │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│      remove nextNotification from queue     │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│ set currentTimeoutId = setTimeout(callback, │
-│                                             ├─────────────────────┐
-│   　delay: notification.timeoutMs || 8000)  │                     │
-│                                             │                     │
-└──────────────────────┬──────────────────────┘                     │
-                       │                                            │
-                       ▼                                            ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                             │    │                                │
-│              callback: check if             │    │                                │
-│                                             ├──┐ │              exit              │
-│    　current.key == nextNotification.key?   │  │ │                                │
-│                                             │  │ │                                │
-└──────────────────────┬──────────────────────┘  │ └────────────────────────────────┘
-                       │                         │
-                       ▼                         └──────────────────▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                             │    │                                │
-│             YES → current = null            │    │ NO → do nothing (was replaced) │
-│                                             │    │                                │
-└──────────────────────┬──────────────────────┘    └────────────────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│           recursive processQueue()          │
-│                                             │
-└─────────────────────────────────────────────┘
+processQueue()
+│
+├─ current != null? → YES: exit (wait for timeout)
+│
+├─ queue is empty? → YES: exit
+│
+├─ nextNotification = getNext()
+│   └─ selects highest priority (immediate > high > medium > low)
+│      same priority: FIFO (first in queue first out)
+│
+├─ set current = nextNotification
+│
+├─ remove nextNotification from queue
+│
+├─ set currentTimeoutId = setTimeout(
+│   callback: () => {
+│       check if current.key == nextNotification.key?
+│       ├─ YES:
+│       │   ├─ current = null
+│       │   └─ recursive processQueue()
+│       └─ NO: do nothing (was replaced)
+│   },
+│   delay: notification.timeoutMs || 8000
+│ )
+│
+└─ exit
 ```
 
 **失败路径：**
@@ -1283,75 +767,43 @@ OS 通知通过多通道分发，支持配置和自动检测：
 ---
 
 #### sendAuto OS 通知流程（含 Apple Terminal 特殊处理）
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d011 -->
 ```text
-┌──────────────────────────────────────────────────────────┐
-│                                                          │
-│              sendNotification(title, text)               ├───────────────────────────────────┐
-│                                                          │                                   │
-└─────────────────────────────┬────────────────────────────┘                                   │
-                              │                                                                │
-                              ▼                                                                ▼
-┌──────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────┐
-│                                                          │    │                                                             │
-│                executeNotificationHooks()                │    │                                                             │
-│                                                          │    │ sendToChannel(preferredNotifChannel || 'auto', title, text) │
-│                  先执行用户配置的 hooks                  │    │                                                             │
-│                                                          │    │                                                             │
-└──────────────────────────────────────────────────────────┘    └──────────────────────────────┬──────────────────────────────┘
-                                                                                               │
-                                                                                               │
-┌──────────────────────────────────────────────────────────┐                                   │
-│                                                          │                                   │
-│                   channel 是否为 auto                    ├◄──────────────────────────────────┤
-│                                                          │                                   │
-└─────────────────────────────┬────────────────────────────┘                                   │
-                              │                                                                │
-                              ▼                                                                ▼
-┌──────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────┐
-│                                                          │    │                                                             │
-│    auto：从 env.TERM_PROGRAM / env.TERM 检测终端类型     │    │                                                             │
-│                                                          │    │                                                             │
-│             - iTerm.app → channel = 'iterm2'             │    │                                                             │
-│                                                          │    │                                                             │
-│               - kitty → channel = 'kitty'                │    │                                                             │
-│                                                          │    │                                                             │
-│             - ghostty → channel = 'ghostty'              │    │                                                             │
-│                                                          │    │                                                             │
-│    - Apple_Terminal → isAppleTerminalBellDisabled()？    │    │                  非 auto：使用指定 channel                  │
-│                                                          │    │                                                             │
-│    　- YES → 'terminal_bell'（响铃触发 Dock badge！）    │    │                                                             │
-│                                                          │    │                                                             │
-│               　- NO → 'iterm2'（或其他）                │    │                                                             │
-│                                                          │    │                                                             │
-│ 　- [isAppleTerminalBellDisabled() 可能失败，返回 false] │    │                                                             │
-│                                                          │    │                                                             │
-│              - 其余 → 落入 channel 专属处理              │    │                                                             │
-│                                                          │    │                                                             │
-└─────────────────────────────┬────────────────────────────┘    └──────────────────────────────┬──────────────────────────────┘
-                              │                                                                │
-                              ▼                                                                │
-┌──────────────────────────────────────────────────────────┐                                   │
-│                                                          │                                   │
-│                     channel 专属处理                     │                                   │
-│                                                          │                                   │
-│             - 'iterm2'：使用 iTerm2 专有通知             │                                   │
-│                                                          │                                   │
-│         - 'iterm2_with_bell'：iTerm2 通知 + 响铃         │                                   │
-│                                                          │                                   │
-│              - 'kitty'：使用 Kitty 终端通知              │                                   │
-│                                                          │                                   │
-│            - 'ghostty'：使用 Ghostty 终端通知            │◄──────────────────────────────────┘
-│                                                          │
-│         - 'terminal_bell'：发送 bell 字符 (\\a)          │
-│                                                          │
-│           - 'notifications_disabled'：完全禁用           │
-│                                                          │
-│               - [未知 channel]：不做任何事               │
-│                                                          │
-│     全部 try/catch：任何错误 → 返回 'error'，不抛出      │
-│                                                          │
-└──────────────────────────────────────────────────────────┘
+sendNotification(title, text)
+│
+├─ executeNotificationHooks() [user-configured hooks first]
+│
+▼
+sendToChannel(preferredNotifChannel || 'auto', title, text)
+│
+├─ channel == 'auto'?
+│   ├─ YES:
+│   │   ├─ detect terminal type from env.TERM_PROGRAM / env.TERM
+│   │   ├─ iTerm.app? → channel = 'iterm2'
+│   │   ├─ kitty? → channel = 'kitty'
+│   │   ├─ ghostty? → channel = 'ghostty'
+│   │   ├─ Apple_Terminal? →
+│   │   │   ├─ isAppleTerminalBellDisabled()?
+│   │   │   │   ├─ YES: channel = 'terminal_bell'
+│   │   │   │   │   (sends bell to trigger Dock badge!)
+│   │   │   │   └─ NO: channel = 'iterm2' (or other?)
+│   │   │   └─ [isAppleTerminalBellDisabled() may fail, returns false]
+│   │   │
+│   │   └─ [fallthrough to channel-specific handling]
+│   │
+│   └─ NO: use specified channel
+│
+▼
+Channel-specific handling:
+│
+├─ 'iterm2': use iTerm2 proprietary notification
+├─ 'iterm2_with_bell': iTerm2 notif + bell
+├─ 'kitty': use Kitty terminal notif
+├─ 'ghostty': use Ghostty terminal notif
+├─ 'terminal_bell': send bell character (\a)
+├─ 'notifications_disabled': do nothing
+└─ [unknown channel]: do nothing
+│
+└─ All wrapped in try/catch: any error → returns 'error' string, no throw
 ```
 
 **失败路径：**
@@ -1362,84 +814,31 @@ OS 通知通过多通道分发，支持配置和自动检测：
 ---
 
 #### collapseBackgroundBashNotifications 流程（含降级）
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d012 -->
 ```text
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│       collapseBackgroundBashNotifications(       │
-│                                                  │
-│               　messages, verbose)               │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│            isFullscreenEnvEnabled()?             ├─────────────────────┐
-│                                                  │                     │
-└─────────────────────────┬────────────────────────┘                     │
-                          │                                              │
-                          ▼                                              ▼
-┌──────────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                                  │    │                                │
-│                  YES → verbose?                  ├──┐ │ NO → return original messages  │
-│                                                  │  │ │                                │
-└─────────────────────────┬────────────────────────┘  │ └────────────────────────────────┘
-                          │                           │
-                          ▼                           └──────────────────▼
-┌──────────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                                  │    │                                │
-│          NO → scan messages to identify          │    │                                │
-│                                                  │    │                                │
-│                　continuous runs:                │    │                                │
-│                                                  │    │                                │
-│                for each message:                 │    │                                │
-│                                                  │    │                                │
-│                - is user message?                │    │                                │
-│                                                  │    │                                │
-│    - content.text contains task-notification?    │    │                                │
-│                                                  │    │                                │
-│            - extractTag(content.text,            │    │ YES → return original messages │
-│                                                  │    │                                │
-│           　'status') == 'completed'?            │    │                                │
-│                                                  │    │                                │
-│      - extractTag(content.text, 'summary')       │    │                                │
-│                                                  │    │                                │
-│  　starts with BACKGROUND_BASH_SUMMARY_PREFIX?   │    │                                │
-│                                                  │    │                                │
-│      - [monitor events explicitly excluded]      │    │                                │
-│                                                  │    │                                │
-│    - [agent/workflow notifications excluded]     │    │                                │
-│                                                  │    │                                │
-└─────────────────────────┬────────────────────────┘    └────────────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│             process identified runs:             │
-│                                                  │
-│    - single message → pass through unchanged     │
-│                                                  │
-│       - N messages (N 大于 1) → synthesize       │
-│                                                  │
-│                　single message:                 │
-│                                                  │
-│       　- copy original message properties       │
-│                                                  │
-│ 　- replace content with: task-notification 包裹 │
-│                                                  │
-│             　　- status: completed              │
-│                                                  │
-│  　　- summary: N background commands completed  │
-│                                                  │
-└─────────────────────────┬────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────┐
-│                                                  │
-│  return new messages array (original unchanged)  │
-│                                                  │
-└──────────────────────────────────────────────────┘
+collapseBackgroundBashNotifications(messages, verbose)
+│
+├─ isFullscreenEnvEnabled()? → NO: return original messages
+│
+├─ verbose? → YES: return original messages
+│
+├─ scan messages to identify continuous runs:
+│   └─ for each message:
+│       ├─ is user message?
+│       ├─ content.text contains <task-notification>?
+│       ├─ extractTag(content.text, 'status') == 'completed'?
+│       ├─ extractTag(content.text, 'summary') starts with BACKGROUND_BASH_SUMMARY_PREFIX?
+│       ├─ [monitor events explicitly excluded]
+│       └─ [agent/workflow notifications excluded]
+│
+├─ process identified runs:
+│   ├─ single message: pass through unchanged
+│   └─ N messages (N>1):
+│       └─ synthesize single message:
+│           ├─ copy original message properties
+│           └─ replace content with:
+│              <task-notification><status>completed</status><summary>N background commands completed</summary></task-notification>
+│
+└─ return new messages array (original unchanged)
 ```
 
 **失败路径：**
@@ -1450,68 +849,35 @@ OS 通知通过多通道分发，支持配置和自动检测：
 ---
 
 #### PushNotificationTool 流程（含失败处理）
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d013 -->
 ```text
-┌───────────────────────────────────────────────┐
-│                                               │
-│   PushNotificationTool.call(input, context)   ├────────────────────────────┐
-│                                               │                            │
-└───────────────────────┬───────────────────────┘                            │
-                        │                                                    │
-                        ▼                                                    ▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────────┐
-│                                               │    │                                               │
-│           input: message (required),          │    │   [tool renders no message in conversation:   │
-│                                               │    │                                               │
-│       　title (optional), url (optional)      │    │     　renderToolUseMessage() returns null]    │
-│                                               │    │                                               │
-└───────────────────────┬───────────────────────┘    └───────────────────────────────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────┐
-│                                               │
-│                  process.env.                 │
-│                                               ├────────────────────────────┐
-│   　CLAUDE_NOTIFICATION_WEBHOOK_URL exists?   │                            │
-│                                               │                            │
-└───────────────────────┬───────────────────────┘                            │
-                        │                                                    │
-                        ▼                                                    ▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────────┐
-│                                               │    │                                               │
-│ YES → prepare payload: { text, title?, url? } │    │    NO → context.sendOSNotification exists?    ├──────────────────────────┐
-│                                               │    │                                               │                          │
-└───────────────────────┬───────────────────────┘    └───────────────────────┬───────────────────────┘                          │
-                        │                                                    │                                                  │
-                        ▼                                                    ▼                                                  ▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
-│                                               │    │                                               │    │                                           │
-│              POST to webhook URL              │    │                                               │    │                                           │
-│                                               │    │                                               │    │                                           │
-│                 - timeout: 10s                │    │                                               │    │                                           │
-│                                               │    │     YES → call context.sendOSNotification     │    │             NO → THROW Error:             │
-│   - supports context.abortController.signal   ├──┐ │                                               ├──┐ │                                           │
-│                                               │  │ │               　(title, message)              │  │ │ 　'No notification adapter is configured' │
-│     - validateStatus: returns true always     │  │ │                                               │  │ │                                           │
-│                                               │  │ │                                               │  │ │                                           │
-│            　(we check HTTP status)           │  │ │                                               │  │ │                                           │
-│                                               │  │ │                                               │  │ │                                           │
-└───────────────────────┬───────────────────────┘  │ └───────────────────────────────────────────────┘  │ └───────────────────────────────────────────┘
-                        │                          │                                                    │
-                        ▼                          └─────────────────────────▼                          └───────────────────────▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
-│                                               │    │                                               │    │                                           │
-│                                               │    │        HTTP status 非 2xx（小于 200 或        │    │                                           │
-│                                               │    │                                               │    │                                           │
-│          SUCCESS → return { message:          │    │           　大于等于 300）→ FAILURE:          │    │             return { message:             │
-│                                               │    │                                               │    │                                           │
-│     　'Notification delivered by webhook',    │    │        - THROW Error (no auto-degrade!)       │    │     　'Notification delivered by os',     │
-│                                               │    │                                               │    │                                           │
-│          　deliveredVia: 'webhook' }          │    │   - prompt requires: 'Delivery failures are   │    │           　deliveredVia: 'os' }          │
-│                                               │    │                                               │    │                                           │
-│                                               │    │ 　reported and must not be described as sent' │    │                                           │
-│                                               │    │                                               │    │                                           │
-└───────────────────────────────────────────────┘    └───────────────────────────────────────────────┘    └───────────────────────────────────────────┘
+PushNotificationTool.call(input, context)
+│
+├─ input: { message (required), title (optional), url (optional) }
+│
+├─ process.env.CLAUDE_NOTIFICATION_WEBHOOK_URL exists?
+│   ├─ YES:
+│   │   ├─ prepare payload: { text, title?, url? }
+│   │   ├─ POST to webhook URL
+│   │   │   ├─ timeout: 10s
+│   │   │   ├─ supports context.abortController.signal
+│   │   │   └─ validateStatus: returns true always (we check HTTP status)
+│   │   │
+│   │   ├─ HTTP status <200 or >=300? → FAILURE
+│   │   │   ├─ THROW Error (no auto-degrade!)
+│   │   │   └─ prompt requires: "Delivery failures are reported and must not be described as sent"
+│   │   │
+│   │   └─ SUCCESS: return { message: "Notification delivered by webhook", deliveredVia: "webhook" }
+│   │
+│   └─ NO:
+│       ├─ context.sendOSNotification exists?
+│       │   ├─ YES:
+│       │   │   ├─ call context.sendOSNotification(title, message)
+│       │   │   └─ return { message: "Notification delivered by os", deliveredVia: "os" }
+│       │   │
+│       │   └─ NO:
+│       │       └─ THROW Error: "No notification adapter is configured"
+│
+└─ [tool renders no message in conversation: renderToolUseMessage() returns null]
 ```
 
 **失败路径：**
@@ -1523,45 +889,20 @@ OS 通知通过多通道分发，支持配置和自动检测：
 ---
 
 #### 通知 Hook 通用模式（含远程模式禁用）
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-notifications-design.mmd#d014 -->
 ```text
-┌───────────────────────────────────────────────┐
-│                                               │
-│              use[X]Notification()             ├──────────────────────────┐
-│                                               │                          │
-└───────────────────────┬───────────────────────┘                          │
-                        │                                                  │
-                        ▼                                                  ▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
-│                                               │    │                                           │
-│                                               │    │       [or direct useEffect listening      │
-│                                               │    │                                           │
-│               getIsRemoteMode()?              ├──┐ │            　to state changes]:           │
-│                                               │  │ │                                           │
-│                                               │  │ │ when condition met → addNotification(...) │
-│                                               │  │ │                                           │
-└───────────────────────┬───────────────────────┘  │ └───────────────────────────────────────────┘
-                        │                          │
-                        ▼                          └───────────────────────▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
-│                                               │    │                                           │
-│     NO → [optional] useStartupNotification    │    │                                           │
-│                                               │    │                                           │
-│              　(compute) wrapper:             │    │                                           │
-│                                               │    │                                           │
-│ - mount → check getIsRemoteMode() → YES: skip │    │                                           │
-│                                               │    │                                           │
-│            - hasRunRef? → YES: skip           │    │          YES → return immediately         │
-│                                               │    │                                           │
-│         - call compute() → may return         │    │        (NO BANNERS IN REMOTE MODE!)       │
-│                                               │    │                                           │
-│     　Notification / Notification[] / null    │    │                                           │
-│                                               │    │                                           │
-│          - addNotification() for each         │    │                                           │
-│                                               │    │                                           │
-│               - hasRunRef = true              │    │                                           │
-│                                               │    │                                           │
-└───────────────────────────────────────────────┘    └───────────────────────────────────────────┘
+use[X]Notification()
+│
+├─ getIsRemoteMode()? → YES: return immediately (NO BANNERS IN REMOTE MODE!)
+│
+├─ [optional] useStartupNotification(compute) wrapper:
+│   ├─ mount → check getIsRemoteMode() → YES: skip
+│   ├─ hasRunRef? → YES: skip
+│   ├─ call compute() → may return Notification | Notification[] | null
+│   ├─ addNotification() for each
+│   └─ hasRunRef = true
+│
+└─ [or direct useEffect listening to state changes]
+    └─ when condition met → addNotification(...)
 ```
 
 **失败路径：**

@@ -1,7 +1,0 @@
-%% @diagram d001
-flowchart TD
-  R["仓库根目录"] --> S["src/<br/>- entrypoints/ # CLI 与 Agent SDK 入口<br/>- tools/ # 内置智能体工具<br/>- commands/ # 斜杠命令实现<br/>- components/ # React/Ink 终端组件<br/>- services/ # API、MCP、认证及其他集成<br/>- utils/ # 查询、会话、权限及共享工具<br/>- ... # 其他 UI 与运行时子系统"]
-  S --> SC["scripts/ # 构建、测试、SDK 类型、发布及实机验证脚本"]
-  SC --> TS["tests/ # 测试套件"]
-  TS --> F["fixtures/ # 测试夹具"]
-  F --> D["docs/ # 用户、维护者、设计及验证文档"]

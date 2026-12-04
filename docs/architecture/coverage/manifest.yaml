@@ -9,11 +9,6 @@ specs:
     coverage: docs/architecture/coverage/documentation-system.yaml
     batch: 0
     status: draft
-  - id: diagram-generation
-    spec: docs/superpowers/specs/2026-12-03-mermaid-ascii-generation-design.md
-    coverage: docs/architecture/coverage/diagram-generation.yaml
-    batch: 0
-    status: approved
   - id: plugins
     spec: docs/superpowers/specs/2026-11-12-plugins-design.md
     coverage: docs/architecture/coverage/plugins.yaml

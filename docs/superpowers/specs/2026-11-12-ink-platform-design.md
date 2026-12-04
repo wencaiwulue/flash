@@ -459,200 +459,82 @@ useDeclaredCursor();
 ### 4.3 主控制流
 
 **完整渲染流程（成功路径）：**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ink-platform-design.mmd#d001 -->
-```text
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                 用户输入 / 状态变化                 │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│      React 触发更新（setState、useReducer 等）      │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│    reconciler.ts: createContainer/updateContainer   │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                  reconciler commit:                 │
-│                                                     │
-│ createNode/appendChildNode/removeChildNode (dom.ts) │
-│                                                     │
-│     setAttribute/setStyle/setTextStyles (dom.ts)    │
-│                                                     │
-│                    标记节点 dirty                   │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                  resetAfterCommit:                  │
-│                                                     │
-│              rootNode.onComputeLayout()             │
-│                                                     │
-│              yogaNode.calculateLayout()             │
-│                                                     │
-│                    recordYogaMs()                   │
-│                                                     │
-│                 rootNode.onRender()                 │
-│                                                     │
-└──────────────────────────┬──────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│                 ink.tsx: onRender()                 │
-│                                                     │
-│                flushInteractionTime()               │
-│                                                     │
-│            renderer(options) → next Frame           │
-│                                                     │
-│   renderNodeToOutput(rootNode, output, prevScreen)  │
-│                                                     │
-│           检查 node cache：是否可以 blit？          │
-│                                                     │
-│                    是：blitRegion                   │
-│                                                     │
-│         否：renderNodeToOutput（递归子节点）        │
-│                                                     │
-│           选择高亮：applySelectionOverlay           │
-│                                                     │
-│            搜索高亮：applySearchHighlight           │
-│                                                     │
-│         交换 buffers：frontFrame ↔ backFrame        │
-│                                                     │
-│   logUpdate.render(prevFrame, nextFrame) → Patch[]  │
-│                                                     │
-│         optimize(patches) → 优化后的 Patch[]        │
-│                                                     │
-│        writeDiffToTerminal(terminal, patches)       │
-│                                                     │
-│            BSU（如果 alt screen 且支持）            │
-│                                                     │
-│                     写入所有补丁                    │
-│                                                     │
-│                         ESU                         │
-│                                                     │
-└─────────────────────────────────────────────────────┘
+```
+用户输入 / 状态变化
+  ↓
+React 触发更新（setState、useReducer 等）
+  ↓
+reconciler.ts: createContainer/updateContainer
+  ↓
+reconciler commit:
+  ├─ createNode/appendChildNode/removeChildNode (dom.ts)
+  ├─ setAttribute/setStyle/setTextStyles (dom.ts)
+  └─ 标记节点 dirty
+  ↓
+resetAfterCommit:
+  ├─ rootNode.onComputeLayout()
+  │   └─ yogaNode.calculateLayout()
+  │   └─ recordYogaMs()
+  └─ rootNode.onRender()
+      ↓
+ink.tsx: onRender()
+  ├─ flushInteractionTime()
+  ├─ renderer(options) → next Frame
+  │   └─ renderNodeToOutput(rootNode, output, prevScreen)
+  │       ├─ 检查 node cache：是否可以 blit？
+  │       ├─ 是：blitRegion
+  │       └─ 否：renderNodeToOutput（递归子节点）
+  ├─ 选择高亮：applySelectionOverlay
+  ├─ 搜索高亮：applySearchHighlight
+  ├─ 交换 buffers：frontFrame ↔ backFrame
+  ├─ logUpdate.render(prevFrame, nextFrame) → Patch[]
+  ├─ optimize(patches) → 优化后的 Patch[]
+  └─ writeDiffToTerminal(terminal, patches)
+      ├─ BSU（如果 alt screen 且支持）
+      ├─ 写入所有补丁
+      └─ ESU
 ```
 
 **输入事件流程：**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ink-platform-design.mmd#d002 -->
-```text
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                             终端输入字节流                            │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                     App.tsx: stdin 'readable' 事件                    │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│ parseMultipleKeypresses(prevState, chunk) → [ParsedInput[], newState] │
-│                                                                       │
-│                     tokenizer.feed(chunk) → tokens                    │
-│                                                                       │
-│                            解析每个 token：                           │
-│                                                                       │
-│                    PASTE_START → 进入 IN_PASTE 模式                   │
-│                                                                       │
-│               PASTE_END → 退出 IN_PASTE，发出 paste key               │
-│                                                                       │
-│               sequence → 检查是否终端响应/鼠标事件/按键               │
-│                                                                       │
-│                           text → 解析为按键                           │
-│                                                                       │
-│                           返回 ParsedInput[]                          │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                    dispatchKeyboardEvent(parsedKey)                   │
-│                                                                       │
-│     dispatcher.dispatchDiscrete(focusManager.activeElement, event)    │
-│                                                                       │
-│                            事件冒泡 DOM 树                            │
-│                                                                       │
-│                         useInput handlers 调用                        │
-│                                                                       │
-│                 如果 tab 且未 preventDefault，切换焦点                │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                       React 更新 → 回到渲染流程                       │
-│                                                                       │
-└───────────────────────────────────────────────────────────────────────┘
+```
+终端输入字节流
+  ↓
+App.tsx: stdin 'readable' 事件
+  ↓
+parseMultipleKeypresses(prevState, chunk) → [ParsedInput[], newState]
+  ├─ tokenizer.feed(chunk) → tokens
+  ├─ 解析每个 token：
+  │   ├─ PASTE_START → 进入 IN_PASTE 模式
+  │   ├─ PASTE_END → 退出 IN_PASTE，发出 paste key
+  │   ├─ sequence → 检查是否终端响应/鼠标事件/按键
+  │   └─ text → 解析为按键
+  └─ 返回 ParsedInput[]
+  ↓
+dispatchKeyboardEvent(parsedKey)
+  ├─ dispatcher.dispatchDiscrete(focusManager.activeElement, event)
+  ├─ 事件冒泡 DOM 树
+  ├─ useInput handlers 调用
+  └─ 如果 tab 且未 preventDefault，切换焦点
+  ↓
+React 更新 → 回到渲染流程
 ```
 
 **Resize/SIGCONT 流程：**
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ink-platform-design.mmd#d003 -->
-```text
-┌───────────────────────────────────────────┐
-│                                           │
-│            SIGWINCH 或 SIGCONT            │
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│ ink.tsx: handleResize() 或 handleResume() ├────────────────────────┐
-│                                           │                        │
-└─────────────────────┬─────────────────────┘                        │
-                      │                                              │
-                      ▼                                              ▼
-┌───────────────────────────────────────────┐    ┌──────────────────────────────────────┐
-│                                           │    │                                      │
-│               handleResize →              │    │                                      │
-│                                           │    │                                      │
-│     更新 terminalColumns/terminalRows     │    │            handleResume →            │
-│                                           │    │                                      │
-│             如果 alt screen：             │    │ 如果 alt screen：reenterAltScreen()  │
-│                                           │    │                                      │
-│        resetFramesForAltScreen()，        │    │      （重新进入 + 清除 + 重绘）      │
-│                                           │    │                                      │
-│        needsEraseBeforePaint = true       │    │ 否则：resetFrames，logUpdate.reset() │
-│                                           │    │                                      │
-│      重新渲染（render(currentNode)）      │    │                                      │
-│                                           │    │                                      │
-└─────────────────────┬─────────────────────┘    └───────────────────┬──────────────────┘
-                      │                                              │
-                      ▼                                              │
-┌───────────────────────────────────────────┐                        │
-│                                           │                        │
-│        onComputeLayout() 使用新尺寸       │◄───────────────────────┘
-│                                           │
-└─────────────────────┬─────────────────────┘
-                      │
-                      ▼
-┌───────────────────────────────────────────┐
-│                                           │
-│        onRender() 写入新尺寸的屏幕        │
-│                                           │
-└───────────────────────────────────────────┘
+```
+SIGWINCH 或 SIGCONT
+  ↓
+ink.tsx: handleResize() 或 handleResume()
+  ├─ handleResize:
+  │   ├─ 更新 terminalColumns/terminalRows
+  │   ├─ 如果 alt screen：resetFramesForAltScreen()，needsEraseBeforePaint = true
+  │   └─ 重新渲染（render(currentNode)）
+  └─ handleResume:
+      ├─ 如果 alt screen：reenterAltScreen()（重新进入 + 清除 + 重绘）
+      └─ 否则：resetFrames，logUpdate.reset()
+  ↓
+onComputeLayout() 使用新尺寸
+  ↓
+onRender() 写入新尺寸的屏幕
 ```
 
 ### 4.4 数据结构与持久化
@@ -1395,174 +1277,126 @@ Style 转换（stylePool.transition）→
 
 ### 4.13 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ink-platform-design.mmd#d004 -->
 ```text
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│                        React (Public API)                        │
-│                                                                  │
-│       React Components (Box, Text, Ansi, Newline, Spacer)        │
-│                                                                  │
-└─────────────────────────────────┬────────────────────────────────┘
-                                  │
-                                  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│            src/ink/root.tsx: render() / createRoot()             │
-│                                                                  │
-│                   Root.render(node: ReactNode)                   │
-│                                                                  │
-│                          Root.unmount()                          │
-│                                                                  │
-└─────────────────────────────────┬────────────────────────────────┘
-                                  │
-                                  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│           src/ink/ink.tsx: Ink Instance (Root Object)            │
-│                                                                  │
-│                        frontFrame: Frame                         │
-│                                                                  │
-│                         backFrame: Frame                         │
-│                                                                  │
-│                        terminal: Terminal                        │
-│                                                                  │
-│                       logUpdate: LogUpdate                       │
-│                                                                  ├────┬─────────────┐
-│                       stylePool: StylePool                       │    │             │
-│                                                                  │    │             │
-│                        charPool: CharPool                        │    │             │
-│                                                                  │    │             │
-│                   hyperlinkPool: HyperlinkPool                   │    │             │
-│                                                                  │    │             │
-│                     altScreenActive: boolean                     │    │             │
-│                                                                  │    │             │
-│                     selection: {start, end}                      │    │             │
-│                                                                  │    │             │
-└─────────────────────────────────┬────────────────────────────────┘    └─────────────┼────────────────────────────┐
-                                  │                                                   │                            │
-                                  ▼                                                   ▼                            ▼
-┌──────────────────────────────────────────────────────────────────┐    ┌───────────────────────────┐    ┌───────────────────┐
-│                                                                  │    │                           │    │                   │
-│                                                                  │    │                           │    │  Input Processing │
-│                         React Reconciler                         │    │                           │    │                   │
-│                                                                  │    │        Yoga Layout        │    │ parse-keypress.ts │
-│                          reconciler.ts                           │    │                           │    │                   │
-│                                                                  │    │ dom.ts + layout/engine.ts │    │     Tokenizer     │
-│                            Fiber Tree                            │    │                           │    │                   │
-│                                                                  │    │          YogaNode         │    │   KeyParseState   │
-│                            dispatcher                            │    │                           │    │                   │
-│                                                                  │    │                           │    │    Chord buffer   │
-│                                                                  │    │                           │    │                   │
-└─────────────────────────────────┬────────────────────────────────┘    └─────────────┬─────────────┘    └─────────┬─────────┘
-                                  │                                                   │                            │
-                                  ▼                                                   │                            │
-┌──────────────────────────────────────────────────────────────────┐                  │                            │
-│                                                                  │                  │                            │
-│                    Render Pipeline (onRender)                    │                  │                            │
-│                                                                  │                  │                            │
-│                  renderer() → backFrame.screen                   │                  │                            │
-│                                                                  │                  │                            │
-│                     render-node-to-output.ts                     │                  │                            │
-│                                                                  │                  │                            │
-│               node-cache.ts: check blit eligible?                │                  │                            │
-│                                                                  │                  │                            │
-│                 render to Output (ScreenWriter)                  │                  │                            │
-│                                                                  │                  │                            │
-│         applySelectionOverlay() / applySearchHighlight()         │                  │                            │
-│                                                                  │                  │                            │
-│                   swap frontFrame ↔ backFrame                    │                  │                            │
-│                                                                  │◄─────────────────┴────────────────────────────┘
-│              logUpdate.render(prev, next) → Patch[]              │
-│                                                                  │
-│         diffEach(): compare cells + StylePool transition         │
-│                                                                  │
-│               optimizer.ts: merge/optimize patches               │
-│                                                                  │
-│              writeDiffToTerminal(terminal, patches)              │
-│                                                                  │
-│                 BSU (Begin Synchronized Update)                  │
-│                                                                  │
-│                     write patches to stdout                      │
-│                                                                  │
-│                  ESU (End Synchronized Update)                   │
-│                                                                  │
-└─────────────────────────────────┬────────────────────────────────┘
-                                  │
-                                  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│                      Screen Data Structure                       │
-│                                                                  │
-│                        Screen (screen.ts)                        │
-│                                                                  │
-│                  width: number, height: number                   │
-│                                                                  │
-│   cells: Int32Array (2 words per cell: [charId, packed word1])   │
-│                                                                  │
-│         cells64: BigInt64Array (same buffer, fast fill)          │
-│                                                                  │
-│        noSelect: Uint8Array (selection forbidden regions)        │
-│                                                                  │
-│             softWrap: Int32Array (line wrap points)              │
-│                                                                  │
-│            damage: {x,y,w,h} (dirty region, optional)            │
-│                                                                  │
-│            charPool: CharPool (interned char strings)            │
-│                                                                  │
-│         stylePool: StylePool (interned AnsiCode[] → id)          │
-│                                                                  │
-│           hyperlinkPool: HyperlinkPool (interned URLs)           │
-│                                                                  │
-└─────────────────────────────────┬────────────────────────────────┘
-                                  │
-                                  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│                     Terminal (stdout/stdin)                      │
-│                                                                  │
-│                 terminal.ts: Terminal Interface                  │
-│                                                                  │
-│                       writeSync(s: string)                       │
-│                                                                  │
-│          enterAlternateScreen() / exitAlternateScreen()          │
-│                                                                  │
-│                      setRawMode(true/false)                      │
-│                                                                  │
-│                   getCursorPosition() → {x,y}                    │
-│                                                                  │
-│                getWindowSize() → {columns, rows}                 │
-│                                                                  │
-│                   termio/: Terminal IO Helpers                   │
-│                                                                  │
-│     csi.ts: ANSI CSI sequences (cursor move, scroll region)      │
-│                                                                  │
-│                  ansi.ts: ANSI helper functions                  │
-│                                                                  │
-│               escape.ts: Escape sequence handling                │
-│                                                                  │
-│                           Event Flow:                            │
-│                                                                  │
-│    stdin 'readable' → read chunk → parseMultipleKeypresses()     │
-│                                                                  │
-│ → ParsedKey/ParsedMouse/ParsedResponse → dispatchKeyboardEvent() │
-│                                                                  │
-│   → dispatcher.dispatchDiscrete() → trigger useInput handlers    │
-│                                                                  │
-└─────────────────────────────────┬────────────────────────────────┘
-                                  │
-                                  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│      Terminal Emulator (xterm/kitty/ghostty/alacritty/...)       │
-│                                                                  │
-│                Supports DECSTBM, DECRPM, BSU/ESU                 │
-│                                                                  │
-│               Supports SGR mouse, bracketed paste                │
-│                                                                  │
-│                    Supports OSC 8 hyperlinks                     │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│                              React (Public API)                            │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  React Components (Box, Text, Ansi, Newline, Spacer)                 │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                    │                                       │
+│                                    ▼                                       │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  src/ink/root.tsx: render() / createRoot()                           │  │
+│  │  • Root.render(node: ReactNode)                                      │  │
+│  │  • Root.unmount()                                                    │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                    │                                       │
+│                                    ▼                                       │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    │
+┌───────────────────────────────────│────────────────────────────────────────┐
+│                                   ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐ │
+│  │        src/ink/ink.tsx: Ink Instance (Root Object)                  ││
+│  │  ┌─────────────────────────────────────────────────────────────────┐ │ │
+│  │  │  • frontFrame: Frame                                          │ │ │
+│  │  │  • backFrame: Frame                                          │  │ │
+│  │  │  • terminal: Terminal                                          ││ │
+│  │  │  • logUpdate: LogUpdate                                       │ │ │
+│  │  │  • stylePool: StylePool                                      │  │ │
+│  │  │  • charPool: CharPool                                       │   │ │
+│  │  │  • hyperlinkPool: HyperlinkPool                             │   │ │
+│  │  │  • altScreenActive: boolean                                  │  │ │
+│  │  │  • selection: {start, end}                                   │  │ │
+│  │  └─────────────────────────────────────────────────────────────────┘ │ │
+│  └──────────────────────────────────────────────────────────────────────┘ │
+│                                    │                                       │
+│         ┌──────────────────────────┼──────────────────────────┐             │
+│         │                          │                          │             │
+│         ▼                          ▼                          ▼             │
+│  ┌──────────────┐          ┌──────────────┐          ┌─────────────────┐    │
+│  │  React       │          │   Yoga       │          │   Input         │    │
+│  │  Reconciler  │          │   Layout     │          │   Processing    │    │
+│  └──────────────┘          └──────────────┘          └─────────────────┘    │
+│         │                          │                          │             │
+│         ▼                          ▼                          ▼             │
+│  ┌──────────────┐          ┌──────────────┐          ┌─────────────────┐    │
+│  │reconciler.ts │          │dom.ts +      │          │parse-keypress.ts│    │
+│  │  • Fiber     │          │layout/       │          │  • Tokenizer    │    │
+│  │  Tree        │          │engine.ts     │          │  • KeyParseState│    │
+│  │  • dispatcher│          │  • YogaNode  │          │  • Chord buffer │    │
+│  └──────────────┘          └──────────────┘          └─────────────────┘    │
+│                                    │                                       │
+│                                    ▼                                       │
+│  ┌──────────────────────────────────────────────────────────────────────┐ │
+│  │              Render Pipeline (onRender)                              │ │
+│  │  ┌─────────────────────────────────────────────────────────────────┐ │ │
+│  │  │  renderer() → backFrame.screen                                 ││ │
+│  │  │    └─ render-node-to-output.ts                              │   │ │
+│  │  │       ├─ node-cache.ts: check blit eligible?               │    │ │
+│  │  │       └─ render to Output (ScreenWriter)                  │     │ │
+│  │  ├─ applySelectionOverlay() / applySearchHighlight()         │     │ │
+│  │  ├─ swap frontFrame ↔ backFrame                               │    │ │
+│  │  ├─ logUpdate.render(prev, next) → Patch[]                  │      │ │
+│  │  │  └─ diffEach(): compare cells + StylePool transition    │       │ │
+│  │  ├─ optimizer.ts: merge/optimize patches                   │       │ │
+   │  │  └─ writeDiffToTerminal(terminal, patches)               │      │ │
+   │  │     ├─ BSU (Begin Synchronized Update)                       │  │ │
+   │  │     ├─ write patches to stdout                                │ │ │
+   │  │     └─ ESU (End Synchronized Update)                         │  │ │
+│  │  └─────────────────────────────────────────────────────────────────┘ │ │
+│  └──────────────────────────────────────────────────────────────────────┘ │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                          Screen Data Structure                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  Screen (screen.ts)                                                  │  │
+│  │  • width: number, height: number                                     │  │
+│  │  • cells: Int32Array (2 words per cell: [charId, packed word1])      │  │
+│  │  • cells64: BigInt64Array (same buffer, fast fill)                   │  │
+│  │  • noSelect: Uint8Array (selection forbidden regions)                │  │
+│  │  • softWrap: Int32Array (line wrap points)                           │  │
+│  │  • damage: {x,y,w,h} (dirty region, optional)                  │     │  │
+│  │  • charPool: CharPool (interned char strings)                 │      │  │
+│  │  • stylePool: StylePool (interned AnsiCode[] → id)             │     │  │
+│  │  • hyperlinkPool: HyperlinkPool (interned URLs)              │       │  │
+│  │  └─────────────────────────────────────────────────────────────────┘ │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                        Terminal (stdout/stdin)                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  terminal.ts: Terminal Interface                                     │  │
+│  │  • writeSync(s: string)                                              │  │
+│  │  • enterAlternateScreen() / exitAlternateScreen()                    │  │
+│  │  • setRawMode(true/false)                                            │  │
+│  │  • getCursorPosition() → {x,y}                                       │  │
+│  │  • getWindowSize() → {columns, rows}                                 │  │
+│  │  └─────────────────────────────────────────────────────────────────┘ │  │
+│  │                                                                      │  │
+│  │  termio/: Terminal IO Helpers                                        │  │
+│  │  • csi.ts: ANSI CSI sequences (cursor move, scroll region)           │  │
+│  │  • ansi.ts: ANSI helper functions                                    │  │
+│  │  • escape.ts: Escape sequence handling                               │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                                                            │
+│  Event Flow:                                                               │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │  stdin 'readable' → read chunk → parseMultipleKeypresses()          │   │
+│  │    → ParsedKey/ParsedMouse/ParsedResponse → dispatchKeyboardEvent() │   │
+│  │    → dispatcher.dispatchDiscrete() → trigger useInput handlers      │   │
+│  └─────────────────────────────────────────────────────────────────────┘   │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    │  Terminal Emulator (xterm/kitty/ghostty/alacritty/...)
+                                    │  • Supports DECSTBM, DECRPM, BSU/ESU
+                                    │  • Supports SGR mouse, bracketed paste
+                                    │  • Supports OSC 8 hyperlinks
+                                    ▼
 ```
 
 **证据来源**: `src/ink/ink.tsx:203-224` (onComputeLayout/onRender), `src/ink/ink.tsx:268-273` (frame buffers), `src/ink/screen.ts:366-544` (Screen data structure), `src/ink/log-update.ts` (diff/patch generation)
@@ -1571,267 +1405,151 @@ Style 转换（stylePool.transition）→
 
 ### 4.14 关键流程与失败路径
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ink-platform-design.mmd#d005 -->
 ```text
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                             用户输入或状态变化                             │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                        React setState / useReducer                         │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                     React Fiber 树协调 (reconciler.ts)                     │
-│                                                                            │
-│                              createInstance()                              │
-│                                                                            │
-│                       appendChild() / removeChild()                        │
-│                                                                            │
-│                        setAttribute() / setStyle()                         │
-│                                                                            │
-│                              mark node dirty                               │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                           resetAfterCommit hook                            ├───────────────────────────────┐
-│                                                                            │                               │
-└──────────────────────────────────────┬─────────────────────────────────────┘                               │
-                                       │                                                                     │
-                                       ▼                                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────┐
-│                                                                            │    │                                                    │
-│                         rootNode.onComputeLayout()                         │    │                                                    │
-│                                                                            │    │                                                    │
-│                           Yoga.calculateLayout()                           │    │                rootNode.onRender()                 │
-│                                                                            │    │                                                    │
-│                             recordYogaMs(perf)                             │    │                                                    │
-│                                                                            │    │                                                    │
-└────────────────────────────────────────────────────────────────────────────┘    └──────────────────────────┬─────────────────────────┘
-                                                                                                             │
-                                                                                                             │
-┌────────────────────────────────────────────────────────────────────────────┐                               │
-│                                                                            │                               │
-│                         Render Pipeline (ink.tsx)                          │                               │
-│                                                                            │                               │
-│                         1. flushInteractionTime()                          │                               │
-│                                                                            │                               │
-│                      2. renderer() → backFrame.screen                      │                               │
-│                                                                            │                               │
-│                         render-node-to-output.ts:                          │                               │
-│                                                                            │                               │
-│                         check node-cache for blit?                         │                               │
-│                                                                            │                               │
-│                        yes: blitRegion(prevScreen)                         │                               │
-│                                                                            │                               │
-│                           no: render recursively                           │                               │
-│                                                                            │                               │
-│                         3. applySelectionOverlay()                         │                               │
-│                                                                            │                               │
-│                         4. applySearchHighlight()                          ├◄──────────────────────────────┤
-│                                                                            │                               │
-│                      5. swap: frontFrame ↔ backFrame                       │                               │
-│                                                                            │                               │
-│                 6. logUpdate.render(prev, next) → Patch[]                  │                               │
-│                                                                            │                               │
-│               diffEach: compare cells + StylePool.transition               │                               │
-│                                                                            │                               │
-│                       7. optimizer.ts: merge patches                       │                               │
-│                                                                            │                               │
-│                          8. writeDiffToTerminal()                          │                               │
-│                                                                            │                               │
-│                       BSU (if altScreen + supported)                       │                               │
-│                                                                            │                               │
-│                          write patches to stdout                           │                               │
-│                                                                            │                               │
-│                       ESU (if altScreen + supported)                       │                               │
-│                                                                            │                               │
-└──────────────────────────────────────┬─────────────────────────────────────┘                               │
-                                       │                                                                     │
-                                       ▼                                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────┐
-│                                                                            │    │                                                    │
-│                                                                            │    │              [失败分支: 屏幕损坏恢复]              │
-│                                                                            │    │                                                    │
-│                                                                            │    │              absolute node deleted →               │
-│                                                                            │    │                                                    │
-│                                                                            │    │            prevFrameContaminated = true            │
-│                                                                            │    │                                                    │
-│            next frame ready (16ms throttle via scheduleRender)             │    │         next frame: disable blit entirely          │
-│                                                                            │    │                                                    │
-│                                                                            │    │     render full screen (no blit optimization)      │
-│                                                                            │    │                                                    │
-│                                                                            │    │     contamination cleared after one full frame     │
-│                                                                            │    │                                                    │
-│                                                                            │    │               blit resumes normally                │
-│                                                                            │    │                                                    │
-└──────────────────────────────────────┬─────────────────────────────────────┘    └────────────────────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                        stdin 'readable' event fires                        │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                       read chunk from stdin (Buffer)                       │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                 parseMultipleKeypresses(prevState, chunk)                  │
-│                                                                            │
-│                       tokenizer.feed(chunk) → tokens                       │
-│                                                                            │
-│                              iterate tokens:                               │
-│                                                                            │
-│                       PASTE_START → mode='IN_PASTE'                        │
-│                                                                            ├───────────────────────────────┐
-│                     PASTE_END → createPasteKey(buffer)                     │                               │
-│                                                                            │                               │
-│ sequence → parseTerminalResponse() or parseMouseEvent() or parseKeypress() │                               │
-│                                                                            │                               │
-│                           text → parseKeypress()                           │                               │
-│                                                                            │                               │
-│                  return [ParsedInput[], newKeyParseState]                  │                               │
-│                                                                            │                               │
-└──────────────────────────────────────┬─────────────────────────────────────┘                               │
-                                       │                                                                     │
-                                       ▼                                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────┐
-│                                                                            │    │                                                    │
-│                                                                            │    │             [失败分支: 不完整输入序列]             │
-│                                                                            │    │                                                    │
-│                      dispatchKeyboardEvent(parsedKey)                      │    │        chunk ends with partial ESC sequence        │
-│                                                                            │    │                                                    │
-│                 dispatcher.dispatchDiscrete(target, event)                 │    │            tokenizer detects incomplete            │
-│                                                                            │    │                                                    │
-│                         event bubbles up DOM tree                          │    │        state.incomplete = partial sequence         │
-│                                                                            │    │                                                    │
-│                        useInput handlers triggered                         │    │              retained for next chunk               │
-│                                                                            │    │                                                    │
-│                    tab: switch focus (if not prevented)                    │    │     next read: prepend incomplete to new chunk     │
-│                                                                            │    │                                                    │
-│                                                                            │    │             parsing resumes correctly              │
-│                                                                            │    │                                                    │
-└──────────────────────────────────────┬─────────────────────────────────────┘    └────────────────────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                    React updates → back to render cycle                    │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                   进入 Alt Screen (enterAlternateScreen)                   │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                            save cursor position                            │
-│                                                                            │
-│                   save current screen (for restoration?)                   │
-│                                                                            │
-│                   write DECSET 1049 (alt screen buffer)                    │
-│                                                                            │
-│               enable mouse tracking: DECSET 1000, 1002, 1003               │
-│                                                                            │
-│                           hide cursor: DECTCEM 0                           │
-│                                                                            │
-│                         set altScreenActive = true                         │
-│                                                                            │
-│                         resetFramesForAltScreen()                          │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                   退出 Alt Screen (exitAlternateScreen)                    │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                           show cursor: DECTCEM 1                           │
-│                                                                            │
-│              disable mouse tracking: DECRST 1000, 1002, 1003               │
-│                                                                            │
-│                  write DECRST 1049 (back to main buffer)                   │
-│                                                                            │
-│                          restore cursor position                           │
-│                                                                            │
-│                        set altScreenActive = false                         │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                          SIGWINCH signal received                          │
-│                                                                            │
-└──────────────────────────────────────┬─────────────────────────────────────┘
-                                       │
-                                       ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                                                                            │
-│                           handleResize() called                            │
-│                                                                            │
-│                    get new terminalColumns/terminalRows                    │
-│                                                                            │
-│                              altScreenActive?                              │
-│                                                                            │
-│                       yes: resetFramesForAltScreen()                       ├───────────────────────────────┐
-│                                                                            │                               │
-│                        needsEraseBeforePaint = true                        │                               │
-│                                                                            │                               │
-│                              no: resetFrames                               │                               │
-│                                                                            │                               │
-│              render(currentNode) → full redraw with new size               │                               │
-│                                                                            │                               │
-└──────────────────────────────────────┬─────────────────────────────────────┘                               │
-                                       │                                                                     │
-                                       ▼                                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────┐
-│                                                                            │    │                                                    │
-│                                                                            │    │              [失败分支: SIGCONT 恢复]              │
-│                                                                            │    │                                                    │
-│                                                                            │    │ process receives SIGCONT (resumed from background) │
-│                                                                            │    │                                                    │
-│                                                                            │    │               handleResume() called                │
-│                                                                            │    │                                                    │
-│                                                                            │    │       altScreenActive? → reenterAltScreen():       │
-│                   onComputeLayout() uses new dimensions                    │    │                                                    │
-│                                                                            │    │             full reset + reinitialize              │
-│                                                                            │    │                                                    │
-│                                                                            │    │               full redraw of screen                │
-│                                                                            │    │                                                    │
-│                                                                            │    │       else: resetFrames + logUpdate.reset()        │
-│                                                                            │    │                                                    │
-│                                                                            │    │            full render cycle triggered             │
-│                                                                            │    │                                                    │
-└────────────────────────────────────────────────────────────────────────────┘    └────────────────────────────────────────────────────┘
+[主流程 1: 完整渲染循环]
+
+用户输入或状态变化
+  │
+  ├─> React setState / useReducer
+  │       │
+  │       ▼
+  │  ┌─────────────────────────────────────┐
+  │  │ React Fiber 树协调 (reconciler.ts)  │
+  │  │  • createInstance()                 │
+  │  │  • appendChild() / removeChild()    │
+  │  │  • setAttribute() / setStyle()      │
+  │  │  • mark node dirty                  │
+  │  └─────────────────────────────────────┘
+  │       │
+  │       ▼
+  │  resetAfterCommit hook
+  │       │
+  │       ├─> rootNode.onComputeLayout()
+  │       │       ├─ Yoga.calculateLayout()
+  │       │       └─ recordYogaMs(perf)
+  │       │
+  │       └─> rootNode.onRender()
+  │               │
+  │               ▼
+  │  ┌───────────────────────────────────────────────────┐
+  │  │ Render Pipeline (ink.tsx)                         │
+  │  │ 1. flushInteractionTime()                         │
+  │  │ 2. renderer() → backFrame.screen                  │
+  │  │    └─ render-node-to-output.ts:                   │
+  │  │       ├─ check node-cache for blit?               │
+  │  │       ├─ yes: blitRegion(prevScreen)              │
+  │  │       └─ no: render recursively                   │
+  │  │ 3. applySelectionOverlay()                        │
+  │  │ 4. applySearchHighlight()                         │
+  │  │ 5. swap: frontFrame ↔ backFrame                   │
+  │  │ 6. logUpdate.render(prev, next) → Patch[]         │
+     │                                                   │    └─ diffEach: compare cells + StylePool.transition
+  │  │ 7. optimizer.ts: merge patches                    │
+  │  │ 8. writeDiffToTerminal()                          │
+  │  │    ├─ BSU (if altScreen + supported)              │
+  │  │    ├─ write patches to stdout                     │
+  │  │    └─ ESU (if altScreen + supported)              │
+  │  └───────────────────────────────────────────────────┘
+  │
+  └─> next frame ready (16ms throttle via scheduleRender)
+
+
+[失败分支: 屏幕损坏恢复]
+  ├─ absolute node deleted → prevFrameContaminated = true
+  ├─ next frame: disable blit entirely
+  ├─ render full screen (no blit optimization)
+  ├─ contamination cleared after one full frame
+  └─ blit resumes normally
+
+
+[主流程 2: 输入事件处理]
+
+stdin 'readable' event fires
+  │
+  ├─> read chunk from stdin (Buffer)
+  │       │
+  │       ▼
+  │  ┌─────────────────────────────────────────────────┐
+  │  │ parseMultipleKeypresses(prevState, chunk)       │
+  │  │  • tokenizer.feed(chunk) → tokens               │
+  │  │  • iterate tokens:                              │
+  │  │    ├─ PASTE_START → mode='IN_PASTE'             │
+  │  │    ├─ PASTE_END → createPasteKey(buffer)        │
+  │  │    ├─ sequence → parseTerminalResponse()        │
+  │  │    │              or parseMouseEvent()          │
+  │  │    │              or parseKeypress()            │
+  │  │    └─ text → parseKeypress()                    │
+  │  │  • return [ParsedInput[], newKeyParseState]     │
+  │  └─────────────────────────────────────────────────┘
+  │       │
+  │       ▼
+  │  ┌─────────────────────────────────────────────────┐
+  │  │ dispatchKeyboardEvent(parsedKey)                │
+  │  │  • dispatcher.dispatchDiscrete(target, event)   │
+  │  │  • event bubbles up DOM tree                    │
+  │  │  • useInput handlers triggered                  │
+  │  │  • tab: switch focus (if not prevented)         │
+  │  └─────────────────────────────────────────────────┘
+  │       │
+  │       ▼
+  │  React updates → back to render cycle
+
+
+[失败分支: 不完整输入序列]
+  ├─ chunk ends with partial ESC sequence
+  ├─ tokenizer detects incomplete
+  ├─ state.incomplete = partial sequence
+  ├─ retained for next chunk
+  ├─ next read: prepend incomplete to new chunk
+  └─ parsing resumes correctly
+
+
+[主流程 3: Alt Screen 模式切换]
+
+进入 Alt Screen (enterAlternateScreen):
+  │
+  ├─ save cursor position
+  ├─ save current screen (for restoration?)
+  ├─ write DECSET 1049 (alt screen buffer)
+  ├─ enable mouse tracking: DECSET 1000, 1002, 1003
+  ├─ hide cursor: DECTCEM 0
+  ├─ set altScreenActive = true
+  └─ resetFramesForAltScreen()
+
+退出 Alt Screen (exitAlternateScreen):
+  │
+  ├─ show cursor: DECTCEM 1
+  ├─ disable mouse tracking: DECRST 1000, 1002, 1003
+  ├─ write DECRST 1049 (back to main buffer)
+  ├─ restore cursor position
+  └─ set altScreenActive = false
+
+
+[失败分支: SIGCONT 恢复]
+  ├─ process receives SIGCONT (resumed from background)
+  ├─ handleResume() called
+  ├─ altScreenActive? → reenterAltScreen():
+  │   ├─ full reset + reinitialize
+  │   └─ full redraw of screen
+  ├─ else: resetFrames + logUpdate.reset()
+  └─ full render cycle triggered
+
+
+[主流程 4: Resize 处理]
+
+SIGWINCH signal received
+  │
+  ├─ handleResize() called
+  │       │
+  │       ├─ get new terminalColumns/terminalRows
+  │       ├─ altScreenActive?
+  │       │   ├─ yes: resetFramesForAltScreen()
+  │       │   └─ needsEraseBeforePaint = true
+  │       ├─ no: resetFrames
+  │       │
+  │       └─ render(currentNode) → full redraw with new size
+  │
+  └─ onComputeLayout() uses new dimensions
 ```
 
 **证据来源**: `src/ink/ink.tsx:290-296` (scheduleRender), `src/ink/parse-keypress.ts:212-302` (input parsing), `src/ink/ink.tsx:400-406` (alt screen), `src/ink/ink.tsx:1630-1646` (SIGCONT handler)

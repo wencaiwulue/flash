@@ -611,432 +611,345 @@ Git commit 前
 
 ### 4.7 架构与资源边界图
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-git-integration-design.mmd#d001 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │
-│                                                   Claude Code Git Integration                                                   │
-│                                                                                                                                 │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘
-                                                                 │
-                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │
-│                                                           Entry Points                                                          │
-│                                                                                                                                 │
-│   git.ts: findGitRoot(), getBranch(), getHead(), getRemoteUrl(), getGitState(), getIsClean(), isCurrentDirectoryBareGitRepo()   │
-│                                                                                                                                 │
-│                            gitDiff.ts: fetchGitDiff(), fetchGitDiffHunks(), fetchSingleFileGitDiff()                            ├────┬──────────────────────────────┐
-│                                                                                                                                 │    │                              │
-│ worktree.ts: createWorktreeForSession(), getOrCreateWorktree(), cleanupWorktree(), keepWorktree(), cleanupStaleAgentWorktrees() │    │                              │
-│                                                                                                                                 │    │                              │
-│          detectRepository.ts: parseGitRemote(), normalizeGitRemoteUrl(), getRepoRemoteHash(), detectCurrentRepository()         │    │                              │
-│                                                                                                                                 │    │                              │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘    └──────────────────────────────┼──────────────────────────────────────────────────────────────────────┐
-                                                                 │                                                                                                    │                                                                      │
-                                                                 ▼                                                                                                    ▼                                                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │    │                                                            │    │                                                                       │
-│                                                         gitFilesystem.ts                                                        │    │                                                            │    │                                                                       │
-│                                                                                                                                 │    │                                                            │    │                                                                       │
-│                                                         resolveGitDir()                                                         │    │                                                            │    │                                                                       │
-│                                                                                                                                 │    │                                                            │    │                                                                       │
-│                                                          readGitHead()                                                          │    │                                                            │    │                              worktree.ts                              │
-│                                                                                                                                 │    │                         gitDiff.ts                         │    │                                                                       │
-│                                                   resolveRef(): loose → packed                                                  │    │                                                            │    │                         validateWorktreeSlug()                        │
-│                                                                                                                                 │    │  fetchGitDiff(): shortstat → numstat → hunks (on demand)   │    │                                                                       │
-│                                                      parseGitConfigValue()                                                      ├──┬─┤                                                            │  ┌─┤                             flattenSlug()                             │
-│                                                                                                                                 │  │ │  MAX_FILES=50, MAX_DIFF_SIZE=1MB, MAX_LINES_PER_FILE=400   │  │ │                                                                       │
-│                                                          getCommonDir()                                                         │  │ │                                                            │  │ │ getOrCreateWorktree(): fast path for existing, skip fetch if possible │
-│                                                                                                                                 │  │ │ isInTransientGitState(): checks MERGE_HEAD/REBASE_HEAD/etc │  │ │                                                                       │
-│                                                         isSafeRefName()                                                         │  │ │                                                            │  │ │         GIT_NO_PROMPT_ENV: GIT_TERMINAL_PROMPT=0, GIT_ASKPASS=        │
-│                                                                                                                                 │  │ │                                                            │  │ │                                                                       │
-│                                                         isValidGitSha()                                                         │  │ │                                                            │  │ │                                                                       │
-│                                                                                                                                 │  │ │                                                            │  │ │                                                                       │
-│                                           GitFileWatcher: fs.watchFile() + dirty cache                                          │  │ │                                                            │  │ │                                                                       │
-│                                                                                                                                 │  │ │                                                            │  │ │                                                                       │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘  │ └──────────────────────────────┬─────────────────────────────┘  │ └───────────────────────────────────┬───────────────────────────────────┘
-                                                                 │                                                                   │                                │                                │                                     │
-                                                                 ▼───────────────────────────────────────────────────────────────────┴────────────────────────────────▼────────────────────────────────┘                                     │
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────────────┐                                        │
-│                                                                                                                                 │    │                                                            │                                        │
-│                                              commitAttribution.ts / attribution*.ts                                             │    │          detectRepository.ts / GitHub Integration          │◄───────────────────────────────────────┘
-│                                                                                                                                 │    │                                                            │
-└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘    └──────────────────────────────┬─────────────────────────────┘
-                                                                                                                                                                      │
-                                                                                                                                                                      │
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                   │
-│                                                                                                                                 │                                   │
-│                                                       Git Filesystem Layer                                                      │                                   │
-│                                                                                                                                 │                                   │
-│                                         Direct file reads: NO git commands for metadata                                         │                                   │
-│                                                                                                                                 │                                   │
-│                                             .git/HEAD (ref: refs/heads/main or SHA)                                             │                                   │
-│                                                                                                                                 │                                   │
-│                                               .git/refs/heads/<branch> (loose ref)                                              │                                   │
-│                                                                                                                                 │                                   │
-│                                                  .git/packed-refs (packed refs)                                                 │◄──────────────────────────────────┘
-│                                                                                                                                 │
-│                                             .git/config (remote URL, default branch)                                            │
-│                                                                                                                                 │
-│                                            .git/worktrees/<name>/ (Worktree metadata)                                           │
-│                                                                                                                                 │
-│                                         fs.watchFile(): auto-invalidate cache on change                                         │
-│                                                                                                                                 │
-│                                        CACHE: GitFileWatcher.cache (dirty flags + values)                                       │
-│                                                                                                                                 │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘
-                                                                 │
-                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │
-│                                                        Git Command Layer                                                        │
-│                                                                                                                                 │
-│        execFileNoThrow(): NEVER throws, always resolves with code/stdout/stderr; default timeout 10min (gitDiff uses 5s)        │
-│                                                                                                                                 │
-│                           Git commands: rev-parse, diff, ls-files, worktree, fetch, interpret-trailers                          │
-│                                                                                                                                 │
-│                    Security: GIT_TERMINAL_PROMPT=0, GIT_ASKPASS=, stdin=ignore for network operations (fetch)                   │
-│                                                                                                                                 │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘
-                                                                 │
-                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │
-│                                                          Worktree Layer                                                         │
-│                                                                                                                                 │
-│                                  Location: ~/.claude/worktrees/<slug>/ (slug flattened: / → +)                                  │
-│                                                                                                                                 │
-│                                              Branch: worktree-<slug> (auto-created)                                             │
-│                                                                                                                                 │
-│                                  Safety: validateWorktreeSlug() - no .., length ≤64, safe chars                                 │
-│                                                                                                                                 │
-│                                    Fast path: check .git pointer first, skip fetch if exists                                    │
-│                                                                                                                                 │
-│                                  Sparse checkout: optional, git sparse-checkout set + checkout                                  │
-│                                                                                                                                 │
-│                                   Cleanup: stale agent worktrees (>30 days) with clean status                                   │
-│                                                                                                                                 │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘
-                                                                 │
-                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │
-│                                                       Security Boundaries                                                       │
-│                                                                                                                                 │
-│                                isSafeRefName(): whitelist [a-zA-Z0-9/._+@-], NO .., NO leading -/                               │
-│                                                                                                                                 │
-│                                                 isValidGitSha(): 40/64 hex only                                                 │
-│                                                                                                                                 │
-│                              Worktree 双向验证：.git → gitdir → commondir → worktrees/<name>/gitdir                             │
-│                                                                                                                                 │
-│                                    isCurrentDirectoryBareGitRepo(): detect bare repo attacks                                    │
-│                                                                                                                                 │
-│                                             NO credential prompts: GIT_NO_PROMPT_ENV                                            │
-│                                                                                                                                 │
-└────────────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────────────┘
-                                                                 │
-                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                                                 │
-│                                                         Caching Strategy                                                        │
-│                                                                                                                                 │
-│                                         findGitRoot(): LRU cache (50 entries, permanent)                                        │
-│                                                                                                                                 │
-│                                          resolveCanonicalRoot(): LRU cache (50 entries)                                         │
-│                                                                                                                                 │
-│                                GitFileWatcher: cache with dirty flags, fs.watchFile() invalidates                               │
-│                                                                                                                                 │
-└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────┐
+│                       Claude Code Git Integration                             │
+├───────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌───────────────────────────────────────────────────────────────────────┐    │
+│  │                          Entry Points                                 │    │
+│  ├───────────────────────────────────────────────────────────────────────┤    │
+│  │ • git.ts: findGitRoot(), getBranch(), getHead(), getRemoteUrl(),      │    │
+│  │   getGitState(), getIsClean(), isCurrentDirectoryBareGitRepo()        │    │
+│  │ • gitDiff.ts: fetchGitDiff(), fetchGitDiffHunks(),                    │    │
+│  │   fetchSingleFileGitDiff()                                            │    │
+│  │ • worktree.ts: createWorktreeForSession(), getOrCreateWorktree(),     │    │
+│  │   cleanupWorktree(), keepWorktree(), cleanupStaleAgentWorktrees()     │    │
+│  │ • detectRepository.ts: parseGitRemote(), normalizeGitRemoteUrl(),     │    │
+│  │   getRepoRemoteHash(), detectCurrentRepository()                      │    │
+│  └───────────────────────────────────┬───────────────────────────────────┘    │
+│                                      │                                        │
+│          ┌───────────────────────────┼───────────────────────────┐            │
+│            ▼                          ▼                         ▼             │
+│  ┌───────────────────┐    ┌───────────────────────┐    ┌─────────────────┐    │
+│  │  gitFilesystem.ts │    │  gitDiff.ts           │    │  worktree.ts    │    │
+│  ├───────────────────┤    ├───────────────────────┤    ├─────────────────┤    │
+│  │ • resolveGitDir() │    │ • fetchGitDiff():     │    │ • validate-     │    │
+│  │ • readGitHead()   │    │   shortstat → num-    │    │   WorktreeSlug()│    │
+│  │ • resolveRef():   │    │   stat → hunks (on    │    │ • flattenSlug() │    │
+│  │   loose → packed  │    │   demand)             │    │ • getOrCreate-  │    │
+│  │ • parseGitConfig- │    │ • MAX_FILES=50,       │    │   Worktree():   │    │
+│  │   Value()         │    │   MAX_DIFF_SIZE=1MB,  │    │   fast path for │    │
+│  │ • getCommonDir()  │    │   MAX_LINES_PER_FILE  │    │   existing, skip│    │
+│  │ • isSafeRefName() │    │   =400                │    │   fetch if      │    │
+│  │ • isValidGitSha() │    │ • isInTransientGit-   │    │   possible      │    │
+│  │ • GitFileWatcher: │    │   State(): checks     │    │ • GIT_NO_PROMPT_│    │
+│  │   fs.watchFile()  │    │   MERGE_HEAD/REBASE   │    │   ENV: GIT_TERMI│    │
+│  │   + dirty cache   │    │   _HEAD/etc           │    │   NAL_PROMPT=0, │    │
+│  └───────────────────┘    └───────────────────────┘    │   GIT_ASKPASS=  │    │
+│                                                        └────────┬────────┘    │
+│                                                                 │             │
+│          ┌──────────────────────────────────────────────────────┼──────┐      │
+│                 ▼                                     ▼                       │
+│  ┌─────────────────────────────┐    ┌───────────────────────────────────┐     │
+│  │  commitAttribution.ts /     │    │  detectRepository.ts / GitHub     │     │
+│  │  attribution*.ts            │    │  Integration                      │     │
+│  └─────────────────────────────┘    └───────────────────────────────────┘     │
+│                                                                               │
+│  ┌───────────────────────────────────────────────────────────────────────┐    │
+│  │                        Git Filesystem Layer                           │    │
+│  ├───────────────────────────────────────────────────────────────────────┤    │
+│  │ • Direct file reads: NO git commands for metadata                     │    │
+│  │   - .git/HEAD (ref: refs/heads/main or SHA)                           │    │
+│  │   - .git/refs/heads/<branch> (loose ref)                              │    │
+│  │   - .git/packed-refs (packed refs)                                    │    │
+│  │   - .git/config (remote URL, default branch)                          │    │
+│  │   - .git/worktrees/<name>/ (Worktree metadata)                        │    │
+│  │ • fs.watchFile(): auto-invalidate cache on change                     │    │
+│  │ • CACHE: GitFileWatcher.cache (dirty flags + values)                  │    │
+│  └───────────────────────────────────────────────────────────────────────┘    │
+│                                                                               │
+│  ┌───────────────────────────────────────────────────────────────────────┐    │
+│  │                        Git Command Layer                              │    │
+│  ├───────────────────────────────────────────────────────────────────────┤    │
+│  │ • execFileNoThrow(): NEVER throws, always resolves with code/stdout/  │    │
+│  │   stderr; default timeout 10min (gitDiff uses 5s)                     │    │
+│  │ • Git commands: rev-parse, diff, ls-files, worktree, fetch,           │    │
+│  │   interpret-trailers                                                  │    │
+│  │ • Security: GIT_TERMINAL_PROMPT=0, GIT_ASKPASS=, stdin=ignore for     │    │
+│  │   network operations (fetch)                                          │    │
+│  └───────────────────────────────────────────────────────────────────────┘    │
+│                                                                               │
+│  ┌───────────────────────────────────────────────────────────────────────┐    │
+│  │                        Worktree Layer                                 │    │
+│  ├───────────────────────────────────────────────────────────────────────┤    │
+│  │ • Location: ~/.claude/worktrees/<slug>/ (slug flattened: / → +)       │    │
+│  │ • Branch: worktree-<slug> (auto-created)                              │    │
+│  │ • Safety: validateWorktreeSlug() - no .., length ≤64, safe chars      │    │
+│  │ • Fast path: check .git pointer first, skip fetch if exists           │    │
+│  │ • Sparse checkout: optional, git sparse-checkout set + checkout       │    │
+│  │ • Cleanup: stale agent worktrees (>30 days) with clean status         │    │
+│  └───────────────────────────────────────────────────────────────────────┘    │
+│                                                                               │
+│  ┌────────────────────────────────────────────────────────────────────────┐   │
+│  │                        Security Boundaries                             │   │
+│  ├────────────────────────────────────────────────────────────────────────┤   │
+│  │ • isSafeRefName(): whitelist [a-zA-Z0-9/._+@-], NO .., NO leading -/   │   │
+│  │ • isValidGitSha(): 40/64 hex only                                      │   │
+│  │ • Worktree双向验证：.git → gitdir → commondir → worktrees/<name>/gitdir│   │
+│  │ • isCurrentDirectoryBareGitRepo(): detect bare repo attacks            │   │
+│  │ • NO credential prompts: GIT_NO_PROMPT_ENV                             │   │
+│  └────────────────────────────────────────────────────────────────────────┘   │
+│                                                                               │
+│  ┌───────────────────────────────────────────────────────────────────────┐    │
+│  │                        Caching Strategy                               │    │
+│  ├───────────────────────────────────────────────────────────────────────┤    │
+│  │ • findGitRoot(): LRU cache (50 entries, permanent)                    │    │
+│  │ • resolveCanonicalRoot(): LRU cache (50 entries)                      │    │
+│  │ • GitFileWatcher: cache with dirty flags, fs.watchFile() invalidates  │    │
+│  └───────────────────────────────────────────────────────────────────────┘    │
+│                                                                               │
+└───────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.8 关键流程与失败路径
 
 #### 主流程：仓库发现与 HEAD/分支读取
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-git-integration-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────┐
-│                                                         │    │                                              │
-│                                                         │    │                  失败路径：                  │
-│                                                         │    │                                              │
-│                                                         │    │     .git/HEAD parse failed → return null     │
-│                                                         │    │                                              │
-│                                                         │    │    resolveRef() loose failed → try packed    │
-│                                                         │    │                                              │
-│                  findGitRoot(startPath)                 │    │   packed failed → try commonDir (Worktree)   │
-│                                                         │    │                                              │
-│                                                         │    │           all failed → return null           │
-│                                                         │    │                                              │
-│                                                         │    │   ref name fails isSafeRefName() → ignore    │
-│                                                         │    │                                              │
-│                                                         │    │      sha fails isValidGitSha() → ignore      │
-│                                                         │    │                                              │
-└────────────────────────────┬────────────────────────────┘    └──────────────────────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│               Check LRU cache (50 entries)              │
-│                                                         │
-│              Cache hit: return immediately              │
-│                                                         │
-└────────────────────────────┬────────────────────────────┘
-                             │
-                             ▼
-┌─────────────────────────────────────────────────────────┐
-│                                                         │
-│         Miss → Start from startPath, go up to /         │
-│                                                         │
-│         For each dir: Check if <dir>/.git exists        ├────────────────────────────┐
-│                                                         │                            │
-│      Can be directory OR file (Worktree/submodule)      │                            │
-│                                                         │                            │
-└────────────────────────────┬────────────────────────────┘                            │
-                             │                                                         │
-                             ▼                                                         ▼
-┌─────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────┐
-│                                                         │    │                                              │
-│             Found → Cache result and return             │    │ Not found → Cache as null (to avoid repeats) │
-│                                                         │    │                                              │
-└────────────────────────────┬────────────────────────────┘    └───────────────────────┬──────────────────────┘
-                             │                                                         │
-                             ▼                                                         │
-┌─────────────────────────────────────────────────────────┐                            │
-│                                                         │                            │
-│                 getBranch() / getHead()                 │                            │
-│                                                         │                            │
-│                    Use GitFileWatcher                   │                            │
-│                                                         │                            │
-│                  Check cache dirty flag                 │                            │
-│                                                         │                            │
-│              Dirty? Re-read from filesystem             │◄───────────────────────────┘
-│                                                         │
-│                  readGitHead(.git/HEAD)                 │
-│                                                         │
-│ if ref: resolveRef(branch) (loose → packed → commonDir) │
-│                                                         │
-│        fs.watchFile() auto-invalidates on change        │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
+findGitRoot(startPath)
+      │
+      ▼
+┌─────────────────────────────────────┐
+│ Check LRU cache (50 entries)        │
+│ • Cache hit: return immediately     │
+└───────────────┬─────────────────────┘
+                │
+            ┌───┴───┐
+            │ Miss  │
+            └───┬───┘
+                ▼
+┌─────────────────────────────────────┐
+│ Start from startPath, go up to /    │
+│ For each dir:                       │
+│   • Check if <dir>/.git exists      │
+│   • Can be directory OR file        │
+│     (Worktree/submodule)            │
+└───────────────┬─────────────────────┘
+                │
+         ┌──────┴──────┐
+         ▼              ▼
+    ┌────────┐    ┌───────────┐
+    │ Found  │    │ Not found │
+    └────┬───┘    └─────┬─────┘
+         │              │
+         ▼              ▼
+    ┌─────────┐    ┌─────────┐
+    │ Cache   │    │ Cache   │
+    │ result  │    │ as null │
+    │ and     │    │ (to     │
+    │ return  │    │ avoid   │
+    │         │    │ repeats)│
+    └─────────┘    └─────────┘
+
+         │
+         ▼
+┌─────────────────────────────────────┐
+│ getBranch() / getHead()             │
+│ • Use GitFileWatcher                │
+│ • Check cache dirty flag            │
+│ • Dirty? Re-read from filesystem    │
+│   - readGitHead(.git/HEAD)          │
+│   - if ref: resolveRef(branch)      │
+│     (loose → packed → commonDir)    │
+│ • fs.watchFile() auto-invalidates   │
+│   on change                         │
+└─────────────────────────────────────┘
+
+失败路径：
+  ├─ .git/HEAD parse failed → return null
+  ├─ resolveRef() loose failed → try packed
+  ├─ packed failed → try commonDir (Worktree)
+  ├─ all failed → return null
+  ├─ ref name fails isSafeRefName() → ignore
+  └─ sha fails isValidGitSha() → ignore
 ```
 
 #### 主流程：Diff 计算
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-git-integration-design.mmd#d003 -->
 ```text
-┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐
-│                                                                       │    │                                                   │
-│                                                                       │    │                     失败路径：                    │
-│                                                                       │    │                                                   │
-│                                                                       │    │         Transient Git state → return null         │
-│                                                                       │    │                                                   │
-│                             fetchGitDiff()                            │    │       Git command fails → return null/empty       │
-│                                                                       │    │                                                   │
-│                                                                       │    │            Diff too large → skip hunks            │
-│                                                                       │    │                                                   │
-│                                                                       │    │           Parse fails → return empty Map          │
-│                                                                       │    │                                                   │
-└───────────────────────────────────┬───────────────────────────────────┘    └───────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                        isInTransientGitState()?                       │
-│                                                                       │
-│                         Check .git/MERGE_HEAD                         │
-│                                                                       │
-│                         Check .git/REBASE_HEAD                        ├──────────────────────────────┐
-│                                                                       │                              │
-│                      Check .git/CHERRY_PICK_HEAD                      │                              │
-│                                                                       │                              │
-│                         Check .git/REVERT_HEAD                        │                              │
-│                                                                       │                              │
-└───────────────────────────────────┬───────────────────────────────────┘                              │
-                                    │                                                                  │
-                                    ▼                                                                  ▼
-┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐
-│                                                                       │    │                                                   │
-│                No → git diff --shortstat (O(1) memory)                │    │                                                   │
-│                                                                       ├──┐ │           Yes → Return null (skip diff)           │
-│                  Check if > MAX_FILES_FOR_DETAILS=500                 │  │ │                                                   │
-│                                                                       │  │ │                                                   │
-└───────────────────────────────────┬───────────────────────────────────┘  │ └───────────────────────────────────────────────────┘
-                                    │                                      │
-                                    ▼                                      └───────────────────────────▼
-┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐
-│                                                                       │    │                                                   │
-│                    不超过 500 → git diff --numstat                    │    │                                                   │
-│                                                                       │    │ 超过 500 → Return only stats, no per-file details │
-│                     (per-file added/removed lines)                    │    │                                                   │
-│                                                                       │    │                                                   │
-└───────────────────────────────────┬───────────────────────────────────┘    └───────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│               git ls-files（others、--exclude-standard）              │
-│                                                                       │
-│                           (untracked files)                           │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                         Return GitDiffResult:                         │
-│                                                                       │
-│                        stats: total files/lines                       │
-│                                                                       │
-│                    perFileStats: Map (no hunks yet)                   │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                    fetchGitDiffHunks() (on demand)                    │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                             git diff HEAD                             │
-│                                                                       │
-│ Apply limits: MAX_FILES=50, MAX_DIFF_SIZE=1MB, MAX_LINES_PER_FILE=400 │
-│                                                                       │
-│       Parse hunks, ''+line to break V8 sliced string references       │
-│                                                                       │
-└───────────────────────────────────────────────────────────────────────┘
+fetchGitDiff()
+      │
+      ▼
+┌─────────────────────────────────────┐
+│ isInTransientGitState()?            │
+│ • Check .git/MERGE_HEAD             │
+│ • Check .git/REBASE_HEAD            │
+│ • Check .git/CHERRY_PICK_HEAD       │
+│ • Check .git/REVERT_HEAD            │
+└───────┬─────────────────────────────┘
+        │
+    ┌───┴───┐
+    │  Yes  │
+    └───┬───┘
+        ▼
+    ┌────────────────┐
+    │ Return null    │
+    │ (skip diff)    │
+    └────────────────┘
+        │
+    ┌───┴───┐
+    │  No   │
+    └───┬───┘
+        ▼
+┌───────────────────────────────────────┐
+│ git diff --shortstat (O(1) memory)    │
+│ • Check if > MAX_FILES_FOR_DETAILS=500│
+└───────┬───────────────────────────────┘
+        │
+    ┌───┴───┐
+    │  >500 │
+    └───┬───┘
+        ▼
+    ┌────────────────────────────┐
+    │ Return only stats, no      │
+    │ per-file details           │
+    └────────────────────────────┘
+        │
+    ┌───┴───┐
+    │  ≤500 │
+    └───┬───┘
+        ▼
+┌─────────────────────────────────────┐
+│ git diff --numstat                  │
+│ (per-file added/removed lines)      │
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ git ls-files --others --exclude-    │
+│ standard (untracked files)          │
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ Return GitDiffResult:               │
+│ • stats: total files/lines          │
+│ • perFileStats: Map (no hunks yet)  │
+└─────────────────────────────────────┘
+        │
+        ▼
+fetchGitDiffHunks() (on demand)
+      │
+      ▼
+┌─────────────────────────────────────┐
+│ git diff HEAD                       │
+│ • Apply limits:                     │
+│   - MAX_FILES=50                    │
+│   - MAX_DIFF_SIZE=1MB               │
+│   - MAX_LINES_PER_FILE=400          │
+│ • Parse hunks, ''+line to break V8  │
+│   sliced string references          │
+└─────────────────────────────────────┘
+
+失败路径：
+  ├─ Transient Git state → return null
+  ├─ Git command fails → return null/empty
+  ├─ Diff too large → skip hunks
+  └─ Parse fails → return empty Map
 ```
 
 #### 主流程：Worktree 创建
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-git-integration-design.mmd#d004 -->
 ```text
-┌───────────────────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────────┐
-│                                                                       │    │                                                          │
-│                                                                       │    │                        失败路径：                        │
-│                                                                       │    │                                                          │
-│                                                                       │    │              Slug validation fails → throw               │
-│                                                                       │    │                                                          │
-│                                                                       │    │                    Hook fails → throw                    │
-│                                                                       │    │                                                          │
-│ createWorktreeForSession(sessionId, slug, tmuxSessionName?, options?) │    │                 Fetch fails (PR) → throw                 │
-│                                                                       │    │                                                          │
-│                                                                       │    │              git worktree add fails → throw              │
-│                                                                       │    │                                                          │
-│                                                                       │    │     sparse checkout fails → cleanup worktree + throw     │
-│                                                                       │    │                                                          │
-│                                                                       │    │ Any post-setup fails → worktree exists but partial setup │
-│                                                                       │    │                                                          │
-└───────────────────────────────────┬───────────────────────────────────┘    └──────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                       validateWorktreeSlug(slug)                      │
-│                                                                       │
-│                            Check length ≤64                           │
-│                                                                       │
-│                          Check no .. segments                         │
-│                                                                       │
-│                    Check chars: [a-zA-Z0-9._-] only                   │
-│                                                                       │
-│                      Flatten / → + (avoid nested)                     │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                     Check for WorktreeCreate hook                     │
-│                                                                       │
-│                    If exists: run it, return result                   │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│              getOrCreateWorktree(repoRoot, slug, options)             │
-│                                                                       │
-│                          First: try fast path                         │
-│                                                                       │
-│                    Check ~/.claude/worktrees/<slug>                   │
-│                                                                       │
-│                         Read .git pointer file                        │
-│                                                                       │
-│       If exists AND valid: return it (NO fetch, NO worktree add)      │
-│                                                                       │
-│                   Fast path fails: proceed to create                  │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                         Options has prNumber?                         ├──────────────────────────────────┐
-│                                                                       │                                  │
-└───────────────────────────────────┬───────────────────────────────────┘                                  │
-                                    │                                                                      │
-                                    ▼                                                                      ▼
-┌───────────────────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────────┐
-│                                                                       │    │                                                          │
-│                  Yes → git fetch origin pull/<n>/head                 │    │    No → Check if origin/<default> ref exists locally     │
-│                                                                       │    │                                                          │
-│                (with GIT_NO_PROMPT_ENV + stdin=ignore)                │    │            (direct file read, no git command)            │
-│                                                                       │    │                                                          │
-└───────────────────────────────────┬───────────────────────────────────┘    └─────────────────────────────┬────────────────────────────┘
-                                    │                                                                      │
-                                    ▼                                                                      │
-┌───────────────────────────────────────────────────────────────────────┐                                  │
-│                                                                       │                                  │
-│            git worktree add -B worktree-<slug> <path> <ref>           │                                  │
-│                                                                       │                                  │
-│                   -B overwrites existing temp branch                  │◄─────────────────────────────────┘
-│                                                                       │
-│                   Path: ~/.claude/worktrees/<slug>/                   │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                        sparsePaths configured?                        │
-│                                                                       │
-│               git sparse-checkout set --cone -- <paths>               │
-│                                                                       │
-│                           git checkout HEAD                           │
-│                                                                       │
-│            FAILED? git worktree remove --force and rethrow            │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│                       performPostCreationSetup()                      │
-│                                                                       │
-│                        Copy settings.local.json                       │
-│                                                                       │
-│                     Configure core.hooksPath (opt)                    │
-│                                                                       │
-│                           Symlink dirs (opt)                          │
-│                                                                       │
-│                      Copy .worktreeinclude files                      │
-│                                                                       │
-│                     Install attribution hook (opt)                    │
-│                                                                       │
-└───────────────────────────────────┬───────────────────────────────────┘
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│                                                                       │
-│             Save currentWorktreeSession to project config             │
-│                                                                       │
-└───────────────────────────────────────────────────────────────────────┘
+createWorktreeForSession(sessionId, slug, tmuxSessionName?, options?)
+      │
+      ▼
+┌─────────────────────────────────────┐
+│ validateWorktreeSlug(slug)          │
+│ • Check length ≤64                  │
+│ • Check no .. segments              │
+│ • Check chars: [a-zA-Z0-9._-] only  │
+│ • Flatten / → + (avoid nested)      │
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ Check for WorktreeCreate hook       │
+│ • If exists: run it, return result  │
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ getOrCreateWorktree(repoRoot, slug, │
+│   options)                          │
+│ • First: try fast path              │
+│   - Check ~/.claude/worktrees/<slug>│
+│   - Read .git pointer file          │
+│   - If exists AND valid: return it  │
+│     (NO fetch, NO worktree add)     │
+│ • Fast path fails: proceed to create│
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ Options has prNumber?               │
+└───┬─────────────────────────────────┘
+    │
+┌───┴───┐                        ┌───────┴───────┐
+│  Yes  │                        │      No       │
+└───┬───┘                        └───────┬───────┘
+    │                                  │
+    ▼                                  ▼
+┌─────────────────────────────┐  ┌─────────────────────────────┐
+│ git fetch origin pull/<n>/  │  │ Check if origin/<default>   │
+│ head (with GIT_NO_PROMPT_ENV│  │ ref exists locally (direct  │
+│ + stdin=ignore)             │  │ file read, no git command)  │
+└───────────┬─────────────────┘  └───────┬─────────────────────┘
+            │                            │
+            └───────────┬────────────────┘
+                        │
+                        ▼
+┌─────────────────────────────────────┐
+│ git worktree add -B worktree-<slug> │
+│   <path> <ref>                      │
+│ • -B overwrites existing temp branch│
+│ • Path: ~/.claude/worktrees/<slug>/ │
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌──────────────────────────────────────┐
+│ sparsePaths configured?              │
+│ • git sparse-checkout set --cone --  │
+│   <paths>                            │
+│ • git checkout HEAD                  │
+│ • FAILED? git worktree remove --force│
+│   and rethrow                        │
+└───────┬──────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ performPostCreationSetup()          │
+│ • Copy settings.local.json          │
+│ • Configure core.hooksPath (opt)    │
+│ • Symlink dirs (opt)                │
+│ • Copy .worktreeinclude files       │
+│ • Install attribution hook (opt)    │
+└───────┬─────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────┐
+│ Save currentWorktreeSession to      │
+│ project config                      │
+└─────────────────────────────────────┘
+
+失败路径：
+  ├─ Slug validation fails → throw
+  ├─ Hook fails → throw
+  ├─ Fetch fails (PR) → throw
+  ├─ git worktree add fails → throw
+  ├─ sparse checkout fails → cleanup worktree + throw
+  └─ Any post-setup fails → worktree exists but partial setup
 ```
 
 ### 4.9 核心对象生命周期

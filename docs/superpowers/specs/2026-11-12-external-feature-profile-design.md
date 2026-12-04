@@ -139,55 +139,26 @@ External feature profile 的目标是建立可复现的双产品交付链，并�
 
 ### 4.1 入口与公共契约
 
-<!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-external-feature-profile-design.mmd#d001 -->
-```text
-┌──────────────────────────────────────────┐
-│                                          │
-│    coreSchemas.ts / controlSchemas.ts    │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│      scripts/generate-sdk-types.ts       │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│ coreTypes.generated.ts / controlTypes.ts ├──────────────────────┐
-│                                          │                      │
-└─────────────────────┬────────────────────┘                      │
-                      │                                           │
-                      ▼                                           ▼
-┌──────────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                          │    │                                  │
-│         src/entrypoints/cli.tsx          │    │ src/entrypoints/agentSdkTypes.ts │
-│                                          │    │                                  │
-└─────────────────────┬────────────────────┘    └─────────────────┬────────────────┘
-                      │                                           │
-                      ▼                                           │
-┌──────────────────────────────────────────┐                      │
-│                                          │                      │
-│                Bun.build                 │◄─────────────────────┘
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│      dist/main.js     dist/sdk.mjs       │
-│                                          │
-└─────────────────────┬────────────────────┘
-                      │
-                      ▼
-┌──────────────────────────────────────────┐
-│                                          │
-│      tsc declarations → dist/types       │
-│                                          │
-└──────────────────────────────────────────┘
+```
+coreSchemas.ts / controlSchemas.ts
+                │
+                ▼
+     scripts/generate-sdk-types.ts
+                │
+                ▼
+coreTypes.generated.ts / controlTypes.ts
+                │
+        ┌───────┴────────┐
+           ▼                             ▼
+src/entrypoints/cli.tsx  src/entrypoints/agentSdkTypes.ts
+        │                │
+        └──── Bun.build ─┘
+                │
+                ▼
+ dist/main.js     dist/sdk.mjs
+                │
+                ▼
+       tsc declarations → dist/types
 ```
 
 ### 4.2 核心模块职责

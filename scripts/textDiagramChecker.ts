@@ -9,7 +9,6 @@ export type TextDiagramDiagnosticCode =
   | 'BOX_ROW_WIDTH'
   | 'CONNECTOR_COLUMN_MISMATCH'
   | 'TREE_INDENT_MISMATCH'
-  | 'FLOATING_EDGE_LABEL'
   | 'MAX_DIAGRAM_WIDTH'
 
 export interface TextDiagramDiagnostic {
@@ -513,88 +512,9 @@ export function checkTextDiagram(path: string, content: string): TextDiagramDiag
     diagnostics.push(...checkConnectors(path, lines, rectangles.boxes))
     diagnostics.push(...checkFanoutConnections(path, lines, rectangles.boxes))
     diagnostics.push(...checkTreePrefixes(path, lines, rectangles.boxes))
-    diagnostics.push(...checkFloatingLabels(path, lines, rectangles.boxes))
     diagnostics.push(...checkDiagramWidth(path, lines))
   }
   return diagnostics
-}
-
-// 生成式流程图（含 ▼ 等流向箭头）中，除框线和连线外的文本必须落在某个框内部；
-// 否则就是渲染出来的悬浮边标签，视觉上与连线错位。
-// 手绘图的“箭头指向纯文本标签”是合法形态，因此只报告：
-// (a) 混在框线/连线同一行的文本，或 (b) 上下相邻行在同一列都有连线结构的文本。
-const FLOW_ARROW = /[▼▲◄►]/
-const STRUCTURE_OR_SPACE = /[\s┌┐└┘├┤┬┴┼│─▼▲◄►←→↓↑]/
-
-function hasStructureNear(line: DisplayLine | undefined, start: number, end: number): boolean {
-  if (!line) return false
-  return [...line.cells.entries()].some(([column, segment]) =>
-    column >= start - 1 && column <= end + 1 && segment.trim() !== '')
-}
-
-export function checkFloatingLabels(
-  path: string,
-  lines: DisplayLine[],
-  boxes: Box[],
-): TextDiagramDiagnostic[] {
-  if (boxes.length === 0) return []
-  if (!lines.some(line => FLOW_ARROW.test(line.text))) return []
-  const diagnostics: TextDiagramDiagnostic[] = []
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]
-    if (!line.text.trim() || line.text.includes('\t')) continue
-    if (diagnostics.some(diagnostic => diagnostic.line === line.number)) continue
-    let runStart: number | undefined
-    let runEnd = 0
-    let rowHasStructure = false
-    let reported = false
-    const flush = () => {
-      if (runStart === undefined) return
-      const inside = boxes.some(box =>
-        box.top.index < index && index < box.bottom.index
-        && runStart! > box.top.left && runEnd < box.top.right)
-      const previous = previousNonBlank(lines, index)
-      const next = nextNonBlank(lines, index)
-      const midRoute = hasStructureNear(previous, runStart, runEnd)
-        && hasStructureNear(next, runStart, runEnd)
-      if (!inside && !reported && (rowHasStructure || midRoute)) {
-        reported = true
-        diagnostics.push({
-          path, line: line.number, code: 'FLOATING_EDGE_LABEL',
-          message: 'flow diagram text is outside every box (floating edge label)',
-        })
-      }
-      runStart = undefined
-    }
-    for (const [column, segment] of [...line.cells.entries()].sort((a, b) => a[0] - b[0])) {
-      const isText = !STRUCTURE_OR_SPACE.test(segment)
-      if (isText && runStart === undefined) {
-        runStart = column
-        runEnd = column + stringWidth(segment) - 1
-      } else if (isText) {
-        runEnd = column + stringWidth(segment) - 1
-      } else {
-        if (segment.trim() !== '') rowHasStructure = true
-        flush()
-      }
-    }
-    flush()
-  }
-  return diagnostics
-}
-
-function previousNonBlank(lines: DisplayLine[], index: number): DisplayLine | undefined {
-  for (let i = index - 1; i >= 0; i--) {
-    if (lines[i].text.trim()) return lines[i]
-  }
-  return undefined
-}
-
-function nextNonBlank(lines: DisplayLine[], index: number): DisplayLine | undefined {
-  for (let i = index + 1; i < lines.length; i++) {
-    if (lines[i].text.trim()) return lines[i]
-  }
-  return undefined
 }
 
 // 文本图整体显示宽度上限：超宽图在终端会折行，失去对齐意义。

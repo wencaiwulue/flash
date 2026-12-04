@@ -100,68 +100,18 @@ macOS 使用已安装 Google Chrome 的实际 executable path，不依赖 Playwr
 
 ## 4. 状态机
 
-<!-- text-diagram: docs/diagrams/external-stubs/contracts/open-chrome.mmd#d001 -->
 ```text
-┌──────────────────────────────────────┐
-│                                      │
-│               disabled               │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│   user enables --chrome or /chrome   │
-│                                      │
-└───────────────────┬──────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│                                      │
-│      endpoint/profile preflight      ├──────────────────────┐
-│                                      │                      │
-└───────────────────┬──────────────────┘                      │
-                    │                                         │
-                    ▼                                         ▼
-┌──────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                      │    │                                  │
-│               valid →                │    │ invalid/non-loopback/no Chrome → │
-│                                      │◄─┐ │                                  │
-│            connecting CDP            │  │ │      failed（无浏览器回退）      │
-│                                      │  │ │                                  │
-└───────────────────┬──────────────────┘  │ └──────────────────────────────────┘
-                    │                     │
-                    ▼                     │
-┌──────────────────────────────────────┐  │
-│                                      │  │
-│  attached/default-context-restored   │  │
-│                                      │  │
-└───────────────────┬──────────────────┘  │
-                    │                     │
-                    ▼                     │
-┌──────────────────────────────────────┐  │
-│                                      │  │
-│      list existing tabs → ready      │  │
-│                                      │  │
-└───────────────────┬──────────────────┘  │
-                    │                     │
-                    ▼                     │
-┌──────────────────────────────────────┐  │
-│                                      │  │
-│       tool call active ⇄ ready       ├──┼───────────────────┐
-│                                      │  │                   │
-└───────────────────┬──────────────────┘  │                   │
-                    │                     │                   │
-                    ▼                     │                   ▼
-┌──────────────────────────────────────┐  │ ┌──────────────────────────────────┐
-│                                      │  │ │                                  │
-│   CDP disconnected → disconnected    │  │ │                                  │
-│                                      │  │ │ MCP close/disconnect → detached  │
-│        （保留 profile/tabs）         ├──┘ │                                  │
-│                                      │    │      （不销毁默认 context）      │
-│ 用户 reconnect → 重新 connecting CDP │    │                                  │
-│                                      │    │                                  │
-└──────────────────────────────────────┘    └──────────────────────────────────┘
+disabled
+  → user enables --chrome or /chrome
+  → endpoint/profile preflight
+       ├─ invalid/non-loopback/no Chrome → failed（无浏览器回退）
+       └─ valid → connecting CDP
+            → attached/default-context-restored
+            → list existing tabs → ready
+            → tool call active ⇄ ready
+            → CDP disconnected → disconnected（保留 profile/tabs）
+                 → 用户 reconnect → connecting
+            → MCP close/disconnect → detached（不销毁默认 context）
 ```
 
 isolated WebBrowser 有独立状态 `unstarted → launching → ready → closed`；其 `browser_close` 可以销毁 isolated context。两个状态机、client cache 和关闭函数不得共享。

@@ -1,7 +1,0 @@
-%% @diagram d001
-flowchart TD
-  R["Repository root"] --> S["src/<br/>- entrypoints/ # CLI and Agent SDK entrypoints<br/>- tools/ # Built-in agent tools<br/>- commands/ # Slash command implementations<br/>- components/ # React/Ink terminal UI components<br/>- services/ # API, MCP, authentication, and integrations<br/>- utils/ # Query, session, permission, and shared utilities<br/>- ... # Additional UI and runtime subsystems"]
-  S --> SC["scripts/ # Build, test, SDK, release, and live-validation scripts"]
-  SC --> TS["tests/ # Test suite"]
-  TS --> F["fixtures/ # Test fixtures"]
-  F --> D["docs/ # User, maintainer, design, and verification documents"]

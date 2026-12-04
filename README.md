@@ -162,62 +162,19 @@ See [Architecture](https://github.com/wencaiwulue/flash/blob/main/docs/ARCHITECT
 
 ## Repository Layout
 
-<!-- text-diagram: docs/diagrams/README.mmd#d001 -->
 ```text
-┌───────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│                          Repository root                          │
-│                                                                   │
-└─────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
-┌───────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│                                src/                               │
-│                                                                   │
-│           - entrypoints/ # CLI and Agent SDK entrypoints          │
-│                                                                   │
-│                  - tools/ # Built-in agent tools                  │
-│                                                                   │
-│            - commands/ # Slash command implementations            │
-│                                                                   │
-│          - components/ # React/Ink terminal UI components         │
-│                                                                   │
-│      - services/ # API, MCP, authentication, and integrations     │
-│                                                                   │
-│    - utils/ # Query, session, permission, and shared utilities    │
-│                                                                   │
-│            - ... # Additional UI and runtime subsystems           │
-│                                                                   │
-└─────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
-┌───────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│ scripts/ # Build, test, SDK, release, and live-validation scripts │
-│                                                                   │
-└─────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
-┌───────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│                        tests/ # Test suite                        │
-│                                                                   │
-└─────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
-┌───────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│                     fixtures/ # Test fixtures                     │
-│                                                                   │
-└─────────────────────────────────┬─────────────────────────────────┘
-                                  │
-                                  ▼
-┌───────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│    docs/ # User, maintainer, design, and verification documents   │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
+src/
+├── entrypoints/       # CLI and Agent SDK entrypoints
+├── tools/             # Built-in agent tools
+├── commands/          # Slash command implementations
+├── components/        # React/Ink terminal UI components
+├── services/          # API, MCP, authentication, and integrations
+├── utils/             # Query, session, permission, and shared utilities
+└── ...                # Additional UI and runtime subsystems
+scripts/               # Build, test, SDK, release, and live-validation scripts
+tests/                 # Test suite
+fixtures/              # Test fixtures
+docs/                  # User, maintainer, design, and verification documents
 ```
 
 The CLI and SDK share the query engine, tool pool, permission system, and application state while exposing different entrypoints. See [Architecture](https://github.com/wencaiwulue/flash/blob/main/docs/ARCHITECTURE.md) for the complete query and state flow.

@@ -220,35 +220,12 @@ worker 子进程只继承本地模型所需的白名单环境，显式删除 `OP
 
 ## 5. 状态机与 lease 恢复
 
-<!-- text-diagram: docs/diagrams/external-stubs/contracts/open-runner-v1.mmd#d001 -->
 ```text
-┌────────┐    ┌────────┐    ┌───────────────────────┐    ┌───────────────────────────┐
-│        │    │        │    │                       │    │                           │
-│ queued ├───►│ leased ├───►│        running        ├──┬►│         succeeded         │
-│        │    │        │    │                       │  │ │                           │
-└────────┘    └────┬───┘    └───────────┬───────────┘  │ └───────────────────────────┘
-     ▲             │                    │              │
-     │             │                    ├──────────────┤
-     └─────────────┼───┐    ┌───────────────────────┐  │ ┌───────────────────────────┐
-                   │   │    │           ┴           │  │ │                           │
-                   │   │    │       retry_wait      │  │ │           failed          │
-                   │   │    │                       │  │ │                           │
-                   │   │    │ （事件 retry_wait，或 │  │ │         - 运行失败        │
-                   └───┴───►┤                       ├──┼►│                           │
-                            │   lease expired 且有  │  │ │     - lease expired 且    │
-                            │                       │  │ │                           │
-                            │     剩余 attempt）    │  │ │        无剩余 attempt     │
-                            │                       │  │ │                           │
-                            └───────────┬───────────┘  │ └───────────────────────────┘
-                                        │              │
-                                        │              │
-                                        │              │ ┌───────────────────────────┐
-                                        │              │ │                           │
-                                        │              │ │         cancelled         │
-                                        └──────────────┴►│                           │
-                                                         │ （事件 cancel_requested） │
-                                                         │                           │
-                                                         └───────────────────────────┘
+queued → leased → running → succeeded|failed|cancelled
+   ↑       │        ├→ retry_wait ───────────────┘
+   │       │        └→ cancel_requested → cancelled
+   └───────┴─ lease expired → retry_wait（有剩余 attempt）
+                             或 failed（无剩余 attempt）
 ```
 
 lease 默认 30 秒、heartbeat 10 秒。server 用单调时钟计算本进程超时，同时持久化 wall-clock deadline 供重启恢复。重启后不立即重分未过期 lease；到期才按剩余 attempt 进入 retry_wait/failed。retry_wait 使用确定性的 `next_attempt_at`，避免多 worker 同时惊群。
