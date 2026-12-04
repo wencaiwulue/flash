@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   loadCompatibilityMatrix,
@@ -48,6 +49,9 @@ export function runRoadmapCli(
     diagnostics.push({ code: 'empty-roadmap-fragment', message: `${fragment} has no audited entries` })
   }
   if (!fragment) {
+    if (!existsSync(resolve(fixtureDir, 'implementation-roadmap.origin.json'))) {
+      diagnostics.push({ code: 'missing-original-gap-origin', message: 'implementation-roadmap.origin.json is missing' })
+    }
     diagnostics.push(...validatePersistedRoadmap(fixtureDir, entries, originalGapIds))
   }
   for (const diagnostic of diagnostics) {

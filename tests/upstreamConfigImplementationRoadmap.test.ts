@@ -311,8 +311,9 @@ describe('roadmap CLI and persistence', () => {
 
   test('validates the persisted artifact in full mode and detects deletion or staleness', () => {
     const root = cliFixture()
+    const errors: string[] = []
     spyOn(console, 'log').mockImplementation(() => {})
-    spyOn(console, 'error').mockImplementation(() => {})
+    spyOn(console, 'error').mockImplementation((value) => { errors.push(String(value)) })
     try {
       expect(runRoadmapCli(['--write'], root, 2)).toBe(0)
       expect(runRoadmapCli([], root, 2)).toBe(0)
@@ -323,6 +324,11 @@ describe('roadmap CLI and persistence', () => {
       artifact.entries[0].id = 'env:STALE'
       writeFileSync(join(root, 'implementation-roadmap.yaml'), JSON.stringify(artifact))
       expect(runRoadmapCli([], root, 2)).toBe(1)
+      expect(runRoadmapCli(['--write'], root, 2)).toBe(0)
+      artifact.originalGapIds = ['env:WRONG']
+      writeFileSync(join(root, 'implementation-roadmap.yaml'), JSON.stringify(artifact))
+      expect(runRoadmapCli([], root, 2)).toBe(1)
+      expect(errors.join('\n')).toContain('stale-original-gap-ids')
     } finally {
       mock.restore()
       rmSync(root, { recursive: true, force: true })
@@ -339,8 +345,9 @@ describe('roadmap CLI and persistence', () => {
       expect(logs).toEqual([])
       expect(runRoadmapCli(['--fragment', 'WP1'], root, 2)).toBe(0)
       expect(runRoadmapCli(['--fragment', 'WP2'], root, 2)).toBe(1)
-      expect(() => runRoadmapCli(['--fragment'], root, 2)).toThrow('--fragment requires')
+      expect(() => runRoadmapCli(['--write', '--fragment'], root, 2)).toThrow('--fragment requires')
       expect(existsSync(join(root, 'implementation-roadmap.yaml'))).toBe(false)
+      expect(existsSync(join(root, 'implementation-roadmap.origin.json'))).toBe(false)
     } finally {
       mock.restore()
       rmSync(root, { recursive: true, force: true })

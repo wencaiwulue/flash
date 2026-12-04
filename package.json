@@ -21,7 +21,7 @@
     "build:binary": "bun scripts/build-binary.ts",
     "build:types": "tsc --emitDeclarationOnly --noEmit false --outDir dist/types",
     "generate:sdk-types": "bun scripts/generate-sdk-types.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.upstream-roadmap.json",
     "test": "bun scripts/test.ts",
     "test:integration": "bun scripts/test-integration.ts"
   },

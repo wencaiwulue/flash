@@ -97,11 +97,11 @@ export function loadOriginalGapIds(
   fixtureDir: string,
   matrix: CompatibilityMatrix,
 ): string[] {
-  const path = join(fixtureDir, 'implementation-roadmap.yaml')
+  const path = join(fixtureDir, 'implementation-roadmap.origin.json')
   if (existsSync(path)) {
     const existing = parse(readFileSync(path, 'utf8'))
     if (!Array.isArray(existing?.originalGapIds) || !existing.originalGapIds.every((id: unknown) => typeof id === 'string')) {
-      throw new Error('implementation-roadmap.yaml has an invalid originalGapIds array')
+      throw new Error('implementation-roadmap.origin.json has an invalid originalGapIds array')
     }
     return [...existing.originalGapIds].sort()
   }
@@ -133,6 +133,18 @@ export function writeImplementationRoadmap(
   entries: RoadmapEntryInput[],
   originalGapIds: string[],
 ): void {
+  const originPath = join(fixtureDir, 'implementation-roadmap.origin.json')
+  if (existsSync(originPath)) {
+    const frozen = loadOriginalGapIds(fixtureDir, { schemaVersion: 1, baseline: '2.1.311', entries: [] })
+    if (!isDeepStrictEqual(frozen, [...originalGapIds].sort())) {
+      throw new Error('originalGapIds differ from implementation-roadmap.origin.json')
+    }
+  } else {
+    writeFileSync(originPath, `${JSON.stringify({
+      baseline: '2.1.311',
+      originalGapIds: [...originalGapIds].sort(),
+    }, null, 2)}\n`)
+  }
   writeFileSync(
     join(fixtureDir, 'implementation-roadmap.yaml'),
     stringify(implementationRoadmapObject(entries, originalGapIds), { lineWidth: 0 }),
