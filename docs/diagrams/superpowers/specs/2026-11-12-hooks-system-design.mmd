@@ -1,102 +1,53 @@
 %% @diagram d001
 flowchart TD
-  LOOP["flash 主事件循环"] --> TP["HOOK TRIGGER POINTS<br/>pre-tool-use / post-tool-use / post-tool-use-failure<br/>permission-denied / permission-request<br/>session-start / session-end / setup<br/>user-prompt-submit / instructions-loaded<br/>subagent-start / subagent-stop / teammate-idle<br/>task-created / task-completed / elicitation<br/>file-changed / cwd-changed / config-change<br/>notification / stop / stop-failure / pre-compact / post-compact"]
-  TP --> LC["loadHooksConfig()<br/>(settings + plugins + session + managed hooks)"]
-  LC --> GM["getMatchingHooks()<br/>event match<br/>tool/agent/notify matcher<br/>if condition eval<br/>dedupe (source + payload)<br/>filter HTTP (session-start/setup)"]
-  GM --> SK{"shouldSkipHookDueToTrust()?"}
-  SK -->|Yes| SKIP["[skip]"]
-  SK -->|No| PA["Promise.allSettled()<br/>execute all hooks in parallel"]
-  PA --> CH["Command Hook<br/>execCommand()<br/>shellCommand"]
-  PA --> HH["HTTP Hook<br/>execHttp()<br/>SSRFG guarded"]
-  PA --> PH["Prompt Hook<br/>execPrompt()<br/>small model"]
-  HH --> AR{"首行 {'async':true}?"}
-  AR -->|Yes| AR1["Async Registry<br/>register hook<br/>add to Map()"]
-  AR -->|No| SR["Sync resolve<br/>parse output<br/>exit code 0/1/2"]
-  AR1 --> AH["Agent Hook<br/>execAgent()"]
-  CH --> AGG["aggregate results<br/>blocking error first<br/>permission: deny>ask>allow<br/>merge system messages<br/>merge additional context"]
+  LOOP["flash 主事件循环"] --> TP["HOOK TRIGGER POINTS：<br/>- pre-tool-use / post-tool-use /<br/>　post-tool-use-failure<br/>- permission-denied / permission-request<br/>- session-start / session-end / setup<br/>- user-prompt-submit / instructions-loaded<br/>- subagent-start / subagent-stop /<br/>　teammate-idle<br/>- task-created / task-completed /<br/>　elicitation<br/>- file-changed / cwd-changed /<br/>　config-change<br/>- notification / stop / stop-failure /<br/>　pre-compact / post-compact"]
+  TP --> LC["loadHooksConfig()<br/>(settings + plugins + session<br/>　+ managed hooks)"]
+  LC --> GM["getMatchingHooks()：<br/>- event match<br/>- tool/agent/notify matcher<br/>- if condition eval<br/>- dedupe (source + payload)<br/>- filter HTTP (session-start/setup)"]
+  GM --> SK["shouldSkipHookDueToTrust()?"]
+  SK --> PA["No → Promise.allSettled()：<br/>　execute all hooks in parallel"]
+  SK --> SKIP["Yes → [skip]"]
+  PA --> CH["Command Hook：<br/>execCommand()<br/>shellCommand"]
+  PA --> HH["HTTP Hook：execHttp()（SSRFG guarded）：<br/>- 首行 {'async':true}?<br/>　- Yes → Async Registry：<br/>　　register hook，add to Map()<br/>　　→ Agent Hook：execAgent()<br/>　- No → Sync resolve：<br/>　　parse output，exit code 0/1/2"]
+  PA --> PH["Prompt Hook：<br/>execPrompt()<br/>small model"]
+  CH --> AGG["aggregate results：<br/>- blocking error first<br/>- permission: deny、ask、allow<br/>- merge system messages<br/>- merge additional context"]
+  HH --> AGG
   PH --> AGG
-  SR --> AGG
-  AH --> AGG
   AGG --> EMIT["emitHookResponse()<br/>(notify listeners)"]
-  SO["STATE OWNERSHIP:<br/>hooks.ts: no module state (pure functions)<br/>AsyncHookRegistry.ts: pendingHooks (Map<processId, PendingAsyncHook>)<br/>shellCommand.ts: ChildProcess, stdout/stderr buffers"]
+  EMIT --> SO["STATE OWNERSHIP：<br/>- hooks.ts：no module state<br/>　(pure functions)<br/>- AsyncHookRegistry.ts：<br/>　pendingHooks<br/>　（Map of processId<br/>　　→ PendingAsyncHook）<br/>- shellCommand.ts：<br/>　ChildProcess, stdout/stderr buffers"]
 
 %% @diagram d002
-flowchart LR
-  T1["Command Hook Execution (Main + Failure + Async)"]
-  T1 --> A1["execCommandHook(hook, event, name, jsonInput, signal, ...)"]
-  A1 --> A2["check pluginRoot exists"]
-  A2 -->|not exists| A2E["throw Error (exit code 2 not triggered)"]
-  A2 --> A3["select shell: hook.shell → DEFAULT_HOOK_SHELL → bash"]
-  A3 --> A4{"Windows + bash?"}
-  A4 -->|Yes| A5["findGitBashPath()"]
-  A5 -->|not found| A5E["throw Error"]
-  A5 --> A6["convert Windows path → POSIX<br/>auto-prepend 'bash ' to .sh files"]
-  A4 -->|No| A7["setup env vars: CLAUDE_PROJECT_DIR, CLAUDE_PLUGIN_ROOT, CLAUDE_ENV_FILE"]
-  A6 --> A7
-  A7 --> A8["interpolate ${CLAUDE_PLUGIN_ROOT}, ${user_config.X}"]
-  A8 --> A9["spawn child process (shell=true, windowsHide=true on Windows)"]
-  A9 -->|SPAWN FAILS (ENOENT, EACCES)| A9E["return { status: 1 (non-blocking), error }"]
-  A9 --> A10["write jsonInput + '\n' to stdin"]
-  A10 -->|EPIPE: child exited early| A10E["return { status: 1 (non-blocking) }"]
-  A10 --> A11{"check config.async || config.asyncRewake"}
-  A11 -->|Yes| A12["executeInBackground()"]
-  A12 --> A13["asyncRewake=true: skip background(), keep in memory"]
-  A12 --> A14["async=true: call shellCommand.background(), register to AsyncHookRegistry"]
-  A13 --> A15["return early with { backgrounded: true }"]
-  A14 --> A15
-  A11 -->|No| A16["collect stdout/stderr (data events)"]
-  A16 --> A17{"check FIRST LINE of stdout"}
-  A17 -->|starts with {'async':true}| A18["executeInBackground() → same as above"]
-  A17 -->|其他| A19["check for prompt requests (requestPrompt callback provided)<br/>lines with {'prompt':'id','message':'...','options':[...]<br/>→ strip from stdout, show prompt, write response to stdin"]
-  A19 --> A20["wait for 'close' event"]
-  A20 -->|signal aborted during execution| A20E["shellCommand.kill()<br/>return { aborted: true, status: 1 }"]
-  A20 --> A21["parse stdout:"]
-  A21 --> A22{"is valid JSON?"}
-  A22 -->|Yes| A23["Zod validate HookOutput"]
-  A23 -->|success| A24["merge"]
-  A23 -->|fail| A25["treat as plain text"]
-  A22 -->|No| A25
-  A25 --> A26["interpret exit code:<br/>0 → success<br/>1 → non-blocking error (show, continue)<br/>2 → blocking error (stop main flow)"]
-  A24 --> A27["return { stdout, stderr, output, status, aborted? }"]
-  A26 --> A27
-  T2["HTTP Hook Execution (Main + Failure + SSRF)"]
+flowchart TD
+  T1["Command Hook Execution<br/>(Main + Failure + Async)"] --> A1["execCommandHook(hook, event, name,<br/>jsonInput, signal, ...)"]
+  A1 --> A2["check pluginRoot exists：<br/>- not exists → throw Error<br/>　(exit code 2 not triggered)"]
+  A2 --> A3["select shell：<br/>- hook.shell → DEFAULT_HOOK_SHELL → bash<br/>- Windows + bash? Yes：<br/>　- findGitBashPath()（not found → throw）<br/>　- convert Windows path → POSIX<br/>　　auto-prepend 'bash ' to .sh files"]
+  A3 --> A7["setup env vars：<br/>CLAUDE_PROJECT_DIR, CLAUDE_PLUGIN_ROOT,<br/>CLAUDE_ENV_FILE"]
+  A7 --> A8["interpolate ${CLAUDE_PLUGIN_ROOT},<br/>${user_config.X}"]
+  A8 --> A9["spawn child process<br/>(shell=true, windowsHide=true on Windows)：<br/>- SPAWN FAILS (ENOENT, EACCES) →<br/>　return { status: 1 (non-blocking), error }"]
+  A9 --> A10["write jsonInput + newline to stdin：<br/>- EPIPE：child exited early →<br/>　return { status: 1 (non-blocking) }"]
+  A10 --> A11["check config.async || config.asyncRewake：<br/>- Yes → executeInBackground()：<br/>　- asyncRewake=true：skip background()，<br/>　　keep in memory<br/>　- async=true：call shellCommand.background()，<br/>　　register to AsyncHookRegistry<br/>　- return early { backgrounded: true }<br/>- No → collect stdout/stderr (data events)"]
+  A11 --> A17["check FIRST LINE of stdout：<br/>- starts with {'async':true} →<br/>　executeInBackground()（same as above）<br/>- 其他 → check for prompt requests<br/>　(requestPrompt callback provided)：<br/>　- lines with {'prompt':'id',<br/>　　'message':'...','options':[...]<br/>　- strip from stdout, show prompt,<br/>　　write response to stdin"]
+  A17 --> A20["wait for 'close' event：<br/>- signal aborted during execution →<br/>　shellCommand.kill()<br/>　return { aborted: true, status: 1 }"]
+  A20 --> A21["parse stdout，is valid JSON?：<br/>- Yes → Zod validate HookOutput：<br/>　- success → merge<br/>　- fail → treat as plain text<br/>- No → treat as plain text"]
+  A21 --> A26["interpret exit code：<br/>- 0 → success<br/>- 1 → non-blocking error (show, continue)<br/>- 2 → blocking error (stop main flow)"]
+  A26 --> A27["return { stdout, stderr, output,<br/>status, aborted? }"]
+  A27 --> T2["HTTP Hook Execution<br/>(Main + Failure + SSRF)"]
   T2 --> B1["execHttpHook(hook, event, jsonInput, signal?)"]
-  B1 --> B2["check getHttpHookPolicy()"]
-  B2 --> B3{"allowedUrls defined?"}
-  B3 -->|Yes| B4{"urlMatchesPattern(hook.url, allowedUrls)?"}
-  B4 -->|No| B4E["return { ok: false, error }"]
-  B4 -->|Yes| B5["proceed"]
-  B3 -->|No| B5
-  B5 --> B6["interpolate headers:<br/>for each header value:<br/>${VAR} or $VAR → process.env[VAR], only if VAR in<br/>(hook.allowedEnvVars ∩ policy.allowedEnvVars)<br/>else → ''"]
-  B6 --> B7["sanitize header values (remove CR, LF, NUL)"]
-  B7 --> B8{"check SandboxManager enabled?"}
-  B8 -->|Yes| B9["use sandbox proxy<br/>SSRF protection via sandbox network rules"]
-  B8 -->|No| B10["setup axios options:<br/>method: POST<br/>url: hook.url<br/>headers: { 'Content-Type': 'application/json', ... }<br/>data: jsonInput (string)<br/>timeout: hook.timeout → DEFAULT_HTTP_HOOK_TIMEOUT_MS<br/>maxRedirects: 0 (no redirects)<br/>signal: createCombinedAbortSignal(signal, { timeoutMs })<br/>lookup: ssrfGuardedLookup() (non-sandbox mode only)"]
-  B10 --> B11["ssrfGuardedLookup() resolves domain → checks IP<br/>private IP (RFC 1918, RFC 4193)? → reject<br/>link-local (169.254.0.0/16)? → reject<br/>localhost/127.0.0.1? → allow (exception)<br/>public IP → allow"]
-  B9 --> B12["send request"]
-  B10 --> B12
-  B12 -->|network error / timeout / aborted| B12E["return { ok: false, error, aborted? }"]
-  B12 -->|response received (any status code 2xx/3xx/4xx/5xx)| B13["return {<br/>ok: status ∈ 200-299,<br/>statusCode,<br/>body: response.data,<br/>error?: message,<br/>aborted? }"]
-  T3["Async Hook Registry Flow (Check + Finalize)"]
-  T3 --> C1["Main Loop periodically calls checkForAsyncHookResponses()"]
-  C1 --> C2["snapshot pendingHooks (avoid concurrent modification issues)"]
-  C2 --> C3["for each pending hook:"]
-  C3 -->|no shellCommand?| C4["remove from pendingHooks"]
-  C3 -->|shellCommand status killed?| C4
-  C3 -->|not completed?| C5["skip (wait)"]
-  C3 -->|response already sent?| C4
-  C3 -->|stdout empty?| C4
-  C3 -->|has output, not sent yet| C6["parse stdout (skip first line if {'async':true})"]
-  C6 --> C7["emitHookResponse()"]
+  B1 --> B2["check getHttpHookPolicy()：<br/>allowedUrls defined?<br/>- Yes：urlMatchesPattern(hook.url, allowedUrls)?<br/>　- No → return { ok: false, error }<br/>　- Yes → proceed<br/>- No → proceed"]
+  B2 --> B6["interpolate headers：<br/>- for each header value：<br/>　${VAR} or $VAR → process.env[VAR]，<br/>　only if VAR in<br/>　(hook.allowedEnvVars ∩<br/>　　policy.allowedEnvVars)<br/>　else → ''"]
+  B6 --> B7["sanitize header values<br/>(remove CR, LF, NUL)"]
+  B7 --> B8["check SandboxManager enabled?：<br/>- Yes → use sandbox proxy<br/>　（SSRF protection via sandbox<br/>　　network rules）<br/>- No → setup axios options：<br/>　- method: POST，url: hook.url<br/>　- headers：Content-Type<br/>　　 application/json 等<br/>　- data: jsonInput (string)<br/>　- timeout: hook.timeout →<br/>　　 DEFAULT_HTTP_HOOK_TIMEOUT_MS<br/>　- maxRedirects: 0 (no redirects)<br/>　- signal: createCombinedAbortSignal<br/>　　 (signal, { timeoutMs })<br/>　- lookup: ssrfGuardedLookup()<br/>　　 (non-sandbox mode only)"]
+  B8 --> B11["ssrfGuardedLookup() resolves domain<br/>→ checks IP：<br/>- private IP (RFC 1918, RFC 4193)<br/>　→ reject<br/>- link-local (169.254.0.0/16) → reject<br/>- localhost/127.0.0.1<br/>　→ allow (exception)<br/>- public IP → allow"]
+  B11 --> B12["send request：<br/>- network error / timeout / aborted →<br/>　return { ok: false, error, aborted? }<br/>- response received (any status code<br/>　2xx/3xx/4xx/5xx) →<br/>　return { ok: status ∈ 200-299,<br/>　　statusCode, body: response.data,<br/>　　error?: message, aborted? }"]
+  B12 --> T3["Async Hook Registry Flow<br/>(Check + Finalize)"]
+  T3 --> C1["Main Loop periodically calls<br/>checkForAsyncHookResponses()"]
+  C1 --> C2["snapshot pendingHooks<br/>(avoid concurrent modification issues)"]
+  C2 --> C3["for each pending hook：<br/>- no shellCommand? → remove from pendingHooks<br/>- shellCommand status killed? → remove<br/>- not completed? → skip (wait)<br/>- response already sent? → remove<br/>- stdout empty? → remove<br/>- has output, not sent yet →<br/>　parse stdout<br/>　(skip first line if {'async':true})"]
+  C3 --> C7["emitHookResponse()"]
   C7 --> C8["mark as responseAttachmentSent: true"]
   C8 --> C9["collect to result array"]
   C9 --> C10["remove from pendingHooks"]
   C10 --> C11["return [async responses]"]
-  C11 --> C12["Session End: finalizePendingAsyncHooks() called"]
-  C12 --> C13["for each pending hook:"]
-  C13 -->|completed| C14["emit response"]
-  C13 -->|not killed| C15["shellCommand.kill()<br/>emit as cancelled"]
-  C12 --> C16["pendingHooks.clear()"]
+  C11 --> C12["Session End：<br/>finalizePendingAsyncHooks() called：<br/>- for each pending hook：<br/>　- completed → emit response<br/>　- not killed → shellCommand.kill()，<br/>　　emit as cancelled<br/>- pendingHooks.clear()"]
 
 %% @diagram d003
 flowchart TD
@@ -183,9 +134,9 @@ flowchart TD
 
 %% @diagram d014
 flowchart TD
-  A["DNS 解析<br/>调用 dns.lookup(hostname)<br/>获取 IP 地址 (A/AAAA 记录)"] --> B["IP 检查<br/>IPv4:<br/>127.0.0.0/8 → 允许 (loopback)<br/>10.0.0.0/8 → 拒绝<br/>172.16.0.0/12 → 拒绝<br/>192.168.0.0/16 → 拒绝<br/>169.254.0.0/16 → 拒绝<br/>IPv6:<br/>::1 → 允许 (loopback)<br/>fd00::/8 → 拒绝 (ULA)<br/>fe80::/10 → 拒绝 (link-local)<br/>其他 → 允许 (公网 IP)"]
-  B -->|允许路径| C["callback(null, address, family)"]
-  B -->|拒绝路径| D["callback(Error('SSRF protection: ...'))"]
+  A["DNS 解析<br/>调用 dns.lookup(hostname)<br/>获取 IP 地址 (A/AAAA 记录)"] --> B["IP 检查：<br/>- IPv4：<br/>　- 127.0.0.0/8 → 允许 (loopback)<br/>　- 10.0.0.0/8 → 拒绝<br/>　- 172.16.0.0/12 → 拒绝<br/>　- 192.168.0.0/16 → 拒绝<br/>　- 169.254.0.0/16 → 拒绝<br/>- IPv6：<br/>　- ::1 → 允许 (loopback)<br/>　- fd00::/8 → 拒绝 (ULA)<br/>　- fe80::/10 → 拒绝 (link-local)<br/>- 其他 → 允许 (公网 IP)"]
+  B --> C["允许路径 →<br/>callback(null, address, family)"]
+  B --> D["拒绝路径 →<br/>callback(Error('SSRF protection: ...'))"]
 
 %% @diagram d015
 flowchart TD
