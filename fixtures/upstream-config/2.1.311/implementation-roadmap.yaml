@@ -622,6 +622,17 @@ originalGapIds:
   - setting:worktree.location
   - setting:wslInheritsWindowsSettings
 entries:
+  - id: env:CLAUDE_CODE_PROJECT_DIR_NAME
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - project-dir-name-success
+      - config-storage-success
+      - invalid-value-failure
+      - path-collision-failure
+    externalEvidence: none
+    owningSpec: upstream-settings-runtime
   - id: env:CLAUDE_CONFIG_DIR
     workPackage: WP1
     capability: present
@@ -636,25 +647,29 @@ entries:
     owningSpec: upstream-settings-runtime
   - id: env:CLAUDE_ENV_FILE
     workPackage: WP1
-    capability: present
+    capability: partial
     consumers:
       - src/utils/sessionEnvironment.ts
       - src/utils/hooks.ts
+      - src/utils/shell/bashProvider.ts
+      - src/utils/shell/powershellProvider.ts
     acceptanceScenarios:
       - env-file-load-success
       - hook-env-propagation-success
+      - powershell-propagation-success
       - missing-file-failure
       - malformed-env-failure
     externalEvidence: none
     owningSpec: upstream-settings-runtime
   - id: setting:env
     workPackage: WP1
-    capability: present
+    capability: partial
     consumers:
       - src/utils/managedEnv.ts
       - src/utils/caCertsConfig.ts
     acceptanceScenarios:
       - settings-env-success
+      - source-precedence-success
       - disabled-source-isolation-success
       - managed-corrupt-failure
       - write-failure-rollback
@@ -669,7 +684,7 @@ entries:
       - runtime-consumer-success
       - invalid-value-failure
       - managed-corrupt-failure
-    externalEvidence: none
+    externalEvidence: live-required
     owningSpec: upstream-settings-runtime
   - id: setting:parentSettingsBehavior
     workPackage: WP1
@@ -681,4 +696,48 @@ entries:
       - invalid-value-failure
       - managed-corrupt-failure
     externalEvidence: none
+    owningSpec: upstream-settings-runtime
+  - id: setting:policyHelper
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - policy-helper-success
+      - source-precedence-success
+      - invalid-value-failure
+      - managed-fetch-failure
+    externalEvidence: live-required
+    owningSpec: upstream-settings-runtime
+  - id: setting:policyHelper.path
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - policy-helper-success
+      - source-precedence-success
+      - invalid-path-failure
+      - managed-fetch-failure
+    externalEvidence: live-required
+    owningSpec: upstream-settings-runtime
+  - id: setting:policyHelper.refreshIntervalMs
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - policy-refresh-success
+      - source-precedence-success
+      - invalid-value-failure
+      - helper-timeout-failure
+    externalEvidence: live-required
+    owningSpec: upstream-settings-runtime
+  - id: setting:policyHelper.timeoutMs
+    workPackage: WP1
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - policy-helper-success
+      - source-precedence-success
+      - invalid-value-failure
+      - helper-timeout-failure
+    externalEvidence: live-required
     owningSpec: upstream-settings-runtime
