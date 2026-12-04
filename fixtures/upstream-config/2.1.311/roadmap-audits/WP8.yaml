@@ -6,11 +6,11 @@ entries:
       - src/components/Settings/Config.tsx
       - src/utils/config.ts
     acceptanceScenarios:
-      - notification-delivery-success
-      - notification-disabled-success
-      - notification-failure
-      - notification-cleanup-failure
-    externalEvidence: offline
+      - push-delivery-success
+      - push-disabled-success
+      - push-delivery-failure
+      - invalid-source-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:askUserQuestionTimeout
     workPackage: WP8
@@ -21,7 +21,7 @@ entries:
       - invalid-timeout-failure
       - nonpositive-timeout-failure
       - timeout-exceeded-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:autoScrollEnabled
     workPackage: WP8
@@ -36,15 +36,14 @@ entries:
     owningSpec: upstream-terminal-platform-operations
   - id: setting:awaySummaryEnabled
     workPackage: WP8
-    capability: partial
-    consumers:
-      - src/services/awaySummary.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - away-summary-success
       - away-summary-disabled-success
       - summary-failure
       - summary-cleanup-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:axScreenReader
     workPackage: WP8
@@ -55,7 +54,7 @@ entries:
       - screen-reader-success
       - accessibility-disabled-failure
       - capability-detect-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:claudeMd
     workPackage: WP8
@@ -73,7 +72,7 @@ entries:
       - instructions-exclude-success
       - invalid-instructions-failure
       - instructions-read-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:claudeMdExcludes
     workPackage: WP8
@@ -85,7 +84,7 @@ entries:
       - instructions-exclude-success
       - invalid-instructions-failure
       - instructions-read-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:cleanupPeriodDays
     workPackage: WP8
@@ -102,7 +101,7 @@ entries:
       - transcript-gc-success
       - invalid-days-failure
       - cleanup-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:companyAnnouncements
     workPackage: WP8
@@ -110,11 +109,11 @@ entries:
     consumers:
       - src/components/LogoV2/LogoV2.tsx
     acceptanceScenarios:
-      - announcement-success
+      - announcement-render-success
       - announcement-disabled-success
-      - announcement-fetch-failure
-      - announcement-render-failure
-    externalEvidence: offline
+      - invalid-announcement-failure
+      - render-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:copyFullResponse
     workPackage: WP8
@@ -128,7 +127,7 @@ entries:
       - clipboard-success
       - copy-disabled-failure
       - clipboard-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:copyOnSelect
     workPackage: WP8
@@ -143,19 +142,18 @@ entries:
       - clipboard-success
       - copy-disabled-failure
       - clipboard-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:defaultToAgentsView
     workPackage: WP8
-    capability: partial
-    consumers:
-      - src/screens/REPL.tsx
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - agents-view-success
       - agents-view-disabled-success
       - agents-navigation-success
       - invalid-view-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:dialogExpiry
     workPackage: WP8
@@ -166,19 +164,18 @@ entries:
       - dialog-persist-success
       - invalid-expiry-failure
       - dialog-timeout-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:disableAgentView
     workPackage: WP8
-    capability: partial
-    consumers:
-      - src/screens/REPL.tsx
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - agents-view-success
       - agents-view-disabled-success
       - agents-navigation-success
       - invalid-view-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:disableClaudeAiConnectors
     workPackage: WP8
@@ -189,7 +186,7 @@ entries:
       - runtime-consumer-success
       - invalid-value-failure
       - settings-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:disableDeepLinkRegistration
     workPackage: WP8
@@ -201,7 +198,7 @@ entries:
       - deep-link-disabled-success
       - deep-link-registration-failure
       - platform-unsupported-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:emojiCompletionEnabled
     workPackage: WP8
@@ -212,7 +209,7 @@ entries:
       - runtime-consumer-success
       - invalid-value-failure
       - settings-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:externalEditorContext
     workPackage: WP8
@@ -223,7 +220,7 @@ entries:
       - external-editor-success
       - editor-launch-failure
       - invalid-context-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:feedbackDrafts
     workPackage: WP8
@@ -234,7 +231,7 @@ entries:
       - draft-save-success
       - invalid-draft-failure
       - feedback-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:fileSuggestion
     workPackage: WP8
@@ -246,7 +243,7 @@ entries:
       - file-mention-success
       - disabled-passthrough-success
       - invalid-source-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:fileSuggestion.command
     workPackage: WP8
@@ -258,7 +255,7 @@ entries:
       - file-mention-success
       - disabled-passthrough-success
       - invalid-source-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:fileSuggestion.type
     workPackage: WP8
@@ -270,7 +267,7 @@ entries:
       - file-mention-success
       - disabled-passthrough-success
       - invalid-source-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:footerLinksRegexes
     workPackage: WP8
@@ -281,7 +278,7 @@ entries:
       - regex-match-success
       - invalid-regex-failure
       - footer-render-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:includeCoAuthoredBy
     workPackage: WP8
@@ -294,7 +291,7 @@ entries:
       - attribution-disabled-success
       - co-author-disabled-failure
       - attribution-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:includeGitInstructions
     workPackage: WP8
@@ -306,7 +303,7 @@ entries:
       - instructions-exclude-success
       - invalid-instructions-failure
       - instructions-read-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:inputNeededNotifEnabled
     workPackage: WP8
@@ -315,11 +312,11 @@ entries:
       - src/components/Settings/Config.tsx
       - src/utils/config.ts
     acceptanceScenarios:
-      - notification-delivery-success
-      - notification-disabled-success
-      - notification-failure
-      - notification-cleanup-failure
-    externalEvidence: offline
+      - push-delivery-success
+      - push-disabled-success
+      - push-delivery-failure
+      - invalid-source-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:keybindingFlavor
     workPackage: WP8
@@ -330,7 +327,7 @@ entries:
       - keybinding-flavor-success
       - invalid-flavor-failure
       - input-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:language
     workPackage: WP8
@@ -342,19 +339,18 @@ entries:
       - locale-render-success
       - invalid-language-failure
       - localization-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:leftArrowOpensAgents
     workPackage: WP8
-    capability: partial
-    consumers:
-      - src/components/PromptInput/PromptInput.tsx
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - agents-navigation-success
       - agents-view-success
       - invalid-keybinding-failure
       - input-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:maxProseWidth
     workPackage: WP8
@@ -365,7 +361,7 @@ entries:
       - width-override-success
       - invalid-width-failure
       - render-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:minimumVersion
     workPackage: WP8
@@ -375,11 +371,11 @@ entries:
       - src/utils/autoUpdater.ts
       - src/utils/nativeInstaller/installer.ts
     acceptanceScenarios:
-      - version-check-success
-      - update-success
+      - update-check-success
+      - update-available-success
       - version-too-old-failure
-      - update-failure
-    externalEvidence: offline
+      - update-service-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:otelHeadersHelper
     workPackage: WP8
@@ -392,10 +388,10 @@ entries:
       - src/utils/auth.ts
       - src/utils/telemetry/instrumentation.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - header-helper-success
+      - header-refresh-success
+      - invalid-header-failure
+      - helper-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: setting:plansDirectory
@@ -408,7 +404,7 @@ entries:
       - plan-write-success
       - invalid-plan-dir-failure
       - plan-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:prStatusFooterEnabled
     workPackage: WP8
@@ -422,7 +418,7 @@ entries:
       - pr-url-success
       - invalid-url-failure
       - footer-render-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:prUrlTemplate
     workPackage: WP8
@@ -433,7 +429,7 @@ entries:
       - pr-url-success
       - invalid-url-failure
       - footer-render-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:prefersReducedMotion
     workPackage: WP8
@@ -449,11 +445,11 @@ entries:
       - src/main.tsx
       - src/screens/REPL.tsx
     acceptanceScenarios:
-      - accessibility-success
-      - screen-reader-success
-      - accessibility-disabled-failure
-      - capability-detect-failure
-    externalEvidence: offline
+      - static-render-success
+      - animation-disabled-success
+      - reduced-motion-success
+      - invalid-value-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:promptSuggestionEnabled
     workPackage: WP8
@@ -465,29 +461,29 @@ entries:
       - suggestion-disabled-success
       - suggestion-failure
       - suggestion-disabled-no-call-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:requiredMaximumVersion
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - version-check-success
-      - update-success
-      - version-too-old-failure
-      - update-failure
-    externalEvidence: offline
+      - managed-startup-success
+      - version-ceiling-success
+      - startup-refusal-success
+      - invalid-version-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:requiredMinimumVersion
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - version-check-success
-      - update-success
-      - version-too-old-failure
-      - update-failure
-    externalEvidence: offline
+      - managed-startup-success
+      - version-floor-success
+      - startup-refusal-success
+      - invalid-version-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:respectGitignore
     workPackage: WP8
@@ -499,7 +495,7 @@ entries:
       - ignored-inclusion-success
       - ignore-file-failure
       - file-suggestion-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spellcheck
     workPackage: WP8
@@ -510,7 +506,7 @@ entries:
       - spellcheck-disabled-success
       - invalid-language-failure
       - checker-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spellcheck.checker
     workPackage: WP8
@@ -521,7 +517,7 @@ entries:
       - spellcheck-disabled-success
       - invalid-language-failure
       - checker-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spellcheck.color
     workPackage: WP8
@@ -532,7 +528,7 @@ entries:
       - spellcheck-disabled-success
       - invalid-language-failure
       - checker-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spellcheck.enabled
     workPackage: WP8
@@ -543,7 +539,7 @@ entries:
       - spellcheck-disabled-success
       - invalid-language-failure
       - checker-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spellcheck.language
     workPackage: WP8
@@ -554,7 +550,7 @@ entries:
       - spellcheck-disabled-success
       - invalid-language-failure
       - checker-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerTipsEnabled
     workPackage: WP8
@@ -568,7 +564,7 @@ entries:
       - tips-override-success
       - invalid-tips-failure
       - tips-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerTipsOverride
     workPackage: WP8
@@ -580,18 +576,19 @@ entries:
       - tips-override-success
       - invalid-tips-failure
       - tips-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerTipsOverride.excludeDefault
     workPackage: WP8
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/services/tips/tipRegistry.ts
     acceptanceScenarios:
       - spinner-tips-success
       - tips-override-success
       - invalid-tips-failure
       - tips-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerTipsOverride.label
     workPackage: WP8
@@ -602,18 +599,19 @@ entries:
       - tips-override-success
       - invalid-tips-failure
       - tips-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerTipsOverride.tips
     workPackage: WP8
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/services/tips/tipRegistry.ts
     acceptanceScenarios:
       - spinner-tips-success
       - tips-override-success
       - invalid-tips-failure
       - tips-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerTipsOverride.tipsFile
     workPackage: WP8
@@ -624,7 +622,7 @@ entries:
       - tips-override-success
       - invalid-tips-failure
       - tips-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerVerbs
     workPackage: WP8
@@ -638,29 +636,31 @@ entries:
       - custom-verbs-success
       - invalid-verbs-failure
       - verbs-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerVerbs.mode
     workPackage: WP8
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/constants/spinnerVerbs.ts
     acceptanceScenarios:
       - verbs-success
       - custom-verbs-success
       - invalid-verbs-failure
       - verbs-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:spinnerVerbs.verbs
     workPackage: WP8
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/constants/spinnerVerbs.ts
     acceptanceScenarios:
       - verbs-success
       - custom-verbs-success
       - invalid-verbs-failure
       - verbs-load-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:syntaxHighlightingDisabled
     workPackage: WP8
@@ -678,7 +678,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:timeFormat
     workPackage: WP8
@@ -689,7 +689,7 @@ entries:
       - timezone-success
       - invalid-timezone-failure
       - format-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:timeZone
     workPackage: WP8
@@ -704,7 +704,7 @@ entries:
       - timezone-success
       - invalid-timezone-failure
       - format-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:tui
     workPackage: WP8
@@ -715,7 +715,7 @@ entries:
       - runtime-consumer-success
       - invalid-value-failure
       - settings-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:viewMode
     workPackage: WP8
@@ -730,7 +730,7 @@ entries:
       - view-switch-success
       - invalid-view-failure
       - render-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:vimInsertModeRemaps
     workPackage: WP8
@@ -741,14 +741,12 @@ entries:
       - remap-apply-success
       - invalid-remap-failure
       - input-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:voice
     workPackage: WP8
-    capability: partial
-    consumers:
-      - src/services/voice.ts
-      - src/hooks/useVoice.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - voice-start-success
       - voice-disabled-success
@@ -822,7 +820,7 @@ entries:
       - wsl-disabled-success
       - wsl-unsupported-failure
       - settings-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:BETA_TRACING_ENDPOINT
     workPackage: WP8
@@ -848,22 +846,22 @@ entries:
       - src/utils/bash/ShellSnapshot.ts
       - src/utils/swarm/spawnUtils.ts
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+      - marker-success
+      - marker-export-success
+      - marker-remove-failure
+      - startup-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_AX_PREPARK_MS
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+      - delay-bound-success
+      - zero-delay-success
+      - first-keystroke-interrupt-success
+      - invalid-delay-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_AX_SCREEN_READER
     workPackage: WP8
@@ -874,18 +872,18 @@ entries:
       - screen-reader-success
       - accessibility-disabled-failure
       - capability-detect-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_AX_STARTUP_QUIET_MS
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+      - delay-bound-success
+      - zero-delay-success
+      - first-keystroke-interrupt-success
+      - invalid-delay-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CLIENT_PRESENCE_FILE
     workPackage: WP8
@@ -896,7 +894,7 @@ entries:
       - notification-disabled-success
       - notification-failure
       - notification-cleanup-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ACCESSIBILITY
     workPackage: WP8
@@ -905,11 +903,11 @@ entries:
       - src/components/TextInput.tsx
       - src/ink/components/App.tsx
     acceptanceScenarios:
-      - accessibility-success
-      - screen-reader-success
+      - native-cursor-visible-success
+      - screen-magnifier-success
       - accessibility-disabled-failure
-      - capability-detect-failure
-    externalEvidence: offline
+      - render-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD
     workPackage: WP8
@@ -921,7 +919,7 @@ entries:
       - instructions-exclude-success
       - invalid-instructions-failure
       - instructions-read-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT
     workPackage: WP8
@@ -936,36 +934,37 @@ entries:
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ATTRIBUTION_HEADER
     workPackage: WP8
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/constants/system.ts
     acceptanceScenarios:
       - attribution-success
       - attribution-disabled-success
       - co-author-disabled-failure
       - attribution-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_BS_AS_CTRL_BACKSPACE
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
+      - backspace-08-success
+      - platform-default-success
+      - platform-override-success
       - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_CHILD_SESSION
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+      - child-marking-success
+      - nested-persistence-success
+      - nested-filter-success
+      - child-session-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DEBUG_LOGS_DIR
     workPackage: WP8
@@ -977,7 +976,7 @@ entries:
       - log-level-success
       - invalid-log-path-failure
       - debug-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DEBUG_LOG_LEVEL
     workPackage: WP8
@@ -989,7 +988,7 @@ entries:
       - log-level-success
       - invalid-log-path-failure
       - debug-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_AGENT_VIEW
     workPackage: WP8
@@ -1000,18 +999,18 @@ entries:
       - agents-view-disabled-success
       - agents-navigation-success
       - invalid-view-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+      - alternate-enter-success
+      - alternate-exit-success
+      - terminal-restore-success
+      - terminal-restore-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_ATTACHMENTS
     workPackage: WP8
@@ -1023,7 +1022,7 @@ entries:
       - attachment-disabled-success
       - attachment-read-failure
       - invalid-attachment-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_AUTO_MEMORY
     workPackage: WP8
@@ -1037,18 +1036,7 @@ entries:
       - memory-disabled-success
       - memory-read-failure
       - memory-cleanup-failure
-    externalEvidence: offline
-    owningSpec: upstream-terminal-platform-operations
-  - id: env:CLAUDE_CODE_DISABLE_CFC_PROMPT
-    workPackage: WP8
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - cfc-prompt-success
-      - cfc-disabled-success
-      - cfc-prompt-disabled-success
-      - invalid-flag-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_CLAUDE_MDS
     workPackage: WP8
@@ -1061,7 +1049,7 @@ entries:
       - instructions-exclude-success
       - invalid-instructions-failure
       - instructions-read-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_FILE_MENTIONS
     workPackage: WP8
@@ -1072,7 +1060,7 @@ entries:
       - file-mention-success
       - disabled-passthrough-success
       - invalid-source-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS
     workPackage: WP8
@@ -1084,7 +1072,7 @@ entries:
       - instructions-exclude-success
       - invalid-instructions-failure
       - instructions-read-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_MOUSE
     workPackage: WP8
@@ -1123,7 +1111,7 @@ entries:
       - nonessential-disabled-success
       - network-call-failure
       - privacy-filter-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_NOTIFICATION_PRESENCE_CHECK
     workPackage: WP8
@@ -1134,7 +1122,7 @@ entries:
       - notification-disabled-success
       - notification-failure
       - notification-cleanup-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_DISABLE_TERMINAL_TITLE
     workPackage: WP8
@@ -1172,30 +1160,17 @@ entries:
       - away-summary-disabled-success
       - summary-failure
       - summary-cleanup-failure
-    externalEvidence: offline
-    owningSpec: upstream-terminal-platform-operations
-  - id: env:CLAUDE_CODE_ENABLE_CFC
-    workPackage: WP8
-    capability: partial
-    consumers:
-      - src/main.tsx
-      - src/utils/claudeInChrome/setup.ts
-    acceptanceScenarios:
-      - cfc-prompt-success
-      - cfc-disabled-success
-      - cfc-prompt-disabled-success
-      - invalid-flag-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - blocked-traffic-survey-success
+      - no-anthropic-submit-success
+      - survey-eligibility-success
+      - survey-disabled-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION
@@ -1210,18 +1185,18 @@ entries:
       - suggestion-disabled-success
       - suggestion-failure
       - suggestion-disabled-no-call-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ENABLE_SHARE_BUNDLE
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - share-bundle-success
-      - share-disabled-success
-      - share-failure
-      - upload-failure
-    externalEvidence: live-required
+      - local-archive-success
+      - share-write-success
+      - policy-denied-failure
+      - archive-write-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_ENABLE_TELEMETRY
     workPackage: WP8
@@ -1235,17 +1210,6 @@ entries:
       - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
-  - id: env:CLAUDE_CODE_ENABLE_TODO_TOOLS
-    workPackage: WP8
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - todo-enable-success
-      - todo-disabled-success
-      - todo-write-failure
-      - invalid-flag-failure
-    externalEvidence: offline
-    owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_EXIT_AFTER_STOP_DELAY
     workPackage: WP8
     capability: partial
@@ -1256,7 +1220,7 @@ entries:
       - invalid-timeout-failure
       - nonpositive-timeout-failure
       - timeout-exceeded-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_FORCE_STRIKETHROUGH
     workPackage: WP8
@@ -1267,7 +1231,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_FORCE_SYNC_OUTPUT
     workPackage: WP8
@@ -1278,7 +1242,7 @@ entries:
       - stdout-flush-success
       - stdout-blocked-failure
       - write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_FORCE_TERMINAL_IMAGES
     workPackage: WP8
@@ -1300,7 +1264,7 @@ entries:
       - cwd-hidden-success
       - invalid-flag-failure
       - render-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_NATIVE_CURSOR
     workPackage: WP8
@@ -1311,7 +1275,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_NEW_INIT
     workPackage: WP8
@@ -1323,7 +1287,7 @@ entries:
       - legacy-init-success
       - init-success
       - init-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_NONBLOCKING_STDOUT
     workPackage: WP8
@@ -1334,7 +1298,7 @@ entries:
       - stdout-flush-success
       - stdout-blocked-failure
       - write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_NO_FLICKER
     workPackage: WP8
@@ -1348,17 +1312,17 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - content-truncate-success
+      - truncation-marker-success
+      - utf16-limit-success
+      - invalid-length-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_OTEL_DIAG_STDERR
@@ -1366,10 +1330,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - diag-stderr-success
+      - diag-disabled-success
+      - diag-write-failure
+      - invalid-flag-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_OTEL_FLUSH_TIMEOUT_MS
@@ -1378,10 +1342,10 @@ entries:
     consumers:
       - src/utils/telemetry/instrumentation.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - flush-success
+      - shutdown-success
+      - flush-timeout-failure
+      - shutdown-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS
@@ -1390,10 +1354,10 @@ entries:
     consumers:
       - src/utils/auth.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - header-helper-success
+      - header-refresh-success
+      - invalid-header-failure
+      - helper-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS
@@ -1402,10 +1366,10 @@ entries:
     consumers:
       - src/utils/telemetry/instrumentation.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - flush-success
+      - shutdown-success
+      - flush-timeout-failure
+      - shutdown-timeout-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE
@@ -1419,17 +1383,6 @@ entries:
       - update-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
-  - id: env:CLAUDE_CODE_PERFORCE_MODE
-    workPackage: WP8
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - perforce-mode-success
-      - perforce-disabled-success
-      - perforce-failure
-      - invalid-mode-failure
-    externalEvidence: live-required
-    owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS
     workPackage: WP8
     capability: missing
@@ -1439,7 +1392,7 @@ entries:
       - invalid-timeout-failure
       - nonpositive-timeout-failure
       - timeout-exceeded-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_PROPAGATE_TRACEPARENT
     workPackage: WP8
@@ -1450,28 +1403,6 @@ entries:
       - flag-disabled-success
       - invalid-flag-failure
       - runtime-consumer-failure
-    externalEvidence: offline
-    owningSpec: upstream-terminal-platform-operations
-  - id: env:CLAUDE_CODE_RESTRICTED
-    workPackage: WP8
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
-      - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
-    owningSpec: upstream-terminal-platform-operations
-  - id: env:CLAUDE_CODE_SCRIPT_CAPS
-    workPackage: WP8
-    capability: missing
-    consumers: []
-    acceptanceScenarios:
-      - script-caps-success
-      - capability-filter-success
-      - invalid-caps-failure
-      - script-execution-failure
     externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_SCROLL_SPEED
@@ -1515,11 +1446,11 @@ entries:
       - src/utils/envUtils.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
-      - flag-enabled-success
-      - flag-disabled-success
+      - minimal-tools-success
+      - minimal-system-prompt-success
+      - disabled-discovery-success
       - invalid-flag-failure
-      - runtime-consumer-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_STARTUP_FAILURE_RESULTS
     workPackage: WP8
@@ -1530,7 +1461,7 @@ entries:
       - failure-result-success
       - invalid-result-failure
       - startup-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_SYNTAX_HIGHLIGHT
     workPackage: WP8
@@ -1544,7 +1475,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_TMPDIR
     workPackage: WP8
@@ -1560,18 +1491,19 @@ entries:
       - tmp-write-success
       - invalid-path-failure
       - write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_TMUX_TRUECOLOR
     workPackage: WP8
-    capability: missing
-    consumers: []
+    capability: partial
+    consumers:
+      - src/ink/colorize.ts
     acceptanceScenarios:
       - terminal-render-success
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_TRANSCRIPT_LOCAL_GC
     workPackage: WP8
@@ -1582,7 +1514,7 @@ entries:
       - transcript-gc-success
       - invalid-days-failure
       - cleanup-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS
     workPackage: WP8
@@ -1593,7 +1525,7 @@ entries:
       - invalid-timeout-failure
       - nonpositive-timeout-failure
       - timeout-exceeded-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_WARN_DISK_FREE_GIB
     workPackage: WP8
@@ -1604,7 +1536,7 @@ entries:
       - threshold-success
       - invalid-threshold-failure
       - warning-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_WARN_MEMORY_FREE_GIB
     workPackage: WP8
@@ -1615,7 +1547,7 @@ entries:
       - threshold-success
       - invalid-threshold-failure
       - warning-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CODE_YOU_SHOULD_KNOW_DEBUG
     workPackage: WP8
@@ -1626,7 +1558,7 @@ entries:
       - log-level-success
       - invalid-log-path-failure
       - debug-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_PID
     workPackage: WP8
@@ -1637,7 +1569,7 @@ entries:
       - process-cleanup-success
       - invalid-pid-failure
       - process-exit-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DEBUG
     workPackage: WP8
@@ -1659,7 +1591,7 @@ entries:
       - log-level-success
       - invalid-log-path-failure
       - debug-write-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_AUTOUPDATER
     workPackage: WP8
@@ -1669,11 +1601,11 @@ entries:
       - src/migrations/migrateAutoUpdatesToSettings.ts
       - src/utils/config.ts
     acceptanceScenarios:
-      - version-check-success
-      - update-success
-      - version-too-old-failure
+      - update-not-called-success
+      - update-disabled-success
+      - invalid-flag-failure
       - update-failure
-    externalEvidence: offline
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_COST_WARNINGS
     workPackage: WP8
@@ -1685,7 +1617,7 @@ entries:
       - command-disabled-success
       - disabled-no-execute-failure
       - command-gating-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_DOCTOR_COMMAND
     workPackage: WP8
@@ -1697,7 +1629,7 @@ entries:
       - command-disabled-success
       - disabled-no-execute-failure
       - command-gating-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_ERROR_REPORTING
     workPackage: WP8
@@ -1722,7 +1654,7 @@ entries:
       - command-disabled-success
       - disabled-no-execute-failure
       - command-gating-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_GROWTHBOOK
     workPackage: WP8
@@ -1743,11 +1675,11 @@ entries:
       - src/utils/doctorDiagnostic.ts
       - src/utils/nativeInstaller/installer.ts
     acceptanceScenarios:
-      - command-enabled-success
-      - command-disabled-success
-      - disabled-no-execute-failure
-      - command-gating-failure
-    externalEvidence: offline
+      - install-warning-success
+      - install-checks-disabled-success
+      - doctor-skip-success
+      - install-check-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_TELEMETRY
     workPackage: WP8
@@ -1756,10 +1688,10 @@ entries:
       - src/tools/ScheduleCronTool/prompt.ts
       - src/utils/privacyLevel.ts
     acceptanceScenarios:
-      - telemetry-success
+      - telemetry-zero-success
       - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - no-export-success
+      - invalid-flag-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_UPDATES
@@ -1767,11 +1699,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - version-check-success
-      - update-success
-      - version-too-old-failure
+      - update-not-called-success
+      - update-disabled-success
+      - invalid-flag-failure
       - update-failure
-    externalEvidence: offline
+    externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:DISABLE_UPGRADE_COMMAND
     workPackage: WP8
@@ -1779,20 +1711,20 @@ entries:
     consumers:
       - src/commands/upgrade/index.ts
     acceptanceScenarios:
-      - version-check-success
-      - update-success
-      - version-too-old-failure
-      - update-failure
-    externalEvidence: offline
+      - command-visible-success
+      - command-hidden-success
+      - disabled-no-execute-failure
+      - invalid-flag-failure
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:DO_NOT_TRACK
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - essential-traffic-success
-      - nonessential-disabled-success
-      - network-call-failure
+      - do-not-track-success
+      - no-export-success
+      - invalid-flag-failure
       - privacy-filter-failure
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
@@ -1818,7 +1750,7 @@ entries:
       - terminal-capability-success
       - terminal-unsupported-failure
       - terminal-restore-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:IS_DEMO
     workPackage: WP8
@@ -1835,17 +1767,17 @@ entries:
       - flag-disabled-success
       - invalid-flag-failure
       - runtime-consumer-failure
-    externalEvidence: offline
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT
     workPackage: WP8
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
-      - telemetry-export-failure
-      - telemetry-shutdown-failure
+      - attribute-truncate-success
+      - utf16-limit-success
+      - invalid-length-failure
+      - attribute-limit-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_LOG_ASSISTANT_RESPONSES
@@ -1853,10 +1785,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - content-log-success
+      - content-redaction-success
+      - sensitive-content-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_LOG_MANAGED_SETTINGS
@@ -1864,10 +1796,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - content-log-success
+      - content-redaction-success
+      - sensitive-content-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_LOG_RAW_API_BODIES
@@ -1875,10 +1807,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - content-log-success
+      - content-redaction-success
+      - sensitive-content-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_LOG_TOOL_CONTENT
@@ -1887,10 +1819,10 @@ entries:
     consumers:
       - src/utils/telemetry/sessionTracing.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - content-log-success
+      - content-redaction-success
+      - sensitive-content-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_LOG_TOOL_DETAILS
@@ -1900,10 +1832,10 @@ entries:
       - src/services/analytics/metadata.ts
       - src/services/tools/toolExecution.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - content-log-success
+      - content-redaction-success
+      - sensitive-content-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_LOG_USER_PROMPTS
@@ -1913,10 +1845,10 @@ entries:
       - src/utils/telemetry/events.ts
       - src/utils/telemetry/sessionTracing.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - content-log-success
+      - content-redaction-success
+      - sensitive-content-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_METRICS_INCLUDE_ACCOUNT_UUID
@@ -1925,10 +1857,10 @@ entries:
     consumers:
       - src/utils/telemetryAttributes.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - attribute-include-success
+      - attribute-omit-success
+      - invalid-attribute-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_METRICS_INCLUDE_ENTRYPOINT
@@ -1936,10 +1868,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - attribute-include-success
+      - attribute-omit-success
+      - invalid-attribute-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_METRICS_INCLUDE_REPOSITORY
@@ -1947,10 +1879,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - attribute-include-success
+      - attribute-omit-success
+      - invalid-attribute-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_METRICS_INCLUDE_RESOURCE_ATTRIBUTES
@@ -1958,10 +1890,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - attribute-include-success
+      - attribute-omit-success
+      - invalid-attribute-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_METRICS_INCLUDE_SESSION_ID
@@ -1970,10 +1902,10 @@ entries:
     consumers:
       - src/utils/telemetryAttributes.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - attribute-include-success
+      - attribute-omit-success
+      - invalid-attribute-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
     owningSpec: upstream-terminal-platform-operations
   - id: env:OTEL_METRICS_INCLUDE_VERSION
@@ -1982,21 +1914,9 @@ entries:
     consumers:
       - src/utils/telemetryAttributes.ts
     acceptanceScenarios:
-      - telemetry-success
-      - telemetry-disabled-success
+      - attribute-include-success
+      - attribute-omit-success
+      - invalid-attribute-failure
       - telemetry-export-failure
-      - telemetry-shutdown-failure
     externalEvidence: live-required
-    owningSpec: upstream-terminal-platform-operations
-  - id: env:SLASH_COMMAND_TOOL_CHAR_BUDGET
-    workPackage: WP8
-    capability: partial
-    consumers:
-      - src/tools/SkillTool/prompt.ts
-    acceptanceScenarios:
-      - output-limit-success
-      - limit-override-success
-      - invalid-limit-failure
-      - limit-exceeded-failure
-    externalEvidence: offline
     owningSpec: upstream-terminal-platform-operations

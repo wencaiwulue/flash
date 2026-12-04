@@ -1152,6 +1152,20 @@ entries:
       - cleanup-success
     externalEvidence: offline
     owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_PERFORCE_MODE
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - perforce-write-success
+      - write-protection-success
+      - perforce-disabled-success
+      - unauthorized-write-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
   - id: env:CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY
     workPackage: WP4
     capability: missing
@@ -1180,6 +1194,20 @@ entries:
       - cleanup-success
     externalEvidence: offline
     owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_RESTRICTED
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - restricted-mode-success
+      - write-protection-success
+      - unsafe-write-failure
+      - invalid-mode-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
   - id: env:CLAUDE_CODE_SAFE_MODE
     workPackage: WP4
     capability: missing
@@ -1189,6 +1217,20 @@ entries:
       - restricted-execution-success
       - unsafe-operation-failure
       - invalid-mode-failure
+      - invalid-managed-fail-closed
+      - process-abort-failure
+      - cleanup-success
+    externalEvidence: offline
+    owningSpec: upstream-security-execution
+  - id: env:CLAUDE_CODE_SCRIPT_CAPS
+    workPackage: WP4
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - script-cap-success
+      - capability-filter-success
+      - invalid-caps-failure
+      - script-execution-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success

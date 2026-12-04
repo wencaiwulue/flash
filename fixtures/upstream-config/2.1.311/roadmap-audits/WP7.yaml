@@ -315,6 +315,30 @@ entries:
       - artifact-override-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
+  - id: env:CLAUDE_CODE_DISABLE_CFC_PROMPT
+    workPackage: WP7
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - cfc-prompt-success
+      - cfc-prompt-disabled-success
+      - chrome-disabled-failure
+      - invalid-flag-failure
+    externalEvidence: live-required
+    owningSpec: upstream-remote-integrations
+  - id: env:CLAUDE_CODE_ENABLE_CFC
+    workPackage: WP7
+    capability: partial
+    consumers:
+      - src/main.tsx
+      - src/utils/claudeInChrome/setup.ts
+    acceptanceScenarios:
+      - chrome-cfc-success
+      - chrome-integration-success
+      - cfc-disabled-failure
+      - chrome-unavailable-failure
+    externalEvidence: live-required
+    owningSpec: upstream-remote-integrations
   - id: env:CLAUDE_CODE_IDE_HOST_OVERRIDE
     workPackage: WP7
     capability: partial

@@ -984,3 +984,15 @@ entries:
       - disconnect-recovery-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
+  - id: env:SLASH_COMMAND_TOOL_CHAR_BUDGET
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/tools/SkillTool/prompt.ts
+    acceptanceScenarios:
+      - slash-command-budget-success
+      - char-budget-success
+      - invalid-budget-failure
+      - budget-exceeded-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill

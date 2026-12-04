@@ -203,6 +203,17 @@ entries:
       - task-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-code-mode-workflows
+  - id: env:CLAUDE_CODE_ENABLE_TODO_TOOLS
+    workPackage: WP5
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - todo-tools-success
+      - task-tools-success
+      - todo-disabled-failure
+      - invalid-flag-failure
+    externalEvidence: offline
+    owningSpec: upstream-code-mode-workflows
   - id: env:CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
     workPackage: WP5
     capability: partial
