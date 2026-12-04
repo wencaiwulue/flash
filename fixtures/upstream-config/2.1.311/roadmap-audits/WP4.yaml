@@ -162,9 +162,9 @@ entries:
       - src/utils/promptShellExecution.ts
       - src/utils/shell/resolveDefaultShell.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
+      - bash-selection-success
+      - powershell-selection-success
+      - invalid-shell-failure
       - shell-launch-failure
       - invalid-managed-fail-closed
       - process-abort-failure
@@ -181,10 +181,10 @@ entries:
       - src/utils/config.ts
       - src/utils/ide.ts
     acceptanceScenarios:
-      - allowed-execution-success
-      - managed-policy-success
-      - deny-no-execution-failure
-      - cleanup-failure
+      - diff-tool-selection-success
+      - auto-diff-success
+      - invalid-tool-failure
+      - ide-launch-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -313,10 +313,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - respond-enabled-success
+      - respond-disabled-success
+      - disabled-no-response-failure
+      - invalid-value-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -342,10 +342,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - allowed-execution-success
-      - managed-policy-success
-      - deny-no-execution-failure
-      - cleanup-failure
+      - apple-events-success
+      - apple-events-disabled-success
+      - apple-events-denied-failure
+      - sandbox-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -356,10 +356,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - allowed-execution-success
-      - managed-policy-success
-      - deny-no-execution-failure
-      - cleanup-failure
+      - nested-userns-success
+      - nested-userns-disabled-success
+      - namespace-unsupported-failure
+      - sandbox-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -789,10 +789,10 @@ entries:
     consumers:
       - src/utils/timeouts.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - custom-default-success
+      - invalid-timeout-failure
+      - nonpositive-timeout-failure
+      - timeout-exceeded-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -819,10 +819,10 @@ entries:
     consumers:
       - src/utils/timeouts.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - custom-max-success
+      - max-at-least-default-success
+      - invalid-timeout-failure
+      - nonpositive-timeout-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -834,10 +834,10 @@ entries:
     consumers:
       - src/utils/envUtils.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - bash-cwd-restore-success
+      - powershell-cwd-restore-success
+      - original-cwd-success
+      - cwd-restore-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1040,10 +1040,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - permission-allow-success
-      - managed-permission-success
-      - permission-denied-failure
-      - invalid-rule-failure
+      - env-bypass-success
+      - managed-restriction-success
+      - bypass-disabled-failure
+      - managed-bypass-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1130,9 +1130,9 @@ entries:
       - src/utils/hooks.ts
       - src/utils/shell/bashProvider.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
+      - custom-shell-success
+      - shell-selection-success
+      - invalid-shell-failure
       - shell-launch-failure
       - invalid-managed-fail-closed
       - process-abort-failure
