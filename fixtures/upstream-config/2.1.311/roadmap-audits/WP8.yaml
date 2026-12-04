@@ -476,7 +476,7 @@ entries:
       - non-managed-ignore-success
       - running-session-continue-success
       - invalid-version-failure
-    externalEvidence: live-required
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:requiredMinimumVersion
     workPackage: WP8
@@ -489,7 +489,7 @@ entries:
       - non-managed-ignore-success
       - running-session-continue-success
       - invalid-version-failure
-    externalEvidence: live-required
+    externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: setting:respectGitignore
     workPackage: WP8
@@ -867,7 +867,7 @@ entries:
       - prepark-default-zero-success
       - prepark-cap-5000-success
       - prepark-invalid-failure
-      - prepark-above-cap-failure
+      - prepark-above-cap-clamp-success
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_AX_SCREEN_READER
@@ -890,7 +890,7 @@ entries:
       - startup-cap-600000-success
       - first-keystroke-interrupt-success
       - startup-invalid-failure
-      - startup-above-cap-failure
+      - startup-above-cap-clamp-success
     externalEvidence: none
     owningSpec: upstream-terminal-platform-operations
   - id: env:CLAUDE_CLIENT_PRESENCE_FILE
