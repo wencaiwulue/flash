@@ -590,10 +590,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - indefinite-retry-success
-      - maximum-wait-success
-      - spend-limit-failure
-      - max-wait-expiry-failure
+      - usage-recheck-success
+      - subscription-eligibility-success
+      - disabled-traffic-failure
+      - below-60000-failure
+      - above-10800000-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
   - id: env:CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
@@ -873,7 +874,7 @@ entries:
     acceptanceScenarios:
       - resume-prompt-success
       - custom-prompt-success
-      - empty-prompt-failure
+      - empty-prompt-default-success
       - resume-failure
     externalEvidence: offline
     owningSpec: upstream-query-hooks
