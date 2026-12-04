@@ -866,51 +866,93 @@ showDiffInIDE 中 IDE 断开
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ide-integration-design.mmd#d001 -->
 ```text
-┌───────────────────────────────────────────────┐
-│                                               │
-│                Claude Code CLI                │
-│                                               │
-└───────────────────────┬───────────────────────┘
+┌──────────────────────────────────────────────┐
+│                                              │
+│          Claude Code CLI 内部组件:           │
+│                                              │
+│       - AppState (Dynamic MCP Config):       │
+│                                              │
+│ 　mcp.clients[name='ide'] (connected/failed) │
+│                                              │
+│          - useIDEIntegration Hook:           │
+│                                              │
+│         　initializeIdeIntegration()         │
+│                                              │
+│       　findAvailableIDE() (up to 30s)       │
+│                                              │
+│           　setDynamicMcpConfig()            │
+│                                              │
+│             - useDiffInIDE Hook:             │
+│                                              │
+│              　showDiffInIDE()               │
+│                                              │
+│           　callIdeRpc('openDiff')           │
+│                                              │
+│                 　cleanup()                  │
+│                                              │
+│      - src/utils/ide.ts (Core Module):       │
+│                                              │
+│  　detectIDEs() → scan ~/.claude/ide/*.lock  │
+│                                              │
+│    　findAvailableIDE() → poll with sleep    │
+│                                              │
+│         　cleanupStaleIdeLockfiles()         │
+│                                              │
+│         　maybeInstallIDEExtension()         │
+│                                              │
+│          　getConnectedIdeClient()           │
+│                                              │
+│                　callIdeRpc()                │
+│                                              │
+│             - Caches and State:              │
+│                                              │
+│   　currentIDESearch: AbortController|null   │
+│                                              │
+│     　cachedRunningIDEs: IdeType[]|null      │
+│                                              │
+│     　ancestor PID lookup (single call)      │
+│                                              │
+│      - src/utils/idePathConversion.ts:       │
+│                                              │
+│           　WindowsToWSLConverter:           │
+│                                              │
+│         　　toLocalPath(windowsPath)         │
+│                                              │
+│            　　toIDEPath(wslPath)            │
+│                                              │
+└───────────────────────┬──────────────────────┘
                         │
-                        ├────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────┬─────────────────────────────────────────┬──────────────────────────────────┐
-                        │                                                    │                                                                                      │                                                                                                                                  │                                              │                                         │                                  │
-                        │                                                    │                                                                                      │                                                                                                                                  │                                              │                                         │                   "SSE/WebSocket (MCP protocol)"
-                        │                                                    │                                                                                      │                                                                                                                                  │                                              │                                         │                                  │
-                        ▼                                                    ▼                                                                                      ▼                                                                                                                                  ▼                                              ▼                                         ▼                                  ▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────────┐                                              ┌───────────────────────────────┐                                                                                            ┌──────────────────────────────────────────┐    ┌────────────────────────────────────────┐    ┌────────────────────────────────┐    ┌───────────────────────────┐
-│                                               │    │                                               │                                              │                               │                                                                                            │                                          │    │                                        │    │                                │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │      src/utils/ide.ts (Core Module)      │    │                                        │    │                                │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │                                          │    │                                        │    │                                │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │ detectIDEs() → scan ~/.claude/ide/*.lock │    │                                        │    │                                │    │                           │
-│                                               │    │             useIDEIntegration Hook            │                                              │       useDiffInIDE Hook       │                                                                                            │                                          │    │            Caches & State:             │    │ src/utils/idePathConversion.ts │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │   findAvailableIDE() → poll with sleep   │    │                                        │    │                                │    │                           │
-│         AppState (Dynamic MCP Config)         │    │           initializeIdeIntegration()          │                                              │        showDiffInIDE()        │                                                                                            │                                          │    │ currentIDESearch: AbortController|null │    │     WindowsToWSLConverter:     │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │        cleanupStaleIdeLockfiles()        │    │                                        │    │                                │    │ IDE (VS Code / JetBrains) │
-│   mcp.clients[name='ide'] (connected/failed)  │    │         findAvailableIDE() (up to 30s)        │                                              │     callIdeRpc('openDiff')    │                                                                                            │                                          │    │   cachedRunningIDEs: IdeType[]|null    │    │    toLocalPath(windowsPath)    │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │        maybeInstallIDEExtension()        │    │                                        │    │                                │    │                           │
-│                                               │    │             setDynamicMcpConfig()             │                                              │           cleanup()           │                                                                                            │                                          │    │   ancestor PID lookup (single call)    │    │       toIDEPath(wslPath)       │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │         getConnectedIdeClient()          │    │                                        │    │                                │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │                                          │    │                                        │    │                                │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │               callIdeRpc()               │    │                                        │    │                                │    │                           │
-│                                               │    │                                               │                                              │                               │                                                                                            │                                          │    │                                        │    │                                │    │                           │
-└───────────────────────────────────────────────┘    └───────────────────────────────────────────────┘                                              └───────────────────────────────┘                                                                                            └──────────────────────────────────────────┘    └────────────────────────────────────────┘    └────────────────────────────────┘    └─────────────┬─────────────┘
-                                                                                                                                                                                                                                                                                                                                                                                                                                   │
-                        ┌────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                        │                                                    │                                                                                      │                                                                                                                                  │
-                        │                                                    │  "File System"| LOCK["~/.claude/ide/ Directory<br/><port>.lock files (JSON format)<br/>workspaceFolders: string[]<br/>pid: number<br/>ideName: string<br/>transport: 'sse'  "Global Config"| CFG["~/.claude/claude_config.json (Settings)<br/>diffTool: 'auto'|'ide'
-                        │                                                    │                                                                                      │                                                                                                                                  │
-                        ▼                                                    ▼                                                                                      ▼                                                                                                                                  ▼
-┌───────────────────────────────────────────────┐    ┌───────────────────────────────────────────────┐                                              ┌───────────────────────────────┐                                                                                            ┌──────────────────────────────────────────┐
-│                                               │    │                                               │                                              │                               │                                                                                            │                                          │
-│                Extension Plugin               │    │                                               │                                              │                               │                                                                                            │                                          │
-│                                               │    │                                               │                                              │                               │                                                                                            │         autoConnectIde: boolean          │
-│        Writes ~/.claude/ide/<port>.lock       │    │            Diff Tab (per file edit)           │                                              │                               │                                                                                            │                                          │
-│                                               │    │                                               │                                              │ authToken: string (optional)" │                                                                                            │     autoInstallIdeExtension: boolean     │
-│              Handles openDiff RPC             │    │ Format: ✻ [Claude Code] <basename> (<uuid>) ⧉ │                                              │                               │                                                                                            │                                          │
-│                                               │    │                                               │                                              │                               │                                                                                            │     ideHintShownCount: number (0-5)"     │
-│ Sends FILE_SAVED / TAB_CLOSED / DIFF_REJECTED │    │                                               │                                              │                               │                                                                                            │                                          │
-│                                               │    │                                               │                                              │                               │                                                                                            │                                          │
-└───────────────────────────────────────────────┘    └───────────────────────────────────────────────┘                                              └───────────────────────────────┘                                                                                            └──────────────────────────────────────────┘
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│          IDE (VS Code / JetBrains)           │
+│                                              ├────┬────────────────────┐
+│         SSE/WebSocket (MCP protocol)         │    │                    │
+│                                              │    │                    │
+└───────────────────────┬──────────────────────┘    └────────────────────┼───────────────────────────────────────────────┐
+                        │                                                │                                               │
+                        ▼                                                ▼                                               ▼
+┌──────────────────────────────────────────────┐    ┌─────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
+│                                              │    │                                         │    │                                           │
+│                  IDE 内部:                   │    │                                         │    │                                           │
+│                                              │    │                                         │    │                                           │
+│             - Extension Plugin:              │    │ ~/.claude/ide/ Directory (File System): │    │                                           │
+│                                              │    │                                         │    │        ~/.claude/claude_config.json       │
+│      　Writes ~/.claude/ide/<port>.lock      │    │    - <port>.lock files (JSON format)    │    │                                           │
+│                                              │    │                                         │    │         (Global Config Settings):         │
+│            　Handles openDiff RPC            │    │       - workspaceFolders: string[]      │    │                                           │
+│                                              │    │                                         │    │ - diffTool: 'auto' or 'ide' or 'terminal' │
+│      　Sends FILE_SAVED / TAB_CLOSED /       │    │              - pid: number              │    │                                           │
+│                                              │    │                                         │    │         - autoConnectIde: boolean         │
+│               　DIFF_REJECTED                │    │            - ideName: string            │    │                                           │
+│                                              │    │                                         │    │     - autoInstallIdeExtension: boolean    │
+│         - Diff Tab (per file edit):          │    │        - transport: 'sse' or 'ws'       │    │                                           │
+│                                              │    │                                         │    │     - ideHintShownCount: number (0-5)     │
+│     　Format: ✻ [Claude Code] <basename>     │    │      - authToken: string (optional)     │    │                                           │
+│                                              │    │                                         │    │                                           │
+│                 　(<uuid>) ⧉                 │    │                                         │    │                                           │
+│                                              │    │                                         │    │                                           │
+└──────────────────────────────────────────────┘    └─────────────────────────────────────────┘    └───────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/utils/ide.ts:298-433` (detectIDEs/lockfile scanning), `src/utils/ide.ts:522-581` (lockfile cleanup), `src/hooks/useDiffInIDE.ts:216-327` (diff tab management), `src/hooks/notifs/useIDEStatusIndicator.tsx:24-159` (notification management)
@@ -921,176 +963,350 @@ showDiffInIDE 中 IDE 断开
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-ide-integration-design.mmd#d002 -->
 ```text
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐         ┌───────────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │                                  │
-│                                                    │    │                                                         │             │           [失败分支 2: IDE 连接超时]          │                │                                                           │    │                                                   │         │       [失败分支: IDE 断开期间 diff]       │    │                                  │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │                                  │
-│                                                    │    │                 [失败分支 1: 无可用 IDE]                │             │            /ide command selects IDE           │                │                 [失败分支 3: 扩展安装失败]                │    │                                                   │         │        showDiffInIDE() in progress        │    │                                  │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │                                  │
-│                                                    │    │           findAvailableIDE() times out at 30s           │             │          setDynamicMcpConfig() called         │                │             maybeInstallIDEExtension() throws             │    │                                                   │         │              IDE disconnects              │    │                                  │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │                                  │
-│                        启动                        ├──┐ │                onIdeDetected(null) called               │             │       wait for MCP connection (max 35s)       │                │ error caught and stored in IDEExtensionInstallationStatus │  ┌─┤         FileEditTool requests confirmation        │         │         callIdeRpc() throws error         │  ┌─┤          用户输入 /ide           │
-│                                                    │  │ │                                                         │             │                                               │                │                                                           │  │ │                                                   │         │                                           │  │ │                                  │
-│                                                    │  │ │                    no auto connection                   │             │               timeout triggered               │                │         status passed to onInstallationComplete()         │  │ │                                                   │         │        caught and setHasError(true)       │  │ │                                  │
-│                                                    │  │ │                                                         │             │                                               │                │                                                           │  │ │                                                   │         │                                           │  │ │                                  │
-│                                                    │  │ │             user can use /ide command later             │             │          connectingIDE state cleared          │                │   useIDEStatusIndicator shows install error notification  │  │ │                                                   │         │         fallback to terminal diff         │  │ │                                  │
-│                                                    │  │ │                                                         │             │                                               │                │                                                           │  │ │                                                   │         │                                           │  │ │                                  │
-│                                                    │  │ │                                                         │             │ user sees 'Connection to <ideName> timed out' │                │                                                           │  │ │                                                   │         │ cleanup() attempts (may fail but ignores) │  │ │                                  │
-│                                                    │  │ │                                                         │             │                                               │                │                                                           │  │ │                                                   │         │                                           │  │ │                                  │
-└──────────────────────────┬─────────────────────────┘  │ └─────────────────────────────────────────────────────────┘             └───────────────────────────────────────────────┘                └───────────────────────────────────────────────────────────┘  │ └───────────────────────────────────────────────────┘         └───────────────────────────────────────────┘  │ └─────────────────┬────────────────┘
-                           │                            │                                                                                                                                                                                                         │                                                                                                              │                   │
-                           ▼                            └──────────────────────────────▼                                                                  ▼──────────────────────────────────────────────────────────────────────▼────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                   │
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐                                                                            │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │                                                                            │
-│                                                    │    │                                                         │             │              useDiffInIDE checks:             │                │                                                           │    │                                                   │                                                                            │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │                                                                            │
-│ useIDEIntegration calls initializeIdeIntegration() ├──┐ │                    process continues                    │             │     hasAccessToIDEExtensionDiffFeature()?     ├────────┐       │                  call function in ide.tsx                 ├──┐ │                 process continues                 │◄───────────────────────────────────────────────────────────────────────────┘
-│                                                    │  │ │                                                         │             │                                               │        │       │                                                           │  │ │                                                   │
-│                                                    │  │ │                                                         │             │              diffTool === 'auto'?             │        │       │                                                           │  │ │                                                   │
-│                                                    │  │ │                                                         │             │                                               │    otherwise   │                                                           │  │ │                                                   │
-└──────────────────────────┬─────────────────────────┘  │ └─────────────────────────────────────────────────────────┘             └───────────────────────┬───────────────────────┘        │       └───────────────────────────────────────────────────────────┘  │ └───────────────────────────────────────────────────┘
-                           │                            │                                                                                             both│yes                             │                                                                      │
-                           ▼                            └──────────────────────────────▼                                                                  ▼                                └─────────────────────────────────────▼                                └───────────────────────────▼─────────────────────────────────────────────────────────▼────────────────────────────────────────────▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐         ┌───────────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │                                  │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │      user inputs /ide open:      │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │                                  │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │    │         detectIDEs(true)         │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │          detectIDEs(true) → list all IDEs         │         │                                           │    │                                  │
-│                                                    │    │                MCP client connects to IDE               │             │            show ShowInIDEPrompt UI            │                │                                                           │    │                                                   │         │             show IDEScreen UI             │    │      show IDEOpenSelection       │
-│                Parallel execution:                 ├──┐ │                                                         │             │                                               ├────────┐       │                     show terminal diff                    │    │       no IDEs and not in supported terminal?      │    ┌────┤                                           │    │                                  │
-│                                                    │  │ │ AppState.mcp.clients shows name='ide', type='connected' │             │              call showDiffInIDE()             │        │       │                                                           │    │                                                   │    │    │               user selects:               │    │         user selects IDE         │
-│                                                    │  │ │                                                         │             │                                               │        │       │                                                           │    │     detectRunningIDEs() and show install hint     │    │    │                                           │    │                                  │
-│                                                    │  │ │                                                         │             │                                               │        │       │                                                           │    │                                                   │    │    │                                           │    │     VS Code: exec code <cwd>     │
-│                                                    │  │ │                                                         │             │                                               │        │       │                                                           │    │                                                   │ 'None'  │                                           │    │                                  │
-│                                                    │  │ │                                                         │             │                                               │        │       │                                                           │    │                                                   │    │    │                                           │    │ JetBrains: show manual open hint │
-│                                                    │  │ │                                                         │             │                                               │        │       │                                                           │    │                                                   │    │    │                                           │    │                                  │
-└──────────────────────────┬─────────────────────────┘  │ └─────────────────────────────────────────────────────────┘             └───────────────────────┬───────────────────────┘        │       └───────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    │    └─────────────────────┬─────────────────────┘    └──────────────────────────────────┘
-                           │                            │                                                                                                 │                                │                                                                                                                                 │                    specific IDE
-                           ▼                            └──────────────────────────────▼                                                                  ▼                                └─────────────────────────────────────▼                                                            ▼──────────────────────────────┘                          ▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐         ┌───────────────────────────────────────────┐
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │         │                                           │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                      'None':                      │         │                                           │
-│                                                    │    │                                                         │             │           read oldContent from file           │                │                                                           │    │                                                   │         │               specific IDE:               │
-│                                                    │    │                                                         │             │                                               │                │                         cleanup():                        │    │        ideClient.client.onclose = () => {}        │         │                                           │
-│                                                    │    │                                                         │             │          register cleanup callbacks:          │                │                                                           │    │                                                   │         │       onChangeDynamicMcpConfig(ide)       │
-│                 findAvailableIDE()                 │    │                  isSupportedTerminal()?                 ├──────┐      │                                               ├────────┐       │            callIdeRpc('close_tab', {tab_name})            │    │              clearServerCache('ide')              │         │                                           │
-│                                                    │    │                                                         │      │      │   abortController.signal 'abort' → cleanup()  │        │       │                                                           │    │                                                   │         │     wait for MCP connection (max 35s)     │
-│                                                    │    │                                                         │      │      │                                               │        │       │                   remove event listeners                  │    │          remove from AppState.mcp.clients         │         │                                           │
-│                                                    │    │                                                         │      │      │        process 'beforeExit' → cleanup()       │        │       │                                                           │    │                                                   │         │                show result                │
-│                                                    │    │                                                         │     no      │                                               │        │       │                                                           │    │        onChangeDynamicMcpConfig(delete ide)       │         │                                           │
-│                                                    │    │                                                         │      │      │                                               │        │       │                                                           │    │                                                   │         │                                           │
-└──────────────────────────┬─────────────────────────┘    └────────────────────────────┬────────────────────────────┘      │      └───────────────────────────────────────────────┘        │       └───────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘         └───────────────────────────────────────────┘
-                           │                                                          yes                                  │                                                               │
-                           ▼                                                           ▼                                   └──────────────────────────────▼                                └─────────────────────────────────────▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐
-│                                                    │    │                                                         │             │                                               │                │                                                           │
-│                                                    │    │                                                         │             │                                               │                │              getPatchForEdits() → updatedFile             │
-│                                                    │    │                                                         │             │                                               │                │                                                           │
-│             cleanupStaleIdeLockfiles()             │    │                isIDEExtensionInstalled()?               ├──────┐      │             skip extension install            │                │              check ideRunningInWindows (WSL)              ├──────────────────────────────┐
-│                                                    │    │                                                         │      │      │                                               │                │                                                           │                              │
-│                                                    │    │                                                         │      │      │                                               │                │       yes: convert paths with WindowsToWSLConverter       │                              │
-│                                                    │    │                                                         │   success   │                                               │                │                                                           │                              │
-└──────────────────────────┬─────────────────────────┘    └────────────────────────────┬────────────────────────────┘      │      └───────────────────────────────────────────────┘                └───────────────────────────────────────────────────────────┘                              │
-                           │                                                          no                                   │                                                                                                                                                                  │
-                           ▼                                                           ▼                                   └──────────────────────────────▼────────────────────────────完成──────────────────────────────────────▼                                                            ▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │              callIdeRpc('openDiff', {             │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                   old_file_path,                  │
-│                                                    │    │                maybeInstallIDEExtension()               │             │                                               │                │                                                           │    │                                                   │
-│                                                    │    │                                                         │             │                                               │                │               onInstallationComplete(status)              │    │                   new_file_path,                  │
-│                 detectIDEs(false)                  │    │          VS Code: exec code --install-extension         │             │       saveGlobalConfig(diffTool='auto')       │                │                                                           │    │                                                   │
-│                                                    │    │                                                         │             │                                               │                │             first time? onShowIdeOnboarding()             │    │                 new_file_contents,                │
-│                                                    │    │                JetBrains: show hint only                │             │                                               │                │                                                           │    │                                                   │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │ tab_name: '✻ [Claude Code] <basename> (<uuid>) ⧉' │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                         })                        │
-│                                                    │    │                                                         │             │                                               │                │                                                           │    │                                                   │
-└──────────────────────────┬─────────────────────────┘    └─────────────────────────────────────────────────────────┘             └───────────────────────────────────────────────┘                └───────────────────────────────────────────────────────────┘    └─────────────────────────┬─────────────────────────┘
-                           │                                                                                                                                                                                                                                                                  │
-                           ▼                                                                                                                                                                                                                                                                  │
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐                                                                                                                                                                         │
-│                                                    │    │                                                         │                                                                                                                                                                         │
-│              getSortedIdeLockfiles()               │    │                   wait for RPC result:                  ├◄────────────TAB_CLOSED──────────────┬───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│                                                    │    │                                                         │             │                       │
-└──────────────────────────┬─────────────────────────┘    └────────────────────────────┬────────────────────────────┘             └───────────────────────┼─────────────────────────DIFF_REJECTED────────────────────────────────┐
-                           │                                                      FILE_SAVED                                                              │                                                                      │
-                           ▼                                                           ▼                                                                  ▼                                                                      ▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐             ┌───────────────────────────────────────────────┐                ┌───────────────────────────────────────────────────────────┐
-│                                                    │    │                                                         │             │                                               │                │                                                           │
-│                                                    │    │                       FILE_SAVED:                       │             │                                               │                │                       DIFF_REJECTED:                      │
-│                                                    │    │                                                         │             │                  TAB_CLOSED:                  │                │                                                           │
-│                                                    │    │                   newContent from IDE                   │             │                                               │                │            newContent = oldContent (no changes)           │
-│                                                    │    │                                                         │             │   newContent = updatedFile (accept original)  │                │                                                           │
-│                 read each lockfile                 │    │     computeEditsFromContents(oldContent, newContent)    │             │                                               │                │          computeEditsFromContents() → empty array         │
-│                                                    │    │                                                         │             │   onChange(accept-once, {file_path, edits})   │                │                                                           │
-│                                                    │    │   onChange(accept-once, {file_path, edits: newEdits})   │             │                                               │                │            onChange(reject, {file_path, edits})           │
-│                                                    │    │                                                         │             │                   cleanup()                   │                │                                                           │
-│                                                    │    │                        cleanup()                        │             │                                               │                │                         cleanup()                         │
-│                                                    │    │                                                         │             │                                               │                │                                                           │
-└──────────────────────────┬─────────────────────────┘    └─────────────────────────────────────────────────────────┘             └───────────────────────────────────────────────┘                └───────────────────────────────────────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│                 validate workspace                 │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│                   ancestor PID?                    │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│                     valid IDE                      │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│                    exactly one?                    │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ├───────────────────────────────────────────────────────────┐
-                           │                                                           │
-                          yes                                                         no
-                           │                                                           │
-                           ▼                                                           ▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐
-│                                                    │    │                                                         │
-│                 onIdeDetected(ide)                 │    │                       sleep(1000)                       │
-│                                                    │    │                                                         │
-└──────────────────────────┬─────────────────────────┘    └────────────────────────────┬────────────────────────────┘
-                           │                                                           │
-                           ▼                                                           ▼
-┌────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────┐
-│                                                    │    │                                                         │
-│               setDynamicMcpConfig()                │    │                     repeat (max 30s)                    │
-│                                                    │    │                                                         │
-└──────────────────────────┬─────────────────────────┘    └─────────────────────────────────────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│                MCP client connects                 │
-│                                                    │
-└──────────────────────────┬─────────────────────────┘
-                           │
-                           ▼
-┌────────────────────────────────────────────────────┐
-│                                                    │
-│                    connected ✓                     │
-│                                                    │
-└────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│                                             │
+│                     启动                    ├──────────────────────────┐
+│                                             │                          │
+└──────────────────────┬──────────────────────┘                          │
+                       │                                                 │
+                       ▼                                                 ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│           useIDEIntegration calls           │    │                                          │
+│                                             ├──┐ │            process continues             │
+│          initializeIdeIntegration()         │  │ │                                          │
+│                                             │  │ │                                          │
+└──────────────────────┬──────────────────────┘  │ └──────────────────────────────────────────┘
+                       │                         │
+                       ▼                         └───────────────────────▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│                                             │    │        MCP client connects to IDE        │
+│                                             │    │                                          │
+│             Parallel execution:             ├──┐ │        AppState.mcp.clients shows        │
+│                                             │  │ │                                          │
+│                                             │  │ │       name='ide', type='connected'       │
+│                                             │  │ │                                          │
+└──────────────────────┬──────────────────────┘  │ └──────────────────────────────────────────┘
+                       │                         │
+                       ▼                         └───────────────────────▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│              findAvailableIDE()             │    │          isSupportedTerminal()?          ├────────────────────────┐
+│                                             │    │                                          │                        │
+└──────────────────────┬──────────────────────┘    └─────────────────────┬────────────────────┘                        │
+                       │                                                 │                                             │
+                       ▼                                                 ▼                                             ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                             │    │                                          │    │                                      │
+│          cleanupStaleIdeLockfiles()         │    │     yes → isIDEExtensionInstalled()?     ├──┐ │     no → skip extension install      │
+│                                             │    │                                          │  │ │                                      │
+└──────────────────────┬──────────────────────┘    └─────────────────────┬────────────────────┘  │ └──────────────────────────────────────┘
+                       │                                                 │                       │
+                       ▼                                                 ▼                       └─────────────────────▼───────────────────────────────────────────▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐    ┌──────────────────────────────────────┐    ┌───────────────────────────────────────┐
+│                                             │    │                                          │    │                                      │    │                                       │
+│                                             │    │     no → maybeInstallIDEExtension()      │    │                                      │    │                                       │
+│                                             │    │                                          │    │              success →               │    │ 完成 → onInstallationComplete(status) │
+│              detectIDEs(false)              │    │ - VS Code: exec code --install-extension │    │                                      │    │                                       │
+│                                             │    │                                          │    │  saveGlobalConfig(diffTool='auto')   │    │   first time? onShowIdeOnboarding()   │
+│                                             │    │       - JetBrains: show hint only        │    │                                      │    │                                       │
+│                                             │    │                                          │    │                                      │    │                                       │
+└──────────────────────┬──────────────────────┘    └──────────────────────────────────────────┘    └──────────────────────────────────────┘    └───────────────────────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│           getSortedIdeLockfiles()           │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│              read each lockfile             │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│              validate workspace             │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│                ancestor PID?                │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│                  valid IDE                  │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│                 exactly one?                ├──────────────────────────┐
+│                                             │                          │
+└──────────────────────┬──────────────────────┘                          │
+                       │                                                 │
+                       ▼                                                 ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│           yes → onIdeDetected(ide)          │    │             no → sleep(1000)             │
+│                                             │    │                                          │
+└──────────────────────┬──────────────────────┘    └─────────────────────┬────────────────────┘
+                       │                                                 │
+                       ▼                                                 ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│            setDynamicMcpConfig()            │    │             repeat (max 30s)             │
+│                                             │    │                                          │
+└──────────────────────┬──────────────────────┘    └──────────────────────────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│             MCP client connects             │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│                 connected ✓                 │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│           [失败分支 1: 无可用 IDE]          │
+│                                             │
+│    - findAvailableIDE() times out at 30s    │
+│                                             │
+│         - onIdeDetected(null) called        │
+│                                             │
+│             - no auto connection            │
+│                                             │
+│      - user can use /ide command later      │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│          [失败分支 2: IDE 连接超时]         │
+│                                             │
+│          - /ide command selects IDE         │
+│                                             │
+│        - setDynamicMcpConfig() called       │
+│                                             │
+│     - wait for MCP connection (max 35s)     │
+│                                             │
+│             - timeout triggered             │
+│                                             │
+│        - connectingIDE state cleared        │
+│                                             │
+│          - user sees 'Connection to         │
+│                                             │
+│            　<ideName> timed out'           │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│          [失败分支 3: 扩展安装失败]         │
+│                                             │
+│     - maybeInstallIDEExtension() throws     │
+│                                             │
+│         - error caught and stored in        │
+│                                             │
+│       　IDEExtensionInstallationStatus      │
+│                                             │
+│              - status passed to             │
+│                                             │
+│          　onInstallationComplete()         │
+│                                             │
+│        - useIDEStatusIndicator shows        │
+│                                             │
+│         　install error notification        │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│      FileEditTool requests confirmation     │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│             useDiffInIDE checks:            │
+│                                             │
+│    hasAccessToIDEExtensionDiffFeature()?    ├──────────────────────────┐
+│                                             │                          │
+│             diffTool === 'auto'?            │                          │
+│                                             │                          │
+└──────────────────────┬──────────────────────┘                          │
+                       │                                                 │
+                       ▼                                                 ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│     both yes → show ShowInIDEPrompt UI,     │    │                                          │
+│                                             ├──┐ │      otherwise → show terminal diff      │
+│             call showDiffInIDE()            │  │ │                                          │
+│                                             │  │ │                                          │
+└──────────────────────┬──────────────────────┘  │ └──────────────────────────────────────────┘
+                       │                         │
+                       ▼                         └───────────────────────▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│          read oldContent from file          │    │                                          │
+│                                             │    │                                          │
+│         register cleanup callbacks:         │    │                cleanup():                │
+│                                             │    │                                          │
+│       - abortController.signal 'abort'      │    │   callIdeRpc('close_tab', {tab_name})    │
+│                                             │    │                                          │
+│                　→ cleanup()                │    │          remove event listeners          │
+│                                             │    │                                          │
+│      - process 'beforeExit' → cleanup()     │    │                                          │
+│                                             │    │                                          │
+└──────────────────────┬──────────────────────┘    └──────────────────────────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│       getPatchForEdits() → updatedFile      │
+│                                             │
+│       check ideRunningInWindows (WSL)       │
+│                                             │
+│           yes: convert paths with           │
+│                                             │
+│            WindowsToWSLConverter            │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│           callIdeRpc('openDiff', {          │
+│                                             │
+│                old_file_path,               │
+│                                             │
+│                new_file_path,               │
+│                                             │
+│              new_file_contents,             │
+│                                             │
+│          tab_name: '✻ [Claude Code]         │
+│                                             │
+│           　<basename> (<uuid>) ⧉'          │
+│                                             │
+│                      })                     │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│             wait for RPC result:            ├────┬─────────────────────┐
+│                                             │    │                     │
+└──────────────────────┬──────────────────────┘    └─────────────────────┼─────────────────────────────────────────────┐
+                       │                                                 │                                             │
+                       ▼                                                 ▼                                             ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                             │    │                                          │    │                                      │
+│                 FILE_SAVED:                 │    │                                          │    │            DIFF_REJECTED:            │
+│                                             │    │               TAB_CLOSED:                │    │                                      │
+│             newContent from IDE             │    │                                          │    │       newContent = oldContent        │
+│                                             │    │         newContent = updatedFile         │    │                                      │
+│           computeEditsFromContents          │    │                                          │    │             (no changes)             │
+│                                             │    │            (accept original)             │    │                                      │
+│           (oldContent, newContent)          │    │                                          │    │      computeEditsFromContents()      │
+│                                             │    │          onChange(accept-once,           │    │                                      │
+│            onChange(accept-once,            │    │                                          │    │            → empty array             │
+│                                             │    │           {file_path, edits})            │    │                                      │
+│        {file_path, edits: newEdits})        │    │                                          │    │ onChange(reject, {file_path, edits}) │
+│                                             │    │                cleanup()                 │    │                                      │
+│                  cleanup()                  │    │                                          │    │              cleanup()               │
+│                                             │    │                                          │    │                                      │
+└─────────────────────────────────────────────┘    └──────────────────────────────────────────┘    └───────────────────┬──────────────────┘
+                                                                                                                       │
+                                                                                                                       │
+┌─────────────────────────────────────────────┐                                                                        │
+│                                             │                                                                        │
+│        [失败分支: IDE 断开期间 diff]        │                                                                        │
+│                                             │                                                                        │
+│        - showDiffInIDE() in progress        │                                                                        │
+│                                             │                                                                        │
+│              - IDE disconnects              │                                                                        │
+│                                             │                                                                        │
+│         - callIdeRpc() throws error         │                                                                        │
+│                                             │◄───────────────────────────────────────────────────────────────────────┘
+│        - caught and setHasError(true)       │
+│                                             │
+│         - fallback to terminal diff         │
+│                                             │
+│             - cleanup() attempts            │
+│                                             │
+│           　(may fail but ignores)          │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│                用户输入 /ide                ├──────────────────────────┐
+│                                             │                          │
+└──────────────────────┬──────────────────────┘                          │
+                       │                                                 │
+                       ▼                                                 ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│           call function in ide.tsx          ├──┐ │            process continues             │
+│                                             │  │ │                                          │
+└──────────────────────┬──────────────────────┘  │ └──────────────────────────────────────────┘
+                       │                         │
+                       ▼                         └───────────────────────▼─────────────────────────────────────────────▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                             │    │                                          │    │                                      │
+│                                             │    │                                          │    │        user inputs /ide open:        │
+│                                             │    │                                          │    │                                      │
+│                                             │    │                                          │    │          - detectIDEs(true)          │
+│       detectIDEs(true) → list all IDEs      │    │                                          │    │                                      │
+│                                             │    │            show IDEScreen UI             │    │       - show IDEOpenSelection        │
+│    no IDEs and not in supported terminal?   │  ┌─┤                                          │    │                                      │
+│                                             │  │ │              user selects:               │    │          - user selects IDE          │
+│ → detectRunningIDEs() and show install hint │  │ │                                          │    │                                      │
+│                                             │  │ │                                          │    │      - VS Code: exec code <cwd>      │
+│                                             │  │ │                                          │    │                                      │
+│                                             │  │ │                                          │    │  - JetBrains: show manual open hint  │
+│                                             │  │ │                                          │    │                                      │
+└─────────────────────────────────────────────┘  │ └─────────────────────┬────────────────────┘    └──────────────────────────────────────┘
+                                                 │                       │
+                       ▼─────────────────────────┘                       ▼
+┌─────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐
+│                                             │    │                                          │
+│                   'None':                   │    │                                          │
+│                                             │    │              specific IDE:               │
+│    - ideClient.client.onclose = () => {}    │    │                                          │
+│                                             │    │     - onChangeDynamicMcpConfig(ide)      │
+│          - clearServerCache('ide')          │    │                                          │
+│                                             │    │   - wait for MCP connection (max 35s)    │
+│      - remove from AppState.mcp.clients     │    │                                          │
+│                                             │    │              - show result               │
+│    - onChangeDynamicMcpConfig(delete ide)   │    │                                          │
+│                                             │    │                                          │
+└─────────────────────────────────────────────┘    └──────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/utils/ide.ts:626-657` (findAvailableIDE polling), `src/hooks/useDiffInIDE.ts:216-327` (diff flow), `src/commands/ide/ide.tsx:315-580` (/ide command flow), `src/hooks/notifs/useIDEStatusIndicator.tsx:24-159` (notification flow)

@@ -157,82 +157,84 @@ Magic Docs 是一个轻量级的文档自动更新系统，它在对话过程中
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-magic-docs-design.mmd#d001 -->
 ```text
-┌─────────────────────────────────────────────────────────────────┐                   ┌───────────────────────────────────────────────────────────────────────┐                    ┌───────────────────────────────────────────────────────────────────┐
-│                                                                 │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │                POST-SAMPLING TRIGGER (idle update only)               │                    │                          STATE OWNERSHIP:                         │
-│                                                                 │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │                     after assistant completes turn                    │                    │ magic-docs.ts: trackedMagicDocs (Map<AbsolutePath, MagicDocInfo>) │
-│                           flash 主进程                          │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │               NO tool calls in last turn → IDLE → update              │                    │            no disk persistence, no cross-session state            │
-│                                                                 │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │                tool calls present → BUSY → skip update                │                    │  FileStateCache clone: per-update, isolated, discarded after use  │
-│                                                                 │                   │                                                                       │                    │                                                                   │
-└────────────────────────────────┬────────────────────────────────┘                   └───────────────────────────────────┬───────────────────────────────────┘                    └───────────────────────────────────────────────────────────────────┘
-                                 │                                                                                        │
-                                 ▼                                                                                        ▼
-┌─────────────────────────────────────────────────────────────────┐                   ┌───────────────────────────────────────────────────────────────────────┐
-│                                                                 │                   │                                                                       │
-│          FILE READ TRIGGER POINTS (auto-discovery only)         │                   │                                                                       │
-│                                                                 │                   │                           updateMagicDocs()                           │
-│             User asks to read a file with Read tool             │                   │                                                                       ├──────────────────trackedDocs─empty───────────────────┐
-│                                                                 │                   │                    (sequential: one doc at a time)                    │                                                      │
-│            Agent reads a file during normal execution           │                   │                                                                       │                                                      │
-│                                                                 │                   │                                                                       │                                                      │
-└────────────────────────────────┬────────────────────────────────┘                   └───────────────────────────────────┬───────────────────────────────────┘                                                      │
-                                 │                                                                              trackedDocs not empty                                                                                │
-                                 ▼                                                                                        ▼                                                                                          ▼
-┌─────────────────────────────────────────────────────────────────┐                   ┌───────────────────────────────────────────────────────────────────────┐                    ┌───────────────────────────────────────────────────────────────────┐
-│                                                                 │                   │                                                                       │                    │                                                                   │
-│                       FileReadTool.call()                       │                   │                          for each doc in map:                         │                    │                                                                   │
-│                                                                 │                   │                                                                       │                    │                               no-op                               │
-│          (checks file contents for # MAGIC DOC header)          │                   │                          updateMagicDoc(doc)                          │                    │                                                                   │
-│                                                                 │                   │                                                                       │                    │                                                                   │
-└────────────────────────────────┬────────────────────────────────┘                   └───────────────────────────────────┬───────────────────────────────────┘                    └───────────────────────────────────────────────────────────────────┘
-                                 │                                                                                        │
-                                 ▼                                                                                        ▼
-┌─────────────────────────────────────────────────────────────────┐                   ┌───────────────────────────────────────────────────────────────────────┐
-│                                                                 │                   │                                                                       │
-│                                                                 │                   │                          updateMagicDoc(doc):                         │
-│                                                                 │                   │                                                                       │
-│                                                                 │                   │        1. clone FileStateCache → delete doc path → avoid dedup        │
-│                                                                 │                   │                                                                       │
-│                                                                 │                   │        2. FileReadTool.call(doc.path, clonedCache) → fresh read       │
-│                                                                 │                   │                                                                       │
-│                                                                 │                   │       3. re-detect header → if missing: remove from trackedDocs       │
-│                      detectMagicDocHeader()                     │                   │                                                                       │
-│                                                                 │                   │       4. buildMagicDocsUpdatePrompt(docContents, docPath, title)      │
-│                     matches /^# MAGIC DOC:/                     │                   │                                                                       │
-│                                                                 ├─────────┐         │ 5. load custom prompt from ~/.claude/magic-docs/prompt.md (if exists) ├──────────────────────────────────────────────────────┐
-│                          extracts title                         │         │         │                                                                       │                                                      │
-│                                                                 │         │         │  6. substitute variables: {{docContents}}, {{docPath}}, {{docTitle}}  │                                                      │
-│                    checks for *instructions*                    │         │         │                                                                       │                                                      │
-│                                                                 │         │         │                     7. runAgent(magic-docs-agent):                    │                                                      │
-│                                                                 │         │         │                                                                       │                                                      │
-│                                                                 │         │         │               canUseTool: only Edit, only this doc path               │                                                      │
-│                                                                 │ header not found  │                                                                       │                                                      │
-│                                                                 │         │         │             forkContextMessages: full conversation history            │                                                      │
-│                                                                 │         │         │                                                                       │                                                      │
-│                                                                 │         │         │                    isAsync: true → no user feedback                   │                                                      │
-│                                                                 │         │         │                                                                       │                                                      │
-└────────────────────────────────┬────────────────────────────────┘         │         └───────────────────────────────────────────────────────────────────────┘                                                      │
-                           header│found                                     │                                                                                                                                        │
-                                 ▼                                          └─────────────────────────────────────────────▼                                                                                          ▼
-┌─────────────────────────────────────────────────────────────────┐                   ┌───────────────────────────────────────────────────────────────────────┐                    ┌───────────────────────────────────────────────────────────────────┐
-│                                                                 │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │                                                                       │                    │                       magic-docs sub-agent:                       │
-│                        registerMagicDoc()                       │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │                           skip (no tracking)                          │                    │                       only edits target doc                       │
-│               add to trackedDocs Map (path → info)              │                   │                                                                       │                    │                                                                   │
-│                                                                 │                   │                                                                       │                    │                     (silent, no user feedback)                    │
-│                                                                 │                   │                                                                       │                    │                                                                   │
-└─────────────────────────────────────────────────────────────────┘                   └───────────────────────────────────────────────────────────────────────┘                    └─────────────────────────────────┬─────────────────────────────────┘
-                                                                                                                                                                                                                     │
-                                                                                                                                                                                                                     │
-┌─────────────────────────────────────────────────────────────────┐                                                                                                                                                  │
-│                                                                 │                                                                                                                                                  │
-│                      CLEAR TRIGGER POINTS:                      │                                                                                                                                                  │
-│                                                                 │                                                                                                                                                  │
-│ /clear command → clearSessionCaches() → clearTrackedMagicDocs() │◄─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────┐
+│                                                                 │    │                                                                       │    │                                                                   │
+│                                                                 │    │                POST-SAMPLING TRIGGER (idle update only)               │    │                          STATE OWNERSHIP:                         │
+│                                                                 │    │                                                                       │    │                                                                   │
+│                                                                 │    │                     after assistant completes turn                    │    │ magic-docs.ts: trackedMagicDocs (Map<AbsolutePath, MagicDocInfo>) │
+│                           flash 主进程                          │    │                                                                       │    │                                                                   │
+│                                                                 │    │               NO tool calls in last turn → IDLE → update              │    │            no disk persistence, no cross-session state            │
+│                                                                 │    │                                                                       │    │                                                                   │
+│                                                                 │    │                tool calls present → BUSY → skip update                │    │  FileStateCache clone: per-update, isolated, discarded after use  │
+│                                                                 │    │                                                                       │    │                                                                   │
+└────────────────────────────────┬────────────────────────────────┘    └───────────────────────────────────┬───────────────────────────────────┘    └───────────────────────────────────────────────────────────────────┘
+                                 │                                                                         │
+                                 ▼                                                                         ▼
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐
+│                                                                 │    │                                                                       │
+│          FILE READ TRIGGER POINTS (auto-discovery only)         │    │                                                                       │
+│                                                                 │    │                           updateMagicDocs()                           │
+│             User asks to read a file with Read tool             │    │                                                                       ├──────────────────────────────────────┐
+│                                                                 │    │                    (sequential: one doc at a time)                    │                                      │
+│            Agent reads a file during normal execution           │    │                                                                       │                                      │
+│                                                                 │    │                                                                       │                                      │
+└────────────────────────────────┬────────────────────────────────┘    └───────────────────────────────────┬───────────────────────────────────┘                                      │
+                                 │                                                                         │                                                                          │
+                                 ▼                                                                         ▼                                                                          ▼
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────┐
+│                                                                 │    │                                                                       │    │                                                                   │
+│                                                                 │    │                        trackedDocs not empty →                        │    │                                                                   │
+│                       FileReadTool.call()                       │    │                                                                       │    │                                                                   │
+│                                                                 │    │                          for each doc in map:                         │    │                     trackedDocs empty → no-op                     │
+│          (checks file contents for # MAGIC DOC header)          │    │                                                                       │    │                                                                   │
+│                                                                 │    │                          updateMagicDoc(doc)                          │    │                                                                   │
+│                                                                 │    │                                                                       │    │                                                                   │
+└────────────────────────────────┬────────────────────────────────┘    └───────────────────────────────────┬───────────────────────────────────┘    └───────────────────────────────────────────────────────────────────┘
+                                 │                                                                         │
+                                 ▼                                                                         ▼
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐
+│                                                                 │    │                                                                       │
+│                                                                 │    │                          updateMagicDoc(doc):                         │
+│                                                                 │    │                                                                       │
+│                                                                 │    │        1. clone FileStateCache → delete doc path → avoid dedup        │
+│                                                                 │    │                                                                       │
+│                                                                 │    │        2. FileReadTool.call(doc.path, clonedCache) → fresh read       │
+│                                                                 │    │                                                                       │
+│                                                                 │    │       3. re-detect header → if missing: remove from trackedDocs       │
+│                      detectMagicDocHeader()                     │    │                                                                       │
+│                                                                 │    │       4. buildMagicDocsUpdatePrompt(docContents, docPath, title)      │
+│                     matches /^# MAGIC DOC:/                     │    │                                                                       │
+│                                                                 ├──┐ │ 5. load custom prompt from ~/.claude/magic-docs/prompt.md (if exists) ├──────────────────────────────────────┐
+│                          extracts title                         │  │ │                                                                       │                                      │
+│                                                                 │  │ │  6. substitute variables: {{docContents}}, {{docPath}}, {{docTitle}}  │                                      │
+│                    checks for *instructions*                    │  │ │                                                                       │                                      │
+│                                                                 │  │ │                     7. runAgent(magic-docs-agent):                    │                                      │
+│                                                                 │  │ │                                                                       │                                      │
+│                                                                 │  │ │               canUseTool: only Edit, only this doc path               │                                      │
+│                                                                 │  │ │                                                                       │                                      │
+│                                                                 │  │ │             forkContextMessages: full conversation history            │                                      │
+│                                                                 │  │ │                                                                       │                                      │
+│                                                                 │  │ │                    isAsync: true → no user feedback                   │                                      │
+│                                                                 │  │ │                                                                       │                                      │
+└────────────────────────────────┬────────────────────────────────┘  │ └───────────────────────────────────────────────────────────────────────┘                                      │
+                                 │                                   │                                                                                                                │
+                                 ▼                                   └─────────────────────────────────────▼                                                                          ▼
+┌─────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────┐
+│                                                                 │    │                                                                       │    │                                                                   │
+│                                                                 │    │                                                                       │    │                       magic-docs sub-agent:                       │
+│                header found → registerMagicDoc()                │    │                                                                       │    │                                                                   │
+│                                                                 │    │                 header not found → skip (no tracking)                 │    │                       only edits target doc                       │
+│               add to trackedDocs Map (path → info)              │    │                                                                       │    │                                                                   │
+│                                                                 │    │                                                                       │    │                     (silent, no user feedback)                    │
+│                                                                 │    │                                                                       │    │                                                                   │
+└─────────────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────────────────────────┘    └─────────────────────────────────┬─────────────────────────────────┘
+                                                                                                                                                                                      │
+                                                                                                                                                                                      │
+┌─────────────────────────────────────────────────────────────────┐                                                                                                                   │
+│                                                                 │                                                                                                                   │
+│                      CLEAR TRIGGER POINTS:                      │                                                                                                                   │
+│                                                                 │                                                                                                                   │
+│ /clear command → clearSessionCaches() → clearTrackedMagicDocs() │◄──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 │                                                                 │
 │       session exit → in-memory Map discarded automatically      │
 │                                                                 │
@@ -243,236 +245,392 @@ Magic Docs 是一个轻量级的文档自动更新系统，它在对话过程中
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-magic-docs-design.mmd#d002 -->
 ```text
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                              Failure Modes (All Silent)                              │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │               File deleted: read fails → trackedDocs.delete() → silent               │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │         File permissions changed: read fails → trackedDocs.delete() → silent         │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │    User manually removed header: re-detect fails → trackedDocs.delete() → silent     │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │              Sub-agent Edit fails: runAgent handles → no user feedback               │
-│                               Magic Doc Discovery Flow (Main + Failure)                                │      │                  Magic Doc Update Flow (Main + Failure)                  │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │              Sub-agent produces bad Edit: edit fails → no user feedback              │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │         Conversation history too long: may hit token limit → silent failure          │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │        Custom prompt template has syntax error: fallback to built-in → silent        │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │            $VAR in docContents: single-pass substitution prevents issues             │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │           {{var}} in docContents: single-pass substitution prevents issues           │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └─────────────────────────────────────┬────────────────────────────────────┘      └──────────────────────────────────────────────────────────────────────────────────────┘
-                                                     │                                                                                                │
-                                                     ▼                                                                                                ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │
-│                                User or Agent reads a file via ReadTool                                 │      │            Post-sampling hook fires: updateMagicDocs(context)            │
-│                                                                                                        │      │                                                                          │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └─────────────────────────────────────┬────────────────────────────────────┘
-                                                     │                                                                                                │
-                                                     ▼                                                                                                ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │
-│                                    FileReadTool.call({ file_path })                                    │      │                Check querySource === 'repl_main_thread'?                 ├───────────────────────Yes────────────────────────┐
-│                                                                                                        │      │                                                                          │                                                  │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └─────────────────────────────────────┬────────────────────────────────────┘                                                  │
-                                                     │                                                                                               No                                                                                       │
-                                                     ▼                                                                                                ▼                                                                                       ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                Read file from disk (or cache if fresh)                                 │      │             skip (only update from main thread interactions)             │   Yes┤                   Check hasToolCallsInLastAssistantTurn(messages)?                   │
-│                                                                                                        │      │                                                                          │   │  │                                                                                      │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └──────────────────────────────────────────────────────────────────────────┘   │  └───────────────────────────────────────────┬──────────────────────────────────────────┘
-                                                     │                                                                                                                                         │                                             No
-                                                     ▼                                                                                                ▼────────────────────────────────────────┘                                              ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                         registerFileReadListener(file_path, content) is called                         │      │                      skip (user is busy, not idle)                       │   No─┤                             Check trackedDocs.size > 0?                              │
-│                                                                                                        │      │                                                                          │   │  │                                                                                      │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └──────────────────────────────────────────────────────────────────────────┘   │  └───────────────────────────────────────────┬──────────────────────────────────────────┘
-                                                     │                                                                                                                                         │                                             Yes
-                                                     ▼                                                                                                ▼────────────────────────────────────────┘                                              ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                     detectMagicDocHeader(content):                                     │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                 match /^#\\s*MAGIC\\s+DOC:\\s*(.+)$/im                                 │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                  No match → return null → no tracking                                  │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                     Match: extract title (trimmed)                                     │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                         skip (no docs to update)                         │      │ sequential() wrapper: process ONE DOC AT A TIME (prevents concurrent edit conflicts) │
-│                              Check next non-empty line for *instructions*                              │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                             matches /^\\*(.+)\\*$/ → extract instructions                              │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                  no match → instructions = undefined                                   │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                    return { title, instructions? }                                     │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └──────────────────────────────────────────────────────────────────────────┘      └───────────────────────────────────────────┬──────────────────────────────────────────┘
-                                                     │                                                                                                                                                                                        │
-                                                     ▼                                                                                                                                                                                        │
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐                                                  │
-│                                                                                                        │      │                                                                          │                                                  │
-│                                            Header detected?                                            ├───┐  │                       For each doc in trackedDocs:                       ├◄─────────────────────────────────────────────────┤
-│                                                                                                        │   │  │                                                                          │                                                  │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘  Yes └──────────────────────────────────────────────────────────────────────────┘                                                  │
-                                                    No                                                       │                                                                                                                                │
-                                                     ▼                                                       └────────────────────────────────────────▼                                                                                       ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                               do nothing                                               │   ┌──┤                       registerMagicDoc(file_path):                       │      │                          updateMagicDoc(docInfo, context):                           │
-│                                                                                                        │   │  │                                                                          │      │                                                                                      │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────┘   │  └──────────────────────────────────────────────────────────────────────────┘      └───────────────────────────────────────────┬──────────────────────────────────────────┘
-                                                                                                             │                                                                                                                                │
-                                                     ▼───────────────────────────────────────────────────────┘                                                                                                                                │
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐                                                  │
-│                                                                                                        │      │                                                                          │                                                  │
-│                                                                                                        │      │                          Clone FileStateCache:                           │                                                  │
-│                                                                                                        │      │                                                                          │                                                  │
-│                                                                                                        │      │  const clonedCache = cloneFileStateCache(toolUseContext.readFileState)   │                                                  │
-│                                        already in trackedDocs?                                         ├───┐  │                                                                          ├◄─────────────────────────────────────────────────┤
-│                                                                                                        │   │  │      clonedCache.delete(docInfo.path) → FORCE FRESH READ, no dedup       │                                                  │
-│                                                                                                        │   │  │                                                                          │                                                  │
-│                                                                                                        │  No  │ clonedToolUseContext = { ...toolUseContext, readFileState: clonedCache } │                                                  │
-│                                                                                                        │   │  │                                                                          │                                                  │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘   │  └──────────────────────────────────────────────────────────────────────────┘                                                  │
-                                                    Yes                                                      │                                                                                                                                │
-                                                     ▼                                                       └────────────────────────────────────────▼                                                                                       ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                       do nothing (no overwrite)                                        │   ┌──┤             trackedDocs.set(file_path, { path: file_path })              │   ┌──┤         FileReadTool.call({ file_path: docInfo.path }, clonedToolUseContext)         │
-│                                                                                                        │   │  │                                                                          │   │  │                                                                                      │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────┘   │  └──────────────────────────────────────────────────────────────────────────┘   │  └───────────────────────────────────────────┬──────────────────────────────────────────┘
-                                                                                                             │                                                                                 │                                              │
-                                                     ▼───────────────────────────────────────────────────────┘                                        ▼────────────────────────────────────────┘                                              ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                            FAILED (ENOENT, EACCES, etc.)                             │
-│                                                                                                        │      │                                 Success                                  │      │                                                                                      │
-│                            Future post-sampling hooks will include this doc                            │      │                                                                          │      │                           trackedDocs.delete(docInfo.path)                           │
-│                                                                                                        │      │                           currentDoc = content                           │      │                                                                                      │
-│                                                                                                        │      │                                                                          │      │                          return (silent, no user feedback)                           │
-│                                                                                                        │      │                                                                          │      │                                                                                      │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────┘      └─────────────────────────────────────┬────────────────────────────────────┘      └──────────────────────────────────────────────────────────────────────────────────────┘
-                                                                                                                                                      │
-                                                                                                                                                      │
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                            │
-│                                                                                                        │                                            │
-│                           Re-detect header: detectMagicDocHeader(currentDoc)                           │◄───────────────────────────────────────────┘
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ├────────────────────────────────────────────────────────────────────────────────────────────────┐
-                                                     │                                                                                                │
-                                                header GONE                                                                                 Header still present
-                                                     │                                                                                                │
-                                                     ▼                                                                                                ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │
-│                                    trackedDocs.delete(docInfo.path)                                    │      │                                                                          │
-│                                                                                                        │      │                    { title, instructions? } = result                     │
-│                                   return (silent, no user feedback)                                    │      │                                                                          │
-│                                                                                                        │      │                                                                          │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────┘      └─────────────────────────────────────┬────────────────────────────────────┘
-                                                                                                                                                      │
-                                                                                                                                                      │
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                            │
-│                                                                                                        │                                            │
-│               buildMagicDocsUpdatePrompt(currentDoc, docInfo.path, title, instructions?)               │◄───────────────────────────────────────────┘
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │
-│                       Try to load custom prompt: ~/.claude/magic-docs/prompt.md                        │
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ├────────────────────────────────────────────────────────────────────────────────────────────────┐
-                                                     │                                                                                                │
-                                                file exists                                                                                          No
-                                                     │                                                                                                │
-                                                     ▼                                                                                                ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │      │                                                                          │
-│                                        read and use as template                                        │      │                          use built-in template                           │
-│                                                                                                        │      │                                                                          │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘      └─────────────────────────────────────┬────────────────────────────────────┘
-                                                     │                                                                                                │
-                                                     ▼                                                                                                │
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐                                            │
-│                                                                                                        │                                            │
-│                               substituteVariables(template, variables):                                │                                            │
-│                                                                                                        │                                            │
-│                                      {{docContents}} → currentDoc                                      │                                            │
-│                                                                                                        │                                            │
-│                                       {{docPath}} → docInfo.path                                       │                                            │
-│                                                                                                        │◄───────────────────────────────────────────┘
-│                                          {{docTitle}} → title                                          │
-│                                                                                                        │
-│                     {{customInstructions}} → (if instructions present: add block)                      │
-│                                                                                                        │
-│                               SINGLE PASS ONLY (no double-substitution)                                │
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │
-│              finalPrompt = built-in preamble + substituted template + built-in postamble               │
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │
-│                          runAgent(agentDefinition, promptMessages, options):                           │
-│                                                                                                        │
-│                                  agentDefinition: getMagicDocsAgent()                                  │
-│                                                                                                        │
-│                                   tools: only [FILE_EDIT_TOOL_NAME]                                    │
-│                                                                                                        │
-│ canUseTool: (toolName, toolArgs) => toolName === FILE_EDIT_TOOL_NAME && toolArgs.path === docInfo.path │
-│                                                                                                        │
-│                                             model: sonnet                                              │
-│                                                                                                        │
-│                            promptMessages: [createUserMessage(finalPrompt)]                            │
-│                                                                                                        │
-│                       forkContextMessages: messages (FULL CONVERSATION HISTORY)                        │
-│                                                                                                        │
-│                                isAsync: true (SILENT, no user feedback)                                │
-│                                                                                                        │
-│                                       querySource: 'magic-docs'                                        │
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │
-│                           Sub-agent runs, may call Edit on target doc (only)                           │
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │
-│                            Stream consumed silently → NO USER NOTIFICATION                             │
-│                                                                                                        │
-└────────────────────────────────────────────────────┬───────────────────────────────────────────────────┘
-                                                     │
-                                                     ▼
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                                                                                        │
-│                                  Done (next doc in sequence, if any)                                   │
-│                                                                                                        │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│    Magic Doc Discovery Flow (Main + Failure)    │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│     User or Agent reads a file via ReadTool     │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│         FileReadTool.call({ file_path })        │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│     Read file from disk (or cache if fresh)     │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│       registerFileReadListener(file_path,       │
+│                                                 │
+│                content) is called               │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│          detectMagicDocHeader(content):         │
+│                                                 │
+│     - match /^#\\s*MAGIC\\s+DOC:\\s*(.+)$/im    │
+│                                                 │
+│      - No match → return null → no tracking     │
+│                                                 │
+│         - Match: extract title (trimmed)        │
+│                                                 │
+│           - Check next non-empty line           │
+│                                                 │
+│               　for *instructions*              │
+│                                                 │
+│            - matches /^\\*(.+)\\*$/ →           │
+│                                                 │
+│              　extract instructions             │
+│                                                 │
+│      - no match → instructions = undefined      │
+│                                                 │
+│        - return { title, instructions? }        │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│                 Header detected?                ├────────────────────────┐
+│                                                 │                        │
+└────────────────────────┬────────────────────────┘                        │
+                         │                                                 │
+                         ▼                                                 ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│                 No → do nothing                 │    │  Yes → registerMagicDoc(file_path):  │
+│                                                 │    │                                      │
+└─────────────────────────────────────────────────┘    └───────────────────┬──────────────────┘
+                                                                           │
+                                                                           │
+┌─────────────────────────────────────────────────┐                        │
+│                                                 │                        │
+│             already in trackedDocs?             ├◄───────────────────────┤
+│                                                 │                        │
+└────────────────────────┬────────────────────────┘                        │
+                         │                                                 │
+                         ▼                                                 ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│                                                 │    │   No → trackedDocs.set(file_path,    │
+│         Yes → do nothing (no overwrite)         │    │                                      │
+│                                                 │    │         { path: file_path })         │
+│                                                 │    │                                      │
+└─────────────────────────────────────────────────┘    └───────────────────┬──────────────────┘
+                                                                           │
+                                                                           │
+┌─────────────────────────────────────────────────┐                        │
+│                                                 │                        │
+│            Future post-sampling hooks           │                        │
+│                                                 │◄───────────────────────┘
+│              will include this doc              │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│      Magic Doc Update Flow (Main + Failure)     │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│            Post-sampling hook fires:            │
+│                                                 │
+│             updateMagicDocs(context)            │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│    Check querySource === 'repl_main_thread'?    ├────────────────────────┐
+│                                                 │                        │
+└────────────────────────┬────────────────────────┘                        │
+                         │                                                 │
+                         ▼                                                 ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│                                                 │    │             Yes → Check              │
+│           No → skip (only update from           │    │                                      │
+│                                                 │  ┌─┤   hasToolCallsInLastAssistantTurn    │
+│            main thread interactions)            │  │ │                                      │
+│                                                 │  │ │             (messages)?              │
+│                                                 │  │ │                                      │
+└─────────────────────────────────────────────────┘  │ └───────────────────┬──────────────────┘
+                                                     │                     │
+                         ▼───────────────────────────┘                     ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│       Yes → skip (user is busy, not idle)       │  ┌─┤   No → Check trackedDocs.size > 0?   │
+│                                                 │  │ │                                      │
+└─────────────────────────────────────────────────┘  │ └───────────────────┬──────────────────┘
+                                                     │                     │
+                         ▼───────────────────────────┘                     ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│                                                 │    │ Yes → sequential() wrapper: process  │
+│                                                 │    │                                      │
+│          No → skip (no docs to update)          │    │          ONE DOC AT A TIME           │
+│                                                 │    │                                      │
+│                                                 │    │ (prevents concurrent edit conflicts) │
+│                                                 │    │                                      │
+└─────────────────────────────────────────────────┘    └───────────────────┬──────────────────┘
+                                                                           │
+                                                                           │
+┌─────────────────────────────────────────────────┐                        │
+│                                                 │                        │
+│           For each doc in trackedDocs:          │◄───────────────────────┘
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│        updateMagicDoc(docInfo, context):        │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│              Clone FileStateCache:              │
+│                                                 │
+│              - const clonedCache =              │
+│                                                 │
+│              　cloneFileStateCache              │
+│                                                 │
+│        　　(toolUseContext.readFileState)       │
+│                                                 │
+│        - clonedCache.delete(docInfo.path)       │
+│                                                 │
+│          　→ FORCE FRESH READ, no dedup         │
+│                                                 │
+│             - clonedToolUseContext =            │
+│                                                 │
+│              　{ ...toolUseContext,             │
+│                                                 │
+│         　　readFileState: clonedCache }        │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│                FileReadTool.call(               │
+│                                                 │
+│           { file_path: docInfo.path },          ├────────────────────────┐
+│                                                 │                        │
+│              clonedToolUseContext)              │                        │
+│                                                 │                        │
+└────────────────────────┬────────────────────────┘                        │
+                         │                                                 │
+                         ▼                                                 ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│                                                 │    │    FAILED (ENOENT, EACCES, etc.)     │
+│                     Success                     │    │                                      │
+│                                                 │    │   trackedDocs.delete(docInfo.path)   │
+│               currentDoc = content              │    │                                      │
+│                                                 │    │  return (silent, no user feedback)   │
+│                                                 │    │                                      │
+└────────────────────────┬────────────────────────┘    └──────────────────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│                Re-detect header:                │
+│                                                 ├────────────────────────┐
+│         detectMagicDocHeader(currentDoc)        │                        │
+│                                                 │                        │
+└────────────────────────┬────────────────────────┘                        │
+                         │                                                 │
+                         ▼                                                 ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│                  header GONE →                  │    │                                      │
+│                                                 │    │        Header still present →        │
+│         trackedDocs.delete(docInfo.path)        │    │                                      │
+│                                                 │    │  { title, instructions? } = result   │
+│        return (silent, no user feedback)        │    │                                      │
+│                                                 │    │                                      │
+└─────────────────────────────────────────────────┘    └───────────────────┬──────────────────┘
+                                                                           │
+                                                                           │
+┌─────────────────────────────────────────────────┐                        │
+│                                                 │                        │
+│           buildMagicDocsUpdatePrompt(           │                        │
+│                                                 │                        │
+│            currentDoc, docInfo.path,            │◄───────────────────────┘
+│                                                 │
+│              title, instructions?)              │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│            Try to load custom prompt:           │
+│                                                 ├────────────────────────┐
+│          ~/.claude/magic-docs/prompt.md         │                        │
+│                                                 │                        │
+└────────────────────────┬────────────────────────┘                        │
+                         │                                                 │
+                         ▼                                                 ▼
+┌─────────────────────────────────────────────────┐    ┌──────────────────────────────────────┐
+│                                                 │    │                                      │
+│      file exists → read and use as template     │    │      No → use built-in template      │
+│                                                 │    │                                      │
+└────────────────────────┬────────────────────────┘    └───────────────────┬──────────────────┘
+                         │                                                 │
+                         ▼                                                 │
+┌─────────────────────────────────────────────────┐                        │
+│                                                 │                        │
+│    substituteVariables(template, variables):    │                        │
+│                                                 │                        │
+│          - {{docContents}} → currentDoc         │                        │
+│                                                 │                        │
+│           - {{docPath}} → docInfo.path          │                        │
+│                                                 │                        │
+│              - {{docTitle}} → title             │◄───────────────────────┘
+│                                                 │
+│            - {{customInstructions}} →           │
+│                                                 │
+│      　(if instructions present: add block)     │
+│                                                 │
+│   - SINGLE PASS ONLY (no double-substitution)   │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│        finalPrompt = built-in preamble +        │
+│                                                 │
+│    substituted template + built-in postamble    │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│            runAgent(agentDefinition,            │
+│                                                 │
+│            promptMessages, options):            │
+│                                                 │
+│      - agentDefinition: getMagicDocsAgent()     │
+│                                                 │
+│       - tools: only [FILE_EDIT_TOOL_NAME]       │
+│                                                 │
+│      - canUseTool: (toolName, toolArgs) =>      │
+│                                                 │
+│        　toolName === FILE_EDIT_TOOL_NAME       │
+│                                                 │
+│      　　and toolArgs.path === docInfo.path     │
+│                                                 │
+│                 - model: sonnet                 │
+│                                                 │
+│                - promptMessages:                │
+│                                                 │
+│        　[createUserMessage(finalPrompt)]       │
+│                                                 │
+│         - forkContextMessages: messages         │
+│                                                 │
+│          　(FULL CONVERSATION HISTORY)          │
+│                                                 │
+│    - isAsync: true (SILENT, no user feedback)   │
+│                                                 │
+│           - querySource: 'magic-docs'           │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│          Sub-agent runs, may call Edit          │
+│                                                 │
+│               on target doc (only)              │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│            Stream consumed silently →           │
+│                                                 │
+│               NO USER NOTIFICATION              │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│       Done (next doc in sequence, if any)       │
+│                                                 │
+└────────────────────────┬────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────┐
+│                                                 │
+│            Failure Modes (All Silent)           │
+│                                                 │
+│           - File deleted: read fails →          │
+│                                                 │
+│         　trackedDocs.delete() → silent         │
+│                                                 │
+│     - File permissions changed: read fails →    │
+│                                                 │
+│         　trackedDocs.delete() → silent         │
+│                                                 │
+│ - User manually removed header: re-detect fails │
+│                                                 │
+│        　→ trackedDocs.delete() → silent        │
+│                                                 │
+│    - Sub-agent Edit fails: runAgent handles →   │
+│                                                 │
+│                　no user feedback               │
+│                                                 │
+│   - Sub-agent produces bad Edit: edit fails →   │
+│                                                 │
+│                　no user feedback               │
+│                                                 │
+│         - Conversation history too long:        │
+│                                                 │
+│      　may hit token limit → silent failure     │
+│                                                 │
+│    - Custom prompt template has syntax error:   │
+│                                                 │
+│         　fallback to built-in → silent         │
+│                                                 │
+│        - $VAR in docContents: single-pass       │
+│                                                 │
+│          　substitution prevents issues         │
+│                                                 │
+│      - {{var}} in docContents: single-pass      │
+│                                                 │
+│          　substitution prevents issues         │
+│                                                 │
+└─────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
