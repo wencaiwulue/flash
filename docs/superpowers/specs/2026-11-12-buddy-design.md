@@ -95,7 +95,8 @@ Buddy (Companion) 是一个常驻的、个性化的终端伙伴精灵，它会�
 │  │     - name (LLM-generated, truncated ≤40)                                │
 │  │     - personality (LLM-generated, ≤300)                                  │
 │  │     - hatchedAt (timestamp)                                              │
-│  └─→ config.companionMuted (boolean)                                        │
+│  │     companion (soul saved)                                               │
+│  └─→ config.companionMuted (boolean)  muted?                                │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       ▼
