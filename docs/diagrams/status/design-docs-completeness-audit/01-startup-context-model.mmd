@@ -9,7 +9,7 @@ flowchart TD
   G --> H["logEvent('tengu_time_based_microcompact')"]
   H --> I["resetMicrocompactState()"]
   I --> J["返回 { messages: result }"]
-  D -->|"time-based 未触发"| K["尝试 cached MC"]
+  D --> K["time-based 未触发 →<br/>尝试 cached MC"]
   K --> L["isCachedMicrocompactEnabled()<br/>isModelSupportedForCacheEditing()<br/>isMainThreadSource()<br/>collectCompactableToolIds()"]
   L --> M["registerToolResult/registerToolMessage"]
   M --> N["getToolResultsToDelete()"]
@@ -24,44 +24,35 @@ flowchart TD
 
 %% @diagram d002
 flowchart TD
-  A["每轮 query 开始"] --> B["applyCollapsesIfNeeded(messages, toolUseContext, querySource)"]
+  A["每轮 query 开始"] --> B["applyCollapsesIfNeeded(messages,<br/>toolUseContext, querySource)"]
   B --> C["检查 isContextCollapseEnabled()"]
   C --> D["检查 querySource !== 'marble_origami'"]
   D --> E["projectView(messages) 应用已 committed"]
-  E --> F["计算 tokens / effectiveContextWindow"]
-  F -->|"ratio < 0.9"| G["返回 projected"]
-  F -->|"ratio >= 0.9 但 lastSpawnTokens 后增长 <5k"| H["返回 projected"]
-  F -->|"ratio >= 0.9 有 activeSpawn"| I["activeSpawn 分支"]
-  I -->|"ratio >= 0.95"| J["await activeSpawn"]
-  I -->|"否则立即返回"| G
-  F -->|"ratio >= 0.9 无 activeSpawn"| K["selectCollapseSpan(messages)"]
-  K --> L["startSpawn(span, toolUseContext, tokens, risk)"]
+  E --> F["计算 tokens / effectiveContextWindow：<br/>- ratio 小于 0.9 → 返回 projected<br/>- ratio ≥ 0.9 但 lastSpawnTokens<br/>  后增长小于 5k → 返回 projected<br/>- ratio ≥ 0.9 有 activeSpawn：<br/>  ratio ≥ 0.95 → await activeSpawn<br/>  否则立即返回 projected<br/>- ratio ≥ 0.9 无 activeSpawn →<br/>  selectCollapseSpan(messages)"]
+  F --> K["selectCollapseSpan(messages)"]
+  K --> L["startSpawn(span, toolUseContext,<br/>tokens, risk)"]
   L --> M["increment generation"]
   M --> N["set armed = true"]
   N --> O["logEvent('tengu_collapse_spawn')"]
   O --> P["summarize() 异步执行"]
-  P --> Q["完成后检查 generation 匹配"]
-  Q -->|"summary 为空"| R["记录 health.totalEmptySpawns"]
-  Q -->|"summary 非空"| S["commitStaged()"]
+  P --> Q["完成后检查 generation 匹配：<br/>- summary 为空 →<br/>  记录 health.totalEmptySpawns<br/>- summary 非空 → commitStaged()"]
+  Q --> S["commitStaged()"]
   S --> T["collapseId = pad(nextId++, 16)"]
-  T --> U["创建 summary message（meta user，&lt;collapsed id=...&gt;...&lt;/collapsed&gt;）"]
+  T --> U["创建 summary message<br/>（meta user，内容为 collapsed<br/>标签块，含 id 等）"]
   U --> V["存入 collapseStore.committed"]
   V --> W["从 staged 移除"]
   W --> X["recordCommit() 持久化"]
   X --> Y["persistSnapshot()"]
-  L --> Z["finally：<br/>armed = false<br/>lastSpawnTokens = tokens<br/>persistSnapshot()<br/>notifyListeners()"]
-  Z -->|"ratio >= 0.95"| AA["await spawn"]
-  Z -->|"否则立即返回"| G
-  R --> G
+  L --> Z["finally：<br/>- armed = false<br/>- lastSpawnTokens = tokens<br/>- persistSnapshot()<br/>- notifyListeners()"]
+  Z --> G["否则立即返回 projected"]
+  Z --> AA["ratio ≥ 0.95 → await spawn"]
   AA --> G
-  J --> G
-  H --> G
   G --> AB["返回 { messages: projected }"]
 
 %% @diagram d003
 flowchart TD
   A["query.ts 收到 assistant message"] --> B["isWithheldPromptTooLong(message) 或 isWithheldMediaSizeError(message)"]
-  B -->|"true"| C["tryReactiveCompact(attempt)"]
+  B --> C["true →<br/>tryReactiveCompact(attempt)"]
   C --> D["检查 hasAttempted / aborted / querySource"]
   D --> E["执行 preCompact hooks"]
   E --> F["调用 reactiveCompactOnPromptTooLong()"]

@@ -1,17 +1,9 @@
 %% @diagram d001
 flowchart TD
   A["FileRead.call()"] --> B["expandPath 规范化路径"]
-  B --> C["去重检查<br/>readFileState 有该文件条目？<br/>offset/limit 精确匹配？<br/>mtime 完全一致？"]
-  C -->|是| D["返回 file_unchanged"]
-  C -->|否| E{"类型分支（按扩展名优先级）"}
-  E -->|.ipynb| E1["Notebook 分支"]
-  E -->|图片扩展名| E2["Image 分支"]
-  E -->|.pdf| E3["PDF 分支"]
-  E -->|其他| E4["Text 分支"]
-  E1 --> F["读取内容"]
-  E2 --> F
-  E3 --> F
-  E4 --> F
+  B --> C["去重检查：<br/>- readFileState 有该文件条目？<br/>- offset/limit 精确匹配？<br/>- mtime 完全一致？<br/>- 全部满足 → 返回 file_unchanged"]
+  C --> E["类型分支（按扩展名优先级）：<br/>- .ipynb → Notebook 分支<br/>- 图片扩展名 → Image 分支<br/>- .pdf → PDF 分支<br/>- 其他 → Text 分支"]
+  E --> F["读取内容"]
   F --> G["存入 readFileState（带 offset/limit）"]
   G --> H["触发 fileReadListeners（如果有）"]
   H --> I["返回完整输出"]
@@ -51,12 +43,12 @@ flowchart TD
 
 %% @diagram d005
 flowchart TD
-  A["GrepTool.call()"] --> B["构建 ripgrep args<br/>--hidden<br/>--glob !.git, !.svn, !.hg, !.bzr, !.jj, !.sl（排除 VCS 目录）<br/>--max-columns 500（避免长行污染）<br/>multiline → -U --multiline-dotall<br/>-i（如果指定）<br/>-l（files_with_matches）或 -c（count）<br/>-n（content 且 show_line_numbers）<br/>-C/-B/-A（content 且指定上下文）<br/>-e（pattern 以 - 开头时）<br/>--type（如果指定）<br/>--glob（如果指定 glob）<br/>--glob !...（权限 ignore patterns）"]
+  A["GrepTool.call()"] --> B["构建 ripgrep args：<br/>- --hidden<br/>- --glob !.git, !.svn, !.hg, !.bzr, !.jj, !.sl<br/>　（排除 VCS 目录）<br/>- --max-columns 500（避免长行污染）<br/>- multiline → -U --multiline-dotall<br/>- -i（如果指定）<br/>- -l（files_with_matches）或 -c（count）<br/>- -n（content 且 show_line_numbers）<br/>- -C/-B/-A（content 且指定上下文）<br/>- -e（pattern 以 - 开头时）<br/>- --type（如果指定）<br/>- --glob（如果指定 glob）<br/>- --glob !...（权限 ignore patterns）"]
   B --> C["ripgrep 执行<br/>ripGrep(args, absolutePath, signal)"]
-  C --> D{"output_mode 分支"}
-  D -->|content| D1["content<br/>applyHeadLimit（先限制，再 relativize，避免无用工作）<br/>toRelativePath 逐行转换路径<br/>返回"]
-  D -->|count| D2["count<br/>applyHeadLimit<br/>toRelativePath 逐行转换<br/>解析并累加 numMatches<br/>返回"]
-  D -->|files_with_matches（默认）| D3["files_with_matches（默认）<br/>Promise.allSettled(stat)（单个 ENOENT 不拒绝整个批次）<br/>按 mtime 降序排序（测试环境按文件名）<br/>applyHeadLimit<br/>toRelativePath 转换<br/>返回"]
+  C --> D["output_mode 分支："]
+  D --> D1["content：<br/>- applyHeadLimit（先限制，<br/>　再 relativize，避免无用工作）<br/>- toRelativePath 逐行转换路径<br/>- 返回"]
+  D --> D2["count：<br/>- applyHeadLimit<br/>- toRelativePath 逐行转换<br/>- 解析并累加 numMatches<br/>- 返回"]
+  D --> D3["files_with_matches（默认）：<br/>- Promise.allSettled(stat)<br/>　（单个 ENOENT 不拒绝整个批次）<br/>- 按 mtime 降序排序<br/>　（测试环境按文件名）<br/>- applyHeadLimit<br/>- toRelativePath 转换<br/>- 返回"]
   D1 --> E["返回输出"]
   D2 --> E
   D3 --> E
@@ -67,12 +59,12 @@ flowchart TD
   B --> C["fileHistoryTrackEdit 备份（如果启用）"]
   C --> D["readFileSyncWithMetadata 同步读取"]
   D --> E["jsonParse 解析（非 memoized，因为要原地修改）"]
-  E --> F["解析 cell_id：先找实际 ID，失败则 parseCellId 为数字索引"]
-  F --> G{"edit_mode 分支"}
-  G -->|delete| G1["delete：cells.splice(cellIndex, 1)"]
-  G -->|insert| G2["insert<br/>nbformat ≥ 4.5 → 生成随机 cell_id（Math.random().toString(36).slice(2,15)）<br/>markdown：cell_type: 'markdown', id: ?, source: new_source, metadata: {}<br/>code：cell_type: 'code', id: ?, source: new_source, metadata: {}, execution_count: null, outputs: []<br/>cells.splice(cellIndex, 0, new_cell)"]
-  G -->|replace（默认）| G3["replace（默认）<br/>cellIndex === cells.length → 自动切换为 insert<br/>targetCell.source = new_source<br/>code cell：execution_count = null, outputs = []（重置）<br/>cell_type 指定：targetCell.cell_type = cell_type"]
-  G1 --> H["jsonStringify(notebook, null, 1)（IPYNB_INDENT = 1）"]
+  E --> F["解析 cell_id：先找实际 ID，<br/>失败则 parseCellId 为数字索引"]
+  F --> G["edit_mode 分支："]
+  G --> G1["delete：<br/>cells.splice(cellIndex, 1)"]
+  G --> G2["insert：<br/>- nbformat ≥ 4.5 → 生成随机 cell_id<br/>　（Math.random().toString(36).slice(2,15)）<br/>- markdown：cell_type: 'markdown',<br/>　id: ?, source: new_source, metadata: {}<br/>- code：cell_type: 'code', id: ?,<br/>　source: new_source, metadata: {},<br/>　execution_count: null, outputs: []<br/>- cells.splice(cellIndex, 0, new_cell)"]
+  G --> G3["replace（默认）：<br/>- cellIndex === cells.length →<br/>　自动切换为 insert<br/>- targetCell.source = new_source<br/>- code cell：execution_count = null,<br/>　outputs = []（重置）<br/>- cell_type 指定：<br/>　targetCell.cell_type = cell_type"]
+  G1 --> H["jsonStringify(notebook, null, 1)<br/>（IPYNB_INDENT = 1）"]
   G2 --> H
   G3 --> H
   H --> I["writeTextContent（保持原文件编码和换行符）"]
@@ -81,39 +73,30 @@ flowchart TD
 
 %% @diagram d007
 flowchart TD
-  A["FileRead PDF 分支"] --> B{"pages 参数存在？"}
-  B -->|是| C["extractPDFPages<br/>检查 pdftoppm 可用<br/>mkdir 输出目录（uuid 命名）<br/>pdftoppm -jpeg -r 100 [-f firstPage] [-l lastPage]<br/>检查是否密码保护/损坏<br/>readdir + sort 图像文件<br/>返回 { type: 'parts', count, outputDir }<br/>mapToolResultToAPIMessage 读取图像并发送"]
-  B -->|否| D["getPDFPageCount<br/>pdfinfo 读取页数（如果可用）"]
-  D -->|页数 > PDF_AT_MENTION_INLINE_THRESHOLD| E["报错要求 pages 参数"]
-  D -->|页数 ≤ 阈值| F{"isPdfSupported()？"}
-  F -->|否| G["报错要求 pages + poppler-utils"]
-  F -->|是| H["readPDF<br/>stat 检查大小（≤ PDF_TARGET_RAW_SIZE）<br/>检查 %PDF- magic bytes<br/>base64 编码<br/>返回 { type: 'pdf', base64 }"]
-  D -->|pdfinfo 不可用| I["假设页数 ≤ 阈值，直接 readPDF"]
+  A["FileRead PDF 分支"] --> B["pages 参数存在？"]
+  B --> C["是 → extractPDFPages：<br/>- 检查 pdftoppm 可用<br/>- mkdir 输出目录（uuid 命名）<br/>- pdftoppm -jpeg -r 100<br/>　[-f firstPage] [-l lastPage]<br/>- 检查是否密码保护/损坏<br/>- readdir + sort 图像文件<br/>- 返回 { type: 'parts', count, outputDir }<br/>- mapToolResultToAPIMessage<br/>　读取图像并发送"]
+  C --> D["否 → getPDFPageCount：<br/>pdfinfo 读取页数（如果可用）"]
+  D --> F["页数 ≤ 阈值："]
+  D --> E["页数 超过 PDF_AT_MENTION_INLINE_THRESHOLD<br/>→ 报错要求 pages 参数"]
+  D --> I["pdfinfo 不可用 →<br/>假设页数 ≤ 阈值，直接 readPDF"]
+  F --> H["是 → readPDF：<br/>- stat 检查大小<br/>　（≤ PDF_TARGET_RAW_SIZE）<br/>- 检查 %PDF- magic bytes<br/>- base64 编码<br/>- 返回 { type: 'pdf', base64 }"]
+  F --> G["否（!isPdfSupported）→<br/>报错要求 pages + poppler-utils"]
 
 %% @diagram d008
 flowchart TD
-  A["readImageWithTokenBudget()"] --> B["getFsImplementation().readFileBytes 读取（一次，不重读）"]
+  A["readImageWithTokenBudget()"] --> B["getFsImplementation().readFileBytes<br/>读取（一次，不重读）"]
   B --> C["detectImageFormatFromBuffer 检测格式"]
-  C --> D["maybeResizeAndDownsampleImageBuffer 尝试标准调整"]
-  D --> Q{"estimatedTokens > maxTokens？"}
-  Q -->|是| E["compressImageBufferWithTokenLimit 激进压缩"]
-  E -->|失败| F["sharp 降级（resize 400x400 + jpeg quality 20）"]
-  F -->|失败| G["返回原始"]
-  E -->|成功| H["返回 { type: 'image', base64, type, originalSize, dimensions? }"]
-  F -->|成功| H
-  Q -->|否| H
+  C --> D["maybeResizeAndDownsampleImageBuffer<br/>尝试标准调整"]
+  D --> Q["estimatedTokens 超过 maxTokens？"]
+  Q --> E["是 → compressImageBufferWithTokenLimit<br/>激进压缩<br/>（成功 → 返回 image 结果）"]
+  Q --> H["否 → 返回 image 结果：<br/>{ type: 'image', base64, type,<br/>originalSize, dimensions? }"]
+  E --> F["压缩失败 → sharp 降级<br/>（resize 400x400 + jpeg quality 20）<br/>（成功 → 返回 image 结果）"]
+  F --> G["降级失败 → 返回原始"]
 
 %% @diagram d009
 flowchart TD
-  RFS["ToolUseContext<br/>readFileState: Map<path, {content, timestamp, offset, limit}><br/>FileRead 写入（带 offset/limit，可去重）<br/>FileWrite/Edit 更新（offset=undefined，阻止去重）"] --> FT["File Tools (本 spec)"]
-  FT --> FR["FileReadTool"]
-  FT --> FW["FileWriteTool"]
-  FT --> FE["FileEditTool"]
-  FT --> GG["GlobTool/Grep"]
-  FR --> SH["Shared Helpers: utils/file.ts, utils/permissions/filesystem.ts"]
-  FW --> SH
-  FE --> SH
-  GG --> SH
+  RFS["ToolUseContext<br/>- readFileState:<br/>　Map path → {content, timestamp,<br/>　offset, limit}<br/>- FileRead 写入（带 offset/limit，可去重）<br/>- FileWrite/Edit 更新<br/>　（offset=undefined，阻止去重）"] --> FT["File Tools (本 spec)<br/>- FileReadTool<br/>- FileWriteTool<br/>- FileEditTool<br/>- GlobTool/Grep"]
+  FT --> SH["Shared Helpers:<br/>utils/file.ts,<br/>utils/permissions/filesystem.ts"]
   SH --> EXT["External Dependencies / Other Subsystems"]
   EXT --> P1["Permission Spec<br/>权限检查"]
   EXT --> P2["File History<br/>备份/历史"]
@@ -121,25 +104,16 @@ flowchart TD
 
 %% @diagram d010
 flowchart TD
-  A["模型调用 FileRead"] --> B["validateInput: 路径检查、权限检查、设备文件检查、UNC 路径跳过"]
-  B --> C["去重检查<br/>有缓存条目？<br/>offset/limit 精确匹配？<br/>mtime 完全一致？<br/>killswitch 未启用？"]
-  C -->|是| C1["返回 file_unchanged"]
-  C -->|否| C2["继续读取"]
-  C2 --> E{"文件类型分支（按扩展名优先级）"}
-  E -->|.ipynb| E1["Notebook 分支"]
-  E -->|图片扩展名| E2["Image 分支（带 token 预算压缩）"]
-  E -->|.pdf| E3["PDF 分支（页数阈值检查）"]
-  E -->|其他| E4["Text 分支"]
-  E1 --> F["读取文件内容，存入 readFileState（带 offset/limit）"]
-  E2 --> F
-  E3 --> F
-  E4 --> F
+  A["模型调用 FileRead"] --> B["validateInput: 路径检查、权限检查、<br/>设备文件检查、UNC 路径跳过"]
+  B --> C["去重检查：<br/>- 有缓存条目？<br/>- offset/limit 精确匹配？<br/>- mtime 完全一致？<br/>- killswitch 未启用？<br/>- 全部满足 → 返回 file_unchanged<br/>- 否 → 继续读取"]
+  C --> E["文件类型分支（按扩展名优先级）：<br/>- .ipynb → Notebook 分支<br/>- 图片扩展名 → Image 分支<br/>　（带 token 预算压缩）<br/>- .pdf → PDF 分支<br/>　（页数阈值检查）<br/>- 其他 → Text 分支"]
+  E --> F["读取文件内容，<br/>存入 readFileState（带 offset/limit）"]
   F --> G["返回完整输出"]
   G --> H["...（模型处理）..."]
   H --> I["模型调用 FileEdit"]
-  I --> J["validateInput<br/>检查 readFileState 有该文件条目<br/>检查 mtime ≤ 缓存 mtime<br/>Windows：mtime > 但内容相同 → 允许继续<br/>检查 old_string 存在（findActualString 引号规范化）"]
-  J --> K["mkdir 父目录、fileHistoryTrackEdit 备份（临界区外）"]
-  K --> L["临界区开始（无 async 操作）<br/>readFileSyncWithMetadata（同步读）<br/>二次检查 mtime ≤ 缓存<br/>findActualString + preserveQuoteStyle<br/>getPatchForEdit 生成 patch<br/>writeTextContent（保持原文件换行符）"]
+  I --> J["validateInput：<br/>- 检查 readFileState 有该文件条目<br/>- 检查 mtime ≤ 缓存 mtime<br/>- Windows：mtime 大于但内容相同 →<br/>　允许继续<br/>- 检查 old_string 存在<br/>　（findActualString 引号规范化）"]
+  J --> K["mkdir 父目录、fileHistoryTrackEdit 备份<br/>（临界区外）"]
+  K --> L["临界区开始（无 async 操作）：<br/>- readFileSyncWithMetadata（同步读）<br/>- 二次检查 mtime ≤ 缓存<br/>- findActualString + preserveQuoteStyle<br/>- getPatchForEdit 生成 patch<br/>- writeTextContent（保持原文件换行符）"]
   L --> M["LSP 通知：didChange + didSave"]
-  M --> N["更新 readFileState（offset=undefined, limit=undefined）"]
+  M --> N["更新 readFileState<br/>（offset=undefined, limit=undefined）"]
   N --> O["返回输出"]
