@@ -439,39 +439,39 @@ onChangeAppState 检测到 settings 变更
 │  │  useSetAppState()        │  └──────────────────────────────────────────┘   │
 │  └──────────────────────────┘                                                 │
 └───────────────────────────────────────────────────────────────────────────────┘
-                                        │
-                                        ▼
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                         AppState Module (Internal)                                                          │
-│  ┌─────────────────────────────────────────────────────────────────────────┐                                │
-│  │ AppStateProvider (React Context)                                        │                                │
-│  │ • HasAppStateContext (prevents nesting)                                 │                                │
-│  │ • AppStoreContext (provides store)                                      │                                │
-│  │ • Initializes store via useState(() => createStore(...))                │                                │
-│  │ • Registers useSettingsChange listener                                  │                                │
-│  └─────────────────────────────────────────────────────────────────────────┘                                │
-│                                        │                                                                    │
-│                                        ▼                                                                    │
-│  ┌─────────────────────────────────────────────────────────────────────────┐                                │
-│  │ AppStateStore (store instance)                                          │                                │
-│  │ • Implements Store interface: getState(), setState(), subscribe()       │                                │
-│  │ • Holds: state (DeepImmutable + mutable fields), listeners Set          │                                │
-│  │ • Calls onChangeAppState on state changes                               │                                │
-│  └─────────────────────────────────────────────────────────────────────────┘                                │
-│                                        │                                                                    │
-│                            ┌───────────┼─────────────────────────────┬──────────────────────────┐           │
-│                            ▼                                         ▼                          ▼           │
-│  ┌───────────────────────────────────────────────────┐  ┌────────────────────────┐  ┌──────────────────────┐│
-│  │ onChangeAppState                                  │  │ settingsChangeDetector │  │ selectors.ts         ││
-│  │ handlers:                                         │  │ (external)             │  │ • getViewedTeammate- ││
-│  │ • sync to CCR                                     │  │ • watches settings.json│  │   Task               ││
-│  │ • update global config                            │  │ • fan-out on change    │  │ • getActiveAgentFor- ││
-│  │ • clear auth cache                                │  └────────────────────────┘  │   Input              ││
-│  │ • apply env vars                                  │                              └──────────────────────┘│
-│  └───────────────────────────────────────────────────┘                                                      │
-└─────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                        │
-                                        ▼
+                                         │
+                                         ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│                          AppState Module (Internal)                            │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ AppStateProvider (React Context)                                         │  │
+│  │ • HasAppStateContext (prevents nesting)                                  │  │
+│  │ • AppStoreContext (provides store)                                       │  │
+│  │ • Initializes store via useState(() => createStore(...))                 │  │
+│  │ • Registers useSettingsChange listener                                   │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│                                        │                                       │
+│                                        ▼                                       │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ AppStateStore (store instance)                                           │  │
+│  │ • Implements Store interface: getState(), setState(), subscribe()        │  │
+│  │ • Holds: state (DeepImmutable + mutable fields), listeners Set           │  │
+│  │ • Calls onChangeAppState on state changes                                │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│                                        │                                       │
+│              ┌─────────────────────────┼─────────────────────────┐             │
+│              ▼                         ▼                         ▼             │
+│  ┌──────────────────────┐  ┌──────────────────────┐  ┌──────────────────────┐  │
+│  │ onChangeAppState     │  │settingsChangeDetector│  │ selectors.ts         │  │
+│  │ handlers:            │  │ (external)           │  │ • getViewedTeammate- │  │
+│  │ • sync to CCR        │  │ • watches            │  │   Task               │  │
+│  │• update global config│  │   settings.json      │  │ • getActiveAgentFor- │  │
+│  │ • clear auth cache   │  │ • fan-out on change  │  │   Input              │  │
+│  │ • apply env vars     │  └──────────────────────┘  └──────────────────────┘  │
+│  └──────────────────────┘                                                      │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                         │
+                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                        Bootstrap State (Separate)                             │
 │  • Global STATE variable in bootstrap/state.ts                                │
