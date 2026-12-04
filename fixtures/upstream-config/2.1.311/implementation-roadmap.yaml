@@ -1161,6 +1161,10 @@ entries:
     acceptanceScenarios:
       - bundle-create-success
       - session-create-success
+      - trusted-source-success
+      - environment-unavailable-failure
+      - untrusted-source-failure
+      - stream-interrupt-failure
       - bundle-upload-failure
       - session-create-failure
     externalEvidence: live-required
@@ -2192,6 +2196,8 @@ entries:
       - native-windows-auth-success
       - per-session-export-success
       - settings-env-override-reject-failure
+      - missing-token-failure
+      - invalid-token-failure
       - disconnect-cleanup-failure
     externalEvidence: offline
     owningSpec: upstream-remote-integrations
@@ -4949,7 +4955,9 @@ entries:
       - project-local-reject-failure
       - default-zero-success
       - whole-number-success
+      - desktop-cleanup-success
       - invalid-cleanup-days-failure
+      - desktop-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:diffTool
@@ -5093,6 +5101,8 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - preview-disabled-success
+      - preview-script-block-success
       - desktop-managed-success
       - remote-wsl-ignored-success
       - parent-merge-success
@@ -5685,6 +5695,11 @@ entries:
       - remote-start-success
       - remote-start-failure
       - reconnect-dedupe-success
+      - stream-interrupt-failure
+      - replay-cleanup-success
+      - environment-unavailable-failure
+      - trusted-source-success
+      - untrusted-source-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:respondToBashCommands
@@ -6125,10 +6140,12 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - ssh-connect-success
       - ssh-config-success
       - host-allowlist-success
       - untrusted-host-failure
       - ssh-disconnect-failure
+      - ssh-auth-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:sshHostAllowlist
@@ -6136,10 +6153,12 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - ssh-connect-success
       - managed-merge-success
       - managed-empty-list-success
       - host-allowlist-success
       - untrusted-host-failure
+      - ssh-auth-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:sshHostCommands
@@ -6147,10 +6166,12 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
+      - ssh-connect-success
       - argument-array-success
       - no-shell-interpretation-success
       - local-managed-success
       - untrusted-command-failure
+      - ssh-host-key-failure
     externalEvidence: live-required
     owningSpec: upstream-remote-integrations
   - id: setting:strictKnownMarketplaces
