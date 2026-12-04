@@ -1298,15 +1298,15 @@ getMcpToolsCommandsAndResources(onConnectionAttempt)
         ├─ Client.connect(transport)
         ├─ 设置 onerror/onclose 回调
         └─ 初始化会话
-        │
+      │
       ▼
       fetchToolsForClient(client) [memoizeWithLRU, size=20]
       fetchResourcesForClient(client) [memoizeWithLRU, size=20]
       fetchCommandsForClient(client) [memoizeWithLRU, size=20]
-        │
+      │
       ▼
       名称规范化，工具描述截断（2048字符）
-        │
+      │
       ▼
       onConnectionAttempt({client, tools, commands, resources})
   │

@@ -1392,11 +1392,13 @@ Style 转换（stylePool.transition）→
 │  └─────────────────────────────────────────────────────────────────────┘   │
 └────────────────────────────────────────────────────────────────────────────┘
                                     │
-                                    │  Terminal Emulator (xterm/kitty/ghostty/alacritty/...)
-                                    │  • Supports DECSTBM, DECRPM, BSU/ESU
-                                    │  • Supports SGR mouse, bracketed paste
-                                    │  • Supports OSC 8 hyperlinks
                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  Terminal Emulator (xterm/kitty/ghostty/alacritty/...)                     │
+│  • Supports DECSTBM, DECRPM, BSU/ESU                                       │
+│  • Supports SGR mouse, bracketed paste                                     │
+│  • Supports OSC 8 hyperlinks                                               │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/ink/ink.tsx:203-224` (onComputeLayout/onRender), `src/ink/ink.tsx:268-273` (frame buffers), `src/ink/screen.ts:366-544` (Screen data structure), `src/ink/log-update.ts` (diff/patch generation)
