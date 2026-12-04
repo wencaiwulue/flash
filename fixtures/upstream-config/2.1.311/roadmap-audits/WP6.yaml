@@ -97,9 +97,8 @@ entries:
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:disableClaudeAiConnectors
     workPackage: WP6
-    capability: partial
-    consumers:
-      - src/services/mcp/claudeai.ts
+    capability: missing
+    consumers: []
     acceptanceScenarios:
       - connector-disable-success
       - claude-ai-connector-success
