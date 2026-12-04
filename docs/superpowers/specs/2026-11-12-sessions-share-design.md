@@ -887,59 +887,59 @@ https://<origin>/ccshare/<id>
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                          Claude Code CLI                                    │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
+│                                                                             │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
 │  │                          User Input/UI                                 │ │
 │  │  /share, /export, ccshare commands + dialogs (ShareDialog.tsx)         │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                    │                                         │
-│                                    ▼                                         │
+│                                    │                                        │
+│                                    ▼                                        │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                     Command Layer                                       │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ /share Command (index.tsx)                                        │ │ │
-│  │  │  → shareHtml.ts: HTML generation + path validation               │ │ │
-│  │  │  → resolveShareOutputPath: dual path checks (lexical + real)     │ │ │
-│  │  │  → writeSharedHtml: wx flag (never overwrite)                    │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ /export Command                                                  │ │ │
-│  │  │  → exportRenderer.tsx: streamRenderedMessages + Messages component││ │
-│  │  │  → chunkSize = 40 for memory optimization                        │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ ccshare Resume (ccshareResume.ts)                                │ │ │
-│  │  │  → parseCcshareId: validate URL/ID format                       │ │ │
-│  │  │  → loadCcshare: download transcript + validate permissions      │ │ │
-│  │  │  → fetchTranscript: manual redirect handling (max 5)            │ │ │
-│  │  │  → writeBoundedResponse: byte/line limits (10MB / 20k)          │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                     Command Layer                                      │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ /share Command (index.tsx)                                       │  │ │
+│  │  │  → shareHtml.ts: HTML generation + path validation               │  │ │
+│  │  │  → resolveShareOutputPath: dual path checks (lexical + real)     │  │ │
+│  │  │  → writeSharedHtml: wx flag (never overwrite)                    │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌───────────────────────────────────────────────────────────────────┐ │ │
+│  │  │ /export Command                                                   │ │ │
+│  │  │  → exportRenderer.tsx: streamRenderedMessages + Messages component│ │ │
+│  │  │  → chunkSize = 40 for memory optimization                         │ │ │
+│  │  └───────────────────────────────────────────────────────────────────┘ │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ ccshare Resume (ccshareResume.ts)                                │  │ │
+│  │  │  → parseCcshareId: validate URL/ID format                        │  │ │
+│  │  │  → loadCcshare: download transcript + validate permissions       │  │ │
+│  │  │  → fetchTranscript: manual redirect handling (max 5)             │  │ │
+│  │  │  → writeBoundedResponse: byte/line limits (10MB / 20k)           │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                    │                                         │
-│                                    ▼                                         │
+│                                    │                                        │
+│                                    ▼                                        │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                     External Dependencies                                │ │
+│  │                     External Dependencies                              │ │
 │  │  ┌──────────────────────┐  ┌──────────────────────┐                    │ │
 │  │  │ ccshare Server       │  │ Credential File      │                    │ │
 │  │  │ (HTTPS only)         │  │ ~/.claude/ccshare-   │                    │ │
 │  │  │ origin configurable  │  │ credentials.json     │                    │ │
-│  │  │ via CLAUDE_CODE_     │  │ (0600, ≤4KB, no     │                    │ │
+│  │  │ via CLAUDE_CODE_     │  │ (0600, ≤4KB, no      │                    │ │
 │  │  │ CCSHARE_ORIGIN       │  │ symlink)             │                    │ │
 │  │  └──────────────────────┘  └──────────────────────┘                    │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                    │                                         │
-│                                    ▼                                         │
+│                                    │                                        │
+│                                    ▼                                        │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                      File Output Layer                                  │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ Output Files (cwd only)                                           │ │ │
-│  │  │  → .html file (share) - static, self-contained                   │ │ │
-│  │  │  → .txt file (export) - plain text                               │ │ │
-│  │  │  → temp JSONL (ccshare) - 0600 permissions, auto-cleaned         │ │ │
-│  │  │  NO ../ escape, NO overwrite, NO auto-mkdir                       │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                      File Output Layer                                 │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ Output Files (cwd only)                                          │  │ │
+│  │  │  → .html file (share) - static, self-contained                   │  │ │
+│  │  │  → .txt file (export) - plain text                               │  │ │
+│  │  │  → temp JSONL (ccshare) - 0600 permissions, auto-cleaned         │  │ │
+│  │  │  NO ../ escape, NO overwrite, NO auto-mkdir                      │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                                                              │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -988,7 +988,7 @@ Show success message with path
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                      ccshare Resume - Main + Failure Paths                   │
+│                      ccshare Resume - Main + Failure Paths                  │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 User Input: ccshare <id> or ccshare <url>

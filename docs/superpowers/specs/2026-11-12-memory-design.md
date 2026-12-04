@@ -1092,100 +1092,100 @@ async function rollbackConsolidationLock(priorMtime: number | null): Promise<voi
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                         Claude Code User Session                            │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌──────────────────┐    ┌──────────────────────────────────────────────┐  │
-│  │   /remember     │    │         System Prompt Injection               │  │
-│  │   /dream        │───▶│                                              │  │
-│  │   /summary      │    │  loadMemoryPrompt() ──────────────────────┐  │  │
-│  └──────────────────┘    └──────────────────────────────────────────┼──┘  │
-│                             ▲                                        │     │
-│  ┌──────────────────┐       │                                        │     │
-│  │   Main Query     │───────┘                                        ▼     │
-│  │   Loop           │    ┌──────────────────────────────────────────────────┐│
-│  └──────────────────┘    │           memdir (Memory Core)                   ││
-│                          │  ┌────────────────────────────────────────────┐  ││
-│  ┌──────────────────┐    │  │ buildMemoryPrompt()                       │  ││
-│  │  Stop Hooks      │───▶│  │ truncateEntrypointContent()               │  ││
-│  └──────────────────┘    │  │ buildMemoryLines()                        │  ││
-│     │         │         │  └────────────────────────────────────────────┘  ││
-│     │         │         │  ┌────────────────────────────────────────────┐  ││
-│     │         └────────▶│  │              paths.ts                      │  ││
-│     │                   │  │ getAutoMemPath() [memoized]                │  ││
-│     │                   │  │ isAutoMemoryEnabled()                      │  ││
-│     │                   │  └────────────────────────────────────────────┘  ││
-│     │                   │  ┌────────────────────────────────────────────┐  ││
-│     │                   │  │         memoryTypes.ts                     │  ││
-│     │                   │  │ MEMORY_TYPES (user/feedback/...)           │  ││
-│     │                   │  └────────────────────────────────────────────┘  ││
-│     │                   └──────────────────────┬───────────────────────────┘│
+│                                                                             │
+│  ┌──────────────────┐    ┌──────────────────────────────────────────────┐   │
+│  │   /remember      │    │           System Prompt Injection            │   │
+│  │   /dream         │───▶│                                              │   │
+│  │   /summary       │    │  loadMemoryPrompt() ─────────────────────┐   │   │
+│  └──────────────────┘    └──────────────────────────────────────────┼───┘   │
+│                             ▲                                       │       │
+│  ┌──────────────────┐       │                                       │       │
+│  │   Main Query     │───────┘                                       ▼       │
+│  │   Loop           │    ┌────────────────────────────────────────────────┐ │
+│  └──────────────────┘    │              memdir (Memory Core)              │ │
+│                          │ ┌────────────────────────────────────────────┐ │ │
+│  ┌──────────────────┐    │ │ buildMemoryPrompt()                        │ │ │
+│  │  Stop Hooks      │───▶│ │ truncateEntrypointContent()                │ │ │
+│  └──────────────────┘    │ │ buildMemoryLines()                         │ │ │
+│     │         │          │ └────────────────────────────────────────────┘ │ │
+│     │         │          │ ┌────────────────────────────────────────────┐ │ │
+│     │         └─────────▶│ │              paths.ts                      │ │ │
+│     │                    │ │ getAutoMemPath() [memoized]                │ │ │
+│     │                    │ │ isAutoMemoryEnabled()                      │ │ │
+│     │                    │ └────────────────────────────────────────────┘ │ │
+│     │                    │ ┌────────────────────────────────────────────┐ │ │
+│     │                    │ │         memoryTypes.ts                     │ │ │
+│     │                    │ │ MEMORY_TYPES (user/feedback/...)           │ │ │
+│     │                    │ └────────────────────────────────────────────┘ │ │
+│     │                    └─────────────────────┬──────────────────────────┘ │
 │     │                                          │                            │
 │     ▼                                          ▼                            │
-│  ┌──────────────────────────────────┐   ┌───────────────────────────────┐ │
-│  │    extractMemories Service       │   │      Session Memory           │ │
-│  │  ┌────────────────────────────┐ │   │  ┌─────────────────────────┐  │ │
-│  │  │ initExtractMemories()      │ │   │  │ initSessionMemory()      │  │ │
-│  │  │ executeExtractMemories()   │ │   │  │ shouldExtractMemory()    │  │ │
-│  │  │ drainPendingExtraction()   │ │   │  │ manuallyExtractSession() │  │ │
-│  │  │ createAutoMemCanUseTool()  │ │   │  │ createMemoryFileCanUse() │  │ │
-│  │  │                            │ │   │  └─────────────────────────┘  │ │
-│  │  │ State (closure-scoped):    │ │   │                               │ │
-│  │  │  - lastMemoryMessageUuid   │ │   │ State (module-level):        │ │
-│  │  │  - inProgress              │ │   │  - lastMemoryMessageUuid    │ │
-│  │  │  - pendingContext          │ │   │                               │ │
-│  │  │  - inFlightExtractions     │ │   │                               │ │
-│  │  └────────────────────────────┘ │   └───────────────────────────────┘ │
-│  └──────────────────────────────────┘              ▲                       │
-│          │                                        │                       │
-│          └────────────────────────────────────────┼───────────────────────┘
-│                                                   │
-│  ┌──────────────────────────────────┐            │
-│  │      autoDream Service           │            │
-│  │  ┌────────────────────────────┐ │            │
-│  │  │ initAutoDream()            │ │            │
-│  │  │ executeAutoDream()         │ │            │
-│  │  │                            │ │            │
-│  │  │ State (closure-scoped):    │ │            │
-│  │  │  - lastSessionScanAt       │ │            │
-│  │  │                            │ │            │
-│  │  └────────────────────────────┘ │            │
-│  └──────────────────────────────────┘            │
-│          │                                       │
-│          └───────────────────────────────────────┘
-│
-│                          Feature Gates:
-│                          - tengu_passport_quail
-│                          - tengu_onyx_plover
-│                          - tengu_bramble_lintel
-│                          - tengu_coral_fern
-│                          - tengu_moth_copse
-│                          - tengu_slate_thimble
-│                          - tengu_session_memory
-│
+│  ┌──────────────────────────────────┐   ┌───────────────────────────────┐   │
+│  │    extractMemories Service       │   │      Session Memory           │   │
+│  │  ┌────────────────────────────┐  │   │ ┌──────────────────────────┐  │   │
+│  │  │ initExtractMemories()      │  │   │ │ initSessionMemory()      │  │   │
+│  │  │ executeExtractMemories()   │  │   │ │ shouldExtractMemory()    │  │   │
+│  │  │ drainPendingExtraction()   │  │   │ │ manuallyExtractSession() │  │   │
+│  │  │ createAutoMemCanUseTool()  │  │   │ │ createMemoryFileCanUse() │  │   │
+│  │  │                            │  │   │ └──────────────────────────┘  │   │
+│  │  │ State (closure-scoped):    │  │   │ State (module-level):         │   │
+│  │  │  - lastMemoryMessageUuid   │  │   │  - lastMemoryMessageUuid      │   │
+│  │  │  - inProgress              │  │   │                               │   │
+│  │  │  - pendingContext          │  │   │                               │   │
+│  │  │  - inFlightExtractions     │  │   │                               │   │
+│  │  └────────────────────────────┘  │   └───────────────────────────────┘   │
+│  └──────────────────────────────────┘             ▲                         │
+│          │                                        │                         │
+│          └────────────────────────────────────────┼───────────────────────┘ │
+│                                                   │                         │
+│  ┌──────────────────────────────────┐             │                         │
+│  │      autoDream Service           │             │                         │
+│  │  ┌────────────────────────────┐  │             │                         │
+│  │  │ initAutoDream()            │  │             │                         │
+│  │  │ executeAutoDream()         │  │             │                         │
+│  │  │                            │  │             │                         │
+│  │  │ State (closure-scoped):    │  │             │                         │
+│  │  │  - lastSessionScanAt       │  │             │                         │
+│  │  │                            │  │             │                         │
+│  │  └────────────────────────────┘  │             │                         │
+│  └──────────────────────────────────┘             │                         │
+│          │                                        │                         │
+│          └────────────────────────────────────────┘                         │
+│                                                                             │
+│                          Feature Gates:                                     │
+│                          - tengu_passport_quail                             │
+│                          - tengu_onyx_plover                                │
+│                          - tengu_bramble_lintel                             │
+│                          - tengu_coral_fern                                 │
+│                          - tengu_moth_copse                                 │
+│                          - tengu_slate_thimble                              │
+│                          - tengu_session_memory                             │
+│                                                                             │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                            File System Layer                                │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │  ~/.claude/projects/{sanitized-git-root}/memory/                      │  │
-│  │    ├── MEMORY.md [index, 200-line/25KB limit]                        │  │
-│  │    ├── *.md [topic memory files]                                     │  │
-│  │    ├── team/ [team memory subdir, TEAM_MEM only]                     │  │
-│  │    │   ├── MEMORY.md                                                 │  │
-│  │    │   └── *.md                                                      │  │
-│  │    ├── logs/ [KAIROS mode only]                                      │  │
-│  │    │   └── {YYYY}/{MM}/{YYYY-MM-DD}.md                              │  │
-│  │    ├── .auto-dream.lock                                              │  │
-│  │    └── .auto-dream-last                                              │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │  {projectDir}/{sessionId}/session-memory/summary.md [per-session]     │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
+│                              File System Layer                              │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │  ~/.claude/projects/{sanitized-git-root}/memory/                     │   │
+│  │    ├── MEMORY.md [index, 200-line/25KB limit]                        │   │
+│  │    ├── *.md [topic memory files]                                     │   │
+│  │    ├── team/ [team memory subdir, TEAM_MEM only]                     │   │
+│  │    │   ├── MEMORY.md                                                 │   │
+│  │    │   └── *.md                                                      │   │
+│  │    ├── logs/ [KAIROS mode only]                                      │   │
+│  │    │   └── {YYYY}/{MM}/{YYYY-MM-DD}.md                               │   │
+│  │    ├── .auto-dream.lock                                              │   │
+│  │    └── .auto-dream-last                                              │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                                                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │  {projectDir}/{sessionId}/session-memory/summary.md [per-session]    │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                              External Services                               │
-│  ┌──────────────────────┐  ┌───────────────────────────────────────────┐  │
-│  │   Claude API         │  │      GitHub (team memory sync)           │  │
-│  │  (memory extraction, │  │      (repo slug, OAuth)                  │  │
-│  │   auto consolidation)│  │                                         │  │
-│  └──────────────────────┘  └───────────────────────────────────────────┘  │
+│                              External Services                              │
+│  ┌──────────────────────┐  ┌───────────────────────────────────────────┐    │
+│  │   Claude API         │  │      GitHub (team memory sync)            │    │
+│  │ (memory extraction,  │  │      (repo slug, OAuth)                   │    │
+│  │  auto consolidation) │  │                                           │    │
+│  └──────────────────────┘  └───────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

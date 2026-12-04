@@ -365,17 +365,17 @@ bun scripts/check-design-docs.ts [--require-approved]
                          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │              scripts/check-design-docs.ts (主入口)                  │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │  loadManifest() ──► 解析 manifest.yaml                        │  │
-│  │  loadCoverage() ──► 解析 coverage.yaml                       │  │
-│  │  listRepositoryFiles() ──► git ls-files                      │  │
-│  │  checkOwnership() ──► 所有权计算与验证                      │  │
-│  │  checkSpecDocument() ──► spec 文档验证                      │  │
-│  └──────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────┐   │
+│  │  loadManifest() ──► 解析 manifest.yaml                       │   │
+│  │  loadCoverage() ──► 解析 coverage.yaml                       │   │
+│  │  listRepositoryFiles() ──► git ls-files                      │   │
+│  │  checkOwnership() ──► 所有权计算与验证                       │   │
+│  │  checkSpecDocument() ──► spec 文档验证                       │   │
+│  └──────────────────────────────────────────────────────────────┘   │
 └────────────────────────┬────────────────────────────────────────────┘
                          │
-         ┌───────────────┼───────────────┐
-         ▼               ▼               ▼
+         ┌───────────────┼───┬───────────────────┐
+         ▼                   ▼                   ▼
 ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
 │  docs/          │ │  src/           │ │  tests/         │
 │  architecture/  │ │   (源码根)      │ │   (测试根)      │
@@ -385,13 +385,13 @@ bun scripts/check-design-docs.ts [--require-approved]
          │                  ▼
          │         ┌───────────────────────┐
          │         │  node_modules/zod     │
-         │         │   (schema 验证)      │
+         │         │   (schema 验证)       │
          │         └───────────────────────┘
          │
          ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│              输出：Diagnostic (errors/warnings)                    │
-│              退出码：0=通过, 1=校验失败, 2=异常                  │
+│              输出：Diagnostic (errors/warnings)                     │
+│              退出码：0=通过, 1=校验失败, 2=异常                     │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -417,9 +417,9 @@ bun scripts/check-design-docs.ts [--require-approved]
 
        │
        ▼
-┌─────────────────────┐
-│  listRepositoryFiles() │
-└────────┬────────────┘
+┌───────────────────────┐
+│  listRepositoryFiles()│
+└────────┬──────────────┘
          ├─► 成功：获取 git ls-files
          │
          └─► 失败：git 命令失败
@@ -453,10 +453,10 @@ bun scripts/check-design-docs.ts [--require-approved]
 
        │
        ▼
-┌───────────────────────────────┐
-│  输出结果（stderr/stdout）  │
-│  退出码：0=无 error, 1=有 error  │
-└───────────────────────────────┘
+┌────────────────────────────────┐
+│  输出结果（stderr/stdout）     │
+│  退出码：0=无 error, 1=有 error│
+└────────────────────────────────┘
 ```
 
 **关键失败分支**：
@@ -479,6 +479,12 @@ bun scripts/check-design-docs.ts [--require-approved]
 - `scripts/check-design-docs.ts` 的 `checkDesignDocs()` 函数：每个调用创建新的 `CheckResult`，无全局状态
 - `scripts/check-design-docs.ts` 的 `loadManifest()`/`loadCoverage()`：每次调用重新读取文件，无缓存
 - 所有数据结构均在函数内部创建，无模块级可变状态
+
+### 4.14 文本框线图只读校验
+
+`textDiagramChecker.ts` 对无语言标记及 `text`、`txt`、`plaintext`、`ascii` fenced block 建立终端显示列，检查矩形边框、唯一竖直连接、明确扇出/扇入和树形前缀。扇出箭头对应子框或文字标签中心，扇入外端对应最外子框连接列，活动外框侧边不计为分支箭头。其他语言块用于保存源码或测试 fixture，不进入图形检查。`check-text-diagrams.ts` 负责 Git Markdown 发现、读取、稳定诊断和 `0/1/2` 退出码，不写文件。
+
+矩形按从后向前的最近合理底边配对；同一行所有活动框的左右边界与实际竖线做单调最小代价匹配，允许嵌套、并排和同列共享侧边。扇出/汇流线与混合决策流程不伪装成普通矩形或目录树。该校验只证明排版坐标一致，不证明流程语义正确。2026-12-04 追加两条规则：`MAX_DIAGRAM_WIDTH`（块内最宽行不超过 400 显示单元，防止终端折行）和 `UNANCHORED_ARROW`（指向框的 `▼`/`▲` 必须在上方最近结构行同列有锚点，防止扇出行未覆盖箭头或引导线漂移；豁免带注释箭头、步骤分隔箭头和块首入口箭头）。曾于 2026-12-03 实施“Mermaid 源图 + mermaid-ascii 生成文本”方案（独立 spec 与脚本），因生成图的密度和信息量显著低于手写文本图而整体回退删除；迁移与回退的完整提交历史保留在分支记录中。完整工程决策见 [全仓 Markdown 文本框线图对齐与只读校验设计](2026-12-02-text-diagram-alignment-design.md)。
 
 ## 5. 失败语义与工程取舍
 
@@ -536,6 +542,7 @@ bun scripts/check-design-docs.ts [--require-approved]
 | INDEX 缺失聚合诊断 | `checkDesignDocs()` 使用空 `indexContent` 继续循环 | `tests/designDocs.test.ts` 验证 MISSING_INDEX 之外仍报告 spec 问题 |
 | Git 文件发现和 CLI | `listRepositoryFiles()`、`main()` | `tests/designDocsCli.test.ts` 初始化真实临时 Git 仓库，验证默认/严格/未知参数退出码 |
 | 真实注册和误排除边界 | 实际 manifest、coverage、INDEX、documentation-system spec | `tests/designDocs.test.ts` 的真实仓库用例要求结构错误为空，并检查手写 re-export 的警告 |
+| 文本图显示列与 CLI | `textDiagramChecker.ts`、`check-text-diagrams.ts` | `tests/textDiagramChecker.test.ts` 覆盖 CJK、嵌套/并排框、扇出、树形和真实仓库零诊断；`tests/textDiagramCli.test.ts` 覆盖 pathspec、只读性、诊断排序与 `0/1/2` 退出码 |
 
 这些测试证明校验器按本文契约工作，不证明其他子系统 spec 的设计正文正确，也不证明 planned 的 SDK/telemetry 功能已经实现。
 

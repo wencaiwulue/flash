@@ -433,51 +433,51 @@ onChangeAppState 检测到 settings 变更
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                          External Callers                                      │
-│  ┌──────────────────────────┐  ┌──────────────────────────────────────────┐  │
-│  │   React Components       │  │    Non-React Code (commands, utils)     │  │
-│  │  useAppState(selector)   │  │  getState() / setState(updater)         │  │
-│  │  useSetAppState()        │  └──────────────────────────────────────────┘  │
+│                          External Callers                                     │
+│  ┌──────────────────────────┐  ┌──────────────────────────────────────────┐   │
+│  │   React Components       │  │    Non-React Code (commands, utils)      │   │
+│  │  useAppState(selector)   │  │  getState() / setState(updater)          │   │
+│  │  useSetAppState()        │  └──────────────────────────────────────────┘   │
 │  └──────────────────────────┘                                                 │
 └───────────────────────────────────────────────────────────────────────────────┘
-                                        │
-                                        ▼
-┌───────────────────────────────────────────────────────────────────────────────┐
-│                         AppState Module (Internal)                            │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
+                                         │
+                                         ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│                          AppState Module (Internal)                            │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
 │  │ AppStateProvider (React Context)                                         │  │
 │  │ • HasAppStateContext (prevents nesting)                                  │  │
 │  │ • AppStoreContext (provides store)                                       │  │
 │  │ • Initializes store via useState(() => createStore(...))                 │  │
 │  │ • Registers useSettingsChange listener                                   │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│                                        │                                        │
-│                                        ▼                                        │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│                                        │                                       │
+│                                        ▼                                       │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
 │  │ AppStateStore (store instance)                                           │  │
 │  │ • Implements Store interface: getState(), setState(), subscribe()        │  │
-│  │ • Holds: state (DeepImmutable + mutable fields), listeners Set          │  │
+│  │ • Holds: state (DeepImmutable + mutable fields), listeners Set           │  │
 │  │ • Calls onChangeAppState on state changes                                │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│                                        │                                        │
-│              ┌─────────────────────────┼─────────────────────────┐              │
-│              ▼                         ▼                         ▼              │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│                                        │                                       │
+│              ┌─────────────────────────┼─────────────────────────┐             │
+│              ▼                         ▼                         ▼             │
 │  ┌──────────────────────┐  ┌──────────────────────┐  ┌──────────────────────┐  │
-│  │ onChangeAppState     │  │ settingsChangeDetector│  │ selectors.ts         │  │
-│  │ handlers:            │  │ (external)            │  │ • getViewedTeammate- │  │
-│  │ • sync to CCR        │  │ • watches settings.json│  │   Task               │  │
-│  │ • update global config│  │ • fan-out on change   │  │ • getActiveAgentFor- │  │
-│  │ • clear auth cache   │  └──────────────────────┘  │   Input               │  │
-│  │ • apply env vars     │                          └──────────────────────┘  │
-│  └──────────────────────┘                                                     │
-└───────────────────────────────────────────────────────────────────────────────┘
-                                        │
-                                        ▼
+│  │ onChangeAppState     │  │settingsChangeDetector│  │ selectors.ts         │  │
+│  │ handlers:            │  │ (external)           │  │ • getViewedTeammate- │  │
+│  │ • sync to CCR        │  │ • watches            │  │   Task               │  │
+│  │• update global config│  │   settings.json      │  │ • getActiveAgentFor- │  │
+│  │ • clear auth cache   │  │ • fan-out on change  │  │   Input              │  │
+│  │ • apply env vars     │  └──────────────────────┘  └──────────────────────┘  │
+│  └──────────────────────┘                                                      │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                         │
+                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                        Bootstrap State (Separate)                             │
-│  • Global STATE variable in bootstrap/state.ts                               │
-│  • Independent from AppState, for pre-React init (sessionId, totalCostUSD)  │
-│  • No React subscription support                                             │
+│  • Global STATE variable in bootstrap/state.ts                                │
+│  • Independent from AppState, for pre-React init (sessionId, totalCostUSD)    │
+│  • No React subscription support                                              │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 

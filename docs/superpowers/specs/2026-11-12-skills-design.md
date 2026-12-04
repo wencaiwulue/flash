@@ -544,170 +544,170 @@ interface SkillIndexEntry {
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                          Claude Code Skills System                          │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
+│                                                                             │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                     Skill Sources (Priority Order)                       │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 1. Policy Settings (HIGHEST) - policySkills from managed       │ │ │
-│  │  │    settings                                                        │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 2. User Settings - ~/.claude/skills/ directory                   │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 3. Project Settings - cwd/.claude/skills/ directory             │ │ │
-│  │  │    (scanned from cwd upwards at startup)                        │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 4. Additional Directories - --add-dir flag                      │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 5. Legacy Commands - ~/.claude/commands/, cwd/.claude/commands/ │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 6. Bundled Skills - built-in, registered at startup             │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 7. Plugin Skills - getPluginSkills(), getBuiltinPluginSkill()   │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 8. MCP Skills - from MCP servers (mcp.ts)                       │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │ 9. Remote Skills (LOWEST) - SkillHub, _canonical_ prefix        │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                     Skill Sources (Priority Order)                     │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 1. Policy Settings (HIGHEST) - policySkills from managed         │  │ │
+│  │  │    settings                                                      │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 2. User Settings - ~/.claude/skills/ directory                   │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 3. Project Settings - cwd/.claude/skills/ directory              │  │ │
+│  │  │    (scanned from cwd upwards at startup)                         │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 4. Additional Directories - --add-dir flag                       │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 5. Legacy Commands - ~/.claude/commands/, cwd/.claude/commands/  │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 6. Bundled Skills - built-in, registered at startup              │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 7. Plugin Skills - getPluginSkills(), getBuiltinPluginSkill()    │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 8. MCP Skills - from MCP servers (mcp.ts)                        │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │ 9. Remote Skills (LOWEST) - SkillHub, _canonical_ prefix         │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                        │                                      │
-│                                        ▼                                      │
+│                                        │                                    │
+│                                        ▼                                    │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                  Core Skill Loading Layer (loadSkillsDir.ts)            │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Directory Scanning & Parsing                                    │ │ │
-│  │  │  • loadSkillsFromSkillsDir() - scan dir/SKILL.md                │ │ │
-│  │  │  • parseSkillFrontmatterFields() - YAML frontmatter            │ │ │
-│  │  │  • createSkillCommand() - build PromptCommand object           │ │ │
-│  │  │  • getFileIdentity() - realpath for deduplication              │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Skill Separation & Caching                                     │ │ │
-│  │  │  • unconditionalSkills - available immediately                │ │ │
-│  │  │  • conditionalSkills Map - paths match required               │ │ │
-│  │  │  • dynamicSkills Map - activated conditionals + discovered   │ │ │
-│  │  │  • memoize(getSkillDirCommands) - cwd as cache key ONLY      │ │ │
-│  │  │  • activatedConditionalSkillNames Set - survives cache clear │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Dynamic Discovery                                              │ │ │
-│  │  │  • discoverSkillDirsForPaths() - scan upwards from file path  │ │ │
-│  │  │  • isPathGitIgnored() - skip gitignored dirs                 │ │ │
-│  │  │  • addSkillDirectories() - load discovered skills             │ │ │
-│  │  │  • dynamicSkillDirs Set - track already discovered          │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Conditional Activation                                          │ │ │
-│  │  │  • parseSkillPaths() - process paths frontmatter             │ │ │
-│  │  │  • ignore library for pattern matching                      │ │ │
-│  │  │  • activateConditionalSkillsForPaths() - move to dynamicSkills ││ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                  Core Skill Loading Layer (loadSkillsDir.ts)           │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Directory Scanning & Parsing                                    │  │ │
+│  │  │  • loadSkillsFromSkillsDir() - scan dir/SKILL.md                 │  │ │
+│  │  │  • parseSkillFrontmatterFields() - YAML frontmatter              │  │ │
+│  │  │  • createSkillCommand() - build PromptCommand object             │  │ │
+│  │  │  • getFileIdentity() - realpath for deduplication                │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Skill Separation & Caching                                      │  │ │
+│  │  │  • unconditionalSkills - available immediately                   │  │ │
+│  │  │  • conditionalSkills Map - paths match required                  │  │ │
+│  │  │  • dynamicSkills Map - activated conditionals + discovered       │  │ │
+│  │  │  • memoize(getSkillDirCommands) - cwd as cache key ONLY          │  │ │
+│  │  │  • activatedConditionalSkillNames Set - survives cache clear     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Dynamic Discovery                                               │  │ │
+│  │  │  • discoverSkillDirsForPaths() - scan upwards from file path     │  │ │
+│  │  │  • isPathGitIgnored() - skip gitignored dirs                     │  │ │
+│  │  │  • addSkillDirectories() - load discovered skills                │  │ │
+│  │  │  • dynamicSkillDirs Set - track already discovered               │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Conditional Activation                                          │  │ │
+│  │  │  • parseSkillPaths() - process paths frontmatter                 │  │ │
+│  │  │  • ignore library for pattern matching                           │  │ │
+│  │  │  • activateConditionalSkillsForPaths() - move to dynamicSkills   │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                        │                                      │
-│                                        ▼                                      │
+│                                        │                                    │
+│                                        ▼                                    │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                   Skill Search Layer (skillSearch/)                     │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Local Search (localSearch.ts)                                   │ │ │
-│  │  │  • Fuse.js fuzzy search (name:0.3, description:0.5, whenToUse:0.2)││ │
-│  │  │  • threshold: 0.4                                              │ │ │
-│  │  │  • stopword removal fallback (remove about/after/before/check/  │ │ │
-│  │  │    could/from/have/into/please/should/that/this/with/would)    │ │ │
-│  │  │  • getVisibleSkillNames() - avoid repeat recommendations      │ │ │
-│  │  │  • indexCache Map - cwd → Promise<SkillIndexEntry[]>          │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Remote Search (remoteSearch.ts)                                │ │ │
-│  │  │  • SkillHubClient search                                       │ │ │
-│  │  │  • _canonical_${namespace}/${slug} naming to avoid conflict    │ │ │
-│  │  │  • discovered Map - track found remote skills                │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Prefetch (prefetch.ts)                                          │ │ │
-│  │  │  • startSkillDiscoveryPrefetch() - signal: user_input/          │ │ │
-│  │  │    write_pivot/subagent_spawn                                  │ │ │
-│  │  │  • buildDiscoveryQuery() - construct search query             │ │ │
-│  │  │  • collectSkillDiscoveryPrefetch() - await and return attachment ││ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                   Skill Search Layer (skillSearch/)                    │ │
+│  │  ┌───────────────────────────────────────────────────────────────────┐ │ │
+│  │  │  Local Search (localSearch.ts)                                    │ │ │
+│  │  │  • Fuse.js fuzzy search (name:0.3, description:0.5, whenToUse:0.2)│ │ │
+│  │  │  • threshold: 0.4                                                 │ │ │
+│  │  │  • stopword removal fallback (remove about/after/before/check/    │ │ │
+│  │  │    could/from/have/into/please/should/that/this/with/would)       │ │ │
+│  │  │  • getVisibleSkillNames() - avoid repeat recommendations          │ │ │
+│  │  │  • indexCache Map - cwd → Promise<SkillIndexEntry[]>              │ │ │
+│  │  └───────────────────────────────────────────────────────────────────┘ │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Remote Search (remoteSearch.ts)                                 │  │ │
+│  │  │  • SkillHubClient search                                         │  │ │
+│  │  │  • _canonical_${namespace}/${slug} naming to avoid conflict      │  │ │
+│  │  │  • discovered Map - track found remote skills                    │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Prefetch (prefetch.ts)                                          │  │ │
+│  │  │  • startSkillDiscoveryPrefetch() - signal: user_input/           │  │ │
+│  │  │    write_pivot/subagent_spawn                                    │  │ │
+│  │  │  • buildDiscoveryQuery() - construct search query                │  │ │
+│  │  │  • collectSkillDiscoveryPrefetch() - await and return attachment │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                        │                                      │
-│                                        ▼                                      │
+│                                        │                                    │
+│                                        ▼                                    │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
 │  │                   Skill Execution Layer (SkillTool.ts)                 │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Input Validation (validateInput)                               │ │ │
-│  │  │  • Check skill exists                                          │ │ │
-│  │  │  • Check disableModelInvocation is false                      │ │ │
-│  │  │  • Check is prompt-type skill                                │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Permission Check (checkPermissions)                            │ │ │
-│  │  │  • Check deny rules first                                     │ │ │
-│  │  │  • Check allow rules                                          │ │ │
-│  │  │  • SAFE_SKILL_PROPERTIES allowlist - auto-allow if safe      │ │ │
-│  │  │  • Otherwise ask user                                        │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Inline Execution (context !== 'fork')                         │ │ │
-│  │  │  • processPromptSlashCommand() - expand prompt                │ │ │
-│  │  │  • Replace ${CLAUDE_SKILL_DIR}, ${CLAUDE_SESSION_ID}         │ │ │
-│  │  │  • Execute shell !`...` injection (NOT for MCP skills!)      │ │ │
-│  │  │  • addInvokedSkill() - track invoked skills                │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Fork Execution (context === 'fork')                           │ │ │
-│  │  │  • prepareForkedCommandContext()                              │ │ │
-│  │  │  • Create new agentId                                        │ │ │
-│  │  │  • runAgent() - isolated execution with own token budget    │ │ │
-│  │  │  • extractResultText() - get output                          │ │ │
-│  │  │  • clearInvokedSkillsForAgent() - cleanup                   │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Input Validation (validateInput)                                │  │ │
+│  │  │  • Check skill exists                                            │  │ │
+│  │  │  • Check disableModelInvocation is false                         │  │ │
+│  │  │  • Check is prompt-type skill                                    │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Permission Check (checkPermissions)                             │  │ │
+│  │  │  • Check deny rules first                                        │  │ │
+│  │  │  • Check allow rules                                             │  │ │
+│  │  │  • SAFE_SKILL_PROPERTIES allowlist - auto-allow if safe          │  │ │
+│  │  │  • Otherwise ask user                                            │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Inline Execution (context !== 'fork')                           │  │ │
+│  │  │  • processPromptSlashCommand() - expand prompt                   │  │ │
+│  │  │  • Replace ${CLAUDE_SKILL_DIR}, ${CLAUDE_SESSION_ID}             │  │ │
+│  │  │  • Execute shell !`...` injection (NOT for MCP skills!)          │  │ │
+│  │  │  • addInvokedSkill() - track invoked skills                      │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Fork Execution (context === 'fork')                             │  │ │
+│  │  │  • prepareForkedCommandContext()                                 │  │ │
+│  │  │  • Create new agentId                                            │  │ │
+│  │  │  • runAgent() - isolated execution with own token budget         │  │ │
+│  │  │  • extractResultText() - get output                              │  │ │
+│  │  │  • clearInvokedSkillsForAgent() - cleanup                        │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                        │                                      │
-│                                        ▼                                      │
+│                                        │                                    │
+│                                        ▼                                    │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
 │  │              Remote Skill Loading (remoteSkillLoader.ts)               │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Caching & Deduplication                                         │ │ │
-│  │  │  • SHA-256 hash of baseUrl + namespace + slug + version       │ │ │
-│  │  │  • Cache dir: ~/.claude/skill-cache/${hash}/                  │ │ │
-│  │  │  • inFlight Map - dedupe concurrent requests for same skill  │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  ZIP Security Checks                                             │ │ │
-│  │  │  • assertNoZipSymlinks() - no symlinks allowed                │ │ │
-│  │  │  • assertSafePath() - no ../, no absolute, no backslashes      │ │ │
-│  │  │  • Max 100 files, 5MB uncompressed                           │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Caching & Deduplication                                         │  │ │
+│  │  │  • SHA-256 hash of baseUrl + namespace + slug + version          │  │ │
+│  │  │  • Cache dir: ~/.claude/skill-cache/${hash}/                     │  │ │
+│  │  │  • inFlight Map - dedupe concurrent requests for same skill      │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  ZIP Security Checks                                             │  │ │
+│  │  │  • assertNoZipSymlinks() - no symlinks allowed                   │  │ │
+│  │  │  • assertSafePath() - no ../, no absolute, no backslashes        │  │ │
+│  │  │  • Max 100 files, 5MB uncompressed                               │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                        │                                      │
-│                                        ▼                                      │
+│                                        │                                    │
+│                                        ▼                                    │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │              Change Detection Layer (skillChangeDetector.ts)          │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  File Watching                                                  │ │ │
-│  │  │  • chokidar watcher - ~/.claude/skills/, ~/.claude/commands/, │ │ │
-│  │  │    cwd/.claude/skills/, cwd/.claude/commands/, additional dirs ││ │
-│  │  │  • Bun: usePolling=true, 2s interval (avoids deadlock)        │ │ │
-│  │  │  • awaitWriteFinish: 1000ms stability, 500ms poll             │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Debounce & Reload                                             │ │ │
-│  │  │  • 300ms debounce - batch multiple changes                  │ │ │
-│  │  │  • clearSkillCaches() - clear memoize, conditionalSkills    │ │ │
-│  │  │  • clearCommandsCache() - clear commands cache               │ │ │
-│  │  │  • skillsChanged signal - notify subscribers                │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  NOTE: Dynamic discovered directories are NOT watched!              │ │
+│  │              Change Detection Layer (skillChangeDetector.ts)           │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  File Watching                                                   │  │ │
+│  │  │  • chokidar watcher - ~/.claude/skills/, ~/.claude/commands/,    │  │ │
+│  │  │    cwd/.claude/skills/, cwd/.claude/commands/, additional dirs   │  │ │
+│  │  │  • Bun: usePolling=true, 2s interval (avoids deadlock)           │  │ │
+│  │  │  • awaitWriteFinish: 1000ms stability, 500ms poll                │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Debounce & Reload                                               │  │ │
+│  │  │  • 300ms debounce - batch multiple changes                       │  │ │
+│  │  │  • clearSkillCaches() - clear memoize, conditionalSkills         │  │ │
+│  │  │  • clearCommandsCache() - clear commands cache                   │  │ │
+│  │  │  • skillsChanged signal - notify subscribers                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  NOTE: Dynamic discovered directories are NOT watched!                 │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                                                              │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
