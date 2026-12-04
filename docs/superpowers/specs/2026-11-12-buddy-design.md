@@ -60,349 +60,796 @@ Buddy (Companion) 是一个常驻的、个性化的终端伙伴精灵，它会�
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d001 -->
 ```text
-┌──────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐    ┌─────────────────────────────────────────────┐
-│                                                              │    │                                           │    │                                             │
-│                                                              │    │                                           │    │ Global Config ~/.claude/config (persistent) │
-│                                                              │    │                                           │    │                                             │
-│                    User Input (each turn)                    │◄───┤ companion_intro attachment (if not muted) │    │    config.companion (soul only, no bones)   │
-│                                                              │    │                                           │    │                                             │
-│                                                              │    │                                           │    │  - rollCache: LRU cache (prev key + value)  │
-│                                                              │    │                                           │    │                                             │
-└───────────────────────────────┬──────────────────────────────┘    └───────────────────────────────────────────┘    └─────────────────────────────────────────────┘
-                                │
-                                ▼
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│               Main Agent Execution (query.ts)                │
-│                                                              │
-│                         - Tool calls                         │
-│                                                              │
-│                    - Response generation                     │
-│                                                              │
-└───────────────────────────────┬──────────────────────────────┘
-                 "↓ (async, side│effect only)"
-                                ▼
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│            fireCompanionObserver() (non-blocking)            │
-│                                                              │
-└───────────────────────────────┬──────────────────────────────┘
-                                │
-                                ▼
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│     inFlight check / muted check / feature(BUDDY check)      │
-│                                                              │
-└───────────────────────────────┬──────────────────────────────┘
-                                │
-                                ├─────────────────────────────────────────────────────────┬─────────────────────────────────────────────────┬────────────────────────────────────────────────────┐
-                                │                                                         │                                                 │                                                    │
-                         inFlight: true                                     muted: config.companionMuted                          feature(BUDDY): false                                   all checks pass
-                                │                                                         │                                                 │                                                    │
-                                ▼                                                         ▼                                                 ▼                                                    ▼
-┌──────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐    ┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                                                              │    │                                           │    │                                             │    │                                                │
-│                                                              │    │                                           │    │                                             │    │ runSideQuestion() (fork infrastructure reuse)  │
-│                                                              │    │                                           │    │                                             │    │                                                │
-│                                                              │    │                                           │    │                                             │    │ - Full fork context (messages, system prompt)  │
-│                   skip (single concurrent)                   │    │                    skip                   │    │                 skip (gate)                 │    │                                                │
-│                                                              │    │                                           │    │                                             │    │  - No tool use allowed (just text generation)  │
-│                                                              │    │                                           │    │                                             │    │                                                │
-│                                                              │    │                                           │    │                                             │    │ - Separate LLM call (doesn't block main agent) │
-│                                                              │    │                                           │    │                                             │    │                                                │
-└──────────────────────────────────────────────────────────────┘    └───────────────────────────────────────────┘    └─────────────────────────────────────────────┘    └────────────────────────┬───────────────────────┘
-                                                                                                                                                                                                 │
-                                                                                                                                                                                                 │
-┌──────────────────────────────────────────────────────────────┐                                                                                                                                 │
-│                                                              │                                                                                                                                 │
-│       parseCompanionObserverResponse() (lenient JSON)        │                                                                                                                                 │
-│                                                              │                                                                                                                                 │
-│        - Find first { and last } → extract substring         │                                                                                                                                 │
-│                                                              │◄────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│         - JSON.parse() → if fails, return undefined          │
-│                                                              │
-│ - Truncate fields: name ≤40, personality ≤300, reaction ≤500 │
-│                                                              │
-└───────────────────────────────┬──────────────────────────────┘
-      "↓ (if name/personality present and not saved yet)"
-                                ▼
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│         saveGlobalConfig() → persist companion soul          │
-│                                                              │
-└───────────────────────────────┬──────────────────────────────┘
-                   "↓ (if reaction present)"
-                                ▼
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│  onReaction(reaction) callback → AppState.companionReaction  │
-│                                                              │
-└──────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│                                             │
+│            User Input (each turn)           │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│       Main Agent Execution (query.ts)       │
+│                                             │
+│                 - Tool calls                │
+│                                             │
+│            - Response generation            │
+│                                             │
+│         - companion_intro attachment        │
+│                                             │
+│                 (if not muted)              │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│           fireCompanionObserver()           │
+│                                             │
+│          - async, side effect only          │
+│                                             │
+│                - non-blocking               │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│   inFlight / muted / feature(BUDDY) check   │
+│                                             │
+│ - inFlight: true → skip (single concurrent) │
+│                                             │
+│    - muted: config.companionMuted → skip    │
+│                                             │
+│    - feature(BUDDY): false → skip (gate)    │
+│                                             │
+│         - all checks pass → proceed         │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│     runSideQuestion() (fork infra reuse)    │
+│                                             │
+│             - Full fork context             │
+│                                             │
+│           (messages, system prompt)         │
+│                                             │
+│            - No tool use allowed            │
+│                                             │
+│             (just text generation)          │
+│                                             │
+│             - Separate LLM call             │
+│                                             │
+│           (doesn't block main agent)        │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│       parseCompanionObserverResponse()      │
+│                                             │
+│                (lenient JSON)               │
+│                                             │
+│          - Find first { and last }          │
+│                                             │
+│              → extract substring            │
+│                                             │
+│          - JSON.parse() → if fails,         │
+│                                             │
+│                return undefined             │
+│                                             │
+│         - Truncate fields: name ≤40,        │
+│                                             │
+│        personality ≤300, reaction ≤500      │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│              saveGlobalConfig()             │
+│                                             │
+│           → persist companion soul          │
+│                                             ├─────────────────────┐
+│        - if name/personality present        │                     │
+│                                             │                     │
+│               and not saved yet             │                     │
+│                                             │                     │
+└──────────────────────┬──────────────────────┘                     │
+                       │                                            │
+                       ▼                                            ▼
+┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
+│                                             │    │                                │
+│                                             │    │ Global Config ~/.claude/config │
+│                                             │    │                                │
+│                                             │    │          (persistent)          │
+│        onReaction(reaction) callback        │    │                                │
+│                                             │    │       - config.companion       │
+│        - → AppState.companionReaction       │    │                                │
+│                                             │    │      (soul only, no bones)     │
+│            - if reaction present            │    │                                │
+│                                             │    │     - rollCache: LRU cache     │
+│                                             │    │                                │
+│                                             │    │        (prev key + value)      │
+│                                             │    │                                │
+└─────────────────────────────────────────────┘    └────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d002 -->
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│                    Companion Hatching & Reaction Flow                   │                                      │            Companion Sprite Rendering & Bubble Lifecycle            │                                           │               /buddy Command & Mute/Unmute/Pet Flow                │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│   fireCompanionObserver(messages, onReaction, context, dependencies):   │                                      │                  CompanionSprite() React Component                  │                                           │     Command: /buddy [status | mute | unmute] (default: status)     │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘                                           └──────────────────────────────────┬─────────────────────────────────┘
-                                     │                                                                                                              │                                                                                                                 │
-                                     ▼                                                                                                              ▼                                                                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │                         1. Parse Argument                          │
-│             1. Pre-flight Checks (all must pass to proceed)             │                                      │               1. Initialization (useEffect, runs once)              │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │ - “status” → show current companion status (name, rarity, species, │
-│         - if inFlight → return (single concurrent observer only)        │                                      │        - if (!feature(BUDDY)) → return null (render nothing)        │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │          muted? yes/no; if not hatched, show hatch teaser)         │
-│             - if companionMuted → return (no new reactions)             │                                      │         - if (companionMuted) → return null (render nothing)        │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │                - “mute” → set companionMuted = true                │
-│               - if !feature(BUDDY) → return (gate closed)               │                                      │  - tickInterval = setInterval(() => setTick(t => t+1), TICK_MS=500) │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │              - “unmute” → set companionMuted = false               │
-│            - if !context → return (no tool context available)           │                                      │         - returns cleanup: () => clearInterval(tickInterval)        │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │            - no arg/unknown → show usage help + status             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘                                           └──────────────────────────────────┬─────────────────────────────────┘
-                                     │                                                                                                              │                                                                                                                 │
-                                     ▼                                                                                                              ▼                                                                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │                2. Save Mute State (if mute/unmute)                 │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│                                                                         │                                      │                                                                     │                                           │                   saveGlobalConfig(current => ({                   │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│                      2. Set inFlight = true (lock)                      │                                      │              2. Render (runs every tick + state change)             ├─────────────────────┐                     │           ...current, companionMuted: action === “mute”            ├─────────────────┐
-│                                                                         │                                      │                                                                     │                     │                     │                                                                    │                 │
-│                                                                         │                                      │                                                                     │                     │                     │                                }))                                 │                 │
-│                                                                         │                                      │                                                                     │                     │                     │                                                                    │                 │
-│                                                                         │                                      │                                                                     │                     │                     │                   state persists across sessions                   │                 │
-│                                                                         │                                      │                                                                     │                     │                     │                                                                    │                 │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘                     │                     └────────────────────────────────────────────────────────────────────┘                 └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-                                     │                                                                                                              │                                                        │                                                                                                                                                                                                                                                                                     │
-                                     ▼                                                                                                              ▼                                                        └────────────────────────────────────────────────────────▼──────────────────────────────────────────────────────────────────────────────────▼─────────────────────────────────────────────────────────────────▼                                                                       ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐                 ┌────────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                                                                       │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                          3. Immediate Effects                         │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                  Calculate animation frame:                 │    │                                                                       │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │    - “mute” → next fireCompanionObserver() skips (no new reactions)   │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │     - if reaction → SPEAKING: frame = tick % frameCount     │    │                                                                       │
-│                          3. Extract User Input                          │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │     - “mute” → next render: CompanionSprite returns null (hidden)     │
-│                                                                         │                                      │       Get companion = getCompanion() → rolls bones + gets soul      │                                           │            Get reaction from AppState.companionReaction            │                 │                                                            │    │  - else if petting → PETTING: heart = PET_HEARTS[pulse %5]  │    │                                                                       │
-│       - latestUserText = last non-meta user message from messages       │                                      │                                                                     │                                           │                                                                    │                 │ Get petAt from AppState.companionPetAt → petting animation │    │                                                             │    │   - “mute” → next getCompanionIntroAttachment() returns empty array   │
-│                                                                         │                                      │      (if no companion yet, returns undefined → render nothing)      │                                           │         if reaction exists → lastSpokeTick.current = tick          │                 │                                                            │    │           - else (idle) → IDLE_SEQUENCE[tick % 15]          │    │                                                                       │
-│                - truncate to reasonable length for prompt               │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │        - “unmute” → next fireCompanionObserver() can run again        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │           step = -1 → BLINK (replace eyes with '-')         │    │                                                                       │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │        - “unmute” → next render: CompanionSprite appears again        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                else → frame = step % frameCount             │    │                                                                       │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │ - “unmute” → next getCompanionIntroAttachment() sends intro if needed │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                                                                       │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘                                           └──────────────────────────────────┬─────────────────────────────────┘                 └──────────────────────────────┬─────────────────────────────┘    └──────────────────────────────┬──────────────────────────────┘    └───────────────────────────────────────────────────────────────────────┘
-                                     │                                                                                                              │                                                                                                                 │                                                                                  │                                                                 │
-                                     ▼                                                                                                              ▼                                                                                                                 ▼                                                                                  ▼                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐                 ┌────────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │        4. Pet Interaction (Enter key when focused)         │    │                                                             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │  - footerSelection === “companion” → sprite is focusable   │    │                                                             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │       - user presses Enter → setAppState(prev => ({        │    │                                                             │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-│                         4. Get or Roll Companion                        ├───────────────────┐                  │       Get columns from useTerminalSize() → decide layout mode       ├─────────────────────┐                     │            3. Bubble Lifecycle (when reaction present)             ├────────┐        │          ...prev, companionPetAt: Date.now() }))           ├──┐ │   Render sprite: renderSprite(companion, frame) → string[]  │
-│                                                                         │                   │                  │                                                                     │                     │                     │                                                                    │        │        │                                                            │  │ │                                                             │
-│                                                                         │                   │                  │                                                                     │                     │                     │                                                                    │        │        │  - during render: petAt !== forPetAt → sync setPetStart()  │  │ │                                                             │
-│                                                                         │                   │                  │                                                                     │                     │                     │                                                                    │        │        │                                                            │  │ │                                                             │
-│                                                                         │                   │                  │                                                                     │                     │                     │                                                                    │        │        │       (no useEffect, direct render-time state update)      │  │ │                                                             │
-│                                                                         │         no existingCompanion         │                                                                     │ columns < MIN_COLS_FOR_FULL_SPRITE (100)  │                                                                    │        │        │                                                            │  │ │                                                             │
-│                                                                         │                   │                  │                                                                     │                     │                     │                                                                    │        │        │    - pet animation plays for ~2.5s (PET_BURST_MS=2500)     │  │ │                                                             │
-│                                                                         │                   │                  │                                                                     │                     │                     │                                                                    │        │        │                                                            │  │ │                                                             │
-└────────────────────────────────────┬────────────────────────────────────┘                   │                  └─────────────────────────────────────────────────────────────────────┘                     │                     └────────────────────────────────────────────────────────────────────┘        │        └────────────────────────────────────────────────────────────┘  │ └─────────────────────────────────────────────────────────────┘
-                                     │                                                        │                                                                                                              │                                                                                                   │                                                                        │
-                                     ▼                                                        └─────────────────────────────────────────────────────▼                                                        └────────────────────────────────────────────────────────▼───────────────────────────────────columns┴≥100───────────────────────────────────▼────────────────────────────────┴────────────────────────────────▼───────────────────────────────────────────────────────────────────────▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐                 ┌────────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                                                                       │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │          5. Mute Behavior (when companionMuted becomes true)          │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                                                                       │
-│                                                                         │                                      │                      hatch new one (first time)                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │      - Next render: CompanionSprite returns null (sprite hidden)      │
-│                    existingCompanion = getCompanion()                   │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                                                                       │
-│                                                                         │                                      │                     - userId = companionUserId()                    │                                           │                            NARROW MODE                             │                 │                                                            │    │                                                             │    │      - BUT: AppState.companionReaction NOT cleared automatically      │
-│                 - reads saved soul from config.companion                │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │    │                                                                       │
-│                                                                         │                   ┌──────────────────┤    (config.oauthAccount?.accountUuid ?? config.userUuid ?? “anon”)  │                                           │              renderFace(companion) + short name/quip               │        ┌────────┤                    WIDE MODE (default)                     │  ┌─┤ T0: AppState.companionReaction = reaction (set by callback) │    │          (current behavior: old bubble stays until 10s timeout,       │
-│                 - rolls deterministic bones from userId                 │                   │                  │                                                                     │                                           │                                                                    │        │        │                                                            │  │ │                                                             │    │                                                                       │
-│                                                                         │                   │                  │  - roll(userId) → bones (rarity, species, eyes, hat, shiny, stats)  │                                           │            (max 24 chars, no bubble, no width reserve)             │        │        │                                                            │  │ │                                                             │    │      then clears itself; improvement opportunity: mute could clear)   │
-│          - merges: bones + soul + hatchedAt → Companion object          │                   │                  │                                                                     │                                           │                                                                    │        │        │                                                            │  │ │                                                             │    │                                                                       │
-│                                                                         │                   │                  │              - will ask LLM for name/personality below              │                                           │                                                                    │        │        │                                                            │  │ │                                                             │    │      - fireCompanionObserver() skips new observers (muted check)      │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │        │        │                                                            │  │ │                                                             │    │                                                                       │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │        │        │                                                            │  │ │                                                             │    │     - getCompanionIntroAttachment() returns empty array (no intro)    │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │        │        │                                                            │  │ │                                                             │    │                                                                       │
-└────────────────────────────────────┬────────────────────────────────────┘                   │                  └─────────────────────────────────────────────────────────────────────┘                                           └────────────────────────────────────────────────────────────────────┘        │        └────────────────────────────────────────────────────────────┘  │ └─────────────────────────────────────────────────────────────┘    └───────────────────────────────────┬───────────────────────────────────┘
-                                     │                                                        │                                                                                                                                                                                                                  │                                                                        │                                                                                                        │
-                                     ▼────────────────────────────────────────────────────────┘                                                     ▼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────▼──────────────────────────────────────────┘                                       ▼────────────────────────────────┘                                                                                                        │
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐                 ┌────────────────────────────────────────────────────────────┐    ┌─────────────────────────────────────────────────────────────┐                                        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │                                        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │             T0: useEffect([reaction]) triggers             │    │                                                             │                                        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │                                        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │               - lastSpokeTick.current = tick               │    │   6. Feature Gate Behavior (feature(BUDDY) becomes false)   │                                        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │                                        │
-│                                                                         │                                      │ isFullscreenActive() → render full sprite + CompanionFloatingBubble │                                           │     not fullscreen → render full sprite + inline speech bubble     │                 │                - timer = setTimeout(() => {                │    │             - All components return null (no UI)            │                                        │
-│                      5. Build Side Question Prompt                      ├───────────────────┐                  │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │◄───────────────────────────────────────┘
-│                                                                         │                   │                  │                (separate component, bottomFloat slot)               │                                           │                  (reserve width for prompt input)                  │                 │        setAppState(prev => prev.companionReaction ?        │    │     - All functions exit early (no observers, no intro)     │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │                 │     { ...prev, companionReaction: undefined } : prev)      │    │               - No error, just silent disable               │
-│                                                                         │  if already hatched (has saved soul) │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │                 │        }, BUBBLE_SHOW * TICK_MS = 20 * 500 = 10000)        │    │                                                             │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │                 │                                                            │    │                                                             │
-└────────────────────────────────────┬────────────────────────────────────┘                   │                  └─────────────────────────────────────────────────────────────────────┘                                           └────────────────────────────────────────────────────────────────────┘                 └──────────────────────────────┬─────────────────────────────┘    └─────────────────────────────────────────────────────────────┘
-                      if hatching (no│saved soul yet)                                         │                                                                                                                                                                                                                                                          │
-                                     ▼                                                        └─────────────────────────────────────────────────────▼                                                                                                                                                                                                    │
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐                                                │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                                                │
-│                                                                         │                                      │                                                                     │                                           │                   (render, every tick for ~10s)                    │                                                │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │                                                │
-│                                                                         │                                      │                                                                     │                                           │              bubbleAge = tick - lastSpokeTick.current              │                                                │
-│        “Create a coding companion named <name>... (full prompt)”        │                                      │       “You are <name>, a <rarity> <species>... (short prompt)”      │                                           │                                                                    │                                                │
-│                                                                         │                   ┌──────────────────┤                                                                     │                                           │      - bubbleAge < BUBBLE_SHOW - FADE_WINDOW (20-6=14 ticks):      │◄───────────────────────────────────────────────┘
-│             expects JSON: { name?, personality?, reaction? }            │                   │                  │          expects JSON: { reaction? } (no name/personality)          │                                           │                                                                    │
-│                                                                         │                   │                  │                                                                     │                                           │                    normal full brightness bubble                   │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │
-│                                                                         │                   │                  │                                                                     │                                           │            - bubbleAge ≥14 AND <20: fade out (dimColor)            │
-│                                                                         │                   │                  │                                                                     │                                           │                                                                    │
-└────────────────────────────────────┬────────────────────────────────────┘                   │                  └─────────────────────────────────────────────────────────────────────┘                                           └──────────────────────────────────┬─────────────────────────────────┘
-                                     │                                                        │                                                                                                                                                                       │
-                                     ▼────────────────────────────────────────────────────────┘                                                                                                                                                                       │
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                                                              │
-│                                                                         │                                      │                                                                     │                                                                              │
-│                       6. Run LLM via Side Question                      │                                      │                                                                     │                                                                              │
-│                                                                         │                                      │                                                                     │                                                                              │
-│               runObserverModel(question, cacheSafeParams)               │                                      │                                                                     │                                                                              │
-│                                                                         │                                      │                                                                     │                                                                              │
-│               - dynamic import(“../utils/sideQuestion.js”)              │                                      │                                                                     │                                                                              │
-│                                                                         │                                      │                                                                     │                                                                              │
-│             - runSideQuestion({ question, cacheSafeParams })            │                                      │                                                                     │                                                                              │
-│                                                                         │                                      │      T10s: setTimeout fires → clear AppState.companionReaction      │◄─────────────────────────────────────────────────────────────────────────────┘
-│              - full fork context (messages, system prompt)              │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│               - NO tool use allowed (pure text generation)              │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│                    - async, doesn't block main agent                    │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│                  - returns { response: string | null }                  │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘
-                                     │                                                                                                              │
-                                     ▼                                                                                                              ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │
-│               7. Parse Response (Lenient JSON Extraction)               │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│                 parseCompanionObserverResponse(response)                │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│                  - find first '{' and last '}' in text                  │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│               - extract substring between them (inclusive)              │                                      │                                                                     │
-│                                                                         ├───────────────────┐                  │                  Bubble gone from UI (next render)                  ├──────────────────────────────────────────────────────────────────────────────┐
-│             - try JSON.parse() → if fails, return undefined             │                   │                  │                                                                     │                                                                              │
-│                                                                         │                   │                  │                                                                     │                                                                              │
-│  - validate fields: name? string, personality? string, reaction? string │                   │                  │                                                                     │                                                                              │
-│                                                                         │                   │                  │                                                                     │                                                                              │
-│ - truncate: name ≤40 chars, personality ≤300 chars, reaction ≤500 chars │                   │                  │                                                                     │                                                                              │
-│                                                                         │                   │                  │                                                                     │                                                                              │
-│         - return { name?, personality?, reaction? } or undefined        │                   │                  │                                                                     │                                                                              │
-│                                                                         │                   │                  │                                                                     │                                                                              │
-└────────────────────────────────────┬────────────────────────────────────┘                   │                  └─────────────────────────────────────────────────────────────────────┘                                                                              │
-                   parsing fails OR no fields extracted                                       │                                                                                                                                                                       │
-                                     ▼                                                        └─────────────────────────────────────────────────────▼                                                                                                                 ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐                                           ┌────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-│                            skip save/reaction                           │                                      │     8. Save Soul (if name/personality present AND not saved yet)    │                                           │       Cleanup: timer cleared via useEffect cleanup function        │
-│                                                                         │                                      │                                                                     │                                           │                                                                    │
-└─────────────────────────────────────────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘                                           └────────────────────────────────────────────────────────────────────┘
-                                                                                                                                                    │
-                                     ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-                                     │                                                                                                              │
-          !existingCompanion && parsed.name && parsed.personality                                                                 already saved OR no name/personality
-                                     │                                                                                                              │
-                                     ▼                                                                                                              ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │
-│                      saveGlobalConfig(current => ({                     │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│                               ...current,                               │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│         companion: { name, personality, hatchedAt: Date.now() }         │                                      │                              skip save                              │
-│                                                                         │                                      │                                                                     │
-│                                   }))                                   │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-│                now companion is saved for future sessions               │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘
-                                     │                                                                                                              │
-                                     ▼                                                                                                              │
-┌─────────────────────────────────────────────────────────────────────────┐                                                                         │
-│                                                                         │                                                                         │
-│             9. Fire Reaction Callback (if reaction present)             │◄────────────────────────────────────────────────────────────────────────┘
-│                                                                         │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │
-                                     ├──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-                                     │                                                                                                              │
-                              parsed.reaction                                                                                                     else
-                                     │                                                                                                              │
-                                     ▼                                                                                                              ▼
-┌─────────────────────────────────────────────────────────────────────────┐                                      ┌─────────────────────────────────────────────────────────────────────┐
-│                                                                         │                                      │                                                                     │
-│              onReaction(parsed.reaction) → updates AppState             │                                      │                                                                     │
-│                                                                         │                                      │                            skip reaction                            │
-│                  AppState.companionReaction = reaction                  │                                      │                                                                     │
-│                                                                         │                                      │                                                                     │
-└────────────────────────────────────┬────────────────────────────────────┘                                      └──────────────────────────────────┬──────────────────────────────────┘
-                                     │                                                                                                              │
-                                     ▼                                                                                                              │
-┌─────────────────────────────────────────────────────────────────────────┐                                                                         │
-│                                                                         │                                                                         │
-│                 10. Cleanup (FINALLY BLOCK, ALWAYS RUNS)                │                                                                         │
-│                                                                         │◄────────────────────────────────────────────────────────────────────────┘
-│        inFlight = false (release lock, no matter success/failure)       │
-│                                                                         │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                                                                         │
-│               Error Handling (ALL Caught, Never Rethrown)               │
-│                                                                         │
-│                       try { ... } catch (error) {                       │
-│                                                                         │
-│          logForDebugging(“Companion observer failed: ” + error)         │
-│                                                                         │
-│          // user sees NO error, main agent continues unaffected         │
-│                                                                         │
-│                     } finally { inFlight = false; }                     │
-│                                                                         │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                                                                         │
-│                         Key Failure Guarantees:                         │
-│                                                                         │
-│               - No error visible to user (only debug logs)              │
-│                                                                         │
-│                  - Main agent never blocked or delayed                  │
-│                                                                         │
-│              - inFlight ALWAYS released (prevents deadlock)             │
-│                                                                         │
-│        - Partial responses accepted (e.g., reaction without name)       │
-│                                                                         │
-│         - Truncated fields never cause failure (just truncated)         │
-│                                                                         │
-│   - Missing JSON, invalid JSON, network error: all handled gracefully   │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│                                              │
+│     Companion Hatching and Reaction Flow     │
+│                                              │
+│       fireCompanionObserver(messages,        │
+│                                              │
+│     onReaction, context, dependencies):      │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│             1. Pre-flight Checks             │
+│                                              │
+│          (all must pass to proceed)          │
+│                                              │
+│            - if inFlight → return            │
+│                                              │
+│       (single concurrent observer only)      │
+│                                              │
+│         - if companionMuted → return         │
+│                                              │
+│               (no new reactions)             │
+│                                              │
+│        - if !feature(BUDDY) → return         │
+│                                              │
+│                 (gate closed)                │
+│                                              │
+│            - if !context → return            │
+│                                              │
+│          (no tool context available)         │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│        2. Set inFlight = true (lock)         │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│            3. Extract User Input             │
+│                                              │
+│       - latestUserText = last non-meta       │
+│                                              │
+│           user message from messages         │
+│                                              │
+│       - truncate to reasonable length        │
+│                                              │
+│                   for prompt                 │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│           4. Get or Roll Companion           ├──────────────────────────┐
+│                                              │                          │
+└───────────────────────┬──────────────────────┘                          │
+                        │                                                 │
+                        ▼                                                 ▼
+┌──────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
+│                                              │    │                                           │
+│                                              │    │           no existingCompanion →          │
+│                                              │    │                                           │
+│                                              │    │         hatch new one (first time)        │
+│      existingCompanion = getCompanion()      │    │                                           │
+│                                              │    │        - userId = companionUserId()       │
+│   - reads saved soul from config.companion   │    │                                           │
+│                                              │    │      (config.oauthAccount?.accountUuid    │
+│   - rolls deterministic bones from userId    │    │                                           │
+│                                              │    │        ?? config.userUuid ?? “anon”)      │
+│      - merges: bones + soul + hatchedAt      │    │                                           │
+│                                              │    │      - roll(userId) → bones (rarity,      │
+│               → Companion object             │    │                                           │
+│                                              │    │      species, eyes, hat, shiny, stats)    │
+│                                              │    │                                           │
+│                                              │    │ - will ask LLM for name/personality below │
+│                                              │    │                                           │
+└───────────────────────┬──────────────────────┘    └─────────────────────┬─────────────────────┘
+                        │                                                 │
+                        ▼                                                 │
+┌──────────────────────────────────────────────┐                          │
+│                                              │                          │
+│        5. Build Side Question Prompt         ├◄─────────────────────────┤
+│                                              │                          │
+└───────────────────────┬──────────────────────┘                          │
+                        │                                                 │
+                        ▼                                                 ▼
+┌──────────────────────────────────────────────┐    ┌───────────────────────────────────────────┐
+│                                              │    │                                           │
+│      if hatching (no saved soul yet) →       │    │   if already hatched (has saved soul) →   │
+│                                              │    │                                           │
+│       “Create a coding companion named       │    │  “You are {name}, a {rarity} {species}... │
+│                                              │    │                                           │
+│           {name}... (full prompt)”           │    │              (short prompt)”              │
+│                                              │    │                                           │
+│               - expects JSON:                │    │       - expects JSON: { reaction? }       │
+│                                              │    │                                           │
+│       { name?, personality?, reaction? }     │    │            (no name/personality)          │
+│                                              │    │                                           │
+└───────────────────────┬──────────────────────┘    └─────────────────────┬─────────────────────┘
+                        │                                                 │
+                        ▼                                                 │
+┌──────────────────────────────────────────────┐                          │
+│                                              │                          │
+│         6. Run LLM via Side Question         │                          │
+│                                              │                          │
+│          runObserverModel(question,          │                          │
+│                                              │                          │
+│               cacheSafeParams)               │                          │
+│                                              │                          │
+│ - dynamic import(“../utils/sideQuestion.js”) │                          │
+│                                              │                          │
+│        - runSideQuestion({ question,         │                          │
+│                                              │                          │
+│               cacheSafeParams })             │                          │
+│                                              │◄─────────────────────────┘
+│             - full fork context              │
+│                                              │
+│           (messages, system prompt)          │
+│                                              │
+│            - NO tool use allowed             │
+│                                              │
+│             (pure text generation)           │
+│                                              │
+│      - async, doesn't block main agent       │
+│                                              │
+│    - returns { response: string | null }     │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│       7. Parse Response (Lenient JSON)       │
+│                                              │
+│   parseCompanionObserverResponse(response)   │
+│                                              │
+│    - find first '{' and last '}' in text     │
+│                                              │
+│       - extract substring between them       │
+│                                              │
+│                  (inclusive)                 │
+│                                              │
+│        - try JSON.parse() → if fails,        │
+│                                              │
+│                return undefined              │
+│                                              │
+│       - validate fields: name? string,       │
+│                                              │
+│     personality? string, reaction? string    │
+│                                              │
+│         - truncate: name ≤40 chars,          │
+│                                              │
+│            personality ≤300 chars,           │
+│                                              │
+│              reaction ≤500 chars             │
+│                                              │
+│       - return { name?, personality?,        │
+│                                              │
+│            reaction? } or undefined          │
+│                                              │
+│    - parsing fails OR no fields extracted    │
+│                                              │
+│              → skip save/reaction            │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│                 8. Save Soul                 │
+│                                              │
+│      - if name/personality present AND       │
+│                                              │
+│           not saved yet → save below         │
+│                                              │
+│    - already saved OR no name/personality    │
+│                                              │
+│                  → skip save                 │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│      !existingCompanion AND parsed.name      │
+│                                              │
+│           AND parsed.personality →           │
+│                                              │
+│        saveGlobalConfig(current → ({         │
+│                                              │
+│                 ...current,                  │
+│                                              │
+│       companion: { name, personality,        │
+│                                              │
+│          hatchedAt: Date.now() }))           │
+│                                              │
+│           - now companion is saved           │
+│                                              │
+│              for future sessions             │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│          9. Fire Reaction Callback           │
+│                                              │
+│            (if reaction present)             │
+│                                              │
+│            - else → skip reaction            │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│              parsed.reaction →               │
+│                                              │
+│         onReaction(parsed.reaction)          │
+│                                              │
+│             - updates AppState:              │
+│                                              │
+│     AppState.companionReaction = reaction    │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│      10. Cleanup (FINALLY, ALWAYS RUNS)      │
+│                                              │
+│      - inFlight = false (release lock,       │
+│                                              │
+│           no matter success/failure)         │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│         Error Handling (ALL Caught,          │
+│                                              │
+│               Never Rethrown)                │
+│                                              │
+│        - try { ... } catch (error) {         │
+│                                              │
+│      logForDebugging(“Companion observer     │
+│                                              │
+│               failed: ” + error)             │
+│                                              │
+│       - user sees NO error, main agent       │
+│                                              │
+│              continues unaffected            │
+│                                              │
+│      - } finally { inFlight = false; }       │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│           Key Failure Guarantees:            │
+│                                              │
+│          - No error visible to user          │
+│                                              │
+│               (only debug logs)              │
+│                                              │
+│    - Main agent never blocked or delayed     │
+│                                              │
+│          - inFlight ALWAYS released          │
+│                                              │
+│              (prevents deadlock)             │
+│                                              │
+│         - Partial responses accepted         │
+│                                              │
+│         (e.g., reaction without name)        │
+│                                              │
+│    - Truncated fields never cause failure    │
+│                                              │
+│                (just truncated)              │
+│                                              │
+│        - Missing JSON, invalid JSON,         │
+│                                              │
+│     network error: all handled gracefully    │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│        Companion Sprite Rendering and        │
+│                                              │
+│               Bubble Lifecycle               │
+│                                              │
+│      CompanionSprite() React Component       │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│   1. Initialization (useEffect, runs once)   │
+│                                              │
+│     - if (!feature(BUDDY)) → return null     │
+│                                              │
+│                (render nothing)              │
+│                                              │
+│     - if (companionMuted) → return null      │
+│                                              │
+│                (render nothing)              │
+│                                              │
+│      - tickInterval = setInterval(...)       │
+│                                              │
+│      → setTick(t → t+1) every TICK_MS=500    │
+│                                              │
+│              - returns cleanup:              │
+│                                              │
+│        () → clearInterval(tickInterval)      │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│  2. Render (runs every tick + state change)  │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│        Get companion = getCompanion()        │
+│                                              │
+│          - rolls bones + gets soul           │
+│                                              │
+│       - if no companion yet → returns        │
+│                                              │
+│           undefined (render nothing)         │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│      Get columns from useTerminalSize()      │
+│                                              │
+│             → decide layout mode             │
+│                                              │
+│   - columns below MIN_COLS_FOR_FULL_SPRITE   │
+│                                              │
+│              (100) → NARROW MODE:            │
+│                                              │
+│    renderFace(companion) + short name/quip   │
+│                                              │
+│           (max 24 chars, no bubble,          │
+│                                              │
+│               no width reserve)              │
+│                                              │
+│    - columns ≥100 → WIDE MODE (default):     │
+│                                              │
+│    　- isFullscreenActive() → render full    │
+│                                              │
+│     　  sprite + CompanionFloatingBubble     │
+│                                              │
+│  　  (separate component, bottomFloat slot)  │
+│                                              │
+│    　- not fullscreen → render full sprite   │
+│                                              │
+│          　  + inline speech bubble          │
+│                                              │
+│     　  (reserve width for prompt input)     │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│              Get reaction from               │
+│                                              │
+│          AppState.companionReaction          │
+│                                              │
+│            - if reaction exists →            │
+│                                              │
+│          lastSpokeTick.current = tick        │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│    Get petAt from AppState.companionPetAt    │
+│                                              │
+│             → petting animation              │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│          Calculate animation frame:          │
+│                                              │
+│          - if reaction → SPEAKING:           │
+│                                              │
+│           frame = tick % frameCount          │
+│                                              │
+│         - else if petting → PETTING:         │
+│                                              │
+│          heart = PET_HEARTS[pulse %5]        │
+│                                              │
+│   - else (idle) → IDLE_SEQUENCE[tick % 15]   │
+│                                              │
+│             　- step = -1 → BLINK            │
+│                                              │
+│          　  (replace eyes with '-')         │
+│                                              │
+│     　- else → frame = step % frameCount     │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│                Render sprite:                │
+│                                              │
+│  renderSprite(companion, frame) → string[]   │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│ 3. Bubble Lifecycle (when reaction present)  │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│  T0: AppState.companionReaction = reaction   │
+│                                              │
+│              (set by callback)               │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│      T0: useEffect([reaction]) triggers      │
+│                                              │
+│        - lastSpokeTick.current = tick        │
+│                                              │
+│         - timer = setTimeout(() → {          │
+│                                              │
+│               setAppState(prev →             │
+│                                              │
+│            prev.companionReaction ?          │
+│                                              │
+│   { ...prev, companionReaction: undefined }  │
+│                                              │
+│        : prev) }, BUBBLE_SHOW * TICK_MS      │
+│                                              │
+│              = 20 * 500 = 10000)             │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│        (render, every tick for ~10s)         │
+│                                              │
+│   bubbleAge = tick - lastSpokeTick.current   │
+│                                              │
+│ - bubbleAge below BUBBLE_SHOW - FADE_WINDOW  │
+│                                              │
+│         (20-6=14 ticks) → normal full        │
+│                                              │
+│               brightness bubble              │
+│                                              │
+│        - bubbleAge ≥14 AND below 20:         │
+│                                              │
+│              fade out (dimColor)             │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│        T10s: setTimeout fires → clear        │
+│                                              │
+│          AppState.companionReaction          │
+│                                              │
+│     - bubble gone from UI (next render)      │
+│                                              │
+│         - cleanup: timer cleared via         │
+│                                              │
+│           useEffect cleanup function         │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│              4. Pet Interaction              │
+│                                              │
+│           (Enter key when focused)           │
+│                                              │
+│      - footerSelection === “companion”       │
+│                                              │
+│             → sprite is focusable            │
+│                                              │
+│            - user presses Enter →            │
+│                                              │
+│         setAppState(prev → ({ ...prev,       │
+│                                              │
+│         companionPetAt: Date.now() }))       │
+│                                              │
+│     - during render: petAt !== forPetAt      │
+│                                              │
+│              → sync setPetStart()            │
+│                                              │
+│       (no useEffect, direct render-time      │
+│                                              │
+│                 state update)                │
+│                                              │
+│       - pet animation plays for ~2.5s        │
+│                                              │
+│              (PET_BURST_MS=2500)             │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│               5. Mute Behavior               │
+│                                              │
+│      (when companionMuted becomes true)      │
+│                                              │
+│        - Next render: CompanionSprite        │
+│                                              │
+│          returns null (sprite hidden)        │
+│                                              │
+│      - BUT: AppState.companionReaction       │
+│                                              │
+│           NOT cleared automatically          │
+│                                              │
+│      (current behavior: old bubble stays     │
+│                                              │
+│     until 10s timeout, then clears itself;   │
+│                                              │
+│   improvement opportunity: mute could clear) │
+│                                              │
+│     - fireCompanionObserver() skips new      │
+│                                              │
+│            observers (muted check)           │
+│                                              │
+│       - getCompanionIntroAttachment()        │
+│                                              │
+│         returns empty array (no intro)       │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│           6. Feature Gate Behavior           │
+│                                              │
+│        (feature(BUDDY) becomes false)        │
+│                                              │
+│     - All components return null (no UI)     │
+│                                              │
+│          - All functions exit early          │
+│                                              │
+│            (no observers, no intro)          │
+│                                              │
+│       - No error, just silent disable        │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│   /buddy Command and Mute/Unmute/Pet Flow    │
+│                                              │
+│   Command: /buddy [status | mute | unmute]   │
+│                                              │
+│              (default: status)               │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│              1. Parse Argument               │
+│                                              │
+│  - “status” → show current companion status  │
+│                                              │
+│     (name, rarity, species, muted? yes/no;   │
+│                                              │
+│       if not hatched, show hatch teaser)     │
+│                                              │
+│     - “mute” → set companionMuted = true     │
+│                                              │
+│   - “unmute” → set companionMuted = false    │
+│                                              │
+│      - no arg/unknown → show usage help      │
+│                                              │
+│                    + status                  │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│     2. Save Mute State (if mute/unmute)      │
+│                                              │
+│        saveGlobalConfig(current → ({         │
+│                                              │
+│                 ...current,                  │
+│                                              │
+│      companionMuted: action === “mute”       │
+│                                              │
+│                     }))                      │
+│                                              │
+│       - state persists across sessions       │
+│                                              │
+└───────────────────────┬──────────────────────┘
+                        │
+                        ▼
+┌──────────────────────────────────────────────┐
+│                                              │
+│             3. Immediate Effects             │
+│                                              │
+│   - “mute” → next fireCompanionObserver()    │
+│                                              │
+│            skips (no new reactions)          │
+│                                              │
+│   - “mute” → next render: CompanionSprite    │
+│                                              │
+│             returns null (hidden)            │
+│                                              │
+│               - “mute” → next                │
+│                                              │
+│         getCompanionIntroAttachment()        │
+│                                              │
+│              returns empty array             │
+│                                              │
+│  - “unmute” → next fireCompanionObserver()   │
+│                                              │
+│                 can run again                │
+│                                              │
+│          - “unmute” → next render:           │
+│                                              │
+│         CompanionSprite appears again        │
+│                                              │
+│              - “unmute” → next               │
+│                                              │
+│         getCompanionIntroAttachment()        │
+│                                              │
+│             sends intro if needed            │
+│                                              │
+└──────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
@@ -517,39 +964,82 @@ AppState.companionPetAt?: number
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d003 -->
 ```text
-┌───────────────────────────────────────────────────────────┐
-│                                                           │
-│                     [用户首次交互触发]                    │
-│                                                           │
-└─────────────────────────────┬─────────────────────────────┘
-                              │
-                              ▼
-┌───────────────────────────────────────────────────────────┐
-│                                                           │
-│                        roll(userId)                       ├────┬─────────────────────────┐
-│                                                           │    │                         │
-└─────────────────────────────┬─────────────────────────────┘    └─────────────────────────┼───────────────────────────────────────────────────────────┬────────────────────────────────────────────────────────┬────────────────────────────────────────────────────┬──────────────────────────────────────────────────┐
-                              │                                                            │                                                           │                                                        │                                                    │                                                  │
-                              ▼────────────────────────────────────────────────────────────▼───────────────────────────────────────────────────────────▼────────────────────────────────────────────────────────▼────────────────────────────────────────────────────▼──────────────────────────────────────────────────▼───────────────────────┐
-┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐  │ ┌──────────────────────────────────────────────────────┐
-│                                                           │    │                                                   │    │                                                        │    │                                              │    │                                                │    │                                          │  │ │                                                      │
-│       Mulberry32 PRNG（hash(userId + SALT) 为种子）       │    │           按权重选稀有度（legendary 1%）          │    │                  选物种（19 种之一）                   │    │   选眼睛/帽子（非 common 稀有度才有帽子）    │    │             shiny 判定（1% 概率）              │    │ 生成 stats（一峰值一低谷，稀有度提下限） │  ├►┤ fireCompanionObserver(messages, onReaction, context) ├─────────────┐
-│                                                           │    │                                                   │    │                                                        │    │                                              │    │                                                │    │                                          │  │ │                                                      │             │
-└───────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    └────────────────────────────────────────────────────────┘    └──────────────────────────────────────────────┘    └────────────────────────────────────────────────┘    └──────────────────────────────────────────┘  │ └───────────────────────────┬──────────────────────────┘             │
-                                                                                                                                                                                                                                                                                                                                                │                             │                                        │
-                              ▼────────────────────────────────────────────────────────────▼───────────────────────────────────────────────────────────▼────────────────────────────────────────────────────────▼────────────────────────────────────────────────────▼──────────────────────────────────────────────────▼───────────────────────┘                             ▼                                        ▼
-┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌──────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────┐    ┌────────────────┐
-│                                                           │    │                                                   │    │                                                        │    │                                              │    │                                                │    │                                          │    │                                                      │    │                │
-│ 前置检查：!context || inFlight || companionMuted → return │    │ 提取 latestUserText(messages)（取最后 4000 字符） │    │ 构建 sideQuestion prompt：Create a coding companion... │    │ 调用 runSideQuestion()（复用 fork 基础设施） │    │ parseCompanionObserverResponse() 宽松解析 JSON │    │      saveGlobalConfig() 持久化灵魂       │    │            onReaction(reaction) 触发气泡             │  ┌─┤ getCompanion() │
-│                                                           │    │                                                   │    │                                                        │    │                                              │    │                                                │    │                                          │    │                                                      │  │ │                │
-└───────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘    └────────────────────────────────────────────────────────┘    └──────────────────────────────────────────────┘    └────────────────────────────────────────────────┘    └──────────────────────────────────────────┘    └──────────────────────────────────────────────────────┘  │ └────────┬───────┘
-                                                                                                                                                                                                                                                                                                                                                                                                            │          │
-                              ▼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘          │
-┌───────────────────────────────────────────────────────────┐    ┌───────────────────────────────────────────────────┐                                                                                                                                                                                                                                                                                                 │
-│                                                           │    │                                                   │                                                                                                                                                                                                                                                                                                 │
-│                从 config 读 StoredCompanion               │    │      roll() 重算骨骼并合并（骨骼永不持久化）      │◄────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│                                                           │    │                                                   │
-└───────────────────────────────────────────────────────────┘    └───────────────────────────────────────────────────┘
+┌─────────────────────────────────────┐
+│                                     │
+│          [用户首次交互触发]         │
+│                                     │
+└──────────────────┬──────────────────┘
+                   │
+                   ▼
+┌─────────────────────────────────────┐
+│                                     │
+│             roll(userId)            │
+│                                     │
+│          - Mulberry32 PRNG          │
+│                                     │
+│     （hash(userId + SALT) 为种子）  │
+│                                     │
+│   - 按权重选稀有度（legendary 1%）  │
+│                                     │
+│        - 选物种（19 种之一）        │
+│                                     │
+│            - 选眼睛/帽子            │
+│                                     │
+│      （非 common 稀有度才有帽子）   │
+│                                     │
+│       - shiny 判定（1% 概率）       │
+│                                     │
+│     - 生成 stats（一峰值一低谷，    │
+│                                     │
+│             稀有度提下限）          │
+│                                     │
+└──────────────────┬──────────────────┘
+                   │
+                   ▼
+┌─────────────────────────────────────┐
+│                                     │
+│        fireCompanionObserver(       │
+│                                     │
+│    messages, onReaction, context)   │
+│                                     │
+│ - 前置检查：!context || inFlight || │
+│                                     │
+│        companionMuted → return      │
+│                                     │
+│   - 提取 latestUserText(messages)   │
+│                                     │
+│          （取最后 4000 字符）       │
+│                                     │
+│     - 构建 sideQuestion prompt：    │
+│                                     │
+│      Create a coding companion...   │
+│                                     │
+│       - 调用 runSideQuestion()      │
+│                                     │
+│         （复用 fork 基础设施）      │
+│                                     │
+│  - parseCompanionObserverResponse() │
+│                                     │
+│             宽松解析 JSON           │
+│                                     │
+│   - saveGlobalConfig() 持久化灵魂   │
+│                                     │
+│   - onReaction(reaction) 触发气泡   │
+│                                     │
+└──────────────────┬──────────────────┘
+                   │
+                   ▼
+┌─────────────────────────────────────┐
+│                                     │
+│            getCompanion()           │
+│                                     │
+│    - 从 config 读 StoredCompanion   │
+│                                     │
+│       - roll() 重算骨骼并合并       │
+│                                     │
+│           （骨骼永不持久化）        │
+│                                     │
+└─────────────────────────────────────┘
 ```
 
 #### 交互与关闭流程
@@ -557,39 +1047,61 @@ AppState.companionPetAt?: number
 **交互路径（已有灵魂）**：
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d004 -->
 ```text
-┌──────────────────────────────┐
-│                              │
-│          用户新消息          │
-│                              │
-└───────────────┬──────────────┘
-                │
-                ▼
-┌──────────────────────────────┐
-│                              │
-│   fireCompanionObserver()    ├────┬────────────────┐
-│                              │    │                │
-└───────────────┬──────────────┘    └────────────────┼─────────────────────────────────────────────┬──────────────────────────────────────┬────────────────────────────────┬──────────────────────────────────┐
-                │                                    │                                             │                                      │                                │                                  │
-                ▼────────────────────────────────────▼─────────────────────────────────────────────▼──────────────────────────────────────▼────────────────────────────────▼──────────────────────────────────▼──────────────┐
-┌──────────────────────────────┐    ┌────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌───────────────────┐    ┌───────────────────────────────────┐    ┌───────────────────────┐  │ ┌──────────────────────────────────────┐
-│                              │    │                                │    │                                                │    │                   │    │                                   │    │                       │  │ │                                      │
-│        inFlight 检查         │    │           muted 检查           │    │            已有灵魂判断（跳过孵化）            │    │ 构建仅评论 prompt │    │ sideQuestion → parse → onReaction │    │ finally 释放 inFlight │  ├►┤ CompanionSprite useEffect 检测到变化 │
-│                              │    │                                │    │                                                │    │                   │    │                                   │    │                       │  │ │                                      │
-└──────────────────────────────┘    └────────────────────────────────┘    └────────────────────────────────────────────────┘    └───────────────────┘    └───────────────────────────────────┘    └───────────────────────┘  │ └───────────────────┬──────────────────┘
-                                                                                                                                                                                                                             │                     │
-                ▼────────────────────────────────────▼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                     │
-┌──────────────────────────────┐    ┌────────────────────────────────┐    ┌────────────────────────────────────────────────┐                                                                                                                       │
-│                              │    │                                │    │                                                │                                                                                                                       │
-│ lastSpokeTick.current = tick │    │    启动 10s 后清除的定时器     │  ┌─┤            气泡显示 20 ticks (10s)             │◄──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│                              │    │                                │  │ │                                                │
-└──────────────────────────────┘    └────────────────────────────────┘  │ └────────────────────────┬───────────────────────┘
-                                                                        │                          │
-                ▼────────────────────────────────────▼──────────────────┘                          ▼
-┌──────────────────────────────┐    ┌────────────────────────────────┐    ┌────────────────────────────────────────────────┐
-│                              │    │                                │    │                                                │
-│    前 14 ticks：正常显示     │    │ 后 6 ticks：fading（dimColor） │    │ setTimeout 触发清除 AppState.companionReaction │
-│                              │    │                                │    │                                                │
-└──────────────────────────────┘    └────────────────────────────────┘    └────────────────────────────────────────────────┘
+┌──────────────────────────────────────┐
+│                                      │
+│              用户新消息              │
+│                                      │
+└───────────────────┬──────────────────┘
+                    │
+                    ▼
+┌──────────────────────────────────────┐
+│                                      │
+│       fireCompanionObserver()        │
+│                                      │
+│           - inFlight 检查            │
+│                                      │
+│             - muted 检查             │
+│                                      │
+│      - 已有灵魂判断（跳过孵化）      │
+│                                      │
+│         - 构建仅评论 prompt          │
+│                                      │
+│ - sideQuestion → parse → onReaction  │
+│                                      │
+│       - finally 释放 inFlight        │
+│                                      │
+└───────────────────┬──────────────────┘
+                    │
+                    ▼
+┌──────────────────────────────────────┐
+│                                      │
+│ CompanionSprite useEffect 检测到变化 │
+│                                      │
+│    - lastSpokeTick.current = tick    │
+│                                      │
+│      - 启动 10s 后清除的定时器       │
+│                                      │
+└───────────────────┬──────────────────┘
+                    │
+                    ▼
+┌──────────────────────────────────────┐
+│                                      │
+│       气泡显示 20 ticks (10s)        │
+│                                      │
+│       - 前 14 ticks：正常显示        │
+│                                      │
+│   - 后 6 ticks：fading（dimColor）   │
+│                                      │
+└───────────────────┬──────────────────┘
+                    │
+                    ▼
+┌──────────────────────────────────────┐
+│                                      │
+│         setTimeout 触发清除          │
+│                                      │
+│      AppState.companionReaction      │
+│                                      │
+└──────────────────────────────────────┘
 ```
 
 **关闭流程**：
@@ -716,53 +1228,82 @@ export async function runSideQuestion(...): Promise<{ response: string | null }>
 
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d005 -->
 ```text
-┌────────────────────────────────────────────┐
-│                                            │
-│        [fireCompanionObserver 内部]        │
-│                                            │
-└──────────────────────┬─────────────────────┘
-                       │
-                       ▼
-┌────────────────────────────────────────────┐
-│                                            │
-│            构建 CacheSafeParams            ├────┬────────────────────────┐
-│                                            │    │                        │
-└──────────────────────┬─────────────────────┘    └────────────────────────┼────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────┬─────────────────────────────────────────┬───────────────────────────────────────────┐
-                       │                                                   │                                                                │                                                         │                                         │                                           │
-                       ▼                                                   ▼                                                                ▼                                                         ▼                                         ▼                                           ▼
-┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────────────────────┐    ┌──────────────────────────────────┐    ┌──────────────────────────────────────┐            ┌──────────────────────┐
-│                                            │    │                                                │    │                                                                      │    │                                  │    │                                      │            │                      │
-│        systemPrompt（当前渲染后的）        │    │              userContext（当前）               │    │                        systemContext（当前）                         │    │      toolUseContext（当前）      │    │ forkContextMessages（当前 messages） │     已孵化─┤ 构建 question prompt │
-│                                            │    │                                                │    │                                                                      │    │                                  │    │                                      │      │     │                      │
-└────────────────────────────────────────────┘    └────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘    └──────────────────────────────────┘    └──────────────────────────────────────┘  未孵化    └───────────┬──────────┘
-                                                                                                                                                                                                                                                                          │                 │
-                       ▼───────────────────────────────────────────────────▼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘                 │
-┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────────────────────┐                                                                                                            │
-│                                            │    │                                                │    │                                                                      │                                                                                                            │
-│ You are ${name}, a ${rarity} ${species}... ├──┐ │ Create a coding companion from these traits... ├──┬►│ 调用 runObserverModel() → dynamic import('../utils/sideQuestion.js') │◄───────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│                                            │  │ │                                                │  │ │                                                                      │
-└────────────────────────────────────────────┘  │ └────────────────────────────────────────────────┘  │ └───────────────────────────────────┬──────────────────────────────────┘
-                                                │                                                     │                                     │
-                                                └─────────────────────────────────────────────────────┘                                     │
-┌────────────────────────────────────────────┐                                                                                              │
-│                                            │                                                                                              │
-│             runSideQuestion()              ├◄───┬────────────────────────┬────────────────────────────────────────────────────────────────┘
-│                                            │    │                        │
-└──────────────────────┬─────────────────────┘    └────────────────────────┼────────────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────┐
-                       │                                                   │                                                                │                                                         │
-                       ▼                                                   ▼                                                                ▼                                                         ▼
-┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────────────────────┐    ┌──────────────────────────────────┐
-│                                            │    │                                                │    │                                                                      │    │                                  │
-│  创建独立 LLM 调用（复用同一个模型网关）   │    │                不使用 tool use                 │    │                          返回原始字符串响应                          │  ┌─┤ parseCompanionObserverResponse() │
-│                                            │    │                                                │    │                                                                      │  │ │                                  │
-└────────────────────────────────────────────┘    └────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘  │ └─────────────────┬────────────────┘
-                                                                                                                                                                                  │                   │
-                       ▼───────────────────────────────────────────────────▼──────────────────────────────────────────────────────────────────────────────────────────────────────┘                   │
-┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────────┐    ┌──────────────────────────────────────────────────────────────────────┐                      │
-│                                            │    │                                                │    │                                                                      │                      │
-│                寻找首尾 {}                 │    │                  JSON.parse()                  │    │                               截断字段                               │◄─────────────────────┘
-│                                            │    │                                                │    │                                                                      │
-└────────────────────────────────────────────┘    └────────────────────────────────────────────────┘    └──────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────┐
+│                                        │
+│      [fireCompanionObserver 内部]      │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│          构建 CacheSafeParams          │
+│                                        │
+│     - systemPrompt（当前渲染后的）     │
+│                                        │
+│         - userContext（当前）          │
+│                                        │
+│        - systemContext（当前）         │
+│                                        │
+│        - toolUseContext（当前）        │
+│                                        │
+│ - forkContextMessages（当前 messages） │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│          构建 question prompt          │
+│                                        │
+│       - 已孵化：You are ${name},       │
+│                                        │
+│        a ${rarity} ${species}...       │
+│                                        │
+│  - 未孵化：Create a coding companion   │
+│                                        │
+│           from these traits...         │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│        调用 runObserverModel()         │
+│                                        │
+│            → dynamic import            │
+│                                        │
+│       ('../utils/sideQuestion.js')     │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│           runSideQuestion()            │
+│                                        │
+│          - 创建独立 LLM 调用           │
+│                                        │
+│          （复用同一个模型网关）        │
+│                                        │
+│           - 不使用 tool use            │
+│                                        │
+│          - 返回原始字符串响应          │
+│                                        │
+└────────────────────┬───────────────────┘
+                     │
+                     ▼
+┌────────────────────────────────────────┐
+│                                        │
+│    parseCompanionObserverResponse()    │
+│                                        │
+│             - 寻找首尾 {}              │
+│                                        │
+│             - JSON.parse()             │
+│                                        │
+│               - 截断字段               │
+│                                        │
+└────────────────────────────────────────┘
 ```
 
 #### 交互与关闭流程
@@ -872,77 +1413,93 @@ for (const msg of messages ?? []) {
 **Attachment 创建流程**：
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d006 -->
 ```text
-┌────────────────────────────────────────────┐
-│                                            │
-│          [每个新 turn 构建提示时]          │
-│                                            │
-└──────────────────────┬─────────────────────┘
-                       │
-                       ▼
-┌────────────────────────────────────────────┐
-│                                            │
-│   getCompanionIntroAttachment(messages)    ├────┬───────────┐
-│                                            │    │           │
-└──────────────────────┬─────────────────────┘    └───────────┼────────────────────────┬────────────────────────────────┬───────────────────────────────────┬──────────────────────────────────────────┐
-                       │                                      │                        │                                │                                   │                                          │
-                       ▼                                      ▼                        ▼                                ▼                                   ▼                                          ▼
-┌────────────────────────────────────────────┐    ┌──────────────────────┐    ┌─────────────────┐    ┌────────────────────────────────────┐    ┌─────────────────────────┐    ┌─────────────────────────────────────────────────┐
-│                                            │    │                      │    │                 │    │                                    │    │                         │    │                                                 │
-│             feature('BUDDY')?              │    │ getCompanion() 存在? │    │ companionMuted? │    │ 扫描 messages[] 找 companion_intro │    │ 同名已存在? → return [] │    │ 返回 [{type: 'companion_intro', name, species}] │
-│                                            │    │                      │    │                 │    │                                    │    │                         │    │                                                 │
-└────────────────────────────────────────────┘    └──────────────────────┘    └─────────────────┘    └────────────────────────────────────┘    └─────────────────────────┘    └────────────────────────┬────────────────────────┘
-                                                                                                                                                                                                       │
-                                                                                                                                                                                                       │
-┌────────────────────────────────────────────┐                                                                                                                                                         │
-│                                            │                                                                                                                                                         │
-│ 主 Agent 提示系统注入 companionIntroText() │◄────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│                                            │
-└────────────────────────────────────────────┘
+┌───────────────────────────────────────┐
+│                                       │
+│        [每个新 turn 构建提示时]       │
+│                                       │
+└───────────────────┬───────────────────┘
+                    │
+                    ▼
+┌───────────────────────────────────────┐
+│                                       │
+│ getCompanionIntroAttachment(messages) │
+│                                       │
+│          - feature('BUDDY')?          │
+│                                       │
+│         - getCompanion() 存在?        │
+│                                       │
+│           - companionMuted?           │
+│                                       │
+│  - 扫描 messages[] 找 companion_intro │
+│                                       │
+│       - 同名已存在? → return []       │
+│                                       │
+└───────────────────┬───────────────────┘
+                    │
+                    ▼
+┌───────────────────────────────────────┐
+│                                       │
+│    返回 [{type: 'companion_intro',    │
+│                                       │
+│            name, species}]            │
+│                                       │
+└───────────────────┬───────────────────┘
+                    │
+                    ▼
+┌───────────────────────────────────────┐
+│                                       │
+│         主 Agent 提示系统注入         │
+│                                       │
+│          companionIntroText()         │
+│                                       │
+└───────────────────────────────────────┘
 ```
 
 **Reaction 创建流程**：
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d007 -->
 ```text
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│                        [observer 返回时]                        │
-│                                                                 │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │
-                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│           fireCompanionObserver(..., onReaction, ...)           │
-│                                                                 │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │
-                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│                 onReaction(reaction) 回调被调用                 │
-│                                                                 │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │
-                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│ setAppState(prev => ({ ...prev, companionReaction: reaction })) │
-│                                                                 │
-└────────────────────────────────┬────────────────────────────────┘
-                                 │
-                                 ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│               CompanionSprite useEffect 检测到变化              ├─────────────────────┐
-│                                                                 │                     │
-└────────────────────────────────┬────────────────────────────────┘                     │
-                                 │                                                      │
-                                 ▼                                                      ▼
-┌─────────────────────────────────────────────────────────────────┐    ┌────────────────────────────────┐
-│                                                                 │    │                                │
-│                   lastSpokeTick.current = tick                  │    │ setTimeout(clearReaction, 10s) │
-│                                                                 │    │                                │
-└─────────────────────────────────────────────────────────────────┘    └────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│                                             │
+│              [observer 返回时]              │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│ fireCompanionObserver(..., onReaction, ...) │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│       onReaction(reaction) 回调被调用       │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│        setAppState(prev → ({ ...prev,       │
+│                                             │
+│       companionReaction: reaction }))       │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│     CompanionSprite useEffect 检测到变化    ├─────────────────────┐
+│                                             │                     │
+└──────────────────────┬──────────────────────┘                     │
+                       │                                            │
+                       ▼                                            ▼
+┌─────────────────────────────────────────────┐    ┌────────────────────────────────┐
+│                                             │    │                                │
+│         lastSpokeTick.current = tick        │    │ setTimeout(clearReaction, 10s) │
+│                                             │    │                                │
+└─────────────────────────────────────────────┘    └────────────────────────────────┘
 ```
 
 #### 交互与关闭流程
@@ -1070,39 +1627,52 @@ saveGlobalConfig(current => ({
 **静音设置流程**：
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d008 -->
 ```text
-┌───────────────────────────────────────────────────────────────┐
-│                                                               │
-│                      用户输入 /buddy mute                     │
-│                                                               │
-└───────────────────────────────┬───────────────────────────────┘
-                                │
-                                ▼
-┌───────────────────────────────────────────────────────────────┐
-│                                                               │
-│                   buddy command call('mute')                  │
-│                                                               │
-└───────────────────────────────┬───────────────────────────────┘
-                                │
-                                ▼
-┌───────────────────────────────────────────────────────────────┐
-│                                                               │
-│        saveGlobalConfig({ ..., companionMuted: true })        │
-│                                                               │
-└───────────────────────────────┬───────────────────────────────┘
-                                │
-                                ▼
-┌───────────────────────────────────────────────────────────────┐
-│                                                               │
-│                       [下一次 user turn]                      ├────┬────────────────────────────┐
-│                                                               │    │                            │
-└───────────────────────────────┬───────────────────────────────┘    └────────────────────────────┼───────────────────────────────────────────────────────┬─────────────────────────────────────────────────────┐
-                                │                                                                 │                                                       │                                                     │
-                                ▼                                                                 ▼                                                       ▼                                                     ▼
-┌───────────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────────┐    ┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────────────┐
-│                                                               │    │                                                        │    │                                            │    │                                                    │
-│ fireCompanionObserver() → 检查 config.companionMuted → return │    │ getCompanionIntroAttachment() → 检查 muted → return [] │    │ CompanionSprite → 检查 muted → return null │    │ companionReservedColumns() → 检查 muted → return 0 │
-│                                                               │    │                                                        │    │                                            │    │                                                    │
-└───────────────────────────────────────────────────────────────┘    └────────────────────────────────────────────────────────┘    └────────────────────────────────────────────┘    └────────────────────────────────────────────────────┘
+┌─────────────────────────────────┐
+│                                 │
+│       用户输入 /buddy mute      │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│    buddy command call('mute')   │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│     saveGlobalConfig({ ...,     │
+│                                 │
+│     companionMuted: true })     │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│        [下一次 user turn]       │
+│                                 │
+│    - fireCompanionObserver()    │
+│                                 │
+│    → 检查 config.companionMuted │
+│                                 │
+│              → return           │
+│                                 │
+│ - getCompanionIntroAttachment() │
+│                                 │
+│      → 检查 muted → return []   │
+│                                 │
+│        - CompanionSprite        │
+│                                 │
+│     → 检查 muted → return null  │
+│                                 │
+│   - companionReservedColumns()  │
+│                                 │
+│      → 检查 muted → return 0    │
+│                                 │
+└─────────────────────────────────┘
 ```
 
 **气泡生命周期流程**：
@@ -1254,54 +1824,46 @@ const [{ petStartTick, forPetAt }, setPetStart] = useState(...)
 **双模式布局选择流程**：
 <!-- text-diagram: docs/diagrams/superpowers/specs/2026-11-12-buddy-design.mmd#d009 -->
 ```text
-┌─────────────────────────────────────────────┐
-│                                             │
-│             CompanionSprite 渲染            │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│       读取 columns（useTerminalSize）       │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ▼
-┌─────────────────────────────────────────────┐
-│                                             │
-│     columns < MIN_COLS_FOR_FULL_SPRITE?     │
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ├─────────────────────────────────────────┐
-                       │                                         │
-                      是                                        否
-                       │                                         │
-                       ▼                                         ▼
-┌─────────────────────────────────────────────┐    ┌──────────────────────────┐
-│                                             │    │                          │
-│      窄模式：renderFace() + 名称/短引语     │    │          宽模式          │
-│                                             │    │                          │
-└─────────────────────────────────────────────┘    └─────────────┬────────────┘
-                                                                 │
-                                                                 │
-┌─────────────────────────────────────────────┐                  │
-│                                             │                  │
-│            isFullscreenActive()?            │◄─────────────────┘
-│                                             │
-└──────────────────────┬──────────────────────┘
-                       │
-                       ├─────────────────────────────────────────┐
-                       │                                         │
-                      是                                        否
-                       │                                         │
-                       ▼                                         ▼
-┌─────────────────────────────────────────────┐    ┌──────────────────────────┐
-│                                             │    │                          │
-│ 仅精灵，气泡由 CompanionFloatingBubble 渲染 │    │ 精灵 + 内联 SpeechBubble │
-│                                             │    │                          │
-└─────────────────────────────────────────────┘    └──────────────────────────┘
+┌─────────────────────────────────┐
+│                                 │
+│       CompanionSprite 渲染      │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│ 读取 columns（useTerminalSize） │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│           columns 低于          │
+│                                 │
+│    MIN_COLS_FOR_FULL_SPRITE?    │
+│                                 │
+│   - 是 → 窄模式：renderFace()   │
+│                                 │
+│           + 名称/短引语         │
+│                                 │
+│          - 否 → 宽模式          │
+│                                 │
+└────────────────┬────────────────┘
+                 │
+                 ▼
+┌─────────────────────────────────┐
+│                                 │
+│      isFullscreenActive()?      │
+│                                 │
+│      - 是 → 仅精灵，气泡由      │
+│                                 │
+│    CompanionFloatingBubble 渲染 │
+│                                 │
+│ - 否 → 精灵 + 内联 SpeechBubble │
+│                                 │
+└─────────────────────────────────┘
 ```
 
 **动画帧同步流程**：
@@ -1316,7 +1878,7 @@ const [{ petStartTick, forPetAt }, setPetStart] = useState(...)
                        ▼
 ┌─────────────────────────────────────────────┐
 │                                             │
-│        每 500ms: setTick(t => t + 1)        │
+│         每 500ms: setTick(t → t + 1)        │
 │                                             │
 └──────────────────────┬──────────────────────┘
                        │
@@ -1325,25 +1887,37 @@ const [{ petStartTick, forPetAt }, setPetStart] = useState(...)
 │                                             │
 │             [每次渲染，同步计算]            │
 │                                             │
+│              - reaction 存在? →             │
+│                                             │
+│        spriteFrame = tick % frameCount      │
+│                                             │
+│                 - petting? →                │
+│                                             │
+│      heartFrame = PET_HEARTS[petAge % 5]    │
+│                                             │
+│   - 否则 → step = IDLE_SEQUENCE[tick % 15]  │
+│                                             │
+│        　- step === -1 → blink = true,      │
+│                                             │
+│              　  spriteFrame = 0            │
+│                                             │
+│  　- else → spriteFrame = step % frameCount │
+│                                             │
 └──────────────────────┬──────────────────────┘
                        │
-                       ├────────────────────────────────────────────────┬────────────────────────────────────────────┬───────────────────────────────────────────┐
-                       │                                                │                                            │                                           │
-                reaction 存在?                                      petting?                                       否则                                          │
-                       │                                                │                                            │                                           │
-                       ▼                                                ▼                                            ▼                                           ▼
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────┐    ┌──────────────────────────────────────┐    ┌──────────────────────────────────────┐
-│                                             │    │                                        │    │                                      │    │                                      │
-│       spriteFrame = tick % frameCount       │    │  heartFrame = PET_HEARTS[petAge % 5]   │  ┌─┤   step = IDLE_SEQUENCE[tick % 15]    │    │ renderSprite(companion, spriteFrame) │
-│                                             │    │                                        │  │ │                                      │    │                                      │
-└─────────────────────────────────────────────┘    └────────────────────────────────────────┘  │ └──────────────────────────────────────┘    └───────────────────┬──────────────────┘
-                                                                                               │                                                                 │
-                       ▼────────────────────────────────────────────────▼──────────────────────┘                                                                 │
-┌─────────────────────────────────────────────┐    ┌────────────────────────────────────────┐    ┌──────────────────────────────────────┐                        │
-│                                             │    │                                        │    │                                      │                        │
-│ step === -1 → blink = true, spriteFrame = 0 │    │ else → spriteFrame = step % frameCount │    │ blink ? replaceAll(eye, '-') : no-op │◄───────────────────────┘
-│                                             │    │                                        │    │                                      │
-└─────────────────────────────────────────────┘    └────────────────────────────────────────┘    └──────────────────────────────────────┘
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│     renderSprite(companion, spriteFrame)    │
+│                                             │
+└──────────────────────┬──────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────┐
+│                                             │
+│     blink ? replaceAll(eye, '-') : no-op    │
+│                                             │
+└─────────────────────────────────────────────┘
 ```
 
 **抚摸同步（渲染期间，无 useEffect）**：
