@@ -535,70 +535,70 @@ type AuthTokenSource =
 ### 4.7 架构与资源边界图
 
 ```text
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                          Claude Code Auth Subsystem                                                                                        │
-├─────────────────────────────────────────────────────────────────────────────────                                                           ┤
-│                                                                                                                                            │
-│  ┌─────────────────────────┐    ┌───────────────────────────────────────┐                                                                  │
-│  │  CLI / OAuth UI         │    │  Third-party Services (Bedrock/Vertex)│                                                                  │
-│  │  (login/logout/status)  │    │  (auth boundary only)                 │                                                                  │
-│  └───────────┬─────────────┘    └───────────────────────────────────────┘                                                                  │
-│              │                                                                                                                             │
-│              ▼                                                                                                                             │
-│  ┌───────────────────────────────────────────────────────────────────────┐                                                                 │
-│  │                        auth.ts (Core Auth Logic)                      │                                                                 │
-│  ├───────────────────────────────────────────────────────────────────────┤                                                                 │
-│  │ • getAuthTokenSource() (priority: FD > env > storage > apiKeyHelper)  │                                                                 │
-│  │ • getClaudeAIOAuthTokens() / getClaudeAIOAuthTokensAsync()            │                                                                 │
-│  │ • checkAndRefreshOAuthTokenIfNeeded() (with dedup/lock)               │                                                                 │
-│  │ • handleOAuth401Error() (recheck + force refresh)                     │                                                                 │
-│  │ • saveOAuthTokensIfNeeded() / saveApiKey()                            │                                                                 │
-│  │ • isManagedOAuthContext() (CCR/Claude Desktop isolation)              │                                                                 │
-│  └───────────────────────────┬───────────────────────────────────────────┘                                                                 │
-│                              │                                                                                                             │
-│          ┌───────────────────┼──────────────────────────────┐                                                                              │
-│          ▼                    ▼                     ▼                                                                                      │
-│ ┌────────────────┐  ┌──────────────────┐  ┌───────────────────┐                                                                            │
-│ │ authFile-      │  │  OAuth Service   │  │  secureStorage/   │                                                                            │
-│ │ Descriptor.ts  │  │  (Authorization) │  │  index.ts         │                                                                            │
-│ ├────────────────┤  ├──────────────────┤  ├────────────────── ┤                                                                            │
-│ │ • FD reading   │  │ • startOAuth-    │  │ • Factory for     │                                                                            │
-│ │ • CCR path     │  │   Flow()         │  │   platform storage│                                                                            │
-│ │ • persist for  │  │ • AuthCode-      │  │ • createFallback- │                                                                            │
-│ │   subprocesses │  │   Listener       │  │   Storage()       │                                                                            │
-│ └────────────────┘  └──────────────────┘  └───────────────────┘                                                                            │
-│                                                             │                                                                              │
-│                                      ┌──────────────────────┼───────────────────┬────────────────────────────────────┐                     │
-│                                      ▼                                          ▼                                    ▼                     │
-│          ┌───────────────────────────────────────────────────────┐  ┌───────────────────────┐  ┌──────────────────────────────────────────┐│
-│          │ macOsKeychain-                                        │  │  linuxSecretStorage   │  │ plainText-                               ││
-│          │ Storage.ts                                            │  ├───────────────────────┤  │ Storage.ts                               ││
-│          ├───────────────────────                                ┤  │ • secret-tool calls   │  ├────────────────                          ┤│
-│          │ • security -i stdin                                   │  └───────────────────────┘  │ • ~/.claude/                             ││
-│          │ • 30s LRU cache                                       │                             │   .credentials                           ││
-│          │ • stale-while-error                                   │                             │ • 0o600                                  ││
-│          │ • hex encoding                                        │                             └──────────────────────────────────────────┘│
-│          └───────────────────────────────────────────────────────┘                                                                         │
-│                                                                                                                                            │
-│  ┌───────────────────────────────────────────────────────────────────────┐                                                                 │
-│  │                      Persistence Layer                                │                                                                 │
-│  ├───────────────────────────────────────────────────────────────────────┤                                                                 │
-│  │ • macOS Keychain: "Claude Code-credentials" service                   │                                                                 │
-│  │ • Linux: libsecret (secret-tool)                                      │                                                                 │
-│  │ • Fallback: ~/.claude/.credentials.json (0o600)                       │                                                                 │
-│  │ • CCR: /home/claude/.claude/remote/.oauth_token (0o600)               │                                                                 │
-│  │ • Lock: ~/.claude/ (lockfile for cross-process refresh)               │                                                                 │
-│  └───────────────────────────────────────────────────────────────────────┘                                                                 │
-│                                                                                                                                            │
-│  ┌───────────────────────────────────────────────────────────────────────┐                                                                 │
-│  │                      State & Isolation Boundaries                     │                                                                 │
-│  ├───────────────────────────────────────────────────────────────────────┤                                                                 │
-│  │ • CCR/Claude Desktop: NO reading local ~/.claude/settings.json        │                                                                 │
-│  │ • All token logging uses <redacted> replacement                       │                                                                 │
-│  │ • Token never appears in ps/top (stdin priority, hex fallback)        │                                                                 │
-│  └───────────────────────────────────────────────────────────────────────┘                                                                 │
-│                                                                                                                                            │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────────┐
+│                          Claude Code Auth Subsystem                             │
+├─────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                 │
+│  ┌─────────────────────────┐    ┌───────────────────────────────────────┐       │
+│  │  CLI / OAuth UI         │    │  Third-party Services (Bedrock/Vertex)│       │
+│  │  (login/logout/status)  │    │  (auth boundary only)                 │       │
+│  └───────────┬─────────────┘    └───────────────────────────────────────┘       │
+│              │                                                                  │
+│              ▼                                                                  │
+│  ┌───────────────────────────────────────────────────────────────────────┐      │
+│  │                        auth.ts (Core Auth Logic)                      │      │
+│  ├───────────────────────────────────────────────────────────────────────┤      │
+│  │ • getAuthTokenSource() (priority: FD > env > storage > apiKeyHelper)  │      │
+│  │ • getClaudeAIOAuthTokens() / getClaudeAIOAuthTokensAsync()            │      │
+│  │ • checkAndRefreshOAuthTokenIfNeeded() (with dedup/lock)               │      │
+│  │ • handleOAuth401Error() (recheck + force refresh)                     │      │
+│  │ • saveOAuthTokensIfNeeded() / saveApiKey()                            │      │
+│  │ • isManagedOAuthContext() (CCR/Claude Desktop isolation)              │      │
+│  └────────────────────────────┬──────────────────────────────────────────┘      │
+│                               │                                                 │
+│          ┌────────────────────┼─────────────────────┐                           │
+│          ▼                    ▼                     ▼                           │
+│ ┌────────────────┐  ┌──────────────────┐  ┌───────────────────┐                 │
+│ │ authFile-      │  │  OAuth Service   │  │  secureStorage/   │                 │
+│ │ Descriptor.ts  │  │  (Authorization) │  │  index.ts         │                 │
+│ ├────────────────┤  ├──────────────────┤  ├───────────────────┤                 │
+│ │ • FD reading   │  │ • startOAuth-    │  │ • Factory for     │                 │
+│ │ • CCR path     │  │   Flow()         │  │   platform storage│                 │
+│ │ • persist for  │  │ • AuthCode-      │  │ • createFallback- │                 │
+│ │   subprocesses │  │   Listener       │  │   Storage()       │                 │
+│ └────────────────┘  └──────────────────┘  └───────────────────┘                 │
+│                                               │                                 │
+│                    ┌──────────────────────────┼───────────────────────┐         │
+│                    ▼                          ▼                       ▼         │
+│        ┌───────────────────────┐  ┌───────────────────────┐  ┌────────────────┐ │
+│        │ macOsKeychain-        │  │  linuxSecretStorage   │  │ plainText-     │ │
+│        │ Storage.ts            │  ├───────────────────────┤  │ Storage.ts     │ │
+│        ├───────────────────────┤  │ • secret-tool calls   │  ├────────────────┤ │
+│        │ • security -i stdin   │  └───────────────────────┘  │ • ~/.claude/   │ │
+│        │ • 30s LRU cache       │                             │   .credentials │ │
+│        │ • stale-while-error   │                             │ • 0o600        │ │
+│        │ • hex encoding        │                             └────────────────┘ │
+│        └───────────────────────┘                                                │
+│                                                                                 │
+│  ┌───────────────────────────────────────────────────────────────────────┐      │
+│  │                      Persistence Layer                                │      │
+│  ├───────────────────────────────────────────────────────────────────────┤      │
+│  │ • macOS Keychain: "Claude Code-credentials" service                   │      │
+│  │ • Linux: libsecret (secret-tool)                                      │      │
+│  │ • Fallback: ~/.claude/.credentials.json (0o600)                       │      │
+│  │ • CCR: /home/claude/.claude/remote/.oauth_token (0o600)               │      │
+│  │ • Lock: ~/.claude/ (lockfile for cross-process refresh)               │      │
+│  └───────────────────────────────────────────────────────────────────────┘      │
+│                                                                                 │
+│  ┌───────────────────────────────────────────────────────────────────────┐      │
+│  │                      State & Isolation Boundaries                     │      │
+│  ├───────────────────────────────────────────────────────────────────────┤      │
+│  │ • CCR/Claude Desktop: NO reading local ~/.claude/settings.json        │      │
+│  │ • All token logging uses <redacted> replacement                       │      │
+│  │ • Token never appears in ps/top (stdin priority, hex fallback)        │      │
+│  └───────────────────────────────────────────────────────────────────────┘      │
+│                                                                                 │
+└─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 4.8 关键流程与失败路径

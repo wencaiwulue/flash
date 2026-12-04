@@ -1443,7 +1443,8 @@ Style 转换（stylePool.transition）→
   │  │ 4. applySearchHighlight()                         │
   │  │ 5. swap: frontFrame ↔ backFrame                   │
   │  │ 6. logUpdate.render(prev, next) → Patch[]         │
-     │                                                   │    └─ diffEach: compare cells + StylePool.transition
+  │  │    └─ diffEach: compare cells +                   │
+  │  │      StylePool.transition                         │
   │  │ 7. optimizer.ts: merge patches                    │
   │  │ 8. writeDiffToTerminal()                          │
   │  │    ├─ BSU (if altScreen + supported)              │
