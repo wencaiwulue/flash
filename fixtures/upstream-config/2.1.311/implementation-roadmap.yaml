@@ -2004,10 +2004,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - bounded-startup-success
+      - startup-wait-success
+      - startup-timeout-failure
+      - invalid-timeout-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT
@@ -2015,10 +2015,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - idle-reset-success
+      - idle-expiry-success
+      - invalid-timeout-failure
+      - idle-timeout-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES
@@ -2609,11 +2609,10 @@ entries:
       - src/setup.ts
       - src/utils/plugins/pluginLoader.ts
     acceptanceScenarios:
-      - plugin-install-success
-      - marketplace-trust-success
-      - staging-success
-      - sync-interrupt-failure
-      - rollback-failure
+      - install-before-query-success
+      - async-install-success
+      - install-first-query-success
+      - install-failure-rollback
       - install-lifecycle-success
       - non-final-scope-retention-success
       - last-scope-uninstall-success
@@ -2645,10 +2644,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - skill-load-success
-      - skill-execute-success
-      - invalid-skill-failure
-      - skill-shell-disabled-failure
+      - account-sync-success
+      - staging-sync-success
+      - atomic-sync-success
+      - sync-interrupt-failure
+      - rollback-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:CLAUDE_CODE_SYNC_SKILLS_INSTALL_TIMEOUT_MS
@@ -3239,14 +3239,12 @@ entries:
     workPackage: WP6
     capability: partial
     consumers:
-      - src/commands/mcp/addCommand.ts
-      - src/main.tsx
       - src/services/mcp/auth.ts
     acceptanceScenarios:
-      - oauth-callback-success
-      - credential-store-success
-      - oauth-failure
-      - invalid-callback-failure
+      - token-clear-success
+      - credential-invalidation-success
+      - client-config-clear-success
+      - secret-cleanup-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_CONNECT_TIMEOUT_MS
@@ -3265,10 +3263,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - nonblocking-startup-success
+      - background-completion-success
+      - failure-isolation-success
+      - connection-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: env:MCP_DISCOVERY_CACHE
@@ -4711,18 +4709,13 @@ entries:
     workPackage: WP6
     capability: partial
     consumers:
-      - src/cli/handlers/mcp.tsx
-      - src/components/MCPServerApprovalDialog.tsx
-      - src/components/MCPServerMultiselectDialog.tsx
-      - src/components/TrustDialog/TrustDialog.tsx
-      - src/migrations/migrateEnableAllProjectMcpServersToSettings.ts
       - src/services/mcp/utils.ts
-      - src/utils/config.ts
     acceptanceScenarios:
-      - mcp-connect-success
-      - tool-call-success
-      - timeout-failure
-      - disconnect-recovery-failure
+      - approved-server-filter-success
+      - server-name-normalize-success
+      - pending-default-success
+      - disabled-over-enabled-success
+      - unapproved-server-failure
     externalEvidence: offline
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:enabledPlugins
@@ -4789,7 +4782,10 @@ entries:
     workPackage: WP6
     capability: partial
     consumers:
-      - src/utils/plugins/marketplaceHelpers.ts
+      - src/utils/plugins/marketplaceManager.ts
+      - src/utils/plugins/addDirPluginSettings.ts
+      - src/utils/plugins/loadPluginHooks.ts
+      - src/commands/plugin/PluginSettings.tsx
     acceptanceScenarios:
       - plugin-install-success
       - marketplace-trust-success
@@ -5770,10 +5766,11 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - skill-load-success
-      - skill-execute-success
-      - invalid-skill-failure
-      - skill-shell-disabled-failure
+      - account-sync-success
+      - staging-sync-success
+      - atomic-sync-success
+      - sync-interrupt-failure
+      - rollback-failure
     externalEvidence: live-required
     owningSpec: upstream-mcp-plugin-skill
   - id: setting:ultracode
