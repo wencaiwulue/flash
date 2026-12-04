@@ -453,3 +453,66 @@ test('does not assign a horizontal junction as a movable parent side', () => {
     expect.objectContaining({ code: 'BOX_ROW_WIDTH', expectedColumn: 8, actualColumn: 6 }),
   ])
 })
+
+test('flags flow diagram text outside every box as a floating edge label', () => {
+  const source = [
+    '┌───────┐',
+    '│  ok   │',
+    '└───┬───┘',
+    '    │',
+    '   yes',
+    '    ▼',
+    '┌───────┐',
+    '│  next │',
+    '└───────┘',
+  ].join('\n')
+  expect(checkTextDiagram('floating-label.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ line: 6, code: 'FLOATING_EDGE_LABEL' }),
+  ])
+})
+
+test('accepts flow diagram text inside boxes and skips tree-style blocks', () => {
+  const flow = [
+    '┌───────┐',
+    '│  ok   │',
+    '└───┬───┘',
+    '    ▼',
+    '┌───────┐',
+    '│  next │',
+    '└───────┘',
+  ].join('\n')
+  expect(checkTextDiagram('clean-flow.md', `\`\`\`text\n${flow}\n\`\`\`\n`)).toEqual([])
+  const tree = [
+    '┌───────┐',
+    '│  ok   │',
+    '└───┬───┘',
+    '    │',
+    '   yes',
+    '    │',
+    '┌───────┐',
+    '│  next │',
+    '└───────┘',
+  ].join('\n')
+  expect(checkTextDiagram('tree-text.md', `\`\`\`text\n${tree}\n\`\`\`\n`)).toEqual([])
+})
+
+test('accepts bare text labels as arrow targets at the end of a flow', () => {
+  const source = [
+    '┌─┐',
+    '│ │',
+    '└─┘',
+    '┌─┴─┐',
+    '▼ ▼',
+    'left  right',
+  ].join('\n')
+  expect(checkTextDiagram('label-targets.md', `\`\`\`text\n${source}\n\`\`\`\n`)).toEqual([])
+})
+
+test('flags diagrams wider than the display-cell limit', () => {
+  const wide = `┌${'─'.repeat(420)}┐\n│${' '.repeat(420)}│\n└${'─'.repeat(420)}┘`
+  expect(checkTextDiagram('too-wide.md', `\`\`\`text\n${wide}\n\`\`\`\n`)).toEqual([
+    expect.objectContaining({ code: 'MAX_DIAGRAM_WIDTH', actualColumn: 422 }),
+  ])
+  const narrow = `┌${'─'.repeat(60)}┐\n│${' '.repeat(60)}│\n└${'─'.repeat(60)}┘`
+  expect(checkTextDiagram('narrow.md', `\`\`\`text\n${narrow}\n\`\`\`\n`)).toEqual([])
+})

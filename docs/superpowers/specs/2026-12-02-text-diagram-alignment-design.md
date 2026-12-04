@@ -39,6 +39,7 @@ status: approved
 | 纯模块与薄 CLI 分离 | 解析/规则返回结构化诊断，CLI 负责 Git 发现和输出 | 单元测试不依赖进程和文件系统，职责可独立理解 | 全部塞入 `check-design-docs.ts`：混淆 spec 契约与图形排版，继续扩大已有文件 | 增加两个脚本入口文件 | `scripts/check-design-docs.ts` 已承担注册、链接和 ownership 检查 |
 | 测试与 CI 双入口 | `bun run test` 自动发现测试，CI 另运行 `check:diagrams` | 本地和 CI 都能防止回潮，CI 失败位置清晰 | 只修文档：无法防止新增错位；只跑单元 fixture：无法保证真实仓库干净 | 多一个 CI 步骤 | `scripts/test.ts` 的测试发现逻辑；`.github/workflows/ci.yml` |
 | 复用 documentation-system 主责 | 新脚本/测试登记到现有 coverage，并补充主责 spec 职责 | 避免新增文件无 owner，也避免为工程改造虚构新产品子系统 | 新建功能子系统注册：不符合工程改造边界；不登记：会产生 uncovered 诊断 | 需同步既有 spec 与 coverage | `docs/architecture/coverage/documentation-system.yaml` |
+| 生成图悬浮标签与超宽规则（2026-12-04 追加） | `FLOATING_EDGE_LABEL`：含流向箭头且识别出矩形的块中，框外文本若与框线同行混排、或上下行同列均有连线结构则报告；`MAX_DIAGRAM_WIDTH`：块内最宽行 ≤ 400 显示单元 | Mermaid 源图生成后，边标签会渲染为悬浮文本、多列布局会拉出超宽跨度，均为用户可见的视觉缺陷，且结构可机械判定 | 逐字理解任意 ASCII 布局：不可判定；不限制宽度：终端折行破坏对齐 | 手绘图“箭头指向纯文字目标”是合法形态，规则需排除该形态 | 本地渲染对比（`--y 2 -x 4` 下 65 文件 1072 行悬浮标签）；`tests/textDiagramChecker.test.ts` 新增四组 fixture |
 
 ## 3. 目标与非目标
 
