@@ -20,11 +20,10 @@ flowchart TD
 
 %% @diagram d002
 flowchart TD
-  closed["closed"] --> open["open"]
-  open -->|good/bad/fine/dismissed| resp["[good/bad/fine/dismissed]"]
+  closed["closed<br/>（open 概率重试回退到此状态）"] --> open["open"]
+  open --> resp["[good/bad/fine/dismissed]"]
   resp --> tp["[transcript_prompt?]"]
   tp --> thanks["thanks"]
-  open -.->|概率重试| closed
 
 %% @diagram d003
 flowchart TD
@@ -43,17 +42,17 @@ flowchart TD
   A["userInput"] --> B["consent"]
   B --> C["submitting"]
   C --> D["done"]
-  A -->|Esc| X["cancel"]
-  B -->|Esc| X
+  A --> X["Esc → cancel"]
+  B --> X
 
 %% @diagram d005
 flowchart TD
   A["/feedback 触发"] --> B["userInput 状态<br/>文本框输入描述<br/>Enter → consent<br/>Esc → cancel"]
-  B -->|Enter| C["consent 状态<br/>显示将包含的内容：<br/>描述预览<br/>环境信息（平台、终端、版本）<br/>Git 元数据（分支、commit、remote、是否同步、是否有修改）<br/>会话转录<br/>Enter → submitReport()<br/>Esc → cancel"]
-  C -->|Enter| D["submitting 状态<br/>敏感信息清理（redactSensitiveInfo）<br/>生成标题（Haiku 生成 / fallback 截取）<br/>POST 反馈 API（30s 超时）<br/>失败 → 回 userInput，保留内容，显示错误"]
-  D --> E["done 状态<br/>Enter → 浏览器打开 GitHub Issue URL<br/>任意键 → 关闭"]
-  B -->|Esc| X["cancel"]
-  C -->|Esc| X
+  B --> C["Enter → consent 状态<br/>显示将包含的内容：<br/>描述预览<br/>环境信息（平台、终端、版本）<br/>Git 元数据（分支、commit、remote、是否同步、是否有修改）<br/>会话转录<br/>Enter → submitReport()<br/>Esc → cancel"]
+  C --> D["Enter → submitting 状态<br/>敏感信息清理（redactSensitiveInfo）<br/>生成标题（Haiku 生成 / fallback 截取）<br/>POST 反馈 API（30s 超时）<br/>失败 → 回 userInput，保留内容，显示错误"]
+  D --> E["Enter → done 状态<br/>Enter → 浏览器打开 GitHub Issue URL<br/>任意键 → 关闭"]
+  B --> X["Esc → cancel"]
+  C --> X
 
 %% @diagram d006
 flowchart TD
@@ -65,8 +64,8 @@ flowchart TD
 %% @diagram d007
 flowchart TD
   A["启动时"] --> B["checkForReleaseNotes()"]
-  B -->|Ant build| C["使用 MACRO.VERSION_CHANGELOG（编译时打包）"]
-  B -->|OSS build| D["检查内存缓存<br/>读取 ~/.claude/cache/changelog.md（异步填充内存）<br/>版本变化或无缓存 → 后台 fetchAndStoreChangelog()"]
+  B --> C["Ant build → 使用 MACRO.VERSION_CHANGELOG（编译时打包）"]
+  B --> D["OSS build → 检查内存缓存<br/>读取 ~/.claude/cache/changelog.md（异步填充内存）<br/>版本变化或无缓存 → 后台 fetchAndStoreChangelog()"]
   D --> E["fetchAndStoreChangelog()<br/>GET RAW_CHANGELOG_URL<br/>写入缓存文件<br/>更新 config.changelogLastFetched<br/>500ms 超时后使用缓存"]
 
 %% @diagram d008
@@ -82,15 +81,15 @@ flowchart TD
 %% @diagram d009
 flowchart TD
   A["会话进行中"] --> B["检查所有触发条件<br/>state===closed? !isLoading? !hasActivePrompt?<br/>isModelAllowed? !disabled by env/telemetry?<br/>policyAllowed? cooloffs (local/global)?<br/>user turns >= min? Math.random() <= 0.5%?"]
-  B -->|所有条件满足？是| C["状态变为open<br/>显示调查UI"]
-  B -->|否| C2["保持closed，继续检查<br/>下次符合条件时再试"]
+  B --> C["是 → 状态变为open<br/>显示调查UI"]
+  B --> C2["否 → 保持closed，继续检查<br/>下次符合条件时再试"]
   C --> D["用户输入处理（防抖400ms）<br/>检测输入是否数字键 (1/2/3/0)"]
-  D -->|用户输入非数字？是| E["隐藏调查UI"]
-  D -->|否| E2["isValidResponseInput() 接受响应"]
+  D --> E2["数字键 → isValidResponseInput() 接受响应"]
+  D --> E["用户输入非数字 → 隐藏调查UI"]
   E --> F["记录 tengu_feedback_survey_event"]
   F --> G["检查是否需要显示<br/>转录共享提示？<br/>(good/bad 且概率通过?)"]
-  G -->|是| H["transcript_prompt状态<br/>显示共享转录提示"]
-  G -->|否| H2["显示thanks状态"]
+  G --> H["是 → transcript_prompt状态<br/>显示共享转录提示"]
+  G --> H2["否 → 显示thanks状态"]
   H --> I["用户选择Yes/No"]
   I --> J["记录选择"]
   J --> K["状态变为thanks"]
