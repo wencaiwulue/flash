@@ -652,7 +652,6 @@ entries:
       - src/utils/sessionEnvironment.ts
       - src/utils/hooks.ts
       - src/utils/shell/bashProvider.ts
-      - src/utils/shell/powershellProvider.ts
     acceptanceScenarios:
       - env-file-load-success
       - hook-env-propagation-success
