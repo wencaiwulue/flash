@@ -21,14 +21,12 @@ flowchart TD
 
 %% @diagram d003
 flowchart TD
-  A["disconnected"] -->|connectToServer| B["connecting"]
-  B -->|正常连接，获取tools/resources| C["connected"]
-  C -->|onclose| D["disconnected (清除memoize缓存)"]
-  B -->|连接/初始化失败，保留error| E["failed"]
-  E -->|reconnectMcpServerImpl| B
-  B -->|401 Unauthorized，缓存15分钟| F["needs-auth"]
-  F -->|"McpAuthTool → performMCPOAuthFlow → [reconnect]"| B
-  B -->|用户禁用，不尝试连接| G["disabled"]
+  A["disconnected"] --> B["connectToServer → connecting"]
+  B --> C["正常连接，获取tools/resources → connected"]
+  C --> D["onclose → disconnected (清除memoize缓存)"]
+  B --> E["failed (连接/初始化失败，保留error)<br/>reconnectMcpServerImpl → 重新connecting"]
+  B --> F["needs-auth (401 Unauthorized，缓存15分钟)<br/>McpAuthTool → performMCPOAuthFlow<br/>reconnect → 重新connecting"]
+  B --> G["disabled (用户禁用，不尝试连接)"]
 
 %% @diagram d004
 flowchart TD
@@ -79,9 +77,9 @@ flowchart TD
   A["Claude Code 启动"] --> B["getAllMcpConfigs()<br/>检查企业配置（存在则独占）<br/>加载 user/project/local/plugin/claudeai 配置<br/>dedupPluginMcpServers/dedupClaudeAiMcpServers<br/>应用企业策略过滤"]
   B --> C["getMcpToolsCommandsAndResources(onConnectionAttempt)"]
   C --> D["遍历服务器（pMap分池并发）"]
-  D -->|disabled 服务器| D1["直接通知，不连接"]
-  D -->|needs-auth 缓存命中（15分钟TTL内）| D2["跳过连接，创建McpAuthTool"]
-  D -->|需要连接的服务器| E["connectToServer(name, config) [memoize]<br/>type==='sdk' → 特殊处理，跳过connectToServer<br/>其他类型 → 创建对应 Transport<br/>Client.connect(transport)<br/>设置 onerror/onclose 回调<br/>初始化会话"]
+  D --> E["需要连接的服务器<br/>connectToServer(name, config) [memoize]<br/>type==='sdk' → 特殊处理，跳过connectToServer<br/>其他类型 → 创建对应 Transport<br/>Client.connect(transport)<br/>设置 onerror/onclose 回调<br/>初始化会话"]
+  D --> D1["disabled 服务器 → 直接通知，不连接"]
+  D --> D2["needs-auth 缓存命中（15分钟TTL内）<br/>→ 跳过连接，创建McpAuthTool"]
   E --> F["fetchToolsForClient(client) [memoizeWithLRU, size=20]<br/>fetchResourcesForClient(client) [memoizeWithLRU, size=20]<br/>fetchCommandsForClient(client) [memoizeWithLRU, size=20]"]
   F --> G["名称规范化，工具描述截断（2048字符）"]
   G --> H["onConnectionAttempt({client, tools, commands, resources})"]

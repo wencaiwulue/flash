@@ -3,8 +3,8 @@ flowchart TD
   A["node cli.js <args>"] --> B["cli.tsx 模块加载（顶部副作用执行）<br/>- COREPACK_ENABLE_AUTO_PIN = '0'<br/>- CCR 环境：NODE_OPTIONS += --max-old-space-size=8192<br/>- ABLATION_BASELINE（如启用）"]
   B --> C["void main() 调用"]
   C --> D["快速路径判断（从上到下优先级）"]
-  D -->|匹配路径| E["动态 import 对应处理器 → 执行 → return/process.exit"]
-  D -->|不匹配| F["--bare 检查<br/>如匹配设置 CLAUDE_CODE_SIMPLE=1"]
+  D --> F["不匹配 → --bare 检查<br/>如匹配设置 CLAUDE_CODE_SIMPLE=1"]
+  D --> E["匹配路径 → 动态 import 对应处理器<br/>→ 执行 → return/process.exit"]
   F --> G["startCapturingEarlyInput()"]
   G --> H["profileCheckpoint('cli_before_main_import')"]
   H --> I["动态 import('../main.js')<br/>此时才加载 main.tsx 及其依赖树"]
@@ -33,12 +33,12 @@ flowchart TD
 
 %% @diagram d004
 flowchart TD
-  A["1. generateSdkTypes()"] -->|成功：类型文件写入| B["2. Bun.build CLI<br/>src/entrypoints/cli.tsx → dist/main.js"]
-  A -->|失败：抛出错误| X["process.exit(1)"]
-  B -->|成功：dist/main.js 创建，含 shebang| C["3. Bun.build SDK<br/>src/entrypoints/agentSdkTypes.ts → dist/sdk.mjs"]
-  B -->|失败：打印日志| X
-  C -->|成功：dist/sdk.mjs 创建| D["4. chmod 0o755 dist/main.js<br/>构建成功后总是执行"]
-  C -->|失败：打印日志| X
+  A["1. generateSdkTypes()"] --> B["成功：类型文件写入<br/>2. Bun.build CLI<br/>src/entrypoints/cli.tsx → dist/main.js"]
+  A --> X["失败 → process.exit(1)<br/>- generateSdkTypes 抛出错误<br/>- Bun.build 打印日志"]
+  B --> C["成功：dist/main.js 创建，含 shebang<br/>3. Bun.build SDK<br/>src/entrypoints/agentSdkTypes.ts → dist/sdk.mjs"]
+  B --> X
+  C --> D["成功：dist/sdk.mjs 创建<br/>4. chmod 0o755 dist/main.js<br/>构建成功后总是执行"]
+  C --> X
   D --> E["验收流程"]
   E --> F["1. 使用 EXTERNAL_FEATURES + USER_TYPE=external 构建 feature-check.ts"]
   F --> G["2. 在子进程中导入 fixture"]

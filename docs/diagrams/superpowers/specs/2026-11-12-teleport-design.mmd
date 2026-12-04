@@ -20,11 +20,9 @@ flowchart TD
   A3 --> A4["GitHub pre-check"]
   A4 --> A5["select env"]
   A4 --> B1{"GitHub OK?"}
-  B1 -->|yes| B2["Git bundle?"]
-  B1 -->|no| B2
-  B2 -->|yes| B3["create/upload bundle"]
-  B2 -->|no| B4["Create session with source (if possible) or empty sandbox"]
-  B3 --> B4
+  B1 --> B2["Git bundle?"]
+  B2 --> B3["yes → create/upload bundle"]
+  B3 --> B4["no → Create session with source (if possible) or empty sandbox"]
   B4 --> B5["POST /v1/sessions with initial control_request for permissionMode"]
   B5 --> B6["Return sessionId + title"]
   F1["失败路径（Git 脏状态）"] --> G1["validateGitState()"]
@@ -38,9 +36,9 @@ flowchart TD
   F3["降级路径（GitHub App 未安装）"] --> I1["pre-check GitHub App"]
   I1 --> I2["not installed"]
   I2 --> I3{"bundle enabled?"}
-  I3 -->|yes| I4["create bundle"]
+  I3 --> I4["yes → create bundle"]
   I4 --> I5["proceed with bundle mode"]
-  I3 -->|no| I6["Error: need GitHub or bundle disabled"]
+  I3 --> I6["no → Error: need GitHub or bundle disabled"]
   F4["取消路径（AbortSignal）"] --> J1["user aborts (UI/Ctrl+C)"]
   J1 --> J2["AbortSignal fires"]
   J2 --> J3["cancel in-flight"]
@@ -63,8 +61,8 @@ flowchart TD
 flowchart TD
   A["本地会话"] --> B["生成标题和分支名（generateTitleAndBranchName）"]
   B --> C["仓库源选择（GitHub 或 Git Bundle）"]
-  C -->|GitHub| C1["检测仓库并验证 GitHub App 安装"]
-  C -->|Bundle| C2["createAndUploadGitBundle → 上传到 Files API"]
+  C --> C1["GitHub → 检测仓库并验证 GitHub App 安装"]
+  C --> C2["Bundle → createAndUploadGitBundle<br/>上传到 Files API"]
   C1 --> D["环境选择（fetchEnvironments）"]
   C2 --> D
   D --> E["创建远程会话（teleportToRemote → POST /v1/sessions）"]
