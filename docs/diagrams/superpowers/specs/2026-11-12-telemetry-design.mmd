@@ -1,19 +1,19 @@
 %% @diagram d001
 flowchart TD
   A["logEvent(eventName, metadata)"] --> B{"sink 已附加？"}
-  B -->|是| B1["sink.logEvent() → 路由到 Datadog/第一方导出器"]
-  B -->|否| B2["push 到 eventQueue"]
+  B --> B1["是 → sink.logEvent() 路由到 Datadog/第一方导出器"]
+  B --> B2["否 → push 到 eventQueue"]
   B1 --> C["结束"]
   B2 --> C
 
 %% @diagram d002
 flowchart TD
   A["attachAnalyticsSink(newSink)"] --> B{"sink 已存在？"}
-  B -->|是| B1["幂等返回"]
-  B -->|否| C["设置 sink"]
+  B --> C["否 → 设置 sink"]
+  B --> B1["是 → 幂等返回"]
   C --> D{"eventQueue 非空？"}
-  D -->|是| E["queueMicrotask() 中批量重放队列事件<br/>每个事件调用 sink.logEvent() / logEventAsync()"]
-  D -->|否| F["结束"]
+  D --> E["是 → queueMicrotask() 中批量重放队列事件<br/>每个事件调用 sink.logEvent() / logEventAsync()"]
+  D --> F["否 → 结束"]
   E --> F
 
 %% @diagram d003
@@ -21,36 +21,36 @@ flowchart TD
   A["FirstPartyEventLoggingExporter.export(logs, resultCallback)"] --> B["筛选事件日志（instrumentationScope.name = 'com.anthropic.claude_code.events'）"]
   B --> C["transformLogsToEvents()：转换为 FirstPartyEventLoggingEvent"]
   C --> D{"检查是否是 GrowthBook 实验事件"}
-  D -->|是| D1["特殊处理"]
-  D -->|否则| D2["提取 core_metadata、user_metadata、event_metadata"]
+  D --> D2["否则 → 提取 core_metadata、user_metadata、event_metadata"]
+  D --> D1["是 → 特殊处理"]
   D2 --> E["to1PEventFormat()：转换为 1P 格式<br/>提取 _PROTO_* 字段到 proto 特定字段<br/>stripProtoFields() 从 additional_metadata 删除剩余 _PROTO_*"]
   D1 --> F["sendEventsInBatches()：分块发送"]
   E --> F
   F --> G["每块 → sendBatchWithRetry()"]
   G --> G1{"isKilled()？"}
-  G1 -->|是| G1a["抛出错误"]
-  G1 -->|否| G2{"hasTrust()？"}
-  G2 -->|否| G2a["跳过认证"]
-  G2 -->|是| G3["尝试带认证发送"]
-  G3 -->|401| G3a["重试无认证"]
-  G3 -->|成功| G4["继续下一块"]
-  F -->|任意失败| F1["短路剩余块，全部标记为失败"]
+  G1 --> G2{"否 → hasTrust()？"}
+  G1 --> G1a["是 → 抛出错误"]
+  G2 --> G3["是 → 尝试带认证发送"]
+  G2 --> G2a["否 → 跳过认证"]
+  G3 --> G4["成功 → 继续下一块"]
+  G3 --> G3a["401 → 重试无认证"]
+  F --> F1["任意失败 → 短路剩余块，全部标记为失败"]
   F --> H{"失败？"}
-  H -->|是| H1["appendEventsToFile()：持久化到磁盘<br/>scheduleBackoffRetry()：安排重试"]
-  H -->|否| H2["resetBackoff()"]
+  H --> H2["否 → resetBackoff()"]
+  H --> H1["是 → appendEventsToFile()：持久化到磁盘<br/>scheduleBackoffRetry()：安排重试"]
   H2 --> I{"队列有事件？"}
-  I -->|是| I1["立即 retryFailedEvents()"]
-  I -->|否| J["调用 resultCallback()"]
+  I --> J["否 → 调用 resultCallback()"]
+  I --> I1["是 → 立即 retryFailedEvents()"]
   I1 --> J
 
 %% @diagram d004
 flowchart TD
   A["retryFailedEvents()"] --> B["加载当前批次文件"]
   B --> C{"attempts >= maxAttempts？"}
-  C -->|是| C1["删除文件，返回"]
-  C -->|否| D["sendEventsInBatches()"]
-  D -->|成功| D1["删除文件，resetBackoff()，继续循环检查新事件"]
-  D -->|失败| D2["保存剩余失败事件，scheduleBackoffRetry()"]
+  C --> D["否 → sendEventsInBatches()"]
+  C --> C1["是 → 删除文件，返回"]
+  D --> D1["成功 → 删除文件，resetBackoff()，继续循环检查新事件"]
+  D --> D2["失败 → 保存剩余失败事件，scheduleBackoffRetry()"]
 
 %% @diagram d005
 flowchart TD
@@ -69,18 +69,18 @@ flowchart TD
 flowchart TD
   T["主流程：事件记录 + 队列 + 发送"] --> A["调用 logEvent(eventName, metadata)"]
   A --> B["类型检查"]
-  B -->|未验证字符串直接传入? 是| B1["编译错误"]
   B --> C{"sink 已附加?"}
-  C -->|否| C1["push 到 eventQueue (标记 sync/async)"]
-  C -->|是| C2["sink.logEvent() / logEventAsync()"]
+  B --> B1["是（未验证字符串直接传入）→ 编译错误"]
+  C --> C2["是 → sink.logEvent() / logEventAsync()"]
+  C --> C1["否 → push 到 eventQueue (标记 sync/async)"]
   C2 --> D["initializeAnalyticsSink() (路由 sink)"]
   D --> E{"shouldSampleEvent(eventName)?"}
-  E -->|0| E1["丢弃"]
-  E -->|>0| E2["继续，添加 sample_rate 元数据"]
+  E --> E2["采样大于 0 → 继续，添加 sample_rate 元数据"]
+  E --> E1["采样为 0 → 丢弃"]
   E2 --> F["并行:"]
   F --> F1["shouldTrackDatadog()? → 是 → trackDatadogEvent()"]
   F1 --> F1a["stripProtoFields()<br/>添加到 logBatch<br/>logBatch 满或 flushTimer → flushLogs()"]
-  F1a -->|失败路径| F1b["发送失败 → 记录警告，不重试，清空 batch"]
+  F1a --> F1b["失败路径 → 发送失败：记录警告，不重试，清空 batch"]
   F --> F2["logEventTo1P() → 通过 OpenTelemetry Logger 发送"]
   E2 --> G["继续"]
 
@@ -92,12 +92,12 @@ flowchart TD
   B1 --> B2["stripProtoFields() 从 additional_metadata 防御性清理剩余"]
   B2 --> C["sendEventsInBatches()"]
   C --> C1{"isKilled()?"}
-  C1 -->|是| C1a["抛错中止"]
-  C1 -->|否| C2["每批发送:<br/>hasTrust() + token 有效? → 否 → 跳过认证<br/>尝试带认证发送 → 401? → 是 → 重试无认证<br/>失败路径: 失败 → 短路剩余块"]
+  C1 --> C2["否 → 每批发送:<br/>hasTrust() + token 有效? → 否 → 跳过认证<br/>尝试带认证发送 → 401? → 是 → 重试无认证<br/>失败路径: 失败 → 短路剩余块"]
+  C1 --> C1a["是 → 抛错中止"]
   C2 --> D{"全部成功?"}
-  D -->|是| D1["resetBackoff() → retryFailedEvents() (立即)"]
-  D -->|否| D2["appendEventsToFile() → ~/.claude/telemetry/1p_failed_events.<sessionId>.<batchUuid>.json (JSONL)"]
+  D --> D2["否 → appendEventsToFile() → ~/.claude/telemetry/1p_failed_events.<sessionId>.<batchUuid>.json (JSONL)"]
+  D --> D1["是 → resetBackoff() → retryFailedEvents() (立即)"]
   D2 --> E["scheduleBackoffRetry() → base * attempts^2, max 30s, max 8 attempts"]
   E --> E1{"attempts >= maxAttempts?"}
-  E1 -->|是| E1a["删除文件，不再重试"]
-  E1 -->|否| E2["等待下次触发或启动时 retryPreviousBatches()"]
+  E1 --> E2["否 → 等待下次触发或启动时 retryPreviousBatches()"]
+  E1 --> E1a["是 → 删除文件，不再重试"]

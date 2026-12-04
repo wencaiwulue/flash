@@ -32,8 +32,8 @@ flowchart TD
 %% @diagram d003
 flowchart TD
   A1["1. 快速路径检查（禁用附件环境变量）"]
-  A1 -->|是| A2["仅返回 queued_command 附件"]
-  A1 -->|否| B1["2. 创建 AbortController，设置 1000ms 超时"]
+  A1 --> B1["2. 否 → 创建 AbortController，设置 1000ms 超时"]
+  A1 --> A2["是 → 仅返回 queued_command 附件"]
   B1 --> B2["setTimeout(1000ms, ac.abort)"]
   B2 --> B3["所有附件处理共享此 Controller"]
   B3 --> C1["3. 步骤 1：处理用户输入附件（并行）"]
@@ -68,16 +68,16 @@ flowchart TD
   C1 --> C2["parseAtMentionedFileLines() 解析行范围"]
   C2 --> C3["expandPath() → 绝对路径"]
   C3 --> C4["isFileReadDenied() 权限检查"]
-  C4 -->|是| C5["返回 null"]
-  C4 -->|否| C6["stat() 检查是目录还是文件"]
-  C6 -->|目录| C7["readdir()，MAX_DIR_ENTRIES=1000 截断"]
+  C4 --> C6["否 → stat() 检查是目录还是文件"]
+  C4 --> C5["是 → 返回 null"]
+  C6 --> C9["文件 → generateFileAttachment()"]
+  C6 --> C7["目录 → readdir()，MAX_DIR_ENTRIES=1000 截断"]
   C7 --> C8["返回 { type: 'directory', path, content, displayPath }"]
-  C6 -->|文件| C9["generateFileAttachment()"]
   C9 --> C10["PDF 检查（仅 at-mention 模式）"]
   C10 --> C11["getPDFPageCount() 获取页数"]
-  C11 -->|超过阈值| C12["PDFReferenceAttachment"]
+  C11 --> C12["超过阈值 → PDFReferenceAttachment"]
   C9 --> C13["已读缓存检查（仅 at-mention 模式）"]
-  C13 -->|未修改| C14["AlreadyReadFileAttachment"]
+  C13 --> C14["未修改 → AlreadyReadFileAttachment"]
   C9 --> C15["FileReadTool 读取文件"]
   C15 --> C16["出错时尝试截断版本"]
   C16 --> C17["返回 Attachment 或 null"]
@@ -88,7 +88,7 @@ flowchart TD
   A1 --> A2["macOS 优先：原生 NSPasteboard（~0.03ms 检查，~5ms 读取）"]
   A2 --> A3["feature('NATIVE_CLIPBOARD_IMAGE') + tengu_collage_kaleidoscope gate"]
   A2 --> A4["image-processor-napi 模块"]
-  A1 -->|回退| A5["osascript / xclip / wl-paste / PowerShell"]
+  A1 --> A5["回退 → osascript / xclip / wl-paste / PowerShell"]
   A5 --> B1["2. 图片读取"]
   B1 --> B2["macOS：原生读取 PNG 字节，CoreGraphics 缩放到 IMAGE_MAX_WIDTH/HEIGHT"]
   B1 --> B3["其他平台：临时文件 → 读取 → 删除"]
@@ -96,17 +96,17 @@ flowchart TD
   B4 --> C1["3. 缩放处理（maybeResizeAndDownsampleImageBuffer）"]
   C1 --> C2["Sharp 读取 metadata 获取尺寸"]
   C1 --> C3{"检查：raw size ≤ 3.75MB && width ≤ 2000 && height ≤ 2000"}
-  C3 -->|满足| C4["直接返回"]
-  C3 -->|尺寸超限| C5["等比例缩放到 ≤ 2000×2000"]
-  C3 -->|大小超限| C6["PNG 先尝试 PNG 压缩（compressionLevel:9, palette:true）"]
-  C6 -->|仍超限| C7["JPEG 压缩（80→60→40→20 质量梯度）"]
+  C3 --> C4["满足 → 直接返回"]
+  C3 --> C5["尺寸超限 → 等比例缩放到 ≤ 2000×2000"]
+  C3 --> C6["大小超限 → PNG 先尝试 PNG 压缩（compressionLevel:9, palette:true）"]
+  C6 --> C7["仍超限 → JPEG 压缩（80→60→40→20 质量梯度）"]
   C5 --> C8["返回 ResizeResult：{ buffer, mediaType, dimensions? }"]
   C4 --> C8
   C7 --> C8
   C8 --> D1["4. API 边界验证（validateImagesForAPI）"]
   D1 --> D2["检查 base64 长度 ≤ 5MB"]
-  D2 -->|超限| D3["抛出 ImageSizeError"]
   D2 --> E1["5. 队列命令构建（buildImageContentBlocks）"]
+  D2 --> D3["超限 → 抛出 ImageSizeError"]
   E1 --> E2["过滤 isValidImagePaste()"]
   E2 --> E3["maybeResizeAndDownsampleImageBlock() 再次确保大小"]
   E3 --> E4["构建 ImageBlockParam 数组"]
@@ -114,19 +114,15 @@ flowchart TD
 %% @diagram d006
 flowchart TD
   A1["1. startRelevantMemoryPrefetch() gate 检查"]
-  A1 --> X1["isAutoMemoryEnabled() → false → 返回 undefined"]
-  A1 --> X2["tengu_moth_copse → false → 返回 undefined"]
-  A1 --> X3["找最后一条非 meta 用户消息 → 无 → 返回 undefined"]
-  A1 --> X4["提取用户消息文本 → 单字提示（无空格）→ 返回 undefined"]
-  A1 --> X5["collectSurfacedMemories() → totalBytes ≥ 60KB → 返回 undefined"]
-  A1 -->|全部通过| B1["2. 创建预取句柄"]
+  A1 --> B1["全部通过 → 2. 创建预取句柄"]
+  A1 --> X["任一 gate 不通过 → 返回 undefined<br/>- isAutoMemoryEnabled() 为 false<br/>- tengu_moth_copse 为 false<br/>- 无最后一条非 meta 用户消息<br/>- 用户消息文本为单字提示（无空格）<br/>- collectSurfacedMemories()<br/>- totalBytes ≥ 60KB"]
   B1 --> B2["createChildAbortController(toolUseContext.abortController)"]
   B1 --> B3["启动 getRelevantMemoryAttachments()（不 await）"]
   B1 --> B4["返回 MemoryPrefetch：{ promise, settledAt: null, consumedOnIteration: -1, [Symbol.dispose] }"]
   B4 --> B5["promise.finally() 设置 settledAt = Date.now()"]
   B5 --> C1["3. getRelevantMemoryAttachments() 执行"]
-  C1 -->|是 @ 提到 agent| C2["搜索该 agent memory dir"]
-  C1 -->|否| C3["搜索 auto memory dir"]
+  C1 --> C3["否 → 搜索 auto memory dir"]
+  C1 --> C2["是（@ 提到 agent）→ 搜索该 agent memory dir"]
   C2 --> C4["findRelevantMemories() 并行搜索所有 dir"]
   C3 --> C4
   C4 --> C5["过滤已在 readFileState 或 alreadySurfaced 的路径"]
@@ -134,7 +130,7 @@ flowchart TD
   C6 --> C7["readMemoriesForSurfacing() 读取内容"]
   C7 --> D1["4. readMemoriesForSurfacing() 处理"]
   D1 --> D2["readFileInRange(0, MAX_MEMORY_LINES, MAX_MEMORY_BYTES, { truncateOnByteLimit: true })"]
-  D2 -->|截断| D3["添加提示：“This memory file was truncated...”"]
+  D2 --> D3["截断 → 添加提示：“This memory file was truncated...”"]
   D1 --> D4["memoryHeader() 构建 header（预计算，避免 prompt cache 失效）"]
   D4 --> D5["返回 { path, content, mtimeMs, header, limit? }"]
   D5 --> E1["5. 使用时（query.ts）"]
@@ -146,10 +142,9 @@ flowchart TD
 %% @diagram d007
 flowchart TD
   A1["1. getNestedMemoryAttachments() 检查触发器"]
-  A1 -->|nestedMemoryAttachmentTriggers 为空| A2["返回 []"]
-  A1 -->|否则| A3["对每个 trigger 路径调用 getNestedMemoryAttachmentsForFile()"]
+  A1 --> A3["否则 → 对每个 trigger 路径调用 getNestedMemoryAttachmentsForFile()"]
+  A1 --> A2["nestedMemoryAttachmentTriggers 为空 → 返回 []"]
   A3 --> B1["2. getNestedMemoryAttachmentsForFile() 处理单个路径"]
-  B1 -->|pathInAllowedWorkingPath() 权限检查 → 否| B2["返回 []"]
   B1 --> B3["Phase 1：getManagedAndUserConditionalRules() 处理条件规则"]
   B1 --> B4["Phase 2：getDirectoriesToProcess() 获取目录列表"]
   B4 --> B5["nestedDirs：CWD → targetPath 之间的目录（CLAUDE.md + 无条件 + 条件）"]
@@ -157,13 +152,14 @@ flowchart TD
   B1 --> B7["Phase 3：getMemoryFilesForNestedDirectory() 处理 nestedDirs"]
   B7 --> B8["可选跳过 Project/Local（tengu_paper_halyard gate）"]
   B1 --> B9["Phase 4：getConditionalRulesForCwdLevelDirectory() 处理 cwdLevelDirs"]
+  B1 --> B2["pathInAllowedWorkingPath() → 否 → 返回 []"]
   B3 --> C1["每阶段后调用 memoryFilesToAttachments()"]
   B9 --> C1
   C1 --> C2["3. memoryFilesToAttachments() 转换并去重"]
   C2 --> C3["for each memoryFile"]
-  C3 --> C4["loadedNestedMemoryPaths.has() → 已加载 → 跳过"]
-  C3 --> C5["readFileState.has() → 已读取 → 跳过"]
   C3 --> C6["否则：创建 nested_memory 附件"]
+  C3 --> C4["已加载（loadedNestedMemoryPaths）→ 跳过"]
+  C3 --> C5["已读取（readFileState）→ 跳过"]
   C6 --> C7["loadedNestedMemoryPaths.add(path)"]
   C6 --> C8["readFileState.set(path, { content, timestamp, isPartialView })"]
   C8 --> C9["contentDiffersFromDisk → 缓存 rawContent"]
@@ -173,30 +169,30 @@ flowchart TD
 %% @diagram d008
 flowchart TD
   A1["1. getChangedFiles() 获取 readFileState 中所有路径"]
-  A1 -->|cacheKeys(readFileState) → 空| A2["返回 []"]
-  A1 -->|否则| A3["Promise.all(filePaths.map(async path => ...))"]
+  A1 --> A3["否则 → Promise.all(filePaths.map(async path => ...))"]
+  A1 --> A2["cacheKeys(readFileState) 为空 → 返回 []"]
   A3 --> B1["2. 每个路径并行处理"]
   B1 --> B2["normalizedPath = expandPath(path)"]
   B2 --> B3["isFileReadDenied()"]
-  B3 -->|是| N["返回 null"]
-  B3 -->|否| B4["getFileModificationTimeAsync() → mtime"]
-  B4 -->|mtime ≤ fileState.timestamp 未变更| N
+  B3 --> B4["否 → getFileModificationTimeAsync() → mtime"]
   B4 --> B5["FileReadTool.validateInput()"]
-  B5 -->|否| N
   B5 --> B6["FileReadTool.call() 重新读取"]
   B6 --> C1["3. 文本文件处理"]
   C1 --> C2["result.data.type === 'text'"]
   C2 --> C3["getSnippetForTwoFileDiff(oldContent, newContent) → snippet"]
-  C3 -->|snippet === ''（无实际变更）| N
-  C3 -->|有变更| C4["返回 { type: 'edited_text_file', filename, snippet }"]
+  C3 --> C4["有变更 → 返回 { type: 'edited_text_file', filename, snippet }"]
   B6 --> D1["4. 图片文件处理"]
   D1 --> D2["result.data.type === 'image'"]
   D2 --> D3["readImageWithTokenBudget() 重新读取"]
   D3 --> D4["返回 { type: 'edited_image_file', filename, content }"]
   B6 --> E1["5. 错误处理"]
   E1 --> E2["catch (error)"]
-  E2 -->|isENOENT(error)| E3["readFileState.delete(path) → 返回 null"]
-  E2 -->|其他错误| E4["返回 null（保留缓存）"]
+  E2 --> E3["isENOENT(error) → readFileState.delete(path) → 返回 null"]
+  E2 --> E4["其他错误 → 返回 null（保留缓存）"]
+  B3 --> N
+  B4 --> N
+  B5 --> N
+  C3 --> N["返回 null（跳过该路径）<br/>- isFileReadDenied() 是<br/>- mtime ≤ fileState.timestamp 未变更<br/>- FileReadTool.validateInput() 否<br/>- snippet 为空（无实际变更）"]
 
 %% @diagram d009
 flowchart TD
@@ -209,38 +205,38 @@ flowchart TD
   B2 --> C1["3. 单个 mention 处理"]
   C1 --> C2["split(':') → serverName + uri"]
   C2 --> C3["找 mcpClients.find(c => c.name === serverName)"]
-  C3 -->|未找到或未连接| N["记录事件 → 返回 null"]
-  C3 --> C4["找 mcpResources[serverName]?.find(r => r.uri === uri)"]
-  C4 -->|未找到| N
+  C3 --> C4["已找到且已连接 → 找 mcpResources[serverName]?.find(r => r.uri === uri)"]
   C4 --> C5["client.client.readResource({ uri })"]
-  C5 -->|出错| N
-  C5 -->|成功| C6["返回 { type: 'mcp_resource', server, uri, name, description?, content }"]
+  C5 --> C6["成功 → 返回 { type: 'mcp_resource', server, uri, name, description?, content }"]
+  C3 --> N["返回 null<br/>- server 未找到或未连接（记录事件）<br/>- resource 未找到<br/>- readResource 出错"]
+  C4 --> N
+  C5 --> N
 
 %% @diagram d010
 flowchart TD
   A1["1. getSkillListingAttachments() 处理"]
-  A1 -->|检查是否有 SkillTool → 无| Z["返回 []"]
   A1 --> A2["getSkillToolCommands(cwd) 获取本地技能"]
   A1 --> A3["getMcpSkillCommands() 获取 MCP 技能"]
   A1 --> A4["uniqBy 合并去重"]
+  A1 --> Z["返回 []<br/>- 无 SkillTool<br/>- newSkills 为空"]
   A4 --> A5{"feature('EXPERIMENTAL_SKILL_SEARCH')"}
-  A5 -->|启用| A6["filterToBundledAndMcp()<br/>仅保留 bundled + MCP<br/>超过 FILTERED_LISTING_MAX → 仅保留 bundled"]
+  A5 --> A6["启用 → filterToBundledAndMcp()<br/>仅保留 bundled + MCP<br/>超过 FILTERED_LISTING_MAX → 仅保留 bundled"]
   A5 --> A7["agentId 获取/创建 sentSkillNames Set"]
   A6 --> A7
-  A7 -->|suppressNext| A8["标记所有为已发送 → 返回 []"]
   A7 --> A9["过滤已发送技能 → newSkills"]
-  A9 -->|newSkills 为空| Z
-  A9 --> A10["标记 newSkills 为已发送"]
+  A7 --> A8["suppressNext → 标记所有为已发送，返回 []"]
+  A9 --> A10["newSkills 非空 → 标记 newSkills 为已发送"]
+  A9 --> Z
   A10 --> A11["formatCommandsWithinBudget(newSkills, contextWindowTokens) 格式化"]
   A11 --> A12["返回 { type: 'skill_listing', content, skillCount, isInitial }"]
   B1["2. getDynamicSkillAttachments() 处理"]
-  B1 -->|dynamicSkillDirTriggers 为空| Z2["返回 []"]
   B1 --> B2["Promise.all(triggers.map(async skillDir => ...))"]
+  B1 --> Z2["dynamicSkillDirTriggers 为空 → 返回 []"]
   B2 --> B3["readdir(skillDir) 获取目录项"]
   B3 --> B4["过滤目录/符号链接"]
   B4 --> B5["Promise.all(candidates.map(async name => stat(skillDir/name/SKILL.md)))"]
   B5 --> B6["返回 { skillDir, skillNames: names that exist }"]
-  B6 -->|skillNames 非空| B7["创建 dynamic_skill 附件"]
+  B6 --> B7["skillNames 非空 → 创建 dynamic_skill 附件"]
   B6 --> B8["dynamicSkillDirTriggers.clear()"]
   B7 --> B9["返回附件数组"]
   B8 --> B9
@@ -249,8 +245,8 @@ flowchart TD
 flowchart TD
   A["getAttachments(input, toolUseContext, ideSelection, queuedCommands, messages, querySource, options)"]
   A --> B{"快速禁用路径检查（CLAUDE_CODE_DISABLE_ATTACHMENTS 或 SIMPLE）"}
-  B -->|是| B1["仅返回 queued_command 附件"]
-  B -->|否| C["创建 AbortController（1 秒超时）"]
+  B --> C["否 → 创建 AbortController（1 秒超时）"]
+  B --> B1["是 → 仅返回 queued_command 附件"]
   C --> D["步骤 1：处理用户输入附件（并行）"]
   D --> D1["maybe(at_mentioned_files): processAtMentionedFiles()"]
   D --> D2["maybe(mcp_resources): processMcpResourceAttachments()"]
@@ -302,10 +298,10 @@ flowchart TD
   C --> D["parseAtMentionedFileLines(mention)"]
   D --> E["absoluteFilename = expandPath(filename)"]
   E --> F{"权限检查：isFileReadDenied(absoluteFilename)"}
-  F -->|是| N["返回 null"]
-  F -->|否| G["stats = await stat(absoluteFilename)"]
-  G -->|是目录| H["读取目录列表（限制 MAX_DIR_ENTRIES）"]
-  G -->|是文件| I["generateFileAttachment()"]
+  F --> G["否 → stats = await stat(absoluteFilename)"]
+  F --> N["是 → 返回 null"]
+  G --> I["是文件 → generateFileAttachment()"]
+  G --> H["是目录 → 读取目录列表（限制 MAX_DIR_ENTRIES）"]
   I --> I1["权限检查（再次）"]
   I --> I2["大文件预检查（仅 at-mention 模式）"]
   I --> I3["PDF 引用检测（仅 at-mention 模式）"]
@@ -319,14 +315,14 @@ flowchart TD
 flowchart TD
   A["startRelevantMemoryPrefetch(messages, toolUseContext)"]
   A --> B{"检查 gate：isAutoMemoryEnabled()、tengu_moth_copse"}
-  B -->|任一 false| X["返回 undefined"]
   B --> C["lastUserMessage = messages.findLast(m => m.type === 'user' && !m.isMeta)"]
-  C -->|无| X
+  B --> X["返回 undefined<br/>- isAutoMemoryEnabled() 为 false<br/>- tengu_moth_copse 为 false<br/>- 无最后一条非 meta 用户消息<br/>- 用户消息文本为单字提示<br/>- collectSurfacedMemories()<br/>- totalBytes ≥ MAX_SESSION_BYTES"]
   C --> D["input = getUserMessageText(lastUserMessage)"]
-  D -->|单字提示| X
+  C --> X
   D --> E["surfaced = collectSurfacedMemories(messages)"]
-  E -->|totalBytes >= MAX_SESSION_BYTES| X
+  D --> X
   E --> F["controller = createChildAbortController(toolUseContext.abortController)"]
+  E --> X
   F --> G["promise = getRelevantMemoryAttachments(...).catch(e => ...)"]
   G --> H["handle = {<br/>  promise,<br/>  settledAt: null,<br/>  consumedOnIteration: -1,<br/>  [Symbol.dispose](): void<br/>}"]
   H --> I["promise.finally(() => { handle.settledAt = Date.now() })"]
@@ -336,8 +332,8 @@ flowchart TD
 flowchart TD
   A["getNestedMemoryAttachments(toolUseContext, triggerFilePath)"]
   A --> B{"权限检查：pathInAllowedWorkingPath(triggerFilePath)"}
-  B -->|否| X["返回 []"]
-  B -->|是| C["处理 Managed/User 条件规则"]
+  B --> C["是 → 处理 Managed/User 条件规则"]
+  B --> X["否 → 返回 []"]
   C --> D["处理 nested 目录（CWD → target）：CLAUDE.md + 无条件 + 条件规则"]
   D --> E["处理 CWD 级目录（根 → CWD）：仅条件规则"]
   E --> F["memoryFilesToAttachments(memoryFiles, toolUseContext, triggerFilePath)"]
@@ -352,8 +348,8 @@ flowchart TD
 flowchart TD
   A["getTeammateMailboxAttachments(toolUseContext)"]
   A --> B{"检查：isAgentSwarmsEnabled()、USER_TYPE === 'ant'"}
-  B -->|否| X["返回 []"]
-  B -->|是| C["viewedTeammate = getViewedTeammateTask(appState)"]
+  B --> C["是 → viewedTeammate = getViewedTeammateTask(appState)"]
+  B --> X["否 → 返回 []"]
   C --> D["解析 agentName"]
   D --> E["步骤 1：读取文件邮箱，过滤结构化协议消息"]
   E --> F["步骤 2：读取 AppState.inbox（仅在主线程查看领导时）"]
