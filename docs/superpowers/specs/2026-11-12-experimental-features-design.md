@@ -591,68 +591,69 @@ const toolCache = new WeakMap<object, CreateResult>();
     ▼
 检查 isNonInteractiveSession() && options.jsonSchema
     │
-    ├────────────────────────[ 条件不满足 ]────────────────────────────────→
-    │                           │
-    │                           ● 不创建 SyntheticOutputTool
+    ├─────[ 条件不满足 ]──→
+    │       │
+            ● 不创建 SyntheticOutputTool
     │
-    └────────────────────────[ 条件满足 ]─────────────────────────────────→
-                                │
-                                ▼
-                    调用 createSyntheticOutputTool(options.jsonSchema)
-                                │
-                                ▼
-                    从 WeakMap (toolCache) 查找 schema 对象引用
-                                │
-                                ├───────────────────[ 缓存命中 ]──────────────────────→
-                                │                           │
-                                │                           ▼
-                                │                    返回缓存的 CreateResult
-                                │                           │
-                                │                           ▼
-                                │                    跳转到「动态添加到工具池」
-                                │
-                                └───────────────────[ 缓存未命中 ]────────────────────→
-                                                            │
-                                                            ▼
-                                                    验证 schema 有效性
-                                                            │
-                                                            ├──────────[ schema 无效 ]────────→
-                                                            │                           │
-                                                            │                           ▼
-                                                            │                    返回 { error: string }
-                                                            │                           │
-                                                            │                           ● 不创建工具
-                                                            │
-                                                            └──────────[ schema 有效 ]─────────→
-                                                                                        │
-                                                                                        ▼
-                                                                                编译 Ajv 验证器
-                                                                                        │
-                                                                                        ▼
-                                                                                存入 WeakMap 缓存
-                                                                                        │
-                                                                                        ▼
-                                                                                返回 { tool: Tool }
-                                                                                        │
-                                                                                        ▼
-                                                                                动态添加到工具池
-                                                                                        │
-                                                                                        ▼
-                                                                                用户调用工具
-                                                                                        │
-                                                                                        ▼
-                                                                                验证输入与 schema 匹配
-                                                                                        │
-                                                                                        ├──────────[ 验证通过 ]────────→
-                                                                                        │                           │
-                                                                                        │                           ▼
-                                                                                        │                    返回 { data: "Structured output provided successfully", structured_output: input }
-                                                                                        │
-                                                                                        └──────────[ 验证失败 ]────────→
-                                                                                                                    │
-                                                                                                                    ▼
-                                                                                                        抛出 TelemetrySafeError
-                                                                                                        (遥测安全,无敏感信息)
+    └─────[ 条件满足 ]──→
+            │
+            ▼
+            调用 createSyntheticOutputTool(options.jsonSchema)
+            │
+            ▼
+            从 WeakMap (toolCache) 查找 schema 对象引用
+            │
+            ├─────[ 缓存命中 ]──→
+            │       ▼
+                    返回缓存的 CreateResult
+            │       │
+            │       ▼
+                    跳转到「动态添加到工具池」
+            │
+            └─────[ 缓存未命中 ]──→
+                    │
+                    ▼
+                    验证 schema 有效性
+                    │
+                    ├─────[ schema 无效 ]──→
+                    │       ▼
+                            返回 { error: string }
+                    │       │
+                            ● 不创建工具
+                    │
+                    └─────[ schema 有效 ]──→
+                            │
+                            ▼
+                            编译 Ajv 验证器
+                            │
+                            ▼
+                            存入 WeakMap 缓存
+                            │
+                            ▼
+                            返回 { tool: Tool }
+                            │
+                            ▼
+                            动态添加到工具池
+                            │
+                            ▼
+                            用户调用工具
+                            │
+                            ▼
+                            验证输入与 schema 匹配
+                            │
+                            ├─────[ 验证通过 ]──→
+                            │       ▼
+                                    返回 { data: "Structured output
+                            │       │
+                                    provided successfully",
+                            │       │
+                                    structured_output: input }
+                            │
+                            └─────[ 验证失败 ]──→
+                                    │
+                                    ▼
+                                    抛出 TelemetrySafeError
+                                    (遥测安全,无敏感信息)
 ```
 
 ### 4.9 核心对象生命周期

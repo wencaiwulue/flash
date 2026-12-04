@@ -1196,27 +1196,30 @@ autoCompactIfNeeded() 流程（每轮 query 结束调用）
 
 ────────────────────────────────────────────────────────────────────────────
 tryReactiveCompact() / reactiveCompactOnPromptTooLong() 流程（withheld PTL 时）
-┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  tryReactiveCompact(attempt):                                                                                                  │
-│  ├─ 检查 attempt.hasAttempted → 是则返回 null NG                                                                               │
-│  ├─ 检查 attempt.aborted → 是则返回 null NG                                                                                    │
-│  ├─ 检查 querySource 过滤 → 是则返回 null NG                                                                                   │
-│  ├─ 执行 preCompact hooks → dependencies.onSuccess() 注册 (成功后调用)                                                         │
-│  ├─ 调用 reactiveCompactOnPromptTooLong()                                                                                      │
-│  ├─ 成功 → dependencies.onSuccess() 调用 → setLastSummarizedMessageId() → runPostCompactCleanup() → suppressCompactWarning() OK│
-│  ├─ 合并 hook userDisplayMessage → 返回 outcome OK                                                                             │
-│  └─ 失败 → 返回 outcome (reason 见下) NG                                                                                       │
-│                                                                                                                                │
-│  reactiveCompactOnPromptTooLong(messages, ...):                                                                                │
-│  ├─ 检查 signal.aborted → 是则返回 {ok: false, reason: 'aborted'} NG                                                           │
-│  ├─ 检查 groupMessagesByApiRound(messages).length >= 2 → 否则返回 {ok: false, reason: 'too_few_groups'} NG                     │
-│  ├─ media size error → 检查 containsStrippableMedia() → 否则返回 {ok: false, reason: 'media_unstrippable'} NG                  │
-│  ├─ stripImagesFromMessages() (user 消息中的 image 替换为 "[image]")                                                           │
-│  ├─ 调用 compactConversation(..., skipPreCompactHooks=true)                                                                    │
-│  ├─ 捕获 PTL 错误 → 返回 {ok: false, reason: 'exhausted'} NG                                                                   │
-│  ├─ 捕获其他错误 → 返回 {ok: false, reason: 'error'} NG                                                                        │
-│  └─ 成功 → 返回 {ok: true, result} OK                                                                                          │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  tryReactiveCompact(attempt):                                                                    │
+│  ├─ 检查 attempt.hasAttempted → 是则返回 null NG                                                 │
+│  ├─ 检查 attempt.aborted → 是则返回 null NG                                                      │
+│  ├─ 检查 querySource 过滤 → 是则返回 null NG                                                     │
+│  ├─ 执行 preCompact hooks → dependencies.onSuccess() 注册 (成功后调用)                           │
+│  ├─ 调用 reactiveCompactOnPromptTooLong()                                                        │
+│  ├─ 成功 → dependencies.onSuccess() 调用 → setLastSummarizedMessageId()                          │
+│  │    → runPostCompactCleanup() → suppressCompactWarning() OK                                    │
+│  ├─ 合并 hook userDisplayMessage → 返回 outcome OK                                               │
+│  └─ 失败 → 返回 outcome (reason 见下) NG                                                         │
+│                                                                                                  │
+│  reactiveCompactOnPromptTooLong(messages, ...):                                                  │
+│  ├─ 检查 signal.aborted → 是则返回 {ok: false, reason: 'aborted'} NG                             │
+│  ├─ 检查 groupMessagesByApiRound(messages).length >= 2                                           │
+│  │    → 否则返回 {ok: false, reason: 'too_few_groups'} NG                                        │
+│  ├─ media size error → 检查 containsStrippableMedia()                                            │
+│  │    → 否则返回 {ok: false, reason: 'media_unstrippable'} NG                                    │
+│  ├─ stripImagesFromMessages() (user 消息中的 image 替换为 "[image]")                             │
+│  ├─ 调用 compactConversation(..., skipPreCompactHooks=true)                                      │
+│  ├─ 捕获 PTL 错误 → 返回 {ok: false, reason: 'exhausted'} NG                                     │
+│  ├─ 捕获其他错误 → 返回 {ok: false, reason: 'error'} NG                                          │
+│  └─ 成功 → 返回 {ok: true, result} OK                                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
 
 ────────────────────────────────────────────────────────────────────────────
 compactConversation() 内部核心流程

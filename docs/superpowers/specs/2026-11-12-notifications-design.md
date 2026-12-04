@@ -836,7 +836,8 @@ collapseBackgroundBashNotifications(messages, verbose)
 │       └─ synthesize single message:
 │           ├─ copy original message properties
 │           └─ replace content with:
-│              <task-notification><status>completed</status><summary>N background commands completed</summary></task-notification>
+│              <task-notification><status>completed</status><summary>N
+│              background commands completed</summary></task-notification>
 │
 └─ return new messages array (original unchanged)
 ```

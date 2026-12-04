@@ -329,7 +329,8 @@ connectVoiceStream()
   ↓
 检查并刷新 OAuth token
   ↓
-构建 wss:// URL（含 encoding=linear16、sample_rate=16000、channels=1、endpointing_ms=300、utterance_end_ms=1000、language、keyterms）
+构建 wss:// URL（含
+encoding=linear16、sample_rate=16000、channels=1、endpointing_ms=300、utterance_end_ms=1000、language、keyterms）
   ↓
 ws:// 连接（支持代理、mTLS）
   ↓
@@ -591,13 +592,15 @@ type NormalizedLanguage = {
 │    └─ onError 显示权限设置引导 (例如: "打开系统设置 → 隐私与安全性 → 麦克风")│
 └──────────────────────────────────────────────────────────────────────────────┘
 
-┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 6: 远程环境检测                                                                                   │
-├─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│  checkRecordingAvailability() 检测到 CCR/远程环境                                                                               │
-│    ├─ 返回 {available: false, reason: "..."}                                                                                    │
-│    └─ onError 或 /voice 命令显示: "Voice mode requires microphone access, but no audio device is available in this environment."│
-└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                      失败路径 6: 远程环境检测                                │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  checkRecordingAvailability() 检测到 CCR/远程环境                            │
+│    ├─ 返回 {available: false, reason: "..."}                                 │
+│    └─ onError 或 /voice 命令显示:                                            │
+│       "Voice mode requires microphone access, but no audio device is         │
+│       available in this environment."                                        │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期
