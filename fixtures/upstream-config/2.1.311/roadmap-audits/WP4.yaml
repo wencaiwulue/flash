@@ -745,10 +745,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - worktree-create-success
-      - worktree-isolation-success
+      - base-ref-selection-success
+      - custom-base-ref-success
       - invalid-base-ref-failure
-      - worktree-cleanup-failure
+      - worktree-create-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -759,10 +759,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - worktree-create-success
-      - worktree-isolation-success
-      - invalid-base-ref-failure
-      - worktree-cleanup-failure
+      - background-isolation-success
+      - isolation-mode-success
+      - unsupported-isolation-failure
+      - worktree-create-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -773,14 +773,15 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - worktree-create-success
-      - worktree-isolation-success
-      - invalid-base-ref-failure
-      - worktree-cleanup-failure
+      - location-selection-success
+      - user-source-success
+      - desktop-folder-precedence-success
+      - repository-source-failure
+      - location-write-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
-    externalEvidence: offline
+    externalEvidence: live-required
     owningSpec: upstream-security-execution
   - id: env:BASH_DEFAULT_TIMEOUT_MS
     workPackage: WP4
@@ -847,10 +848,10 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - auto-mode-success
-      - auto-policy-success
-      - auto-mode-disabled-failure
-      - unsafe-auto-failure
+      - server-review-success
+      - local-classifier-success
+      - unset-session-default-success
+      - server-review-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -899,7 +900,7 @@ entries:
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
-    externalEvidence: offline
+    externalEvidence: live-required
     owningSpec: upstream-security-execution
   - id: env:CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT
     workPackage: WP4
@@ -1009,10 +1010,12 @@ entries:
     capability: missing
     consumers: []
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - direct-launch-success
+      - cmd-launch-success
+      - background-carryover-success
+      - process-exit-termination-success
+      - bash-unaffected-success
+      - launcher-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1144,10 +1147,11 @@ entries:
       - src/utils/hooks.ts
       - src/utils/shell/bashProvider.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - single-quoted-arg-success
+      - stdio-mcp-args-success
+      - powershell-exclusion-success
+      - exec-hook-exclusion-success
+      - invalid-prefix-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
@@ -1204,10 +1208,12 @@ entries:
       - src/services/tips/tipRegistry.ts
       - src/utils/shell/shellToolUtils.ts
     acceptanceScenarios:
-      - shell-execution-success
-      - timeout-success
-      - dangerous-command-failure
-      - shell-launch-failure
+      - windows-auto-enable-success
+      - git-bash-auto-enable-success
+      - explicit-zero-success
+      - explicit-one-success
+      - provider-gate-failure
+      - missing-pwsh-failure
       - invalid-managed-fail-closed
       - process-abort-failure
       - cleanup-success
