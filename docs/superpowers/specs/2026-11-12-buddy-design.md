@@ -59,148 +59,105 @@ Buddy (Companion) 是一个常驻的、个性化的终端伙伴精灵，它会�
 ### 架构与资源边界图
 
 ```text
-┌───────────────────────────────────────────────────────────────────────────────────┐
-│                    Claude Code Main Interaction Loop                              │
-│  ┌──────────────────────────────────────────────────────────────────────────┐     │
-│  │  User Input (each turn)                                                  │     │
-│  │    ↓                                                                     │     │
-│  │  ┌─────────────────────────────────────────────────────────────────┐     │     │
-│  │  │ Main Agent Execution (query.ts)                                 │     │     │
-│  │  │  - Tool calls                                                   │     │     │
-│  │  │  - Response generation                                          │     │     │
-│  │  └────────────┬────────────────────────────────────────────────────┘     │     │
-│  │               ↓ (async, side effect only)                                │     │
-│  │  ┌─────────────────────────────────────────────────────────────────┐     │     │
-│  │  │ fireCompanionObserver() (non-blocking)                          │     │     │
-│  │  │  ┌───────────────────────────────────────────────────────────┐  │     │     │
-│  │  │  │ inFlight check: true → skip (single concurrent)           │  │     │     │
-│  │  │  │ muted check: config.companionMuted → skip                 │  │     │     │
-│  │  │  │ feature(BUDDY): false → skip (gate)                       │  │     │     │
-│  │  │  └────────────┬──────────────────────────────────────────────┘  │     │     │
-│  │  │               ↓ all checks pass → proceed                       │     │     │
-│  │  │  ┌───────────────────────────────────────────────────────────── │────┐│     │
-│  │  │  │ runSideQuestion() (fork infrastructure reuse)                │     │     │
-│  │  │  │  - Full fork context (messages, system prompt)               │     │     │
-│  │  │  │  - No tool use allowed (just text generation)                │     │     │
-│  │  │  │  - Separate LLM call (doesn't block main agent)              │     │     │
-│  │  │  └────────────┬──────────────────────────────────────────────── │────┘│     │
-│  │  │               ↓                                                 │     │     │
-│  │  │  ┌───────────────────────────────────────────────────────────── │────┐│     │
-│  │  │  │ parseCompanionObserverResponse() (lenient JSON)              │     │     │
-│  │  │  │  - Find first { and last } → extract substring               │     │     │
-│  │  │  │  - JSON.parse() → if fails, return undefined                 │     │     │
-│  │  │  │  - Truncate fields: name ≤40, personality ≤300, reaction ≤500│     │     │
-│  │  │  └────────────┬──────────────────────────────────────────────── │────┘│     │
-│  │  │               ↓ (if name/personality present and not saved yet) │     │     │
-│  │  │  ┌───────────────────────────────────────────────────────────── │────┐│     │
-│  │  │  │ saveGlobalConfig() → persist companion soul                  │     │     │
-│  │  │  └────────────┬──────────────────────────────────────────────── │────┘│     │
-│  │  │               ↓ (if reaction present)                           │     │     │
-│  │  │  ┌───────────────────────────────────────────────────────────── │────┐│     │
-│  │  │  │ onReaction(reaction) callback → AppState.companionReaction   │     │     │
-│  │  │  └───────────────────────────────────────────────────────────── │────┘│     │
-│  │  │                                                                 │     │     │
-│  │  └─────────────────────────────────────────────────────────────────┘     │     │
-│  │                            ↑                                             │     │
-│  │ companion_intro attachment (if not muted)                                │     │
-├──│────────────────────────┼─────────────────────────────────────────────────│─────┤
-│  │┌───────────────────────┼───────────────────────────────────────────┐     │     │
-│  ││ Global Config        ↓                                            │     │     │
-│  ││ ~/.claude/config ┌─────────────────────────────────────────────┐  │     │     │
-│  ││ (persistent)     │ config.companion (soul only, no bones)      │  │     │     │
-│  ││                  │  - name (LLM-generated, truncated ≤40)      │  │     │     │
-│  ││ ┌───────────────┐│  - personality (LLM-generated, ≤300)        │  │     │     │
-│  ││ │ companion     ││  - hatchedAt (timestamp)                    │  │     │     │
-│  ││ │ (soul saved)  │└─────────────────────────────────────────────┘  │     │     │
-│  ││ └───────────────┘│ config.companionMuted (boolean)                │     │     │
-│  ││ ┌───────────────┐└─────────────────────────────────────────────┘  │     │     │
-│  ││ │ muted?        │                                                 │     │     │
-│  ││ └───────────────┘                                                 │     │     │
-│  │└───────────────────────────────────────────────────────────────────┘     │     │
-│  └──────────────────────────────────────────────────────────────────────────┘     │
-└───────────────────────────────────────────────────────────────────────────────────┘
-                                    ↑
-                                    │
-┌───────────────────────────────────┼───────────────────────────────────────┐
-│  ┌───────────────────────────────┼───────────────────────────────────┐    │
-│  │ Rendering Layer (React Ink)  ↓                                    │    │
-│  │  ┌───────────────────────────────────────────────────────────────┐│    │
-│  │  │ CompanionSprite() (renders ASCII art)                         ││    │
-│  │  │  ┌─────────────────────────────────────────────────────────┐  ││    │
-│  │  │  │ Width Check: columns ≥ MIN_COLS_FOR_FULL_SPRITE (100)   │  ││    │
-│  │  │  │  ├─→ Yes: Full sprite + speech bubble (inline)          │  ││    │
-│  │  │  │  │  └─→ if fullscreen: bubble → CompanionFloatingBubble │  ││    │
-│  │  │  │  └─→ No: Narrow mode (just face + short quip)           │  ││    │
-│  │  │  └─────────────────────────────────────────────────────────┘  ││    │
-│  │  │  ┌─────────────────────────────────────────────────────────┐  ││    │
-│  │  │  │ Animation Loop: setInterval(TICK_MS=500)                │  ││    │
-│  │  │  │  - IDLE_SEQUENCE (15 steps, -1 = blink)                 │  ││    │
-│  │  │  │  - SPEAKING: spriteFrame = tick % frameCount            │  ││    │
-│  │  │  │  - PETTING: heartFrame = PET_HEARTS[pulse % 5]          │  ││    │
-│  │  │  └─────────────────────────────────────────────────────────┘  ││    │
-│  │  │  ┌─────────────────────────────────────────────────────────┐  ││    │
-│  │  │  │ Reaction Bubble: ~10s timeout                           │  ││    │
-│  │  │  │  - T0: set AppState.companionReaction                   │  ││    │
-│  │  │  │  - T0-T10s: show bubble                                 │  ││    │
-│  │  │  │  - Last 6 ticks: fade (dimColor)                        │  ││    │
-│  │  │  │  - T10s+: setTimeout(clear, 10000) → clear state        │  ││    │
-│  │  │  └─────────────────────────────────────────────────────────┘  ││    │
-│  │  │  ┌─────────────────────────────────────────────────────────┐  ││    │
-│  │  │  │ Pet Interaction: Enter when focused (footerSelection)   │  ││    │
-│  │  │  │  - Set AppState.companionPetAt = Date.now()             │  ││    │
-│  │  │  │  - Trigger pet hearts animation for ~2.5s               │  ││    │
-│  │  │  └─────────────────────────────────────────────────────────┘  ││    │
-│  │  └───────────────────────────────────────────────────────────────┘│    │
-│  │  ┌───────────────────────────────────────────────────────────────┐│    │
-│  │  │ CompanionFloatingBubble() (fullscreen mode only)              ││    │
-│  │  │  - Renders at bottom of screen (bottomFloat slot)             ││    │
-│  │  │  - Independent from main input area                           ││    │
-│  │  │  - Fades out after 10s as well                                ││    │
-│  │  └───────────────────────────────────────────────────────────────┘│    │
-│  └───────────────────────────────────────────────────────────────────┘    │
-│                                                                           │
-│  ┌───────────────────────────────────────────────────────────────────┐    │
-│  │ Local Component State (not persistent)                            │    │
-│  │  ┌───────────────────────────────────────────────────────────────┐│    │
-│  │  │ tick (counter, every 500ms)               │                   ││    │
-│  │  │ lastSpokeTick (tracks when reaction started)│                 ││    │
-│  │  │ petStartTick, forPetAt (pet animation sync) │                 ││    │
-│  │  │ inFlight (module-level boolean: observer lock)│               ││    │
-│  │  │ rollCache (key: userId + SALT, value: Roll) │                 ││    │
-│  │  └───────────────────────────────────────────────────────────────┘│    │
-│  └───────────────────────────────────────────────────────────────────┘    │
-└───────────────────────────────────────────────────────────────────────────┘
-                                    ↑
-                                    │
-┌───────────────────────────────────┼───────────────────────────────────────┐
-│  ┌───────────────────────────────┼───────────────────────────────────┐    │
-│  │ Buddy Teaser Notification (Apr 1-7, local time)                   │    │
-│  │  - Trigger: feature(BUDDY) AND !config.companion AND window open  │    │
-│  │  - UI: Rainbow text "/buddy" in notifications area                │    │
-│  │  - Timeout: 15s auto-dismiss                                      │    │
-│  │  - isBuddyTeaserWindow(): 2026-04-01 to 2026-04-07 local          │    │
-│  └───────────────────────────────────────────────────────────────────┘    │
-└───────────────────────────────────────────────────────────────────────────┘
-                                    ↑
-                                    │
-┌───────────────────────────────────┼───────────────────────────────────────┐
-│  ┌───────────────────────────────┼───────────────────────────────────┐    │
-│  │ Deterministic Bones Generation (no persistence)                   │    │
-│  │  ┌───────────────────────────────────────────────────────────────┐│    │
-│  │  │ roll(userId)                                                  ││    │
-│  │  │  - Seed: hash(userId + "friend-2026-401")                     ││    │
-│  │  │  - PRNG: Mulberry32 (deterministic sequence)                  ││    │
-│  │  │  - Rarity weights: legendary 1%, rare 5%, uncommon 20%,       ││    │
-│  │  │                      common 74% (total 100%)                  ││    │
-│  │  │  - Species: 19 options, random (weighted by rarity)           ││    │
-│  │  │  - Eyes: random based on rarity                               ││    │
-│  │  │  - Hat: only uncommon/rare/legendary, random                  ││    │
-│  │  │  - Shiny: 1% chance (independent roll)                        ││    │
-│  │  │  - Stats: one peak, one valley, rarity boosts minimum         ││    │
-│  │  │  - rollCache: LRU cache (prev key + value)                    ││    │
-│  │  └───────────────────────────────────────────────────────────────┘│    │
-│  └───────────────────────────────────────────────────────────────────┘    │
-└───────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Claude Code Main Interaction Loop                                           │
+│  User Input (each turn)                                                     │
+│  ↓                                                                          │
+│  Main Agent Execution (query.ts)                                            │
+│    - Tool calls                                                             │
+│    - Response generation                                                    │
+│  ↓ (async, side effect only)                                                │
+│  fireCompanionObserver() (non-blocking)                                     │
+│    ├─→ inFlight check: true → skip (single concurrent)                      │
+│    ├─→ muted check: config.companionMuted → skip                            │
+│    ├─→ feature(BUDDY): false → skip (gate)                                  │
+│    └─→ all checks pass → proceed:                                           │
+│          runSideQuestion() (fork infrastructure reuse)                      │
+│          - Full fork context (messages, system prompt)                      │
+│          - No tool use allowed (just text generation)                       │
+│          - Separate LLM call (doesn't block main agent)                     │
+│          → parseCompanionObserverResponse() (lenient JSON)                  │
+│          - Find first { and last } → extract substring                      │
+│          - JSON.parse() → if fails, return undefined                        │
+│          - Truncate fields: name ≤40, personality ≤300, reaction ≤500       │
+│          → saveGlobalConfig() → persist companion soul                      │
+│            (if name/personality present and not saved yet)                  │
+│          → onReaction(reaction) callback → AppState.companionReaction       │
+│            (if reaction present)                                            │
+│  ↑ companion_intro attachment (if not muted) → back to main loop            │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+        (reads / writes companion soul & muted flag)
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Global Config  ~/.claude/config  (persistent)                               │
+│  ├─→ config.companion (soul only, no bones)                                 │
+│  │     - name (LLM-generated, truncated ≤40)                                │
+│  │     - personality (LLM-generated, ≤300)                                  │
+│  │     - hatchedAt (timestamp)                                              │
+│  └─→ config.companionMuted (boolean)                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+        (AppState.companionReaction / companionPetAt)
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Rendering Layer (React Ink)                                                 │
+│  ├─→ CompanionSprite() (renders ASCII art)                                  │
+│  │     Width Check: columns ≥ MIN_COLS_FOR_FULL_SPRITE (100)                │
+│  │     ├─→ Yes: Full sprite + speech bubble (inline)                        │
+│  │     │     └─→ if fullscreen: bubble → CompanionFloatingBubble            │
+│  │     └─→ No: Narrow mode (just face + short quip)                         │
+│  │     Animation Loop: setInterval(TICK_MS=500)                             │
+│  │     - IDLE_SEQUENCE (15 steps, -1 = blink)                               │
+│  │     - SPEAKING: spriteFrame = tick % frameCount                          │
+│  │     - PETTING: heartFrame = PET_HEARTS[pulse % 5]                        │
+│  │     Reaction Bubble: ~10s timeout                                        │
+│  │     - T0: set AppState.companionReaction                                 │
+│  │     - T0-T10s: show bubble; last 6 ticks: fade (dimColor)                │
+│  │     - T10s+: setTimeout(clear, 10000) → clear state                      │
+│  │     Pet Interaction: Enter when focused (footerSelection)                │
+│  │     - Set AppState.companionPetAt = Date.now()                           │
+│  │     - Trigger pet hearts animation for ~2.5s                             │
+│  └─→ CompanionFloatingBubble() (fullscreen mode only)                       │
+│        - Renders at bottom of screen (bottomFloat slot)                     │
+│        - Independent from main input area                                   │
+│        - Fades out after 10s as well                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Local Component State (not persistent)                                      │
+│  - tick (counter, every 500ms)                                              │
+│  - lastSpokeTick (tracks when reaction started)                             │
+│  - petStartTick, forPetAt (pet animation sync)                              │
+│  - inFlight (module-level boolean: observer lock)                           │
+│  - rollCache (key: userId + SALT, value: Roll)                              │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Buddy Teaser Notification (Apr 1-7, local time)                             │
+│  - Trigger: feature(BUDDY) AND !config.companion AND window open            │
+│  - UI: Rainbow text "/buddy" in notifications area                          │
+│  - Timeout: 15s auto-dismiss                                                │
+│  - isBuddyTeaserWindow(): 2026-04-01 to 2026-04-07 local                    │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Deterministic Bones Generation (no persistence)                             │
+│  roll(userId)                                                               │
+│  - Seed: hash(userId + "friend-2026-401")                                   │
+│  - PRNG: Mulberry32 (deterministic sequence)                                │
+│  - Rarity weights: legendary 1%, rare 5%, uncommon 20%,                     │
+│                    common 74% (total 100%)                                  │
+│  - Species: 19 options, random (weighted by rarity)                         │
+│  - Eyes: random based on rarity                                             │
+│  - Hat: only uncommon/rare/legendary, random                                │
+│  - Shiny: 1% chance (independent roll)                                      │
+│  - Stats: one peak, one valley, rarity boosts minimum                       │
+│  - rollCache: LRU cache (prev key + value)                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
