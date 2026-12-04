@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { parse } from 'yaml'
+import { parse, stringify } from 'yaml'
 
 export const WORK_PACKAGES = ['WP1', 'WP2', 'WP3', 'WP4', 'WP5', 'WP6', 'WP7', 'WP8'] as const
 export type WorkPackage = typeof WORK_PACKAGES[number]
@@ -90,6 +90,46 @@ export function loadRoadmapFragments(fixtureDir: string): AuditedRoadmapEntry[] 
       return { ...(entry as RoadmapEntry), fragment }
     })
   })
+}
+
+export function loadOriginalGapIds(
+  fixtureDir: string,
+  matrix: CompatibilityMatrix,
+): string[] {
+  const path = join(fixtureDir, 'implementation-roadmap.yaml')
+  if (existsSync(path)) {
+    const existing = parse(readFileSync(path, 'utf8'))
+    if (!Array.isArray(existing?.originalGapIds) || !existing.originalGapIds.every((id: unknown) => typeof id === 'string')) {
+      throw new Error('implementation-roadmap.yaml has an invalid originalGapIds array')
+    }
+    return [...existing.originalGapIds].sort()
+  }
+  return matrix.entries
+    .filter(entry => entry.status === 'ignored-by-design')
+    .map(entry => entry.id)
+    .sort()
+}
+
+export function writeImplementationRoadmap(
+  fixtureDir: string,
+  entries: RoadmapEntryInput[],
+  originalGapIds: string[],
+): void {
+  const output = {
+    schemaVersion: 1 as const,
+    baseline: '2.1.311',
+    originalGapIds: [...originalGapIds].sort(),
+    entries: entries
+      .map(({ fragment, ...entry }) => {
+        void fragment
+        return entry
+      })
+      .sort((left, right) => left.id.localeCompare(right.id)),
+  }
+  writeFileSync(
+    join(fixtureDir, 'implementation-roadmap.yaml'),
+    stringify(output, { lineWidth: 0 }),
+  )
 }
 
 function isRepositoryFile(repoRoot: string, consumer: string): boolean {

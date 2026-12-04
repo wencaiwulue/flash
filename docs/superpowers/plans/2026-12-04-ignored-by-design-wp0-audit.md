@@ -335,10 +335,11 @@ test('writes a deterministic roadmap with fragment metadata removed', () => {
       ...baseEntry,
       id: 'env:A_FIRST',
       fragment: 'WP1',
-    }])
+    }], ['env:Z_LAST', 'env:A_FIRST'])
     const written = parse(readFileSync(join(root, 'implementation-roadmap.yaml'), 'utf8'))
     expect(written.schemaVersion).toBe(1)
     expect(written.baseline).toBe('2.1.311')
+    expect(written.originalGapIds).toEqual(['env:A_FIRST', 'env:Z_LAST'])
     expect(written.entries.map((entry: RoadmapEntry) => entry.id)).toEqual([
       'env:A_FIRST',
       'env:Z_LAST',
@@ -370,13 +371,33 @@ Expected: 新测试因 `writeImplementationRoadmap` 尚未导出而 FAIL。
 import { writeFileSync } from 'node:fs'
 import { stringify } from 'yaml'
 
+export function loadOriginalGapIds(
+  fixtureDir: string,
+  matrix: CompatibilityMatrix,
+): string[] {
+  const path = join(fixtureDir, 'implementation-roadmap.yaml')
+  if (existsSync(path)) {
+    const existing = parse(readFileSync(path, 'utf8'))
+    if (!Array.isArray(existing?.originalGapIds) || !existing.originalGapIds.every((id: unknown) => typeof id === 'string')) {
+      throw new Error('implementation-roadmap.yaml has an invalid originalGapIds array')
+    }
+    return [...existing.originalGapIds].sort()
+  }
+  return matrix.entries
+    .filter(entry => entry.status === 'ignored-by-design')
+    .map(entry => entry.id)
+    .sort()
+}
+
 export function writeImplementationRoadmap(
   fixtureDir: string,
   entries: RoadmapEntryInput[],
+  originalGapIds: string[],
 ): void {
   const output = {
     schemaVersion: 1 as const,
     baseline: '2.1.311',
+    originalGapIds: [...originalGapIds].sort(),
     entries: entries
       .map(({ fragment, ...entry }) => {
         void fragment
@@ -399,6 +420,7 @@ export function writeImplementationRoadmap(
 import { resolve } from 'node:path'
 import {
   loadCompatibilityMatrix,
+  loadOriginalGapIds,
   loadRoadmapFragments,
   validateRoadmap,
   writeImplementationRoadmap,
@@ -412,6 +434,7 @@ export function runRoadmapCli(
 ): number {
   const matrix = loadCompatibilityMatrix(fixtureDir)
   const entries = loadRoadmapFragments(fixtureDir)
+  const originalGapIds = loadOriginalGapIds(fixtureDir, matrix)
 
   if (args.includes('--unassigned')) {
     const assigned = new Set(entries.map(entry => entry.id))
@@ -421,7 +444,7 @@ export function runRoadmapCli(
     return 0
   }
 
-  if (args.includes('--write')) writeImplementationRoadmap(fixtureDir, entries)
+  if (args.includes('--write')) writeImplementationRoadmap(fixtureDir, entries, originalGapIds)
 
   const fragmentIndex = args.indexOf('--fragment')
   const fragment = fragmentIndex >= 0 ? args[fragmentIndex + 1] : undefined
@@ -434,6 +457,7 @@ export function runRoadmapCli(
   const diagnostics = validateRoadmap(matrix, selected, {
     requireComplete: !fragment,
     repoRoot: process.cwd(),
+    originalGapIds,
   })
   if (fragment && selected.length === 0) {
     diagnostics.push({ code: 'empty-roadmap-fragment', message: `${fragment} has no audited entries` })

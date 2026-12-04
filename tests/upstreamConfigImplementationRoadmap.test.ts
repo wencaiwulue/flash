@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, readFileSync } from 'node:fs'
+import { parse } from 'yaml'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   loadCompatibilityMatrix,
   loadRoadmapFragments,
   validateRoadmap,
+  writeImplementationRoadmap,
   type RoadmapEntry,
 } from '../scripts/upstreamConfigImplementationRoadmap.ts'
 
@@ -213,5 +215,41 @@ describe('compatibility matrix loading', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('implementation roadmap generation', () => {
+  test('writes deterministic entries and frozen original IDs without fragment metadata', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flash-roadmap-write-'))
+    try {
+      writeFileSync(join(root, 'compatibility.yaml'), 'schemaVersion: 1\nbaseline: 2.1.311\nentries: []\n')
+      writeImplementationRoadmap(root, [{
+        ...baseEntry,
+        id: 'env:Z_LAST',
+        fragment: 'WP1',
+      }, {
+        ...baseEntry,
+        id: 'env:A_FIRST',
+        fragment: 'WP1',
+      }], ['env:Z_LAST', 'env:A_FIRST'])
+      const written = parse(readFileSync(join(root, 'implementation-roadmap.yaml'), 'utf8'))
+      expect(written.schemaVersion).toBe(1)
+      expect(written.baseline).toBe('2.1.311')
+      expect(written.originalGapIds).toEqual(['env:A_FIRST', 'env:Z_LAST'])
+      expect(written.entries.map((entry: RoadmapEntry) => entry.id)).toEqual([
+        'env:A_FIRST',
+        'env:Z_LAST',
+      ])
+      expect(written.entries[0].fragment).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('loads the real compatibility matrix without rewriting it', () => {
+    const fixture = new URL('../fixtures/upstream-config/2.1.311/', import.meta.url).pathname
+    const matrix = loadCompatibilityMatrix(fixture)
+    expect(matrix.baseline).toBe('2.1.311')
+    expect(matrix.entries.filter(entry => entry.status === 'ignored-by-design')).toHaveLength(620)
   })
 })
