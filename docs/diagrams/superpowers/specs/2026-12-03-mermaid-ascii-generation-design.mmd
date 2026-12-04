@@ -1,11 +1,11 @@
 %% @diagram d001
 flowchart TD
-  A["docs/diagrams/**.mmd（唯一源图）"] -->|解析 @diagram ID| B["scripts/diagramSources.ts"]
-  B -->|建立 文档-图 ID-生成标记 映射| C["scripts/generate-diagrams.ts"]
+  A["docs/diagrams/**.mmd（唯一源图）"] --> B["scripts/diagramSources.ts<br/>解析 @diagram ID"]
+  B --> C["scripts/generate-diagrams.ts<br/>建立 文档-图 ID-生成标记 映射"]
+  C --> F["生成模式 → 写入 Markdown"]
+  C --> G["--check → 只比较，不写文件"]
   C --> D["scripts/mermaidAscii.ts"]
   D --> E["固定版本官方二进制"]
-  C -->|生成模式| F["写入 Markdown"]
-  C -->|--check| G["只比较，不写文件"]
   F --> H["Markdown 中的文本代码块"]
   G --> H
   H --> I["check:diagrams 兜底校验"]

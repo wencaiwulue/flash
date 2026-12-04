@@ -4,8 +4,8 @@ flowchart TD
   B --> C["Store.setState(updater)"]
   C --> D["执行 updater(prevState) → nextState"]
   D --> E{"Object.is(prevState, nextState)"}
-  E -->|相同| F["直接返回，无通知"]
-  E -->|不同| G["内部 state 变量更新为 nextState<br/>调用 onChangeAppState({ oldState, newState })<br/>遍历 listeners 调用每个 listener()  [*]"]
+  E --> F["相同 → 直接返回，无通知"]
+  E --> G["不同 → 内部 state 变量更新为 nextState<br/>调用 onChangeAppState({ oldState, newState })<br/>遍历 listeners 调用每个 listener()  [*]"]
   G --> H1["检查权限模式变更 → 通知 CCR 和 SDK"]
   G --> H2["检查模型变更 → 更新全局配置"]
   G --> H3["检查展开视图变更 → 更新全局配置"]
@@ -16,8 +16,8 @@ flowchart TD
   G --> J["React useSyncExternalStore 收到 listener 通知"]
   J --> K["调用 selector(store.getState()) → selectedValue"]
   K --> L{"Object.is(prevSelectedValue, selectedValue)"}
-  L -->|相同| M["不渲染"]
-  L -->|不同| N["重新渲染组件"]
+  L --> M["相同 → 不渲染"]
+  L --> N["不同 → 重新渲染组件"]
 
 %% @diagram d002
 flowchart TD
@@ -29,7 +29,7 @@ flowchart TD
   F --> G1["clearApiKeyHelperCache()"]
   F --> G2["clearAwsCredentialsCache()"]
   F --> G3["clearGcpCredentialsCache()"]
-  F -->|新 settings.env 不同| G4["applyConfigEnvironmentVariables()"]
+  F --> G4["新 settings.env 不同 → applyConfigEnvironmentVariables()"]
 
 %% @diagram d003
 flowchart TD

@@ -33,23 +33,23 @@ flowchart TD
   B --> C["initializeTelemetry() (可选)"]
   C --> D["configureGlobalAgents() (按需)"]
   D --> E["网络请求触发"]
-  E -->|需要 mTLS? 是| F["getMTLSAgent() / getTLSFetchOptions()"]
+  E --> F["需要 mTLS? 是 →<br/>getMTLSAgent() / getTLSFetchOptions()"]
   F --> F1["证书/密钥文件读取失败 → 记录警告，不使用 mTLS"]
-  E -->|需要代理? 是| G["getProxyAgent() / getProxyFetchOptions()"]
+  E --> G["需要代理? 是 →<br/>getProxyAgent() / getProxyFetchOptions()"]
   G --> G1["检查 shouldBypassProxy()"]
   G --> G2["代理 URL 无效 → 记录警告，禁用代理"]
   E --> H["使用 getCACertificates() (按需加载，不强制)"]
-  H -->|无配置| H1["返回 undefined (使用运行时默认)"]
-  H -->|有配置| H2["按需 require('tls') 并加载"]
-  H -->|NODE_EXTRA_CA_CERTS 文件不存在| H3["记录警告，继续"]
+  H --> H1["无配置 → 返回 undefined (使用运行时默认)"]
+  H --> H2["有配置 → 按需 require('tls') 并加载"]
+  H --> H3["NODE_EXTRA_CA_CERTS 文件不存在 → 记录警告，继续"]
   F1 --> I["请求发送"]
   G1 --> I
   G2 --> I
   H1 --> I
   H2 --> I
   H3 --> I
-  I -->|成功| J["正常处理"]
-  I -->|失败| K["失败"]
+  I --> J["成功 → 正常处理"]
+  I --> K["失败"]
   K --> K1["401 (OAuth) → handleOAuth401Error()，重试一次"]
   K --> K2["stale pool ECONNRESET → disableKeepAlive()，永久禁用"]
   K --> K3["其他错误 → 错误开放，不破坏会话"]
