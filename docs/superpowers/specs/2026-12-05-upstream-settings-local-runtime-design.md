@@ -32,6 +32,9 @@ WP1 审计中的四个本地运行时条目仍存在真实行为缺口：
 | 决策 | 证据 |
 |---|---|
 | 配置根目录启动固定 | 2.1.311 native `settings_moved`、`relative_config_home` 与存储后端防护 |
+| 配置目录使用独立启动预解析 | 官方冻结 `env:CLAUDE_CONFIG_DIR` 允许 shell/user/managed；native 存储路径与运行中 `settings_moved` 防护要求先定向读取并固定该键，普通环境应用不能再次移动它 |
+| 全文件与 launch-only 忽略规则 | native `ebn()` 使用 `U` 与 `K()`；`Vl` 仅服务未验证 managed 投影，不能误用为通用 settings.env 黑名单。`CLAUDE_CODE_TRANSCRIPT_LOCAL_GC` 仅在 managed 真值时有例外 |
+| project/local OTEL 例外的 launch 保护 | native `_ur()` 检查启动环境/flag/managed 的同名键；普通 user 值仍可覆盖 shell，但 project/local 的 off 例外不行 |
 | 项目名白名单 | native `I=/^[A-Za-z0-9_-]{1,64}$/`、`S=/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i` |
 | PowerShell 使用变量映射 | 冻结 env-vars 的 PowerShell persisted variables 语义及任意命令执行边界 |
 | 四条均可离线验收 | WP1 审计的 externalEvidence 与本 spec 的隔离测试设计 |
@@ -86,15 +89,18 @@ sessionEnvironment：排序、读取、mtime/size 失效、缓存
 **配置目录**
 
 ```text
-进程环境 / 允许的 user/managed 启动配置
+进程环境 / user / managed 启动配置中的 CLAUDE_CONFIG_DIR 定向预读取
 → 校验非空绝对路径
 → NFC 规范化
-→ 固定 ConfigHome
-→ 所有存储消费者使用
-→ 运行中变化只提示重启，不迁移、不切换后端
+→ 固定 ConfigHome，并清理预读取产生的 settings 缓存
+→ 从固定位置加载其余设置，所有存储消费者使用同一路径
+→ 普通 settings.env 应用永远忽略 CLAUDE_CONFIG_DIR
+→ 运行中变化只记录需重启诊断，不迁移、不切换后端
 ```
 
-launch 环境 > managed > user；project/local 和运行中编辑不能移动配置根目录。原始来源和写回目标必须保留。
+launch 环境 > managed > user；project/local 和运行中编辑不能移动配置根目录。原始来源和写回目标必须保留。CLI 在 `init()` 中固定进程级 ConfigHome；Agent SDK 在应用 `options.env` 后、解析 session/transcript 前执行同一来源解析，把 user/managed 解析结果作为 query-owned 环境键，并在 query 清理时恢复，不能把某个 SDK 会话的固定路径泄漏给下一 query。
+
+项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由 query-owned 环境和包含 configDir/projectName 的缓存键隔离。
 
 **项目目录名**
 
@@ -160,8 +166,8 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 ### 5.2 `env:CLAUDE_CONFIG_DIR`
 
 - 默认 `~/.claude`，仅接受非空绝对路径并做 NFC 规范化。
-- 支持启动环境和允许的 user/managed 启动配置；project/local 不得设置。
-- 配置根目录用于创建存储后端后固定；运行中变化提示重启。
+- 通过独立启动预解析支持启动环境和允许的 user/managed 配置；project/local 不得设置。该键虽由启动预解析定向读取，仍必须从普通 settings.env 应用集合排除，不能经 `Object.assign(process.env, …)` 或运行中保存路径生效。
+- 配置根目录用于创建存储后端后固定；运行中检测到不同值时记录不含路径值的需重启警告。
 - 不把变化后的路径交给旧后端，不自动复制历史、插件或凭据。
 
 ### 5.3 `env:CLAUDE_CODE_PROJECT_DIR_NAME`
