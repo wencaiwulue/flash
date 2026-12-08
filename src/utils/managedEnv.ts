@@ -15,6 +15,7 @@ import {
 } from './managedEnvConstants.js'
 import { clearMTLSCache } from './mtls.js'
 import { clearProxyCache, configureGlobalAgents } from './proxy.js'
+import { getPlatform } from './platform.js'
 import {
   isSettingSourceEnabled,
   type SettingSource,
@@ -75,13 +76,21 @@ function withoutHostManagedProviderVars(
  */
 let ccdSpawnEnvKeys: Set<string> | null | undefined
 
+function settingsEnvKey(key: string): string {
+  return getPlatform() === 'windows' ? key.toUpperCase() : key
+}
+
+function isLaunchEnvironmentProtected(key: string): boolean {
+  return settingsEnvLaunchProtected.has(settingsEnvKey(key))
+}
+
 function withoutCcdSpawnEnvKeys(
   env: Record<string, string> | undefined,
 ): Record<string, string> {
   if (!env || !ccdSpawnEnvKeys) return env || {}
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) {
-    if (!ccdSpawnEnvKeys.has(key)) out[key] = value
+    if (!isLaunchEnvironmentProtected(key)) out[key] = value
   }
   return out
 }
@@ -116,14 +125,14 @@ const settingsEnvLaunchProtected = new Set<string>()
 let preSettingsLaunchEnv: Readonly<Record<string, string | undefined>> | undefined
 
 export function protectLaunchEnvironmentKeys(keys: Iterable<string>): void {
-  for (const key of keys) settingsEnvLaunchProtected.add(key)
+  for (const key of keys) settingsEnvLaunchProtected.add(settingsEnvKey(key))
 }
 
 export function applyEffectiveSettingsEnvironment(
   values: Record<string, string>,
 ): void {
   for (const [key, applied] of settingsEnvLastApplied) {
-    if (Object.hasOwn(values, key) || settingsEnvLaunchProtected.has(key)) {
+    if (Object.hasOwn(values, key) || isLaunchEnvironmentProtected(key)) {
       continue
     }
     if (process.env[key] !== applied) continue
@@ -133,7 +142,7 @@ export function applyEffectiveSettingsEnvironment(
   }
 
   for (const [key, value] of Object.entries(values)) {
-    if (settingsEnvLaunchProtected.has(key)) continue
+    if (isLaunchEnvironmentProtected(key)) continue
     if (!settingsEnvLastApplied.has(key)) {
       settingsEnvBaseline.set(key, process.env[key])
     }
@@ -142,7 +151,7 @@ export function applyEffectiveSettingsEnvironment(
 
   settingsEnvLastApplied.clear()
   for (const [key, value] of Object.entries(values)) {
-    if (!settingsEnvLaunchProtected.has(key)) {
+    if (!isLaunchEnvironmentProtected(key)) {
       settingsEnvLastApplied.set(key, value)
     }
   }
@@ -155,18 +164,18 @@ export function releaseSettingsEnvironment(): void {
   settingsEnvLaunchProtected.clear()
   preSettingsLaunchEnv = undefined
   ccdSpawnEnvKeys = undefined
+  clearCACertsCache()
+  clearMTLSCache()
+  clearProxyCache()
+  configureGlobalAgents()
 }
 
 export function resetSettingsEnvironmentForTests(): void {
   releaseSettingsEnvironment()
 }
 
-function isPreTrustProjectEnv(key: string, value: string): boolean {
+function isProjectTelemetryOff(key: string, value: string): boolean {
   const upper = key.toUpperCase()
-  // This narrow exception cannot replace any same-name launch variable.
-  if (Object.keys(preSettingsLaunchEnv ?? {}).some(
-    launchKey => launchKey.toUpperCase() === upper,
-  )) return false
   if (
     upper === 'OTEL_LOGS_EXPORTER' ||
     upper === 'OTEL_METRICS_EXPORTER' ||
@@ -179,6 +188,13 @@ function isPreTrustProjectEnv(key: string, value: string): boolean {
     upper === 'OTEL_LOG_TOOL_CONTENT' ||
     upper === 'OTEL_LOG_TOOL_DETAILS'
   ) && isEnvDefinedFalsy(value)
+}
+
+function hasLaunchEnvironmentKey(key: string): boolean {
+  const upper = key.toUpperCase()
+  return Object.keys(preSettingsLaunchEnv ?? {}).some(
+    launchKey => launchKey.toUpperCase() === upper,
+  )
 }
 
 function collectEffectiveSettingsEnvironment(
@@ -194,7 +210,9 @@ function collectEffectiveSettingsEnvironment(
   Object.assign(values, read('userSettings'))
   for (const source of ['projectSettings', 'localSettings'] as const) {
     for (const [key, value] of Object.entries(read(source))) {
-      if (trusted || isPreTrustProjectEnv(key, value)) values[key] = value
+      const telemetryOff = isProjectTelemetryOff(key, value)
+      if (telemetryOff && hasLaunchEnvironmentKey(key)) continue
+      if (trusted || telemetryOff) values[key] = value
     }
   }
   Object.assign(values, read('flagSettings'))

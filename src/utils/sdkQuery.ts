@@ -17,7 +17,17 @@ import {
 } from '../bootstrap/state.js'
 import { enableConfigs } from './config.js'
 import { getStartupConfigHomeSettings } from './configHomeSettings.js'
-import { resolveClaudeConfigHome } from './envUtils.js'
+import {
+  isClaudeConfigHomePinned,
+  pinClaudeConfigHome,
+  resolveClaudeConfigHome,
+  unpinClaudeConfigHome,
+} from './envUtils.js'
+import {
+  isProjectDirectoryNamePinned,
+  pinProjectDirectoryName,
+  unpinProjectDirectoryName,
+} from './projectDirectoryName.js'
 import {
   applyConfigEnvironmentVariables,
   applySafeConfigEnvironmentVariables,
@@ -140,6 +150,65 @@ function acquireSessionPersistence(persistSession: boolean): () => void {
       activePersistenceLease = undefined
     }
   }
+}
+
+type QueryEnvironmentLease = {
+  users: number
+  previousEnv: Map<string, string | undefined>
+  configPinned: boolean
+  projectPinned: boolean
+}
+
+let activeQueryEnvironment: QueryEnvironmentLease | undefined
+
+function acquireQueryEnvironment(): {
+  lease: QueryEnvironmentLease
+  release(): void
+} {
+  const lease = activeQueryEnvironment ?? {
+    users: 0,
+    previousEnv: new Map<string, string | undefined>(),
+    configPinned: false,
+    projectPinned: false,
+  }
+  activeQueryEnvironment = lease
+  lease.users++
+  let released = false
+  return {
+    lease,
+    release() {
+      if (released) return
+      released = true
+      lease.users--
+      if (lease.users > 0) return
+
+      activeQueryEnvironment = undefined
+      try {
+        // Restore the host before rebuilding process-global network clients.
+        for (const [key, value] of lease.previousEnv) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+        releaseSettingsEnvironment()
+      } finally {
+        if (lease.projectPinned) unpinProjectDirectoryName()
+        if (lease.configPinned) unpinClaudeConfigHome()
+        resetSettingsCache()
+      }
+    },
+  }
+}
+
+function setLeasedQueryEnv(
+  lease: QueryEnvironmentLease,
+  key: string,
+  value: string | undefined,
+): void {
+  if (!lease.previousEnv.has(key)) {
+    lease.previousEnv.set(key, process.env[key])
+  }
+  if (value === undefined) delete process.env[key]
+  else process.env[key] = value
 }
 
 export class UserMessageChannel {
@@ -469,34 +538,25 @@ export function createSdkQuery({
       setClientType('sdk')
       setSessionSource('sdk')
 
-      const previousEnv = new Map<string, string | undefined>()
-      let envRestored = false
-      const setQueryEnv = (key: string, value: string | undefined): void => {
-        if (!previousEnv.has(key)) previousEnv.set(key, process.env[key])
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
-      }
-      restoreEnv = () => {
-        if (envRestored) return
-        envRestored = true
-        releaseSettingsEnvironment()
-        for (const [key, value] of previousEnv) {
-          if (value === undefined) delete process.env[key]
-          else process.env[key] = value
-        }
-        resetSettingsCache()
-      }
+      const environment = acquireQueryEnvironment()
+      restoreEnv = environment.release
       for (const [key, value] of Object.entries(options.env ?? {})) {
-        setQueryEnv(key, value)
+        setLeasedQueryEnv(environment.lease, key, value)
       }
 
       const configHome = resolveClaudeConfigHome(getStartupConfigHomeSettings())
       if (configHome.source === 'user' || configHome.source === 'managed') {
-        setQueryEnv('CLAUDE_CONFIG_DIR', configHome.path)
+        setLeasedQueryEnv(environment.lease, 'CLAUDE_CONFIG_DIR', configHome.path)
         // Discard pre-pass reads so remaining settings and session resolution
         // use the redirected query-owned config home.
         resetSettingsCache()
       }
+      const ownsConfigPin = !isClaudeConfigHomePinned()
+      pinClaudeConfigHome(configHome)
+      environment.lease.configPinned ||= ownsConfigPin
+      const ownsProjectPin = !isProjectDirectoryNamePinned()
+      pinProjectDirectoryName()
+      environment.lease.projectPinned ||= ownsProjectPin
 
       let resolvedSession = session
       let resolvedInitialMessages = initialMessages

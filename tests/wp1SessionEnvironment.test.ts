@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -95,6 +96,25 @@ describe('session environment cache', () => {
     unlinkSync(file)
     mkdirSync(file)
     expect(await getSessionEnvironmentScript()).toBeNull()
+  })
+
+  test('drops stale values on permission-only failure and recovers after readability returns', async () => {
+    const base = useTempRoot()
+    const file = join(base, 'env.sh')
+    writeFileSync(file, 'export WP1_VALUE=old\n')
+    process.env.CLAUDE_ENV_FILE = file
+    expect(await getSessionEnvironmentScript()).toContain('old')
+
+    chmodSync(file, 0)
+    expect(await getSessionEnvironmentScript()).toBeNull()
+    chmodSync(file, 0o600)
+    expect(await getSessionEnvironmentScript()).toContain('old')
+
+    chmodSync(file, 0)
+    invalidateSessionEnvCache()
+    expect(await getSessionEnvironmentScript()).toBeNull()
+    chmodSync(file, 0o600)
+    expect(await getSessionEnvironmentScript()).toContain('old')
   })
 
   test('explicit invalidation reloads even when metadata is restored', async () => {

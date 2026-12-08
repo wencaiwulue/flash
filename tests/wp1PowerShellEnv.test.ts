@@ -54,10 +54,18 @@ export DOUBLE="three words"
     })
   })
 
+  test('preserves an escaped dollar as a literal PowerShell value', () => {
+    expect(parseSessionEnvironmentScript(
+      String.raw`export PATH="\$PATH:./node_modules/.bin"`,
+    )).toEqual({ PATH: '$PATH:./node_modules/.bin' })
+  })
+
   test.each([
     'export BAD=$(printf hacked)',
     'export BAD=`printf hacked`',
     'export BAD="value $(printf hacked)"',
+    'export PATH="$PATH:./node_modules/.bin"',
+    'export HOME="$HOME/.claude"',
     'export BAD=touch /tmp/nope',
     'export BAD=value; touch /tmp/nope',
     'export BAD=value > /tmp/nope',

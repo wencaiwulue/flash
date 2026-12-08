@@ -867,9 +867,14 @@ export function saveGlobalConfig(
 }
 
 // Cache for global config
-let globalConfigCache: { config: GlobalConfig | null; mtime: number } = {
+let globalConfigCache: {
+  config: GlobalConfig | null
+  mtime: number
+  path: string | null
+} = {
   config: null,
   mtime: 0,
+  path: null,
 }
 
 // Tracking for config file operations (telemetry)
@@ -991,18 +996,22 @@ function removeProjectHistory(
 
 // fs.watchFile poll interval for detecting writes from other instances (ms)
 const CONFIG_FRESHNESS_POLL_MS = 1000
-let freshnessWatcherStarted = false
+let freshnessWatcherFile: string | undefined
+let freshnessWatcherCleanupRegistered = false
 
 // fs.watchFile polls stat on the libuv threadpool and only calls us when mtime
 // changed — a stalled stat never blocks the main thread.
 function startGlobalConfigFreshnessWatcher(): void {
-  if (freshnessWatcherStarted || process.env.NODE_ENV === 'test') return
-  freshnessWatcherStarted = true
+  if (process.env.NODE_ENV === 'test') return
   const file = getGlobalClaudeFile()
+  if (freshnessWatcherFile === file) return
+  if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
+  freshnessWatcherFile = file
   watchFile(
     file,
     { interval: CONFIG_FRESHNESS_POLL_MS, persistent: false },
     curr => {
+      if (file !== getGlobalClaudeFile()) return
       // Our own writes fire this too — the write-through's Date.now()
       // overshoot makes cache.mtime > file mtime, so we skip the re-read.
       // Bun/Node also fire with curr.mtimeMs=0 when the file doesn't exist
@@ -1022,23 +1031,28 @@ function startGlobalConfigFreshnessWatcher(): void {
               ...(parsed as Partial<GlobalConfig>),
             }),
             mtime: curr.mtimeMs,
+            path: file,
           }
           lastReadFileStats = { mtime: curr.mtimeMs, size: curr.size }
         })
         .catch(() => {})
     },
   )
-  registerCleanup(async () => {
-    unwatchFile(file)
-    freshnessWatcherStarted = false
-  })
+  if (!freshnessWatcherCleanupRegistered) {
+    freshnessWatcherCleanupRegistered = true
+    registerCleanup(async () => {
+      if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
+      freshnessWatcherFile = undefined
+      freshnessWatcherCleanupRegistered = false
+    })
+  }
 }
 
 // Write-through: what we just wrote IS the new config. cache.mtime overshoots
 // the file's real mtime (Date.now() is recorded after the write) so the
 // freshness watcher skips re-reading our own write on its next tick.
 function writeThroughGlobalConfigCache(config: GlobalConfig): void {
-  globalConfigCache = { config, mtime: Date.now() }
+  globalConfigCache = { config, mtime: Date.now(), path: getGlobalClaudeFile() }
   lastReadFileStats = null
 }
 
@@ -1050,7 +1064,10 @@ export function getGlobalConfig(): GlobalConfig {
   // Fast path: pure memory read. After startup, this always hits — our own
   // writes go write-through and other instances' writes are picked up by the
   // background freshness watcher (never blocks this path).
-  if (globalConfigCache.config) {
+  if (
+    globalConfigCache.config &&
+    globalConfigCache.path === getGlobalClaudeFile()
+  ) {
     configCacheHits++
     return globalConfigCache.config
   }
@@ -1072,6 +1089,7 @@ export function getGlobalConfig(): GlobalConfig {
     globalConfigCache = {
       config,
       mtime: stats?.mtimeMs ?? Date.now(),
+      path: getGlobalClaudeFile(),
     }
     lastReadFileStats = stats
       ? { mtime: stats.mtimeMs, size: stats.size }
@@ -1938,4 +1956,5 @@ export function _setGlobalConfigCacheForTesting(
 ): void {
   globalConfigCache.config = config
   globalConfigCache.mtime = config ? Date.now() : 0
+  globalConfigCache.path = config ? getGlobalClaudeFile() : null
 }

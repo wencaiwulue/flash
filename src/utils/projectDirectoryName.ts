@@ -18,12 +18,29 @@ export function getProjectDirectoryName(): string | undefined {
   return pinned ? pinnedName : readProjectDirectoryName()
 }
 
+export function isProjectDirectoryNamePinned(): boolean {
+  return pinned
+}
+
 export function pinProjectDirectoryName(): void {
-  pinnedName = readProjectDirectoryName()
+  const next = readProjectDirectoryName()
+  if (pinned) {
+    if (pinnedName !== next) {
+      throw new Error(
+        'CLAUDE_CODE_PROJECT_DIR_NAME changed after startup; restart flash',
+      )
+    }
+    return
+  }
+  pinnedName = next
   pinned = true
 }
 
-export function resetProjectDirectoryNameForTests(): void {
+export function unpinProjectDirectoryName(): void {
   pinned = false
   pinnedName = undefined
+}
+
+export function resetProjectDirectoryNameForTests(): void {
+  unpinProjectDirectoryName()
 }

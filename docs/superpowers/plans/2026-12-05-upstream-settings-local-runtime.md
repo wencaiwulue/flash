@@ -1850,3 +1850,23 @@ git commit -m "Align WP1 local settings runtime with upstream" -m "Co-Authored-B
 ```
 
 若终审后只有 PR body 变化，不创建空提交。
+
+## 独立终审整改台账（2026-12-08）
+
+Reviewer：`a504a80aab57a75c2`。首次真实终审为 2 Critical / 8 Important，后续只读补充发现 1 项 TLS 清理问题。以下为追加整改记录，不删除原发现；状态均为“已实现并本地验证，待同一 reviewer 复审”，不是 approved。
+
+| Finding ID | 原发现 | 整改与红测证据 |
+|---|---|---|
+| WP1-A-R1-C1 | 重叠 SDK query 相互清理并恢复错误 env | 最外层 lease 引用计数，最后 query 才恢复；dist `keeps shared settings alive until the last overlapping query closes` 先无输出后通过 |
+| WP1-A-R2-C2 | 连续 query 复用旧全局配置路径/cache/watchFile | 路径感知 `getGlobalClaudeFile`、globalConfigCache 和 watcher；`wp1GlobalConfigIsolation.test.ts` 先复用 A 后通过 A→B→A |
+| WP1-A-R3-I3 | 信任后 project/local OTEL off 覆盖 launch | launch 同名键在信任前后均屏蔽该例外；测试补 `applyConfigEnvironmentVariables()` 后仍为 `otlp` |
+| WP1-A-R4-I4 | CLI 在 pin 前读取旧全局配置 | 全局路径/cache/watcher 改为按当前路径重载，不再依赖 pin 时清空；与 R2 共用红测 |
+| WP1-A-R5-I5 | SDK 未固定 ConfigHome，settings 可经 HOME 移动存储 | SDK 在 session 解析前 pin，冲突配置 fail-closed；dist `pins the default config home before settings can change HOME` 先写入新位置后通过 |
+| WP1-A-R6-I6 | Windows 大小写变体绕过 launch 保护 | Windows 下规范化保护键；`wp1_existing`/`WP1_EXISTING` 红测后通过 |
+| WP1-A-R7-I7 | 同 mtime/size 的权限失败复用旧脚本，失败快照黏住 | 增加 ctimeMs、失败不缓存和失效代数；chmod 000→600 两方向红测后通过 |
+| WP1-A-R8-I8 | 多 worktree 发现遗漏显式项目名 | 显式项目名直接扫描 projects/<name>；空 JSONL 的真实 discovery 红测后通过 |
+| WP1-A-R9-I9 | PowerShell 接受未转义 `$NAME` | 按上游 ASo 拒绝未转义 `$`/反引号并处理转义；`$PATH`、`$HOME` 与 escaped `$PATH` 红测后通过 |
+| WP1-A-R10-I10 | auto-memory cache 缺完整 override 输入 | resolver 增加 env/settings override；one→two 红测后通过 |
+| WP1-A-R11-I11 | query 清理未恢复全局 TLS/proxy dispatcher | 恢复宿主 env 后清缓存并重建 agent，记录并恢复默认 dispatcher；`wp1ProxyReset.test.ts` 临时撤销修复确认 RED 后恢复通过 |
+
+复审前仍不得修改四个矩阵条目、标 spec approved、推送或更新 PR。

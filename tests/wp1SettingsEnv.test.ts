@@ -32,6 +32,9 @@ mock.module('../src/utils/settings/constants.ts', () => ({
 mock.module('../src/utils/config.ts', () => ({
   getGlobalConfig: () => ({ env: globalEnv }),
 }))
+mock.module('../src/utils/platform.ts', () => ({
+  getPlatform: () => 'windows',
+}))
 mock.module('../src/services/remoteManagedSettings/syncCache.ts', () => ({
   isRemoteManagedSettingsEligible: () => false,
 }))
@@ -53,6 +56,7 @@ const {
 
 const keys = [
   'WP1_EXISTING', 'WP1_DELETE', 'WP1_NEW', 'WP1_UNTOUCHED',
+  'wp1_existing',
   'WP1_SOURCE', 'WP1_PROJECT', 'WP1_UNTRUSTED', 'WP1_EMPTY',
   'WP1_NONSTRING', 'BAD-NAME', 'OTEL_LOGS_EXPORTER',
   'OTEL_METRICS_EXPORTER', 'OTEL_TRACES_EXPORTER',
@@ -180,6 +184,8 @@ describe('settings source rules', () => {
     sources.projectSettings = { env: { OTEL_LOGS_EXPORTER: 'none' } }
     applySafeConfigEnvironmentVariables()
     expect(process.env.OTEL_LOGS_EXPORTER).toBe('otlp')
+    applyConfigEnvironmentVariables()
+    expect(process.env.OTEL_LOGS_EXPORTER).toBe('otlp')
   })
 
   test('honors canonical project < local < flag < managed order after trust', () => {
@@ -215,6 +221,15 @@ describe('settings source rules', () => {
     sources.userSettings = { env: { WP1_EXISTING: 'settings' } }
     applySafeConfigEnvironmentVariables()
     expect(process.env.WP1_EXISTING).toBe('runner')
+  })
+
+  test('protects launch keys from case variants on Windows', () => {
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop'
+    process.env.WP1_EXISTING = 'desktop'
+    sources.userSettings = { env: { wp1_existing: 'settings' } }
+    applySafeConfigEnvironmentVariables()
+    expect(process.env.WP1_EXISTING).toBe('desktop')
+    expect(process.env.wp1_existing).toBeUndefined()
   })
 
   test('filters ignored or invalid entries while preserving user routing and empty strings', () => {

@@ -98,9 +98,9 @@ sessionEnvironment：排序、读取、mtime/size 失效、缓存
 → 运行中变化只记录需重启诊断，不迁移、不切换后端
 ```
 
-launch 环境 > managed > user；project/local 和运行中编辑不能移动配置根目录。原始来源和写回目标必须保留。CLI 在 `init()` 中固定进程级 ConfigHome；Agent SDK 在应用 `options.env` 后、解析 session/transcript 前执行同一来源解析，把 user/managed 解析结果作为 query-owned 环境键，并在 query 清理时恢复，不能把某个 SDK 会话的固定路径泄漏给下一 query。
+launch 环境 > managed > user；project/local 和运行中编辑不能移动配置根目录。原始来源和写回目标必须保留。CLI 在 `init()` 中固定进程级 ConfigHome；Agent SDK 在应用 `options.env` 后、解析 session/transcript 前执行同一来源解析并固定路径。重叠 query 共享最外层环境 lease 和 ConfigHome/项目名 pin；不同配置的并发 query fail-closed，只有最后一条 query 结束时才恢复宿主环境并解除本 lease 创建的 pin。CLI 已有的 pin 不归 SDK lease 释放。
 
-项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由 query-owned 环境和包含 configDir/projectName 的缓存键隔离。
+项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由同一 pin 与包含 configDir/projectName 的缓存键隔离。全局 `.claude.json` 的路径、内容 cache 和 watchFile 以当前真实路径为主键，连续 query 不得复用旧 HOME 的配置；恢复宿主 env 后还要重建 CA/mTLS/proxy agent，并恢复首个自定义 agent 前的 dispatcher。
 
 **项目目录名**
 
@@ -118,14 +118,14 @@ launch 环境 > managed > user；project/local 和运行中编辑不能移动配
 ```text
 启用来源读取
 → 上游忽略清单过滤
-→ launch/Desktop/runner 已设键优先
+→ launch/Desktop/runner 已设键保护；普通 shell 值可被 settings 覆盖
 → managed > flag > user；project/local 在信任后或 print 模式
 → 启动及保存变更后应用
 → 修改写新值；删除恢复启动原值或删除该键
 → 清理相关缓存并重建需要的客户端/agent
 ```
 
-project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，以及 `OTEL_LOG_USER_PROMPTS`、`OTEL_LOG_TOOL_CONTENT`、`OTEL_LOG_TOOL_DETAILS` 的 off 值。这些值可覆盖 user，但不能覆盖 launch、flag 或 managed。
+project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，以及 `OTEL_LOG_USER_PROMPTS`、`OTEL_LOG_TOOL_CONTENT`、`OTEL_LOG_TOOL_DETAILS` 的 off 值。这些值可覆盖 user，但在信任前后都不能覆盖 launch、flag 或 managed。
 
 **CLAUDE_ENV_FILE**
 
@@ -133,21 +133,22 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 父进程文件
 → setup/sessionstart/cwdchanged/filechanged hook 文件
 → 固定顺序读取
-→ mtime/size 检查与缓存
+→ path + mtimeMs + ctimeMs + size 检查与缓存
 → Bash 执行或 PowerShell 变量映射
 → 更新、清空、删除时失效
 ```
 
-读取失败、清空和删除不得沿用旧值。日志只记录路径、键名或行号，不记录变量值。
+读取失败、清空和删除不得沿用旧值。权限变化由 ctimeMs 识别；任何目录/内容读取失败都不写入缓存，恢复后可立即重试。失效代数阻止旧异步读取在清理后重新写回。日志只记录路径、键名、行号或元数据，不记录变量值。
 
 ### 4.3 核心对象生命周期七列表
 
 | 对象 | 创建 | 读取/运行 | 更新 | 失败 | 释放/清理 | 证据 |
 |---|---|---|---|---|---|---|
-| ConfigHome | 启动来源解析后创建 | 所有存储消费者读取 | 仅下次启动重建 | 空/相对/迁移均不切换 | 进程结束 | 路径与迁移测试 |
+| ConfigHome | 启动来源解析后创建 | 所有存储消费者读取 | 仅下次启动重建 | 空/相对/迁移均不切换 | 进程结束或最外层 SDK lease 结束 | 路径与迁移测试 |
+| SDK 环境 lease | 首条 query 初始化 | 重叠同配置 query 共享 | users 增减，最外层保存宿主快照 | 冲突配置 fail-closed | 最后一条 query 恢复 env、pin、agent 和 cache | 重叠/连续 dist 测试 |
 | 项目目录名 | 启动环境读取 | transcript/auto-memory 共用 | 下次启动或明确重建 | 非法值回退默认 | 缓存随输入失效 | 双消费者测试 |
 | settings-owned env 键 | 首次应用时登记 | 当前进程与子进程读取 | 修改/删除时更新或恢复 | 非法项不应用 | 删除时恢复启动原值 | managedEnv 行为测试 |
-| 环境脚本快照 | 父文件+hook 文件读取 | Bash/PowerShell 命令使用 | mtime/size 或 hook 事件失效 | 读取失败不沿用旧值 | 清空/删除/session 清理 | provider/集成测试 |
+| 环境脚本快照 | 父文件+hook 文件读取 | Bash/PowerShell 命令使用 | path/mtimeMs/ctimeMs/size 或 hook 事件失效 | 读取失败不沿用旧值且不缓存失败 | 清空/删除/session 清理，代数阻止旧写回 | provider/权限恢复/集成测试 |
 | PowerShell 变量映射 | 解析受支持 export | 子进程环境注入 | 新快照重建 | 非法行跳过且不执行 | 子进程结束 | 解析与 spawn 测试 |
 | 设置写入事务 | 读取原始来源快照 | clone 后写回 | 成功才替换缓存 | 写失败回滚且缓存不污染 | 文件句柄/锁释放 | 写失败回归测试 |
 
@@ -158,7 +159,7 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 - 保持 object<string,string>，空字符串合法；非字符串项不应用。
 - 变量名使用 shell 安全标识符；非法项记录键名并跳过。
 - 使用上游 Variables ignored in env 精确清单，不以现有 SAFE_ENV_VARS 代替。
-- launch 环境已设键优先；日志不包含值。
+- 普通 user/flag/managed 值可覆盖 shell；Desktop/BYOC runner 的启动键及宿主显式登记键优先，Windows 按大小写不敏感比较。日志不包含值。
 - user/flag/managed 在启动时及保存后应用；project/local 只在信任后或 print 模式应用。
 - 保存变更处理新增、修改、删除和来源优先级变化；删除不能残留旧值。
 - 保留 SSH tunnel、host-managed provider、Desktop spawn-env 保护。
@@ -167,7 +168,7 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 
 - 默认 `~/.claude`，仅接受非空绝对路径并做 NFC 规范化。
 - 通过独立启动预解析支持启动环境和允许的 user/managed 配置；project/local 不得设置。该键虽由启动预解析定向读取，仍必须从普通 settings.env 应用集合排除，不能经 `Object.assign(process.env, …)` 或运行中保存路径生效。
-- 配置根目录用于创建存储后端后固定；运行中检测到不同值时记录不含路径值的需重启警告。
+- 配置根目录用于创建存储后端后固定；运行中检测到不同值时记录不含路径值的需重启警告。SDK 重叠 query 共享最外层 lease，冲突配置 fail-closed，最后一条 query 才清理。
 - 不把变化后的路径交给旧后端，不自动复制历史、插件或凭据。
 
 ### 5.3 `env:CLAUDE_CODE_PROJECT_DIR_NAME`
@@ -176,15 +177,15 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 - 只接受 `[A-Za-z0-9_-]{1,64}`；拒绝 `con/prn/aux/nul/com0–9/lpt0–9`（不区分大小写）。
 - `.`、`..`、斜杠、反斜杠、空白和其他字符均不合法。
 - 无效值使用原工作目录派生名，不报错退出、不创建任意目录。
-- transcript 和 auto-memory 使用同一解析结果；settings.env 永不提供该值。
+- transcript 和 auto-memory 使用同一解析结果；settings.env 永不提供该值。多 worktree 发现直接扫描显式 projects/<name>，auto-memory cache key 包含 env/settings 的完整路径 override。
 
 ### 5.4 `env:CLAUDE_ENV_FILE`
 
 - 父进程文件先读取，hook 文件按 setup → sessionstart → cwdchanged → filechanged 及索引排序。
 - Bash 保持在同一真实 shell 中于每条命令前应用，不破坏现有 cwd/退出码处理。
-- PowerShell 只解析支持的 `export NAME=value` 和常用单双引号形式；命令替换、函数、重定向和任意命令不得执行。
+- PowerShell 只解析支持的 `export NAME=value` 和常用单双引号形式；双引号内未转义的 `$`、反引号、引号、反斜杠和 NUL 均拒绝，转义形式按字面量处理。命令替换、函数、重定向和任意命令不得执行。
 - 不能解析的行记录行号并跳过；缺失文件、读取失败和空文件不产生环境变量。
-- 缓存识别 mtime/size；hook 更新、cwd 清理、清空和删除后不得复用旧脚本。
+- 缓存识别 path/mtimeMs/ctimeMs/size；hook 更新、cwd 清理、清空和删除后不得复用旧脚本。读取失败不缓存，恢复后立即重试。
 
 ### 5.5 通用失败规则
 
@@ -207,7 +208,9 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 
 | 测试文件 | 计划覆盖 |
 |---|---|
-| `tests/wp1ConfigPaths.test.ts` | 绝对路径、启动固定、迁移、项目名白名单/保留名、双消费者同路径 |
+| `tests/wp1ConfigPaths.test.ts` | 绝对路径、启动固定、迁移、项目名白名单/保留名、双消费者同路径、多 worktree 发现、memory override |
+| `tests/wp1GlobalConfigIsolation.test.ts` | 不同 ConfigHome 下全局配置路径、内容与 watcher 所有权 |
+| `tests/wp1ProxyReset.test.ts` | query 代理移除后恢复宿主 dispatcher |
 | `tests/wp1SettingsEnv.test.ts` | 来源、信任、launch 优先、忽略清单、修改/删除/恢复、缓存清理 |
 | `tests/wp1SessionEnvironment.test.ts` | 父文件、hook 顺序、mtime/size、清空/删除和读取失败 |
 | `tests/wp1PowerShellEnv.test.ts` | export 解析、引号、非法行、PowerShell 注入、禁止任意 Bash 执行 |

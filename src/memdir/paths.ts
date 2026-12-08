@@ -238,6 +238,8 @@ export const getAutoMemPath = memoize(
     getProjectRoot(),
     getMemoryBaseDir(),
     getProjectDirectoryName() ?? '',
+    getAutoMemPathOverride() ?? '',
+    getAutoMemPathSetting() ?? '',
   ].join('\0'),
 )
 

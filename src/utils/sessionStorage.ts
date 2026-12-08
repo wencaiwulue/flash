@@ -4016,6 +4016,14 @@ async function getStatOnlyLogsForWorktrees(
   limit?: number,
 ): Promise<LogOption[]> {
   const projectsDir = getProjectsDir()
+  const explicitProjectName = getProjectDirectoryName()
+  if (explicitProjectName) {
+    return getSessionFilesLite(
+      join(projectsDir, explicitProjectName),
+      limit,
+      getOriginalCwd(),
+    )
+  }
 
   if (worktreePaths.length <= 1) {
     const cwd = getOriginalCwd()

@@ -6,12 +6,18 @@ import { getClaudeConfigHomeDir } from './envUtils.js'
 import { errorMessage } from './errors.js'
 import { getPlatform } from './platform.js'
 
-type EnvFileMetadata = { path: string; mtimeMs: number; size: number }
+type EnvFileMetadata = {
+  path: string
+  mtimeMs: number
+  ctimeMs: number
+  size: number
+}
 type SessionEnvSnapshot = {
   script: string | null
   files: EnvFileMetadata[]
 }
 let sessionEnvSnapshot: SessionEnvSnapshot | undefined
+let sessionEnvGeneration = 0
 
 const HOOK_ENV_PRIORITY: Record<string, number> = {
   setup: 0,
@@ -55,6 +61,7 @@ export async function getHookEnvFilePath(
 
 export function invalidateSessionEnvCache(): void {
   logForDebugging('Invalidating session environment cache')
+  sessionEnvGeneration++
   sessionEnvSnapshot = undefined
 }
 
@@ -82,9 +89,14 @@ export async function clearCwdEnvFiles(): Promise<void> {
 async function metadataFor(path: string): Promise<EnvFileMetadata> {
   try {
     const info = await stat(path)
-    return { path, mtimeMs: info.mtimeMs, size: info.size }
+    return {
+      path,
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+      size: info.size,
+    }
   } catch {
-    return { path, mtimeMs: -1, size: -1 }
+    return { path, mtimeMs: -1, ctimeMs: -1, size: -1 }
   }
 }
 
@@ -95,10 +107,14 @@ function sameMetadata(
   return left.length === right.length && left.every((item, index) =>
     item.path === right[index]?.path &&
     item.mtimeMs === right[index]?.mtimeMs &&
+    item.ctimeMs === right[index]?.ctimeMs &&
     item.size === right[index]?.size)
 }
 
-async function listSessionEnvironmentFiles(): Promise<string[]> {
+async function listSessionEnvironmentFiles(): Promise<{
+  paths: string[]
+  complete: boolean
+}> {
   const paths: string[] = []
   if (process.env.CLAUDE_ENV_FILE) paths.push(process.env.CLAUDE_ENV_FILE)
 
@@ -109,7 +125,7 @@ async function listSessionEnvironmentFiles(): Promise<string[]> {
     logForDebugging(
       `Failed to prepare session env directory: ${errorMessage(error)}`,
     )
-    return paths
+    return { paths, complete: false }
   }
 
   try {
@@ -117,16 +133,18 @@ async function listSessionEnvironmentFiles(): Promise<string[]> {
       .filter(file => HOOK_ENV_REGEX.test(file))
       .sort(sortHookEnvFiles)
     paths.push(...files.map(file => join(dir, file)))
+    return { paths, complete: true }
   } catch (error: unknown) {
     logForDebugging(`Failed to list session env hooks: ${errorMessage(error)}`)
+    return { paths, complete: false }
   }
-  return paths
 }
 
 async function readSessionEnvironmentFiles(
   paths: string[],
-): Promise<string | null> {
+): Promise<{ script: string | null; complete: boolean }> {
   const scripts: string[] = []
+  let complete = true
   for (const path of paths) {
     try {
       const content = (await readFile(path, 'utf8')).trim()
@@ -135,32 +153,42 @@ async function readSessionEnvironmentFiles(
         logForDebugging(`Loaded session env file: ${path}`)
       }
     } catch (error: unknown) {
-      // Never retain content from an earlier snapshot after a read failure.
+      complete = false
       logForDebugging(
         `Failed to read session env file ${path}: ${errorMessage(error)}`,
       )
     }
   }
-  return scripts.length > 0 ? scripts.join('\n') : null
-}
-
-async function loadSessionEnvironmentScript(
-  paths: string[],
-  files: EnvFileMetadata[],
-): Promise<SessionEnvSnapshot> {
-  return { script: await readSessionEnvironmentFiles(paths), files }
+  return { script: scripts.length > 0 ? scripts.join('\n') : null, complete }
 }
 
 // Platform-independent so PowerShell can consume a parsed variable mapping.
-// The public Bash script getter below retains its historical Windows guard.
+// Failed reads are returned for this invocation but never cached, allowing a
+// transient permission/I/O failure to recover without another metadata change.
 async function getSessionEnvironmentSnapshot(): Promise<SessionEnvSnapshot> {
-  const paths = await listSessionEnvironmentFiles()
-  const files = await Promise.all(paths.map(metadataFor))
-  if (sessionEnvSnapshot && sameMetadata(sessionEnvSnapshot.files, files)) {
+  const generation = sessionEnvGeneration
+  const listing = await listSessionEnvironmentFiles()
+  const files = await Promise.all(listing.paths.map(metadataFor))
+  if (
+    listing.complete &&
+    sessionEnvSnapshot &&
+    sameMetadata(sessionEnvSnapshot.files, files)
+  ) {
     return sessionEnvSnapshot
   }
-  sessionEnvSnapshot = await loadSessionEnvironmentScript(paths, files)
-  return sessionEnvSnapshot
+
+  const loaded = await readSessionEnvironmentFiles(listing.paths)
+  const snapshot = { script: loaded.script, files }
+  if (
+    generation === sessionEnvGeneration &&
+    listing.complete &&
+    loaded.complete
+  ) {
+    sessionEnvSnapshot = snapshot
+  } else {
+    sessionEnvSnapshot = undefined
+  }
+  return snapshot
 }
 
 export function parseSessionEnvironmentScript(
@@ -184,19 +212,18 @@ export function parseSessionEnvironmentScript(
     if (
       value.startsWith("'") &&
       value.endsWith("'") &&
-      !value.slice(1, -1).includes("'")
+      !value.slice(1, -1).includes("'") &&
+      !value.includes('\0')
     ) {
       result[key] = value.slice(1, -1)
       continue
     }
     if (value.startsWith('"') && value.endsWith('"')) {
       const inner = value.slice(1, -1)
-      if (
-        !inner.includes('`') &&
-        !inner.includes('$(') &&
-        !inner.includes('"')
-      ) {
-        result[key] = inner.replace(/\\(["\\])/g, '$1')
+      // Upstream ASo: unescaped $, backticks, quotes, backslashes, and NUL are
+      // rejected. A backslash can quote shell-significant characters literally.
+      if (/^(?:[^"\\$`\0]|\\[^\0])*$/.test(inner)) {
+        result[key] = inner.replace(/\\(["\\$`])/g, '$1')
         continue
       }
     }

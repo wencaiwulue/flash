@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import {
@@ -15,6 +16,7 @@ import {
 } from '../src/utils/projectDirectoryName.ts'
 import {
   getProjectDir,
+  loadSameRepoMessageLogsProgressive,
   resetProjectForTesting,
 } from '../src/utils/sessionStorage.ts'
 import { getProjectDir as getPortableProjectDir } from '../src/utils/sessionStoragePortable.ts'
@@ -25,6 +27,7 @@ const original = {
   project: process.env.CLAUDE_CODE_PROJECT_DIR_NAME,
   home: process.env.HOME,
   userProfile: process.env.USERPROFILE,
+  memoryOverride: process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE,
 }
 
 afterEach(() => {
@@ -33,6 +36,7 @@ afterEach(() => {
     CLAUDE_CODE_PROJECT_DIR_NAME: original.project,
     HOME: original.home,
     USERPROFILE: original.userProfile,
+    CLAUDE_COWORK_MEMORY_PATH_OVERRIDE: original.memoryOverride,
   })) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -145,6 +149,42 @@ describe('project directory name', () => {
       expect(getAutoMemPath()).toBe(
         join(root, 'projects', 'work', 'memory') + sep,
       )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('discovers an explicitly named project across multiple worktrees', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wp1-discovery-'))
+    const sessionId = randomUUID()
+    try {
+      process.env.CLAUDE_CONFIG_DIR = root
+      process.env.CLAUDE_CODE_PROJECT_DIR_NAME = 'work'
+      pinClaudeConfigHome()
+      pinProjectDirectoryName()
+      mkdirSync(join(root, 'projects', 'work'), { recursive: true })
+      writeFileSync(join(root, 'projects', 'work', `${sessionId}.jsonl`), '')
+      const result = await loadSameRepoMessageLogsProgressive([
+        join(root, 'worktree-a'),
+        join(root, 'worktree-b'),
+      ])
+      expect(result.allStatLogs.map(log => log.sessionId)).toContain(sessionId)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('invalidates auto-memory when its full-path override changes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'wp1-memory-override-'))
+    try {
+      process.env.CLAUDE_CONFIG_DIR = root
+      process.env.CLAUDE_CODE_PROJECT_DIR_NAME = 'work'
+      pinClaudeConfigHome()
+      pinProjectDirectoryName()
+      process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE = join(root, 'one')
+      expect(getAutoMemPath()).toBe(join(root, 'one') + sep)
+      process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE = join(root, 'two')
+      expect(getAutoMemPath()).toBe(join(root, 'two') + sep)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

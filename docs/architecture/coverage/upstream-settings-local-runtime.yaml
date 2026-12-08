@@ -11,6 +11,8 @@ groups:
     summary: ConfigHome/项目名、settings.env 生命周期、环境脚本快照、PowerShell 映射与真实 dist 验收
     files:
       - tests/wp1ConfigPaths.test.ts
+      - tests/wp1GlobalConfigIsolation.test.ts
+      - tests/wp1ProxyReset.test.ts
       - tests/wp1SettingsEnv.test.ts
       - tests/wp1SessionEnvironment.test.ts
       - tests/wp1PowerShellEnv.test.ts

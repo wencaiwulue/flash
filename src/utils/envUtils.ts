@@ -17,13 +17,16 @@ let pinnedConfigHome: string | undefined
 let pinnedConfigHomeSource: ClaudeConfigHomeResolution['source'] | undefined
 let launchConfigHome: string | undefined
 
-function getDefaultConfigHome(): string {
+export function getCurrentHomeDir(): string {
   // Bun caches os.homedir() at process startup. SDK query options can
   // deliberately replace HOME/USERPROFILE later, so honor the scoped value.
-  const home = process.platform === 'win32'
+  return process.platform === 'win32'
     ? process.env.USERPROFILE || homedir()
     : process.env.HOME || homedir()
-  return join(home, '.claude')
+}
+
+function getDefaultConfigHome(): string {
+  return join(getCurrentHomeDir(), '.claude')
 }
 
 export function resolveClaudeConfigHome(
@@ -61,9 +64,11 @@ export const getClaudeConfigHomeDir = memoize(
 )
 
 export function pinClaudeConfigHome(
-  settings: ClaudeConfigHomeSettings = {},
+  settingsOrResolution: ClaudeConfigHomeSettings | ClaudeConfigHomeResolution = {},
 ): void {
-  const resolved = resolveClaudeConfigHome(settings)
+  const resolved = 'path' in settingsOrResolution
+    ? settingsOrResolution
+    : resolveClaudeConfigHome(settingsOrResolution)
   if (pinnedConfigHome !== undefined) {
     if (pinnedConfigHome !== resolved.path) {
       throw new Error('CLAUDE_CONFIG_DIR changed after startup; restart flash')
@@ -74,6 +79,10 @@ export function pinClaudeConfigHome(
   pinnedConfigHomeSource = resolved.source
   launchConfigHome = process.env.CLAUDE_CONFIG_DIR
   getClaudeConfigHomeDir.cache?.clear?.()
+}
+
+export function isClaudeConfigHomePinned(): boolean {
+  return pinnedConfigHome !== undefined
 }
 
 export function hasExplicitClaudeConfigHome(): boolean {
@@ -97,11 +106,15 @@ export function getClaudeConfigHomeRestartWarning(
   return undefined
 }
 
-export function resetClaudeConfigHomeForTests(): void {
+export function unpinClaudeConfigHome(): void {
   pinnedConfigHome = undefined
   pinnedConfigHomeSource = undefined
   launchConfigHome = undefined
   getClaudeConfigHomeDir.cache?.clear?.()
+}
+
+export function resetClaudeConfigHomeForTests(): void {
+  unpinClaudeConfigHome()
 }
 
 export function getTeamsDir(): string {
