@@ -245,7 +245,7 @@ export function pinClaudeConfigHome(
   pinnedConfigHome = resolved.path
   pinnedConfigHomeSource = resolved.source
   launchConfigHome = process.env.CLAUDE_CONFIG_DIR
-  getClaudeConfigHomeDir.cache.clear()
+  getClaudeConfigHomeDir.cache?.clear?.()
 }
 
 export function hasExplicitClaudeConfigHome(): boolean {
@@ -273,7 +273,7 @@ export function resetClaudeConfigHomeForTests(): void {
   pinnedConfigHome = undefined
   pinnedConfigHomeSource = undefined
   launchConfigHome = undefined
-  getClaudeConfigHomeDir.cache.clear()
+  getClaudeConfigHomeDir.cache?.clear?.()
 }
 ```
 

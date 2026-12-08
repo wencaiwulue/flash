@@ -12,6 +12,7 @@ import {
   isEnvTruthy,
 } from '../utils/envUtils.js'
 import { findCanonicalGitRoot } from '../utils/git.js'
+import { getProjectDirectoryName } from '../utils/projectDirectoryName.js'
 import { sanitizePath } from '../utils/path.js'
 import {
   getInitialSettings,
@@ -227,11 +228,17 @@ export const getAutoMemPath = memoize(
       return override
     }
     const projectsDir = join(getMemoryBaseDir(), 'projects')
+    const explicit = getProjectDirectoryName()
+    const projectKey = explicit ?? sanitizePath(getAutoMemBase())
     return (
-      join(projectsDir, sanitizePath(getAutoMemBase()), AUTO_MEM_DIRNAME) + sep
+      join(projectsDir, projectKey, AUTO_MEM_DIRNAME) + sep
     ).normalize('NFC')
   },
-  () => getProjectRoot(),
+  () => [
+    getProjectRoot(),
+    getMemoryBaseDir(),
+    getProjectDirectoryName() ?? '',
+  ].join('\0'),
 )
 
 /**

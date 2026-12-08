@@ -19,13 +19,17 @@ import {
 } from '../services/remoteManagedSettings/index.js'
 import { preconnectAnthropicApi } from '../utils/apiPreconnect.js'
 import { applyExtraCACertsFromConfig } from '../utils/caCertsConfig.js'
+import { getStartupConfigHomeSettings } from '../utils/configHomeSettings.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
 import { enableConfigs, recordFirstStartTime } from '../utils/config.js'
 import { logForDebugging } from '../utils/debug.js'
 import { detectCurrentRepository } from '../utils/detectRepository.js'
 import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
 import { initJetBrainsDetection } from '../utils/envDynamic.js'
-import { isEnvTruthy } from '../utils/envUtils.js'
+import {
+  isEnvTruthy,
+  pinClaudeConfigHome,
+} from '../utils/envUtils.js'
 import { ConfigParseError, errorMessage } from '../utils/errors.js'
 // showInvalidConfigDialog is dynamically imported in the error path to avoid loading React at init
 import {
@@ -45,6 +49,8 @@ import {
 // ~400KB of OpenTelemetry + protobuf modules until telemetry is actually initialized.
 // gRPC exporters (~700KB via @grpc/grpc-js) are further lazy-loaded within instrumentation.ts.
 import { configureGlobalAgents } from '../utils/proxy.js'
+import { pinProjectDirectoryName } from '../utils/projectDirectoryName.js'
+import { resetSettingsCache } from '../utils/settings/settingsCache.js'
 import { isBetaTracingEnabled } from '../utils/telemetry/betaSessionTracing.js'
 import { getTelemetryAttributes } from '../utils/telemetryAttributes.js'
 import { setShellIfWindows } from '../utils/windowsPaths.js'
@@ -71,6 +77,11 @@ export const init = memoize(async (): Promise<void> => {
     // Apply only safe environment variables before trust dialog
     // Full environment variables are applied after trust is established
     const envVarsStart = Date.now()
+    pinClaudeConfigHome(getStartupConfigHomeSettings())
+    pinProjectDirectoryName()
+    // The pre-pass may read the default user file to discover a redirect.
+    // Load all remaining settings from the fixed target directory.
+    resetSettingsCache()
     applySafeConfigEnvironmentVariables()
 
     // Apply NODE_EXTRA_CA_CERTS from settings.json to process.env early,
