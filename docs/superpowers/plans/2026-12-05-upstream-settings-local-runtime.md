@@ -1,6 +1,6 @@
 # WP1-A Settings、配置路径与持久化环境运行时 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 真实实现并对齐 `env`、`CLAUDE_CONFIG_DIR`、`CLAUDE_CODE_PROJECT_DIR_NAME`、`CLAUDE_ENV_FILE`，使 4 条 ignored 配置在真实消费者和失败测试后转 aligned。
 
@@ -42,7 +42,7 @@
 - Produces: `getProjectDirectoryName(): string | undefined`、`pinProjectDirectoryName(): void`、`resetProjectDirectoryNameForTests(): void`。
 - `getProjectDir()`、portable `getProjectDir()` 与 `getAutoMemPath()` 使用同一项目名；CLI 固定后运行中 env 变化不切换路径。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `tests/wp1ConfigPaths.test.ts`：
 
@@ -184,12 +184,12 @@ describe('project directory name', () => {
 })
 ```
 
-- [ ] **Step 2: 观察 RED**
+- [x] **Step 2: 观察 RED**
 
 Run: `bun test tests/wp1ConfigPaths.test.ts`
 Expected: FAIL；新模块/导出不存在，不能用导入拼写错误替代预期功能失败。
 
-- [ ] **Step 3: 实现来源解析、启动固定与项目名生命周期**
+- [x] **Step 3: 实现来源解析、启动固定与项目名生命周期**
 
 在 `envUtils.ts` 顶部引入 `isAbsolute`，并添加完整实现：
 
@@ -402,7 +402,7 @@ applySafeConfigEnvironmentVariables()
 
 加入对应 imports：`getStartupConfigHomeSettings`、`pinClaudeConfigHome`、`pinProjectDirectoryName`、`resetSettingsCache`。现有 CA-cert 调用保持在 settings env 应用之后。
 
-- [ ] **Step 4: 观察 GREEN 与现有路径回归**
+- [x] **Step 4: 观察 GREEN 与现有路径回归**
 
 Run: `bun test tests/wp1ConfigPaths.test.ts tests/agentMemorySnapshot.test.ts tests/sdkSessions.test.ts tests/sdkRewind.test.ts`
 Expected: 全部 PASS、0 fail。
@@ -410,7 +410,7 @@ Expected: 全部 PASS、0 fail。
 Run: `bun run typecheck`
 Expected: exit 0。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/utils/envUtils.ts src/utils/configHomeSettings.ts src/utils/projectDirectoryName.ts src/utils/sessionStorage.ts src/utils/sessionStoragePortable.ts src/memdir/paths.ts src/entrypoints/init.ts tests/wp1ConfigPaths.test.ts
@@ -432,7 +432,7 @@ git commit -m "Pin config home and validate project directory names" -m "Co-Auth
 - Produces: `SETTINGS_NEVER_READ_ENV_VARS`、`isSettingsEnvVarIgnored(key, value, source)`。
 - 保留 SSH/Desktop/host-managed 过滤；普通 shell 原值用于删除恢复，不被当作全局 launch 保护。
 
-- [ ] **Step 1: 写真实消费者失败测试**
+- [x] **Step 1: 写真实消费者失败测试**
 
 创建 `tests/wp1SettingsEnv.test.ts`。模块 mock 只替代设置来源和外部代理/证书副作用；被测环境合并、过滤与恢复均运行真实生产代码：
 
@@ -687,12 +687,12 @@ describe('settings source rules', () => {
 })
 ```
 
-- [ ] **Step 2: 观察 RED**
+- [x] **Step 2: 观察 RED**
 
 Run: `bun test tests/wp1SettingsEnv.test.ts`
 Expected: FAIL；新 helper/重置接口不存在，且当前实现仍使用 SAFE_ENV_VARS 且没有删除恢复。
 
-- [ ] **Step 3: 写入精确的全文件与 launch-only 忽略规则**
+- [x] **Step 3: 写入精确的全文件与 launch-only 忽略规则**
 
 已复核精确二进制 SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`。通用消费者是 `ebn() = U.has(...) || K(...)`；`Vl` 属于未验证 managed 投影，本任务不得使用它。下面展开 `U/K` 的 `Oit/zfe/Ue/me/ve/Pe/XUe`，并保留值与来源条件；`CLAUDE_CONFIG_DIR` 是本实现启动固定所需的额外普通应用禁区，仍由 Task 1 的独立预解析读取：
 
@@ -864,7 +864,7 @@ export function isValidSettingsEnvVarName(key: string): boolean {
 
 user settings 的 `ANTHROPIC_BASE_URL` 正向断言位于 Step 1 的最后一个测试；它只更新 mock 进程环境，不发起网络请求。
 
-- [ ] **Step 4: 实现来源合并、launch 保护与删除恢复**
+- [x] **Step 4: 实现来源合并、launch 保护与删除恢复**
 
 在 `managedEnv.ts` 增加状态与 helper：
 
@@ -1037,7 +1037,7 @@ export function applyConfigEnvironmentVariables(): void {
 
 SDK/headless 的接线及真实 dist 红测放在 Task 5；本任务不提前写该生产代码。
 
-- [ ] **Step 5: 观察 GREEN 与现有保护回归**
+- [x] **Step 5: 观察 GREEN 与现有保护回归**
 
 Run: `bun test tests/wp1SettingsEnv.test.ts tests/sshAuthProxy.test.ts tests/b2ThemeNotifSettings.test.ts`
 Expected: 全部 PASS、0 fail。
@@ -1045,7 +1045,7 @@ Expected: 全部 PASS、0 fail。
 Run: `bun run typecheck`
 Expected: exit 0。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/utils/managedEnv.ts src/utils/managedEnvConstants.ts tests/wp1SettingsEnv.test.ts
@@ -1063,7 +1063,7 @@ git commit -m "Apply and restore effective settings environment" -m "Co-Authored
 - `getSessionEnvironmentScript()` 继续仅供 Bash 使用。
 - 缓存签名包含文件路径、mtimeMs、size；清空、删除、目录读取失败和内容读取失败均不沿用旧值。
 
-- [ ] **Step 1: 写缓存失败测试**
+- [x] **Step 1: 写缓存失败测试**
 
 创建 `tests/wp1SessionEnvironment.test.ts`：
 
@@ -1190,12 +1190,12 @@ describe('session environment cache', () => {
 })
 ```
 
-- [ ] **Step 2: 观察 RED**
+- [x] **Step 2: 观察 RED**
 
 Run: `bun test tests/wp1SessionEnvironment.test.ts`
 Expected: 当前永久缓存至少使修改、清空、删除或读取失败用例 FAIL。
 
-- [ ] **Step 3: 实现元数据签名与平台无关快照**
+- [x] **Step 3: 实现元数据签名与平台无关快照**
 
 在 `sessionEnvironment.ts` 的 `fs/promises` import 中加入 `stat`，并实现：
 
@@ -1293,7 +1293,7 @@ return snapshot.script
 
 `loadSessionEnvironmentScript()` 与 `getSessionEnvironmentSnapshot()` 都没有平台判断；Task 4 将复用后者。不要在 Task 3 提前添加解析器。
 
-- [ ] **Step 4: 观察 GREEN**
+- [x] **Step 4: 观察 GREEN**
 
 Run: `bun test tests/wp1SessionEnvironment.test.ts tests/b1HookTriggers.test.ts tests/headlessHooks.test.ts`
 Expected: 全部 PASS、0 fail。
@@ -1301,7 +1301,7 @@ Expected: 全部 PASS、0 fail。
 Run: `bun run typecheck`
 Expected: exit 0。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/utils/sessionEnvironment.ts tests/wp1SessionEnvironment.test.ts
@@ -1320,7 +1320,7 @@ git commit -m "Invalidate persisted environment scripts on file changes" -m "Co-
 - Produces: `getSessionEnvironmentVariables(): Promise<Record<string, string>>`，直接读取平台无关 snapshot。
 - PowerShell 顺序固定：持久化变量 → `/env` 显式变量 → sandbox TMPDIR 保护。
 
-- [ ] **Step 1: 写解析和真实 provider 失败测试**
+- [x] **Step 1: 写解析和真实 provider 失败测试**
 
 创建 `tests/wp1PowerShellEnv.test.ts`：
 
@@ -1445,12 +1445,12 @@ export DOUBLE="three words"
 })
 ```
 
-- [ ] **Step 2: 观察 RED**
+- [x] **Step 2: 观察 RED**
 
 Run: `bun test tests/wp1PowerShellEnv.test.ts`
 Expected: FAIL；解析器/变量入口不存在，PowerShell 尚未读取持久化映射。
 
-- [ ] **Step 3: 实现安全解析器与平台无关变量入口**
+- [x] **Step 3: 实现安全解析器与平台无关变量入口**
 
 在 `sessionEnvironment.ts` 添加：
 
@@ -1524,7 +1524,7 @@ async getEnvironmentOverrides(): Promise<Record<string, string>> {
 
 保留接口声明中的 `command: string` 参数兼容；实现方法省略未使用参数仍满足 TypeScript 函数类型。Bash provider 继续在真实 shell 中执行脚本，本任务不改成变量映射。
 
-- [ ] **Step 4: 观察 GREEN 与 hook 回归**
+- [x] **Step 4: 观察 GREEN 与 hook 回归**
 
 Run: `bun test tests/wp1PowerShellEnv.test.ts tests/wp1SessionEnvironment.test.ts tests/b1HookTriggers.test.ts tests/headlessHooks.test.ts`
 Expected: 全部 PASS、0 fail。
@@ -1532,7 +1532,7 @@ Expected: 全部 PASS、0 fail。
 Run: `bun run typecheck`
 Expected: exit 0。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/utils/sessionEnvironment.ts src/utils/shell/powershellProvider.ts tests/wp1PowerShellEnv.test.ts
@@ -1550,7 +1550,7 @@ git commit -m "Propagate persisted variables to PowerShell safely" -m "Co-Author
 - 使用现有 `createSdkHarness()`、mock Anthropic、真实 dist SDK 和隔离目录。
 - 验证 user settings 的 ConfigHome 重定向、项目目录名真实 transcript、settings.env 与 CLAUDE_ENV_FILE 进入真实 Bash 工具结果。
 
-- [ ] **Step 1: 写 dist 集成测试**
+- [x] **Step 1: 写 dist 集成测试**
 
 创建文件：
 
@@ -1698,7 +1698,7 @@ describe('WP1 dist local runtime', () => {
 })
 ```
 
-- [ ] **Step 2: 构建并观察 RED**
+- [x] **Step 2: 构建并观察 RED**
 
 Run: `bun run build`
 Expected: exit 0。
@@ -1706,7 +1706,7 @@ Expected: exit 0。
 Run: `bun test tests/integration/config-acceptance/wp1-local-runtime.test.ts`
 Expected: user-settings ConfigHome 与 settings.env 两个测试 FAIL；当前 `sdkQuery` 未做预解析，也未应用 settings.env。已有 CLAUDE_ENV_FILE 测试应 PASS。若失败原因只是测试 API 拼写，先修正测试并重新观察真实功能 RED。
 
-- [ ] **Step 3: 实现 SDK query 级 ConfigHome 与 settings.env 接线**
+- [x] **Step 3: 实现 SDK query 级 ConfigHome 与 settings.env 接线**
 
 在 `sdkQuery.ts` 导入：
 
@@ -1765,7 +1765,7 @@ applyConfigEnvironmentVariables()
 
 普通 settings.env 过滤器不会再次移动 ConfigHome。`restoreEnv()` 已注册到现有初始化失败、正常结束、`return()`、`close()` 和 abort 清理路径，不新增平行清理机制。
 
-- [ ] **Step 4: 观察 GREEN 与 SDK 回归**
+- [x] **Step 4: 观察 GREEN 与 SDK 回归**
 
 Run: `bun run build`
 Expected: exit 0。
@@ -1779,7 +1779,7 @@ Expected: exit 0，无 Failed test files；特别检查连续 query 和 continue
 Run: `bun run typecheck`
 Expected: exit 0。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/utils/sdkQuery.ts tests/integration/config-acceptance/wp1-local-runtime.test.ts
@@ -1801,11 +1801,11 @@ git commit -m "Verify WP1 runtime behavior through dist" -m "Co-Authored-By: Kim
 - 只有前五个任务及独立评审通过后才允许 aligned。
 - 原始 `implementation-roadmap.origin.json` 不变。
 
-- [ ] **Step 1: 更新 coverage 和设计状态**
+- [x] **Step 1: 更新 coverage 和设计状态**
 
 将实际产生的五个测试文件加入 coverage groups。用户已审阅 spec 后，把 spec、manifest、coverage 和 INDEX 中该子系统状态改为 approved；若本轮实施导致 spec 语义变化，先重新取得用户审阅，不自行标 approved。
 
-- [ ] **Step 2: 逐项更新矩阵**
+- [x] **Step 2: 逐项更新矩阵**
 
 对且仅对以下 ID 更新：
 
@@ -1821,7 +1821,7 @@ git commit -m "Verify WP1 runtime behavior through dist" -m "Co-Authored-By: Kim
 Run: `bun scripts/checkUpstreamConfigImplementationRoadmap.ts --write`
 Expected: 重新生成路线图并保持原始 620 ID；origin JSON 不发生任何 diff。
 
-- [ ] **Step 3: 最终质量门**
+- [x] **Step 3: 最终质量门**
 
 ```bash
 bun scripts/checkUpstreamConfigCompatibility.ts --mode final
@@ -1836,13 +1836,13 @@ bun scripts/check-design-docs.ts
 
 Expected: 全部 exit 0；矩阵为 97 aligned / 616 ignored / 8 blocked / 10 excluded；final 和 roadmap 均 0 diagnostics；无新增无原因 skip。测试以进程退出码和无 `Failed test files` 为准，不只看最后一个文件的 pass 数。
 
-- [ ] **Step 4: 独立终审与 PR 正文**
+- [x] **Step 4: 独立终审与 PR 正文**
 
 独立 reviewer 检查四项真实消费者、安全边界、失败路径、测试有效性和矩阵证据。Critical/Important 修复后复审。计划评审代理本轮曾因 API 400 未启动，不能记作已完成；代码终审必须取得真实 reviewer 结果。
 
 PR #17 body 增加 WP1-A 四项 aligned 与实际命令结果；Cloud/Desktop/真实账号仍不得写成通过。不合并 PR。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add fixtures/upstream-config/2.1.311/compatibility.yaml fixtures/upstream-config/2.1.311/implementation-roadmap.yaml docs/architecture/coverage/upstream-settings-local-runtime.yaml docs/architecture/coverage/manifest.yaml docs/architecture/INDEX.md docs/superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
@@ -1925,3 +1925,10 @@ Reviewer：`a504a80aab57a75c2`。首次真实终审为 2 Critical / 8 Important�
 | Finding ID | 复审发现 | 整改与验证 |
 |---|---|---|
 | WP1-A-R34 | Axios baseline 整对象刷新会把未改变的 query-owned 字段复制到宿主 | baseline 改为逐键更新；真实 `releaseSettingsEnvironment()` 路径验证 proxy=P0、httpAgent=A0、httpsAgent=H1，而不是恢复成 query 配置。决策表同步补 cleanup/network 证据行 |
+
+## 最终结论（2026-12-08）
+
+- 独立 reviewer `a504a80aab57a75c2` 对 R32 给出通过结论，WP1 范围无 Critical/Important 遗留；spec 已获用户批准并转 approved。
+- 四个条目已转 aligned，矩阵为 97 aligned / 616 ignored / 8 blocked / 10 excluded；原始 620-ID roadmap origin 未改变。
+- 全量单测、build、typecheck、SDK 6 文件、config-acceptance 9 文件、WP1 dist 7/7、final/roadmap/design gate 均通过。
+- 首次远端 CI 在 `51d22a6c` 因旧测试硬编码 620 个当前 ignored 失败；修正为 616 ignored / 97 aligned 后，`01de969f` 在 [CI run 48014201030](https://github.com/wencaiwulue/flash/actions/runs/48014201030) 通过。PR #17 保持 Ready、未合并。
