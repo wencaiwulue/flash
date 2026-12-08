@@ -163,6 +163,56 @@ async function getSessionEnvironmentSnapshot(): Promise<SessionEnvSnapshot> {
   return sessionEnvSnapshot
 }
 
+export function parseSessionEnvironmentScript(
+  script: string,
+): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [index, line] of script.split(/\r?\n/).entries()) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const match = /^export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(trimmed)
+    if (!match) {
+      logForDebugging(`Skipping unsupported session env line ${index + 1}`)
+      continue
+    }
+    const key = match[1]!
+    const value = match[2]!.trim()
+    if (value === '' || /^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
+      result[key] = value
+      continue
+    }
+    if (
+      value.startsWith("'") &&
+      value.endsWith("'") &&
+      !value.slice(1, -1).includes("'")
+    ) {
+      result[key] = value.slice(1, -1)
+      continue
+    }
+    if (value.startsWith('"') && value.endsWith('"')) {
+      const inner = value.slice(1, -1)
+      if (
+        !inner.includes('`') &&
+        !inner.includes('$(') &&
+        !inner.includes('"')
+      ) {
+        result[key] = inner.replace(/\\(["\\])/g, '$1')
+        continue
+      }
+    }
+    logForDebugging(`Skipping unsafe session env line ${index + 1}`)
+  }
+  return result
+}
+
+export async function getSessionEnvironmentVariables(): Promise<
+  Record<string, string>
+> {
+  // Bypass the Bash-on-native-Windows guard in getSessionEnvironmentScript().
+  const snapshot = await getSessionEnvironmentSnapshot()
+  return parseSessionEnvironmentScript(snapshot.script ?? '')
+}
+
 export async function getSessionEnvironmentScript(): Promise<string | null> {
   if (getPlatform() === 'windows') {
     logForDebugging('Session environment script not supported on native Windows')

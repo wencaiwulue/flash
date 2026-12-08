@@ -1,6 +1,7 @@
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { join as posixJoin } from 'path/posix'
+import { getSessionEnvironmentVariables } from '../sessionEnvironment.js'
 import { getSessionEnvVars } from '../sessionEnvVars.js'
 import type { ShellProvider } from './shellProvider.js'
 
@@ -101,14 +102,13 @@ export function createPowerShellProvider(shellPath: string): ShellProvider {
     },
 
     async getEnvironmentOverrides(): Promise<Record<string, string>> {
-      const env: Record<string, string> = {}
+      const env = await getSessionEnvironmentVariables()
       // Apply session env vars set via /env (child processes only, not
       // the REPL). Without this, `/env PATH=...` affects Bash tool
       // commands but not PowerShell — so PyCharm users with a stripped
       // PATH can't self-rescue.
-      // Ordering: session vars FIRST so the sandbox TMPDIR below can't be
-      // overridden by `/env TMPDIR=...`. bashProvider.ts has these in the
-      // opposite order (pre-existing), but sandbox isolation should win.
+      // Ordering: persisted script → /env → sandbox, so sandbox isolation
+      // always wins over either settings mechanism.
       for (const [key, value] of getSessionEnvVars()) {
         env[key] = value
       }
