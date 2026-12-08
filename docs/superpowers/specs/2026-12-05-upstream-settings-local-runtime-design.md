@@ -3,7 +3,7 @@ id: upstream-settings-local-runtime
 batch: 2
 title: WP1-A：Settings、配置路径与持久化环境运行时
 date: 2026-12-05
-status: draft
+status: approved
 ---
 
 # WP1-A：Settings、配置路径与持久化环境运行时

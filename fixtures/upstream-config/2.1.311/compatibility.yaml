@@ -2854,36 +2854,48 @@ entries:
       sourceAnchor: null
     ownerBatch: final
   - id: setting:env
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-08
+      baseline: 2.1.311
+    spec: upstream-settings-local-runtime
+    implementation:
+      - src/utils/managedEnv.ts
+      - src/utils/managedEnvConstants.ts
+      - src/utils/sdkQuery.ts
+      - src/utils/cleanupRegistry.ts
+      - src/utils/proxy.ts
+    tests:
+      - tests/wp1SettingsEnv.test.ts
+      - tests/wp1ProxyReset.test.ts
+      - tests/wp1CleanupRegistry.test.ts
+      - tests/integration/config-acceptance/wp1-local-runtime.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
     dimensions:
       path:
         status: aligned
-        evidence: generated schema diff
+        evidence: "settings/types.ts env 使用 EnvironmentVariablesSchema optional；managedEnv 只消费启用来源的 env object"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "object<string,string>；空字符串合法，非法变量名及非字符串项记录键名并跳过"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "unset 不注入变量；删除后恢复启动原值，外部后续写入不被误恢复"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "global/user/project/local/flag/managed 按启用状态读取；未信任 project/local 仅 OTEL off 例外，精确全文件/launch-only 忽略规则"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "user < project < local < flag < managed；普通 settings 可覆盖 shell，Desktop/BYOC 与 OTEL off 的 launch 保护生效"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "启动/保存后应用新增修改删除；SDK 栈式 lease 恢复宿主 env、cleanup、Axios/undici 状态；15 项 settings 测试及 dist 通过"
+    notes: "WP1-A 独立代码终审 0 Critical/Important；spec 已获用户批准"
+    exclusion: null
     ownerBatch: final
   - id: setting:externalEditorContext
     status: ignored-by-design
@@ -18352,36 +18364,46 @@ entries:
       sourceAnchor: null
     ownerBatch: final
   - id: env:CLAUDE_CODE_PROJECT_DIR_NAME
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-08
+      baseline: 2.1.311
+    spec: upstream-settings-local-runtime
+    implementation:
+      - src/utils/projectDirectoryName.ts
+      - src/utils/sessionStorage.ts
+      - src/utils/sessionStoragePortable.ts
+      - src/memdir/paths.ts
+      - src/utils/sdkQuery.ts
+    tests:
+      - tests/wp1ConfigPaths.test.ts
+      - tests/integration/config-acceptance/wp1-local-runtime.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "显式 ConfigHome 下 transcript、portable storage 与 auto-memory 共用 projects/<name>"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "仅 [A-Za-z0-9_-]{1,64}；拒绝路径分隔符、点、空白及 con/prn/aux/nul/com0-9/lpt0-9"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "未设置或非法值回退到工作目录 sanitizePath 派生名，不报错退出、不创建任意目录"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "仅启动环境且必须同时显式设置 CLAUDE_CONFIG_DIR；settings.env 永不提供该值"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "合法显式名称覆盖派生名；无显式 ConfigHome 时忽略，非法值不覆盖默认"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "CLI/SDK pin 项目名，多 worktree discovery 直接扫描 projects/<name>，auto-memory override 与 HOME 均纳入缓存身份"
+    notes: "白名单、保留名、双消费者、真实 dist transcript、多 worktree discovery 与 memory override 测试通过"
+    exclusion: null
     ownerBatch: final
   - id: env:CLAUDE_CODE_PROMPT_CACHE_TTL
     status: ignored-by-design
@@ -20661,36 +20683,49 @@ entries:
       sourceAnchor: null
     ownerBatch: 1
   - id: env:CLAUDE_CONFIG_DIR
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-08
+      baseline: 2.1.311
+    spec: upstream-settings-local-runtime
+    implementation:
+      - src/utils/envUtils.ts
+      - src/utils/configHomeSettings.ts
+      - src/entrypoints/init.ts
+      - src/utils/sdkQuery.ts
+      - src/utils/env.ts
+      - src/utils/config.ts
+    tests:
+      - tests/wp1ConfigPaths.test.ts
+      - tests/wp1GlobalConfigIsolation.test.ts
+      - tests/wp1GlobalConfigWatcherRace.test.ts
+      - tests/integration/config-acceptance/wp1-local-runtime.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "独立启动预解析定向读取 CLAUDE_CONFIG_DIR；普通 settings.env 不再迁移 ConfigHome"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "非空绝对路径，NFC 规范化；空值和相对路径 fail-closed"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "默认 ~/.claude；Bun 下优先当前 HOME/USERPROFILE，隔离测试不会读真实 HOME"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "仅 launch、enabled user 与 managed 启动配置；project/local 和运行中编辑不能提供或移动配置根目录"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "launch > managed > user；非法高优先级值不降级；运行中变化仅记录重启警告"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "CLI 先 pin 再验证目标配置；SDK 栈式 pin/lease；全局路径/cache/watcher 按真实路径与 OAuth suffix 隔离"
+    notes: "配置重定向、默认 pin、OAuth suffix、legacy 切换、非法目标与 watcher 竞态均有真实测试"
+    exclusion: null
     ownerBatch: final
   - id: env:CLAUDE_EFFORT
     status: ignored-by-design
@@ -20821,36 +20856,45 @@ entries:
       sourceAnchor: null
     ownerBatch: final
   - id: env:CLAUDE_ENV_FILE
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-08
+      baseline: 2.1.311
+    spec: upstream-settings-local-runtime
+    implementation:
+      - src/utils/sessionEnvironment.ts
+      - src/utils/shell/bashProvider.ts
+      - src/utils/shell/powershellProvider.ts
+    tests:
+      - tests/wp1SessionEnvironment.test.ts
+      - tests/wp1PowerShellEnv.test.ts
+      - tests/integration/config-acceptance/wp1-local-runtime.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "父进程 CLAUDE_ENV_FILE 与 ConfigHome/session-env/<session-id>/ 下 hook 文件"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "Bash 使用持久化脚本；PowerShell 仅接受安全 export 映射和单双引号，未转义 $/反引号拒绝"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "未设置、缺失文件或空文件返回 null，不注入变量"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "父文件优先，hook 按 setup/sessionstart/cwdchanged/filechanged 与数字索引稳定排序"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "Bash 保持脚本顺序；PowerShell 为 persisted variables → /env 显式变量 → sandbox TMPDIR 保护"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "path/mtimeMs/ctimeMs/size 快照与失效代数；失败不缓存、可恢复，清空删除不沿用旧值；真实 Bash dist 通过"
+    notes: "PowerShell 不执行任意 Bash、命令替换或重定向；权限失败恢复、缓存排序与 dist 环境传播均有测试"
+    exclusion: null
     ownerBatch: final
   - id: env:CLAUDE_JOB_DIR
     status: ignored-by-design

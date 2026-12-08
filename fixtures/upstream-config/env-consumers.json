@@ -162,6 +162,48 @@
         "file": "src/services/api/claude.ts",
         "purpose": "claude.ts:395 isEnvTruthy(process.env.ENABLE_PROMPT_CACHING_1H_BEDROCK) enables 1h prompt caching on Bedrock (deprecated; superseded by ENABLE_PROMPT_CACHING_1H)"
       }
+    ],
+    "CLAUDE_CODE_PROJECT_DIR_NAME": [
+      {
+        "file": "src/utils/projectDirectoryName.ts",
+        "purpose": "validates the explicit project directory name and pins it for CLI/SDK runtimes"
+      },
+      {
+        "file": "src/utils/sessionStorage.ts",
+        "purpose": "getProjectDir() stores transcripts under projects/<validated-name> and multi-worktree discovery scans it"
+      },
+      {
+        "file": "src/memdir/paths.ts",
+        "purpose": "getAutoMemPath() shares the same projects/<validated-name>/memory path"
+      }
+    ],
+    "CLAUDE_CONFIG_DIR": [
+      {
+        "file": "src/utils/envUtils.ts",
+        "purpose": "resolves and pins the absolute NFC ConfigHome for storage consumers"
+      },
+      {
+        "file": "src/utils/configHomeSettings.ts",
+        "purpose": "reads only enabled user/managed startup ConfigHome candidates"
+      },
+      {
+        "file": "src/utils/sdkQuery.ts",
+        "purpose": "applies and restores the query-scoped ConfigHome through the environment lease"
+      }
+    ],
+    "CLAUDE_ENV_FILE": [
+      {
+        "file": "src/utils/sessionEnvironment.ts",
+        "purpose": "loads parent/hook environment files with metadata invalidation and safe PowerShell mappings"
+      },
+      {
+        "file": "src/utils/shell/bashProvider.ts",
+        "purpose": "applies the persisted script in the same real shell before each command"
+      },
+      {
+        "file": "src/utils/shell/powershellProvider.ts",
+        "purpose": "injects safe persisted variables before /env and sandbox overrides"
+      }
     ]
   }
 }

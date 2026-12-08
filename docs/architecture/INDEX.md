@@ -39,7 +39,7 @@
 | `upstream-config-task-2-multi-baseline` | 3 | approved | [Task 2：多基线迁移与完整性门禁设计](../superpowers/specs/2026-11-18-upstream-config-task-2-multi-baseline-design.md) | [coverage](coverage/upstream-config-task-2-multi-baseline.yaml) |
 | `upstream-config-b1-hooks-env` | 1 | draft | [B1：Hooks 与 subagent 环境变量对齐设计](../superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md) | [coverage](coverage/upstream-config-b1-hooks-env.yaml) |
 | `upstream-config-b2-local-core-ui` | 2 | draft | [B2：本地核心与界面对齐设计](../superpowers/specs/2026-11-19-upstream-config-b2-local-core-ui-design.md) | [coverage](coverage/upstream-config-b2-local-core-ui.yaml) |
-| `upstream-settings-local-runtime` | 2 | draft | [WP1-A：Settings、配置路径与持久化环境运行时](../superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md) | [coverage](coverage/upstream-settings-local-runtime.yaml) |
+| `upstream-settings-local-runtime` | 2 | approved | [WP1-A：Settings、配置路径与持久化环境运行时](../superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md) | [coverage](coverage/upstream-settings-local-runtime.yaml) |
 | `upstream-config-b3-security-filesystem` | 3 | draft | [B3：安全与文件系统对齐设计](../superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md) | [coverage](coverage/upstream-config-b3-security-filesystem.yaml) |
 | `upstream-config-b4-integration-managed` | 4 | draft | [B4：集成与托管对齐设计](../superpowers/specs/2026-11-16-upstream-config-b4-integration-managed-design.md) | [coverage](coverage/upstream-config-b4-integration-managed.yaml) |
 | `upstream-config-b5-independent-features` | 5 | draft | [B5：独立功能子项目对齐设计](../superpowers/specs/2026-11-16-upstream-config-b5-independent-features-design.md) | [coverage](coverage/upstream-config-b5-independent-features.yaml) |
