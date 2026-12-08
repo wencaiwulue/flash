@@ -379,6 +379,11 @@ specs:
     coverage: docs/architecture/coverage/upstream-settings-local-runtime.yaml
     batch: 2
     status: approved
+  - id: upstream-settings-managed-parents
+    spec: docs/superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
+    coverage: docs/architecture/coverage/upstream-settings-managed-parents.yaml
+    batch: 2
+    status: draft
   - id: upstream-config-b3-security-filesystem
     spec: docs/superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md
     coverage: docs/architecture/coverage/upstream-config-b3-security-filesystem.yaml

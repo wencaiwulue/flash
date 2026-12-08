@@ -1,0 +1,7 @@
+schema_version: 1
+spec_id: upstream-settings-managed-parents
+spec: ../../superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
+status: draft
+# 本 spec 只登记新增测试归属；运行时代码继续由 settings、permissions、
+# sdk-query-sessions 等既有 coverage 主责，避免重复拥有生产文件。
+groups: []
