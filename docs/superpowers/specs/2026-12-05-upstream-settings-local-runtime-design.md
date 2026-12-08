@@ -106,7 +106,9 @@ launch 环境 > managed > user；project/local 和运行中编辑不能移动配
 
 Agent SDK 在应用 `options.env` 后、解析 session/transcript 前固定 ConfigHome 和项目名。重叠 query 使用栈式环境所有权：cwd、settingSources、ConfigHome/OAuth/HOME 等配置作用域键必须一致；运行中的环境不可被替换。尚未执行的新 query 可接管不同的非配置 env，关闭当前所有者时恢复上一所有者的 env/settings；非当前所有者关闭不得回滚他人现场。最后一条 query 才恢复宿主快照并解除本 lease 创建的 pin，CLI 已有 pin 不归 SDK lease 释放。
 
-项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由同一 pin 与包含 configDir/projectName 的缓存键隔离。全局 `.claude.json` 的路径、内容 cache 和 watchFile 以当前真实路径和 OAuth suffix 为主键；默认 ConfigHome 的全局文件仍位于 `$HOME/.claude.json`，不能嵌套为 `$HOME/.claude/.claude.json`。cache hit 也确保 watcher 运行，重定向文件必须重新验证。恢复宿主 env 后重建 CA/mTLS/proxy agent，并恢复 lease 记录的宿主 axios defaults 与 undici dispatcher，不能用进程级旧默认值覆盖后续宿主状态。
+项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由同一 pin 与包含 configDir/projectName 的缓存键隔离。全局 `.claude.json` 的路径、内容 cache 和 watchFile 以当前真实路径和 OAuth suffix 为主键；默认 ConfigHome 的全局文件仍位于 `$HOME/.claude.json`，不能嵌套为 `$HOME/.claude/.claude.json`。cache hit 也确保 watcher 运行，重定向文件必须重新验证。watcher 使用进程共享 cleanup scope，任何单条 query 都不能停止它；只有进程级 shutdown 清理。scoped handler 只有成功后才移除，失败可重试。
+
+恢复宿主 env 后重建 CA/mTLS/proxy agent，并恢复 lease 记录的宿主 axios defaults 与 undici dispatcher；若宿主在 lease 中主动替换，只有当前值仍属于本模块时才恢复，且后续重配必须刷新 baseline，不能用旧快照覆盖新宿主状态。
 
 **项目目录名**
 
@@ -216,6 +218,7 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 |---|---|
 | `tests/wp1ConfigPaths.test.ts` | 绝对路径、启动固定、迁移、项目名白名单/保留名、双消费者同路径、多 worktree 发现、memory override |
 | `tests/wp1GlobalConfigIsolation.test.ts` | 不同 ConfigHome 下全局配置路径、OAuth suffix、legacy 切换、非法文件与 watcher 所有权 |
+| `tests/wp1CleanupRegistry.test.ts` | scoped handler 仅成功后移除、失败重试，进程共享 watcher 不受 query cleanup 影响 |
 | `tests/wp1GlobalConfigWatcherRace.test.ts` | 延迟 watcher 读取在 A→B 后完成时丢弃旧快照 |
 | `tests/wp1ProxyReset.test.ts` | query 代理移除后恢复宿主 dispatcher |
 | `tests/wp1SettingsEnv.test.ts` | 来源、信任、launch 优先、忽略清单、修改/删除/恢复、缓存清理 |

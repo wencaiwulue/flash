@@ -13,7 +13,7 @@ import type {
   ReferralEligibilityResponse,
 } from '../services/oauth/types.js'
 import { getCwd } from '../utils/cwd.js'
-import { registerCleanup } from './cleanupRegistry.js'
+import { registerCleanup, runWithCleanupScope } from './cleanupRegistry.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getGlobalClaudeFile } from './env.js'
@@ -998,6 +998,9 @@ function removeProjectHistory(
 const CONFIG_FRESHNESS_POLL_MS = 1000
 let freshnessWatcherFile: string | undefined
 let freshnessWatcherCleanupRegistered = false
+const GLOBAL_CONFIG_WATCHER_CLEANUP_SCOPE = Symbol(
+  'global-config-watcher-cleanup',
+)
 
 function stopGlobalConfigFreshnessWatcher(): void {
   if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
@@ -1061,10 +1064,12 @@ function startGlobalConfigFreshnessWatcher(
   )
   if (!freshnessWatcherCleanupRegistered) {
     freshnessWatcherCleanupRegistered = true
-    registerCleanup(async () => {
-      stopGlobalConfigFreshnessWatcher()
-      freshnessWatcherCleanupRegistered = false
-    })
+    runWithCleanupScope(GLOBAL_CONFIG_WATCHER_CLEANUP_SCOPE, () =>
+      registerCleanup(async () => {
+        stopGlobalConfigFreshnessWatcher()
+        freshnessWatcherCleanupRegistered = false
+      }),
+    )
   }
 }
 

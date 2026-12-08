@@ -326,6 +326,20 @@ let proxyInterceptorId: number | undefined
 let dispatcherBeforeCustomConfig: undici.Dispatcher | undefined
 let customDispatcherInstalled = false
 const installedDispatchers = new Set<undici.Dispatcher>()
+type AxiosNetworkDefaults = Pick<
+  EnvironmentNetworkState,
+  'proxy' | 'httpAgent' | 'httpsAgent'
+>
+let axiosBaseline: AxiosNetworkDefaults | undefined
+let lastConfiguredAxiosDefaults: AxiosNetworkDefaults | undefined
+
+function currentAxiosDefaults(): AxiosNetworkDefaults {
+  return {
+    proxy: axios.defaults.proxy,
+    httpAgent: axios.defaults.httpAgent,
+    httpsAgent: axios.defaults.httpsAgent,
+  }
+}
 
 export type EnvironmentNetworkState = {
   proxy: typeof axios.defaults.proxy
@@ -337,6 +351,8 @@ export type EnvironmentNetworkState = {
 export function captureEnvironmentNetworkState(): EnvironmentNetworkState {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const undiciMod = require('undici') as typeof undici
+  axiosBaseline = currentAxiosDefaults()
+  lastConfiguredAxiosDefaults = undefined
   return {
     proxy: axios.defaults.proxy,
     httpAgent: axios.defaults.httpAgent,
@@ -348,10 +364,19 @@ export function captureEnvironmentNetworkState(): EnvironmentNetworkState {
 export function restoreEnvironmentNetworkState(
   state: EnvironmentNetworkState,
 ): void {
-  axios.defaults.proxy = state.proxy
-  axios.defaults.httpAgent = state.httpAgent
-  axios.defaults.httpsAgent = state.httpsAgent
-  restoreDispatcherIfOwned(state.dispatcher)
+  const baseline = axiosBaseline ?? state
+  const current = currentAxiosDefaults()
+  for (const key of ['proxy', 'httpAgent', 'httpsAgent'] as const) {
+    if (
+      lastConfiguredAxiosDefaults === undefined ||
+      current[key] === lastConfiguredAxiosDefaults[key]
+    ) {
+      axios.defaults[key] = baseline[key]
+    }
+  }
+  axiosBaseline = undefined
+  lastConfiguredAxiosDefaults = undefined
+  restoreDispatcherIfOwned(dispatcherBeforeCustomConfig ?? state.dispatcher)
 }
 
 function restoreDispatcherIfOwned(fallback: undici.Dispatcher): void {
@@ -368,8 +393,12 @@ function restoreDispatcherIfOwned(fallback: undici.Dispatcher): void {
 function setCustomGlobalDispatcher(dispatcher: undici.Dispatcher): void {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const undiciMod = require('undici') as typeof undici
-  if (!customDispatcherInstalled) {
-    dispatcherBeforeCustomConfig = undiciMod.getGlobalDispatcher()
+  const current = undiciMod.getGlobalDispatcher()
+  if (!customDispatcherInstalled || !installedDispatchers.has(current)) {
+    // A host replacement since the last custom installation becomes the new
+    // baseline. Reinstalling P2 after host D1 must not restore stale D0.
+    dispatcherBeforeCustomConfig = current
+    installedDispatchers.clear()
     customDispatcherInstalled = true
   }
   undiciMod.setGlobalDispatcher(dispatcher)
@@ -384,6 +413,17 @@ function restoreDispatcherAfterCustomConfig(): void {
 export function configureGlobalAgents(): void {
   const proxyUrl = getProxyUrl()
   const mtlsAgent = getMTLSAgent()
+
+  if (axiosBaseline && lastConfiguredAxiosDefaults) {
+    const current = currentAxiosDefaults()
+    if (
+      (['proxy', 'httpAgent', 'httpsAgent'] as const).some(
+        key => current[key] !== lastConfiguredAxiosDefaults?.[key],
+      )
+    ) {
+      axiosBaseline = current
+    }
+  }
 
   // Eject previous interceptor to avoid stacking on repeated calls
   if (proxyInterceptorId !== undefined) {
@@ -440,6 +480,7 @@ export function configureGlobalAgents(): void {
   } else {
     restoreDispatcherAfterCustomConfig()
   }
+  lastConfiguredAxiosDefaults = currentAxiosDefaults()
 }
 
 /**

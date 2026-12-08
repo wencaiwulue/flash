@@ -33,10 +33,16 @@ export async function runCleanupFunctions(
   const selected = [...cleanupFunctions].filter(([, owner]) =>
     scope === undefined || owner === scope || (includeGlobal && owner === undefined),
   )
+  const results = await Promise.allSettled(selected.map(([fn]) => fn()))
   if (scope !== undefined) {
-    for (const [fn, owner] of selected) {
-      if (owner === scope) cleanupFunctions.delete(fn)
+    for (const [index, [fn, owner]] of selected.entries()) {
+      if (owner === scope && results[index]?.status === 'fulfilled') {
+        cleanupFunctions.delete(fn)
+      }
     }
   }
-  await Promise.all(selected.map(([fn]) => fn()))
+  const failure = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected',
+  )
+  if (failure) throw failure.reason
 }

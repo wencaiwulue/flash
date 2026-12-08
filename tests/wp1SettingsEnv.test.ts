@@ -256,6 +256,19 @@ describe('settings source rules', () => {
     expect(process.env.wp1_existing).toBeUndefined()
   })
 
+  test('records only the original baseline for two case variants in one application', () => {
+    process.env.WP1_EXISTING = 'host-original'
+    applyEffectiveSettingsEnvironment({
+      WP1_EXISTING: 'from-user',
+      wp1_existing: 'from-project',
+    })
+    // Model Windows' single case-insensitive environment slot for restoration.
+    delete process.env.wp1_existing
+    process.env.WP1_EXISTING = 'from-project'
+    applyEffectiveSettingsEnvironment({})
+    expect(process.env.WP1_EXISTING).toBe('host-original')
+  })
+
   test('filters ignored or invalid entries while preserving user routing and empty strings', () => {
     sources.userSettings = { env: {
       CLAUDE_CONFIG_DIR: '/tmp/must-not-move',

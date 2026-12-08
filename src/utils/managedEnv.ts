@@ -145,11 +145,13 @@ export function applyEffectiveSettingsEnvironment(
     else process.env[key] = original
   }
 
+  const ownedIdentities = new Set(settingsEnvLastApplied.keys())
   for (const [key, value] of Object.entries(values)) {
     const identity = settingsEnvKey(key)
     if (isLaunchEnvironmentProtected(key)) continue
-    if (!settingsEnvLastApplied.has(identity)) {
+    if (!ownedIdentities.has(identity)) {
       settingsEnvBaseline.set(identity, process.env[key])
+      ownedIdentities.add(identity)
     }
     process.env[key] = value
   }

@@ -1905,3 +1905,17 @@ Reviewer：`a504a80aab57a75c2`。首次真实终审为 2 Critical / 8 Important�
 | WP1-A-R28 | 网络重建异常跳过恢复且 cleanup 永久不可重试；setup 失败又被重放 | 网络恢复放 finally；仅非 setup 的清理失败允许重试，setup failure 保持幂等 Promise。异常恢复测试、MCP late setup 多次 return 均通过 |
 
 新增 watcher race 测试已登记 coverage。最终 WP1 dist 为 7/7，完整 SDK 6 文件与全量单测 exit 0；仍需 reviewer 复核，矩阵不变。
+
+## 第三轮复审追加整改台账（2026-12-08）
+
+`48d8c8fc` 的 reviewer 复核无 Critical，剩余 5 Important。继续追加整改，不删除既有记录。
+
+| Finding ID | 复审发现 | 整改与验证 |
+|---|---|---|
+| WP1-A-R29 | scoped handler 执行前删除导致失败无法重试 | 改为 allSettled 后仅删除成功项；失败项保留，成功后不再执行。`wp1CleanupRegistry.test.ts` 验证 failed=2/success=1 |
+| WP1-A-R30 | 非最后 query 停止共享全局 watcher | watcher 使用独立进程共享 cleanup scope，query scope 不选择它，进程 shutdown 才清理；共享 scope 测试通过 |
+| WP1-A-R31 | 宿主 D1 后重装 P2 仍恢复 D0 | setCustom 在当前不再模块所有时刷新 baseline，最终恢复优先使用有效 baseline；D1→P2→D1 测试通过 |
+| WP1-A-R32 | lease 中宿主 Axios 改动被旧快照覆盖 | 记录当前与最后配置值，宿主替换时保留或刷新 baseline；直接替换与重配两组测试通过 |
+| WP1-A-R33 | 同一次 settings 应用中两个 Windows 大小写变体重写 baseline | ownedIdentities 在同一应用内去重，只记录首次宿主值；user/项目大小写双写恢复测试通过 |
+
+新增 cleanupRegistry 测试已登记 coverage。全部 5 项对应测试和 typecheck 通过；完整 SDK 与全量测试将再次执行，矩阵保持 ignored。

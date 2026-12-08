@@ -121,3 +121,40 @@ test('preserves a dispatcher installed by the host during the lease', () => {
   restoreEnvironmentNetworkState(snapshot)
   expect(currentDispatcher).toBe(hostReplacement)
 })
+
+test('refreshes the dispatcher baseline when reinstalling after host replacement', () => {
+  const snapshot = captureEnvironmentNetworkState()
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  const hostReplacement = { name: 'host-d1' }
+  setGlobalDispatcher(hostReplacement)
+
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8081'
+  configureGlobalAgents()
+  restoreEnvironmentNetworkState(snapshot)
+  expect(currentDispatcher).toBe(hostReplacement)
+})
+
+test('preserves a host Axios agent installed during the lease', () => {
+  const snapshot = captureEnvironmentNetworkState()
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  const hostAgent = { name: 'host-axios-d1' }
+  axios.defaults.httpsAgent = hostAgent as typeof axios.defaults.httpsAgent
+
+  restoreEnvironmentNetworkState(snapshot)
+  expect(axios.defaults.httpsAgent).toBe(hostAgent)
+})
+
+test('refreshes the Axios baseline on reconfiguration after host replacement', () => {
+  const snapshot = captureEnvironmentNetworkState()
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  const hostAgent = { name: 'host-axios-d1' }
+  axios.defaults.httpsAgent = hostAgent as typeof axios.defaults.httpsAgent
+
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8081'
+  configureGlobalAgents()
+  restoreEnvironmentNetworkState(snapshot)
+  expect(axios.defaults.httpsAgent).toBe(hostAgent)
+})
