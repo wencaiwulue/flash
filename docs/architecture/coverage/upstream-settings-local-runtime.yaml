@@ -4,4 +4,14 @@ spec: ../../superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.
 status: draft
 # 本 spec 只登记新增测试归属；运行时代码继续由 settings、session-persistence、
 # model-api 等既有 coverage 主责，避免重复拥有生产文件。
-groups: []
+groups:
+  - id: local-runtime-behavior-tests
+    kind: test
+    section: 7
+    summary: ConfigHome/项目名、settings.env 生命周期、环境脚本快照、PowerShell 映射与真实 dist 验收
+    files:
+      - tests/wp1ConfigPaths.test.ts
+      - tests/wp1SettingsEnv.test.ts
+      - tests/wp1SessionEnvironment.test.ts
+      - tests/wp1PowerShellEnv.test.ts
+      - tests/integration/config-acceptance/wp1-local-runtime.test.ts
