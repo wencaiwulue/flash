@@ -1,10 +1,11 @@
 import memoize from 'lodash-es/memoize.js'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { fileSuffixForOauthConfig } from '../constants/oauth.js'
 import { isRunningWithBun } from './bundledMode.js'
 import {
   getClaudeConfigHomeDir,
   getCurrentHomeDir,
+  hasExplicitClaudeConfigHome,
   isClaudeConfigHomePinned,
   isEnvTruthy,
 } from './envUtils.js'
@@ -27,17 +28,20 @@ export const getGlobalClaudeFile = memoize(
     }
 
     const filename = `.claude${fileSuffixForOauthConfig()}.json`
-    const base = process.env.CLAUDE_CONFIG_DIR ||
-      (isClaudeConfigHomePinned() ? getClaudeConfigHomeDir() : getCurrentHomeDir())
+    const base = isClaudeConfigHomePinned()
+      ? hasExplicitClaudeConfigHome()
+        ? getClaudeConfigHomeDir()
+        : dirname(getClaudeConfigHomeDir())
+      : process.env.CLAUDE_CONFIG_DIR || getCurrentHomeDir()
     return join(base, filename)
   },
   () => [
     getClaudeConfigHomeDir(),
+    isClaudeConfigHomePinned(),
+    hasExplicitClaudeConfigHome(),
     process.env.CLAUDE_CONFIG_DIR ?? '',
     getCurrentHomeDir(),
-    getFsImplementation().existsSync(
-      join(getClaudeConfigHomeDir(), '.config.json'),
-    ),
+    fileSuffixForOauthConfig(),
   ].join('\0'),
 )
 

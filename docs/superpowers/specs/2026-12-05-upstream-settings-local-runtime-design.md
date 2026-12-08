@@ -98,9 +98,11 @@ sessionEnvironment：排序、读取、mtime/size 失效、缓存
 → 运行中变化只记录需重启诊断，不迁移、不切换后端
 ```
 
-launch 环境 > managed > user；project/local 和运行中编辑不能移动配置根目录。原始来源和写回目标必须保留。CLI 在 `init()` 中固定进程级 ConfigHome；Agent SDK 在应用 `options.env` 后、解析 session/transcript 前执行同一来源解析并固定路径。重叠 query 共享最外层环境 lease 和 ConfigHome/项目名 pin；不同配置的并发 query fail-closed，只有最后一条 query 结束时才恢复宿主环境并解除本 lease 创建的 pin。CLI 已有的 pin 不归 SDK lease 释放。
+launch 环境 > managed > user；project/local 和运行中编辑不能移动配置根目录。原始来源和写回目标必须保留。CLI 在 `init()` 中先定向解析并固定 ConfigHome，再验证目标全局配置；旧 HOME 的损坏文件不能阻挡有效重定向，目标损坏文件仍 fail-closed。
 
-项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由同一 pin 与包含 configDir/projectName 的缓存键隔离。全局 `.claude.json` 的路径、内容 cache 和 watchFile 以当前真实路径为主键，连续 query 不得复用旧 HOME 的配置；恢复宿主 env 后还要重建 CA/mTLS/proxy agent，并恢复首个自定义 agent 前的 dispatcher。
+Agent SDK 在应用 `options.env` 后、解析 session/transcript 前固定 ConfigHome 和项目名。重叠 query 使用栈式环境所有权：cwd、settingSources、ConfigHome/OAuth/HOME 等配置作用域键必须一致；运行中的环境不可被替换。尚未执行的新 query 可接管不同的非配置 env，关闭当前所有者时恢复上一所有者的 env/settings；非当前所有者关闭不得回滚他人现场。最后一条 query 才恢复宿主快照并解除本 lease 创建的 pin，CLI 已有 pin 不归 SDK lease 释放。
+
+项目目录名在 CLI 启动时随 ConfigHome 一起固定；SDK 中由同一 pin 与包含 configDir/projectName 的缓存键隔离。全局 `.claude.json` 的路径、内容 cache 和 watchFile 以当前真实路径和 OAuth suffix 为主键；默认 ConfigHome 的全局文件仍位于 `$HOME/.claude.json`，不能嵌套为 `$HOME/.claude/.claude.json`。cache hit 也确保 watcher 运行，重定向文件必须重新验证。恢复宿主 env 后重建 CA/mTLS/proxy agent，并恢复 lease 记录的宿主 axios defaults 与 undici dispatcher，不能用进程级旧默认值覆盖后续宿主状态。
 
 **项目目录名**
 
@@ -145,7 +147,7 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 | 对象 | 创建 | 读取/运行 | 更新 | 失败 | 释放/清理 | 证据 |
 |---|---|---|---|---|---|---|
 | ConfigHome | 启动来源解析后创建 | 所有存储消费者读取 | 仅下次启动重建 | 空/相对/迁移均不切换 | 进程结束或最外层 SDK lease 结束 | 路径与迁移测试 |
-| SDK 环境 lease | 首条 query 初始化 | 重叠同配置 query 共享 | users 增减，最外层保存宿主快照 | 冲突配置 fail-closed | 最后一条 query 恢复 env、pin、agent 和 cache | 重叠/连续 dist 测试 |
+| SDK 环境 lease | 首条 query 初始化 | 栈式当前所有者执行，兼容重叠 query 共享 | 所有者增减，当前关闭恢复上一所有者 | 运行中冲突或配置冲突在写入前 fail-closed | 最后一条 query 恢复宿主 env、pin、agent 和 cache | 重叠/冲突/连续 dist 与 hooks 测试 |
 | 项目目录名 | 启动环境读取 | transcript/auto-memory 共用 | 下次启动或明确重建 | 非法值回退默认 | 缓存随输入失效 | 双消费者测试 |
 | settings-owned env 键 | 首次应用时登记 | 当前进程与子进程读取 | 修改/删除时更新或恢复 | 非法项不应用 | 删除时恢复启动原值 | managedEnv 行为测试 |
 | 环境脚本快照 | 父文件+hook 文件读取 | Bash/PowerShell 命令使用 | path/mtimeMs/ctimeMs/size 或 hook 事件失效 | 读取失败不沿用旧值且不缓存失败 | 清空/删除/session 清理，代数阻止旧写回 | provider/权限恢复/集成测试 |
@@ -177,7 +179,7 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 - 只接受 `[A-Za-z0-9_-]{1,64}`；拒绝 `con/prn/aux/nul/com0–9/lpt0–9`（不区分大小写）。
 - `.`、`..`、斜杠、反斜杠、空白和其他字符均不合法。
 - 无效值使用原工作目录派生名，不报错退出、不创建任意目录。
-- transcript 和 auto-memory 使用同一解析结果；settings.env 永不提供该值。多 worktree 发现直接扫描显式 projects/<name>，auto-memory cache key 包含 env/settings 的完整路径 override。
+- transcript 和 auto-memory 使用同一解析结果；settings.env 永不提供该值。多 worktree 发现直接扫描显式 projects/<name>，auto-memory cache key 包含有效完整路径 override，`~/` 使用当前 query 的 HOME/USERPROFILE 展开。
 
 ### 5.4 `env:CLAUDE_ENV_FILE`
 

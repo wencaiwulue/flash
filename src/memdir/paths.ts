@@ -1,5 +1,4 @@
 import memoize from 'lodash-es/memoize.js'
-import { homedir } from 'os'
 import { isAbsolute, join, normalize, sep } from 'path'
 import {
   getIsNonInteractiveSession,
@@ -8,6 +7,7 @@ import {
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import {
   getClaudeConfigHomeDir,
+  getCurrentHomeDir,
   isEnvDefinedFalsy,
   isEnvTruthy,
 } from '../utils/envUtils.js'
@@ -132,7 +132,7 @@ function validateMemoryPath(
     if (restNorm === '.' || restNorm === '..') {
       return undefined
     }
-    candidate = join(homedir(), rest)
+    candidate = join(getCurrentHomeDir(), rest)
   }
   // normalize() may preserve a trailing separator; strip before adding
   // exactly one to match the trailing-sep contract of getAutoMemPath()
@@ -221,9 +221,13 @@ function getAutoMemBase(): string {
  * env vars / settings.json / CLAUDE_CONFIG_DIR are session-stable in
  * production and covered by per-test cache.clear.
  */
+function getEffectiveAutoMemPathOverride(): string | undefined {
+  return getAutoMemPathOverride() ?? getAutoMemPathSetting()
+}
+
 export const getAutoMemPath = memoize(
   (): string => {
-    const override = getAutoMemPathOverride() ?? getAutoMemPathSetting()
+    const override = getEffectiveAutoMemPathOverride()
     if (override) {
       return override
     }
@@ -238,8 +242,7 @@ export const getAutoMemPath = memoize(
     getProjectRoot(),
     getMemoryBaseDir(),
     getProjectDirectoryName() ?? '',
-    getAutoMemPathOverride() ?? '',
-    getAutoMemPathSetting() ?? '',
+    getEffectiveAutoMemPathOverride() ?? '',
   ].join('\0'),
 )
 

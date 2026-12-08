@@ -14,7 +14,12 @@ import {
   isValidSettingsEnvVarName,
 } from './managedEnvConstants.js'
 import { clearMTLSCache } from './mtls.js'
-import { clearProxyCache, configureGlobalAgents } from './proxy.js'
+import {
+  clearProxyCache,
+  configureGlobalAgents,
+  restoreEnvironmentNetworkState,
+  type EnvironmentNetworkState,
+} from './proxy.js'
 import { getPlatform } from './platform.js'
 import {
   isSettingSourceEnabled,
@@ -74,8 +79,6 @@ function withoutHostManagedProviderVars(
  * are not in this set, so mid-session settings.json changes still apply.
  * Lazy-captured on first applySafeConfigEnvironmentVariables() call.
  */
-let ccdSpawnEnvKeys: Set<string> | null | undefined
-
 function settingsEnvKey(key: string): string {
   return getPlatform() === 'windows' ? key.toUpperCase() : key
 }
@@ -87,7 +90,7 @@ function isLaunchEnvironmentProtected(key: string): boolean {
 function withoutCcdSpawnEnvKeys(
   env: Record<string, string> | undefined,
 ): Record<string, string> {
-  if (!env || !ccdSpawnEnvKeys) return env || {}
+  if (!env) return {}
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) {
     if (!isLaunchEnvironmentProtected(key)) out[key] = value
@@ -157,17 +160,23 @@ export function applyEffectiveSettingsEnvironment(
   }
 }
 
-export function releaseSettingsEnvironment(): void {
+function rebuildEnvironmentNetworkClients(): void {
+  clearCACertsCache()
+  clearMTLSCache()
+  clearProxyCache()
+  configureGlobalAgents()
+}
+
+export function releaseSettingsEnvironment(
+  hostNetworkState?: EnvironmentNetworkState,
+): void {
   applyEffectiveSettingsEnvironment({})
   settingsEnvBaseline.clear()
   settingsEnvLastApplied.clear()
   settingsEnvLaunchProtected.clear()
   preSettingsLaunchEnv = undefined
-  ccdSpawnEnvKeys = undefined
-  clearCACertsCache()
-  clearMTLSCache()
-  clearProxyCache()
-  configureGlobalAgents()
+  rebuildEnvironmentNetworkClients()
+  if (hostNetworkState) restoreEnvironmentNetworkState(hostNetworkState)
 }
 
 export function resetSettingsEnvironmentForTests(): void {
@@ -226,14 +235,14 @@ function collectEffectiveSettingsEnvironment(
  * contribute only the documented telemetry-off exceptions in this phase.
  */
 export function applySafeConfigEnvironmentVariables(): void {
+  const firstApplication = preSettingsLaunchEnv === undefined
   preSettingsLaunchEnv ??= { ...process.env }
-  if (ccdSpawnEnvKeys === undefined) {
-    ccdSpawnEnvKeys =
-      process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop' ||
-      process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'byoc'
-        ? new Set(Object.keys(process.env))
-        : null
-    if (ccdSpawnEnvKeys) protectLaunchEnvironmentKeys(ccdSpawnEnvKeys)
+  if (
+    firstApplication &&
+    (process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop' ||
+      process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'byoc')
+  ) {
+    protectLaunchEnvironmentKeys(Object.keys(process.env))
   }
 
   applyEffectiveSettingsEnvironment({
@@ -263,8 +272,5 @@ export function applyConfigEnvironmentVariables(): void {
     ...collectEffectiveSettingsEnvironment(true, true),
   })
 
-  clearCACertsCache()
-  clearMTLSCache()
-  clearProxyCache()
-  configureGlobalAgents()
+  rebuildEnvironmentNetworkClients()
 }

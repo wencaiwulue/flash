@@ -68,6 +68,11 @@ export const init = memoize(async (): Promise<void> => {
   // Validate configs are valid and enable configuration system
   try {
     const configsStart = Date.now()
+    // Resolve and pin the target before validating its global config. An
+    // obsolete HOME file must not block a valid settings redirect.
+    pinClaudeConfigHome(getStartupConfigHomeSettings())
+    pinProjectDirectoryName()
+    resetSettingsCache()
     enableConfigs()
     logForDiagnosticsNoPII('info', 'init_configs_enabled', {
       duration_ms: Date.now() - configsStart,
@@ -77,11 +82,6 @@ export const init = memoize(async (): Promise<void> => {
     // Apply only safe environment variables before trust dialog
     // Full environment variables are applied after trust is established
     const envVarsStart = Date.now()
-    pinClaudeConfigHome(getStartupConfigHomeSettings())
-    pinProjectDirectoryName()
-    // The pre-pass may read the default user file to discover a redirect.
-    // Load all remaining settings from the fixed target directory.
-    resetSettingsCache()
     applySafeConfigEnvironmentVariables()
 
     // Apply NODE_EXTRA_CA_CERTS from settings.json to process.env early,

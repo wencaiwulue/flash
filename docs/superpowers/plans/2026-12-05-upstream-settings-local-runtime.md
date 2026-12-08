@@ -1870,3 +1870,21 @@ Reviewer：`a504a80aab57a75c2`。首次真实终审为 2 Critical / 8 Important�
 | WP1-A-R11-I11 | query 清理未恢复全局 TLS/proxy dispatcher | 恢复宿主 env 后清缓存并重建 agent，记录并恢复默认 dispatcher；`wp1ProxyReset.test.ts` 临时撤销修复确认 RED 后恢复通过 |
 
 复审前仍不得修改四个矩阵条目、标 spec approved、推送或更新 PR。
+
+## 复审追加整改台账（2026-12-08）
+
+同一 reviewer 对 `d7aea419` 的复审为 3 Critical / 7 Important，并补充 watcher、OAuth、宿主网络状态等路径。以下整改继续追加，前一批 11 项记录不删除。
+
+| Finding ID | 复审发现 | 整改与验证 |
+|---|---|---|
+| WP1-A-R12 | 后启动/冲突 query 在 pin 校验前污染环境；简单拒绝又破坏合法 hooks 场景 | 改为写入前兼容检查与栈式所有者：运行中冲突拒绝，未执行新 query 可接管，当前关闭恢复上一所有者；WP1 冲突测试与 hooks terminal-error/setup-failure 均通过 |
+| WP1-A-R13 | pin 后全局文件可迁移、默认 pin 嵌套路径、OAuth suffix 未入键 | pin 优先且默认 base 为 HOME，suffix 进入 memo key，最终 lease 清理路径 cache；全局隔离测试覆盖 A/B、默认 HOME 与 custom-oauth |
+| WP1-A-R14 | query cleanup 停止 watcher 后 cache hit 不重启 | 每次 getGlobalConfig 先确保 watcher，单次捕获 file；专门 cache-hit 重启测试通过 |
+| WP1-A-R15 | 旧 HOME 坏 JSON 阻挡重定向，目标坏 JSON 被容错 | init 先 pin 再 enableConfigs，目标 getGlobalConfig 对 ConfigParseError 继续抛出；非法目标测试通过 |
+| WP1-A-R16 | 宿主 axios/mTLS 被清空、Bun dispatcher 残留、旧默认覆盖新宿主 | lease 捕获/恢复 axios defaults 与 dispatcher；自定义 dispatcher 跟踪仅在拥有时恢复；4 项 proxy 测试覆盖 Bun、Axios 快照和新宿主 |
+| WP1-A-R17 | auto-memory `~/` 仍使用启动 HOME | 改用 getCurrentHomeDir，并使用单一有效 override helper；`~/memory` 隔离测试通过 |
+| WP1-A-R18 | 旧异步环境脚本读取会清掉更新快照 | generation 不匹配时完全不写缓存，不清除新一代 snapshot；既有 session 套件通过 |
+| WP1-A-R19 | ccdSpawnEnvKeys 与 launchProtected 双状态可能分叉 | 删除 ccdSpawnEnvKeys，首次快照与保护集合作为唯一状态；Desktop/BYOC/Windows 测试通过 |
+| WP1-A-R20 | 全局路径 fast path existsSync 和路径 cache 增长 | memo key 不再做 existsSync，lease 结束清全局路径 cache；typecheck 与全量测试验证 |
+
+新增 WP1 dist 为 6/6，hooks 两场景通过；完整 SDK 6 文件回归与全量单测均 exit 0。复审通过前维持 93 aligned / 620 ignored。

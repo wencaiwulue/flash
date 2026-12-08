@@ -17,7 +17,9 @@ import {
 } from '../bootstrap/state.js'
 import { enableConfigs } from './config.js'
 import { getStartupConfigHomeSettings } from './configHomeSettings.js'
+import { getGlobalClaudeFile } from './env.js'
 import {
+  type ClaudeConfigHomeResolution,
   isClaudeConfigHomePinned,
   pinClaudeConfigHome,
   resolveClaudeConfigHome,
@@ -25,9 +27,14 @@ import {
 } from './envUtils.js'
 import {
   isProjectDirectoryNamePinned,
+  getProjectDirectoryName,
   pinProjectDirectoryName,
   unpinProjectDirectoryName,
 } from './projectDirectoryName.js'
+import {
+  captureEnvironmentNetworkState,
+  type EnvironmentNetworkState,
+} from './proxy.js'
 import {
   applyConfigEnvironmentVariables,
   applySafeConfigEnvironmentVariables,
@@ -152,48 +159,150 @@ function acquireSessionPersistence(persistSession: boolean): () => void {
   }
 }
 
+type QueryEnvironmentOwner = {
+  id: symbol
+  env: Record<string, string | undefined>
+  previousEnv: Map<string, string | undefined>
+  running: boolean
+}
+
 type QueryEnvironmentLease = {
   users: number
+  owners: QueryEnvironmentOwner[]
+  currentOwnerId: symbol | undefined
+  currentEnv: Record<string, string | undefined>
   previousEnv: Map<string, string | undefined>
+  networkState: EnvironmentNetworkState
   configPinned: boolean
   projectPinned: boolean
+  settingSources: readonly unknown[] | undefined
+  cwd: string
+  configResolution?: ClaudeConfigHomeResolution
+  projectName?: string
+  runtimeInitialized: boolean
 }
 
 let activeQueryEnvironment: QueryEnvironmentLease | undefined
 
-function acquireQueryEnvironment(): {
+const CONFIG_SCOPED_ENV_KEYS = [
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_PROJECT_DIR_NAME',
+  'CLAUDE_CODE_MANAGED_SETTINGS_PATH',
+  'CLAUDE_CODE_CUSTOM_OAUTH_URL',
+  'HOME',
+  'USERPROFILE',
+  'USE_LOCAL_OAUTH',
+  'USE_STAGING_OAUTH',
+  'USER_TYPE',
+  'NODE_ENV',
+] as const
+
+function sameEnvironmentValues(
+  left: Record<string, string | undefined>,
+  right: Record<string, string | undefined>,
+): boolean {
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...keys].every(key => left[key] === right[key])
+}
+
+function restoreEnvironmentMap(
+  values: Map<string, string | undefined>,
+): void {
+  for (const [key, value] of values) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+}
+
+function assertCompatibleQueryEnvironment(
+  options: InternalOptions,
+  storageCwd: string,
+): void {
+  const lease = activeQueryEnvironment
+  if (!lease) return
+  const nextEnv = options.env ?? {}
+  const configConflict =
+    !lease.runtimeInitialized ||
+    lease.cwd !== storageCwd ||
+    JSON.stringify(lease.settingSources) !== JSON.stringify(options.settingSources) ||
+    CONFIG_SCOPED_ENV_KEYS.some(
+      key => lease.currentEnv[key] !== nextEnv[key],
+    )
+  const executionConflict =
+    !sameEnvironmentValues(lease.currentEnv, nextEnv) &&
+    lease.owners.some(owner => owner.running)
+  if (configConflict || executionConflict) {
+    throw new Error(
+      'Conflicting SDK query environments: overlapping queries must share config sources and cannot replace a running environment',
+    )
+  }
+}
+
+function acquireQueryEnvironment(
+  options: InternalOptions,
+  storageCwd: string,
+): {
   lease: QueryEnvironmentLease
+  owner: QueryEnvironmentOwner
   release(): void
 } {
   const lease = activeQueryEnvironment ?? {
     users: 0,
+    owners: [],
+    currentOwnerId: undefined,
+    currentEnv: { ...(options.env ?? {}) },
     previousEnv: new Map<string, string | undefined>(),
+    networkState: captureEnvironmentNetworkState(),
     configPinned: false,
     projectPinned: false,
+    settingSources: options.settingSources,
+    cwd: storageCwd,
+    runtimeInitialized: false,
+  }
+  const owner: QueryEnvironmentOwner = {
+    id: Symbol('sdk-query-environment'),
+    env: { ...(options.env ?? {}) },
+    previousEnv: new Map<string, string | undefined>(),
+    running: false,
   }
   activeQueryEnvironment = lease
-  lease.users++
+  lease.owners.push(owner)
+  lease.users = lease.owners.length
+  lease.currentOwnerId = owner.id
+  lease.currentEnv = owner.env
   let released = false
   return {
     lease,
+    owner,
     release() {
       if (released) return
       released = true
-      lease.users--
-      if (lease.users > 0) return
+      lease.owners = lease.owners.filter(candidate => candidate !== owner)
+      lease.users = lease.owners.length
+      const wasCurrent = lease.currentOwnerId === owner.id
+
+      if (lease.users > 0) {
+        if (!wasCurrent) return
+        restoreEnvironmentMap(owner.previousEnv)
+        const previousOwner = lease.owners.at(-1)!
+        lease.currentOwnerId = previousOwner.id
+        lease.currentEnv = previousOwner.env
+        resetSettingsCache()
+        applySafeConfigEnvironmentVariables()
+        applyConfigEnvironmentVariables()
+        return
+      }
 
       activeQueryEnvironment = undefined
       try {
         // Restore the host before rebuilding process-global network clients.
-        for (const [key, value] of lease.previousEnv) {
-          if (value === undefined) delete process.env[key]
-          else process.env[key] = value
-        }
-        releaseSettingsEnvironment()
+        restoreEnvironmentMap(lease.previousEnv)
+        releaseSettingsEnvironment(lease.networkState)
       } finally {
         if (lease.projectPinned) unpinProjectDirectoryName()
         if (lease.configPinned) unpinClaudeConfigHome()
         resetSettingsCache()
+        getGlobalClaudeFile.cache.clear?.()
       }
     },
   }
@@ -201,11 +310,15 @@ function acquireQueryEnvironment(): {
 
 function setLeasedQueryEnv(
   lease: QueryEnvironmentLease,
+  owner: QueryEnvironmentOwner,
   key: string,
   value: string | undefined,
 ): void {
   if (!lease.previousEnv.has(key)) {
     lease.previousEnv.set(key, process.env[key])
+  }
+  if (!owner.previousEnv.has(key)) {
+    owner.previousEnv.set(key, process.env[key])
   }
   if (value === undefined) delete process.env[key]
   else process.env[key] = value
@@ -493,6 +606,7 @@ export function createSdkQuery({
   let releasePersistence: (() => void) | undefined
   let releaseHooks: (() => void) | undefined
   let restoreEnv: (() => void) | undefined
+  let environmentOwner: QueryEnvironmentOwner | undefined
   let setupAppState: AppState | undefined
 
   if (typeof prompt === 'string') {
@@ -532,31 +646,38 @@ export function createSdkQuery({
       )
       const cwd = options.cwd ?? process.cwd()
       const storageCwd = await canonicalizePath(cwd)
+      assertCompatibleQueryEnvironment(options, storageCwd)
       setOriginalCwd(storageCwd)
       setCwdState(cwd)
       setIsInteractive(false)
       setClientType('sdk')
       setSessionSource('sdk')
 
-      const environment = acquireQueryEnvironment()
+      const environment = acquireQueryEnvironment(options, storageCwd)
+      environmentOwner = environment.owner
       restoreEnv = environment.release
       for (const [key, value] of Object.entries(options.env ?? {})) {
-        setLeasedQueryEnv(environment.lease, key, value)
+        setLeasedQueryEnv(environment.lease, environment.owner,key, value)
       }
 
-      const configHome = resolveClaudeConfigHome(getStartupConfigHomeSettings())
-      if (configHome.source === 'user' || configHome.source === 'managed') {
-        setLeasedQueryEnv(environment.lease, 'CLAUDE_CONFIG_DIR', configHome.path)
-        // Discard pre-pass reads so remaining settings and session resolution
-        // use the redirected query-owned config home.
-        resetSettingsCache()
+      if (!environment.lease.runtimeInitialized) {
+        const configHome = resolveClaudeConfigHome(getStartupConfigHomeSettings())
+        if (configHome.source === 'user' || configHome.source === 'managed') {
+          setLeasedQueryEnv(environment.lease, environment.owner,'CLAUDE_CONFIG_DIR', configHome.path)
+          // Discard pre-pass reads so remaining settings and session resolution
+          // use the redirected query-owned config home.
+          resetSettingsCache()
+        }
+        const ownsConfigPin = !isClaudeConfigHomePinned()
+        pinClaudeConfigHome(configHome)
+        environment.lease.configPinned ||= ownsConfigPin
+        const ownsProjectPin = !isProjectDirectoryNamePinned()
+        pinProjectDirectoryName()
+        environment.lease.projectPinned ||= ownsProjectPin
+        environment.lease.configResolution = configHome
+        environment.lease.projectName = getProjectDirectoryName()
+        environment.lease.runtimeInitialized = true
       }
-      const ownsConfigPin = !isClaudeConfigHomePinned()
-      pinClaudeConfigHome(configHome)
-      environment.lease.configPinned ||= ownsConfigPin
-      const ownsProjectPin = !isProjectDirectoryNamePinned()
-      pinProjectDirectoryName()
-      environment.lease.projectPinned ||= ownsProjectPin
 
       let resolvedSession = session
       let resolvedInitialMessages = initialMessages
@@ -838,7 +959,26 @@ export function createSdkQuery({
     }
   }
 
-  const query = run() as InternalQuery
+  const runInQueryEnvironment = async function* (): AsyncGenerator<SDKMessage, void> {
+    await initialize()
+    const owner = environmentOwner!
+    const lease = activeQueryEnvironment
+    if (lease && !sameEnvironmentValues(lease.currentEnv, owner.env)) {
+      const error = new Error(
+        'Conflicting SDK query environments: this query is not the active environment owner',
+      )
+      await cleanup()
+      throw error
+    }
+    owner.running = true
+    try {
+      yield* run()
+    } finally {
+      owner.running = false
+    }
+  }
+
+  const query = runInQueryEnvironment() as InternalQuery
   let cleanupPromise: Promise<void> | undefined
   const cleanup = () => {
     cleanupPromise ??= (async () => {

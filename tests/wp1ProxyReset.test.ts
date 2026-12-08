@@ -1,44 +1,111 @@
-import { afterEach, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import axios from 'axios'
 
 const defaultDispatcher = { name: 'host-default' }
+let currentDispatcher: unknown = defaultDispatcher
 const assigned: unknown[] = []
+let mtlsAgent: { name: string } | undefined
+
 class FakeProxyAgent {
   constructor(readonly options: unknown) {}
 }
 
 mock.module('undici', () => ({
   EnvHttpProxyAgent: FakeProxyAgent,
-  getGlobalDispatcher: () => defaultDispatcher,
+  getGlobalDispatcher: () => currentDispatcher,
   setGlobalDispatcher: (dispatcher: unknown) => {
+    currentDispatcher = dispatcher
     assigned.push(dispatcher)
   },
 }))
 mock.module('../src/utils/mtls.ts', () => ({
-  getMTLSAgent: () => undefined,
+  getMTLSAgent: () => mtlsAgent,
   getMTLSConfig: () => undefined,
+  // Bun exposes tls options without an undici dispatcher in this branch.
   getTLSFetchOptions: () => ({}),
 }))
 mock.module('../src/utils/caCerts.ts', () => ({
   getCACertificates: () => undefined,
 }))
 
-const { clearProxyCache, configureGlobalAgents } = await import(
-  '../src/utils/proxy.ts'
-)
+const {
+  captureEnvironmentNetworkState,
+  clearProxyCache,
+  configureGlobalAgents,
+  restoreEnvironmentNetworkState,
+} = await import('../src/utils/proxy.ts')
+const { setGlobalDispatcher } = await import('undici')
 const originalProxy = process.env.HTTPS_PROXY
+const originalAxios = {
+  proxy: axios.defaults.proxy,
+  httpAgent: axios.defaults.httpAgent,
+  httpsAgent: axios.defaults.httpsAgent,
+}
+
+beforeEach(() => {
+  currentDispatcher = defaultDispatcher
+  assigned.length = 0
+  mtlsAgent = undefined
+  delete process.env.HTTPS_PROXY
+})
 
 afterEach(() => {
   if (originalProxy === undefined) delete process.env.HTTPS_PROXY
   else process.env.HTTPS_PROXY = originalProxy
+  axios.defaults.proxy = originalAxios.proxy
+  axios.defaults.httpAgent = originalAxios.httpAgent
+  axios.defaults.httpsAgent = originalAxios.httpsAgent
+  currentDispatcher = defaultDispatcher
+  mtlsAgent = undefined
   clearProxyCache()
 })
 
 test('restores the host dispatcher after a query-specific proxy is removed', () => {
   process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
   configureGlobalAgents()
-  expect(assigned.at(-1)).toBeInstanceOf(FakeProxyAgent)
+  expect(currentDispatcher).toBeInstanceOf(FakeProxyAgent)
 
   delete process.env.HTTPS_PROXY
   configureGlobalAgents()
-  expect(assigned.at(-1)).toBe(defaultDispatcher)
+  expect(currentDispatcher).toBe(defaultDispatcher)
+})
+
+test('restores the dispatcher when host mTLS has no Bun dispatcher', () => {
+  mtlsAgent = { name: 'host-mtls' }
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  expect(currentDispatcher).toBeInstanceOf(FakeProxyAgent)
+
+  delete process.env.HTTPS_PROXY
+  configureGlobalAgents()
+  expect(currentDispatcher).toBe(defaultDispatcher)
+  expect(axios.defaults.httpsAgent).toBe(mtlsAgent)
+})
+
+test('does not overwrite a newer host dispatcher with an old saved default', () => {
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  delete process.env.HTTPS_PROXY
+  configureGlobalAgents()
+
+  const newerHostDispatcher = { name: 'newer-host' }
+  setGlobalDispatcher(newerHostDispatcher)
+  configureGlobalAgents()
+  expect(currentDispatcher).toBe(newerHostDispatcher)
+})
+
+test('captures and restores host axios defaults and dispatcher together', () => {
+  const hostAgent = { name: 'host-axios-agent' }
+  axios.defaults.httpsAgent = hostAgent as typeof axios.defaults.httpsAgent
+  const snapshot = captureEnvironmentNetworkState()
+
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  expect(axios.defaults.httpsAgent).not.toBe(hostAgent)
+  delete process.env.HTTPS_PROXY
+  configureGlobalAgents()
+  restoreEnvironmentNetworkState(snapshot)
+
+  expect(axios.defaults.httpsAgent).toBe(hostAgent)
+  expect(currentDispatcher).toBe(defaultDispatcher)
 })

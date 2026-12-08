@@ -999,11 +999,25 @@ const CONFIG_FRESHNESS_POLL_MS = 1000
 let freshnessWatcherFile: string | undefined
 let freshnessWatcherCleanupRegistered = false
 
+function stopGlobalConfigFreshnessWatcher(): void {
+  if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
+  freshnessWatcherFile = undefined
+}
+
+export function _getGlobalConfigFreshnessWatcherPathForTests(): string | undefined {
+  return freshnessWatcherFile
+}
+
+export function _stopGlobalConfigFreshnessWatcherForTests(): void {
+  stopGlobalConfigFreshnessWatcher()
+}
+
 // fs.watchFile polls stat on the libuv threadpool and only calls us when mtime
 // changed — a stalled stat never blocks the main thread.
-function startGlobalConfigFreshnessWatcher(): void {
+function startGlobalConfigFreshnessWatcher(
+  file = getGlobalClaudeFile(),
+): void {
   if (process.env.NODE_ENV === 'test') return
-  const file = getGlobalClaudeFile()
   if (freshnessWatcherFile === file) return
   if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
   freshnessWatcherFile = file
@@ -1041,8 +1055,7 @@ function startGlobalConfigFreshnessWatcher(): void {
   if (!freshnessWatcherCleanupRegistered) {
     freshnessWatcherCleanupRegistered = true
     registerCleanup(async () => {
-      if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
-      freshnessWatcherFile = undefined
+      stopGlobalConfigFreshnessWatcher()
       freshnessWatcherCleanupRegistered = false
     })
   }
@@ -1061,13 +1074,11 @@ export function getGlobalConfig(): GlobalConfig {
     return TEST_GLOBAL_CONFIG_FOR_TESTING
   }
 
-  // Fast path: pure memory read. After startup, this always hits — our own
-  // writes go write-through and other instances' writes are picked up by the
-  // background freshness watcher (never blocks this path).
-  if (
-    globalConfigCache.config &&
-    globalConfigCache.path === getGlobalClaudeFile()
-  ) {
+  const file = getGlobalClaudeFile()
+  // A query-scoped cleanup can stop the watcher while this cache stays valid.
+  // Ensure it is running on cache hits as well as initial loads.
+  startGlobalConfigFreshnessWatcher(file)
+  if (globalConfigCache.config && globalConfigCache.path === file) {
     configCacheHits++
     return globalConfigCache.config
   }
@@ -1079,27 +1090,28 @@ export function getGlobalConfig(): GlobalConfig {
   try {
     let stats: { mtimeMs: number; size: number } | null = null
     try {
-      stats = getFsImplementation().statSync(getGlobalClaudeFile())
+      stats = getFsImplementation().statSync(file)
     } catch {
       // File doesn't exist
     }
     const config = migrateConfigFields(
-      getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig),
+      getConfig(file, createDefaultGlobalConfig, true),
     )
     globalConfigCache = {
       config,
       mtime: stats?.mtimeMs ?? Date.now(),
-      path: getGlobalClaudeFile(),
+      path: file,
     }
     lastReadFileStats = stats
       ? { mtime: stats.mtimeMs, size: stats.size }
       : null
-    startGlobalConfigFreshnessWatcher()
+    startGlobalConfigFreshnessWatcher(file)
     return config
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigParseError) throw error
     // If anything goes wrong, fall back to uncached behavior
     return migrateConfigFields(
-      getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig),
+      getConfig(file, createDefaultGlobalConfig),
     )
   }
 }

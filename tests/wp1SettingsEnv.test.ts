@@ -43,6 +43,7 @@ mock.module('../src/utils/mtls.ts', () => ({ clearMTLSCache: () => {} }))
 mock.module('../src/utils/proxy.ts', () => ({
   clearProxyCache: () => {},
   configureGlobalAgents: () => {},
+  restoreEnvironmentNetworkState: () => {},
 }))
 
 const {

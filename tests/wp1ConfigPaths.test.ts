@@ -21,6 +21,7 @@ import {
 } from '../src/utils/sessionStorage.ts'
 import { getProjectDir as getPortableProjectDir } from '../src/utils/sessionStoragePortable.ts'
 import { getAutoMemPath } from '../src/memdir/paths.ts'
+import { resetSettingsCache } from '../src/utils/settings/settingsCache.ts'
 
 const original = {
   config: process.env.CLAUDE_CONFIG_DIR,
@@ -28,6 +29,7 @@ const original = {
   home: process.env.HOME,
   userProfile: process.env.USERPROFILE,
   memoryOverride: process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE,
+  managedPath: process.env.CLAUDE_CODE_MANAGED_SETTINGS_PATH,
 }
 
 afterEach(() => {
@@ -37,12 +39,14 @@ afterEach(() => {
     HOME: original.home,
     USERPROFILE: original.userProfile,
     CLAUDE_COWORK_MEMORY_PATH_OVERRIDE: original.memoryOverride,
+    CLAUDE_CODE_MANAGED_SETTINGS_PATH: original.managedPath,
   })) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
   resetProjectDirectoryNameForTests()
   resetClaudeConfigHomeForTests()
+  resetSettingsCache()
   resetProjectForTesting()
   getProjectDir.cache.clear()
   getAutoMemPath.cache.clear()
@@ -185,6 +189,23 @@ describe('project directory name', () => {
       expect(getAutoMemPath()).toBe(join(root, 'one') + sep)
       process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE = join(root, 'two')
       expect(getAutoMemPath()).toBe(join(root, 'two') + sep)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('expands auto-memory tilde paths from the current isolated HOME', () => {
+    const root = mkdtempSync(join(tmpdir(), 'wp1-memory-home-'))
+    try {
+      process.env.CLAUDE_CONFIG_DIR = root
+      process.env.HOME = root
+      process.env.USERPROFILE = root
+      process.env.CLAUDE_CODE_MANAGED_SETTINGS_PATH = join(root, 'managed.json')
+      writeFileSync(join(root, 'settings.json'), JSON.stringify({
+        autoMemoryDirectory: '~/memory',
+      }))
+      resetSettingsCache()
+      expect(getAutoMemPath()).toBe(join(root, 'memory') + sep)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

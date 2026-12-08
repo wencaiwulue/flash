@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SDKResultSuccess } from '../../../src/entrypoints/sdk/coreTypes.ts'
@@ -143,9 +143,19 @@ describe('WP1 dist local runtime', () => {
   })
 
   test('keeps shared settings alive until the last overlapping query closes', async () => {
+    redirectedRoot = join(tmpdir(), `wp1-overlap-${randomUUID()}`)
+    const redirectedConfig = redirectedRoot
     harness = await createSdkHarness({
-      userSettings: { env: { WP1_OVERLAP_VALUE: 'overlap-ok' } },
+      userSettings: { env: { CLAUDE_CONFIG_DIR: redirectedConfig } },
     })
+    await mkdir(redirectedConfig, { recursive: true })
+    await writeFile(join(redirectedConfig, 'settings.json'), JSON.stringify({
+      env: { WP1_OVERLAP_VALUE: 'overlap-ok' },
+    }))
+    const queryEnv = {
+      ...harness.baseOptions.env,
+      CLAUDE_CONFIG_DIR: undefined,
+    }
     const firstGate = createResponseGate()
     const secondGate = createResponseGate()
     harness.mock.enqueue(
@@ -166,6 +176,7 @@ describe('WP1 dist local runtime', () => {
       prompt: 'Hold the first query',
       options: {
         ...harness.baseOptions,
+        env: queryEnv,
         model: 'wp1-model',
         tools: [],
         persistSession: false,
@@ -178,6 +189,7 @@ describe('WP1 dist local runtime', () => {
       prompt: 'Read shared settings after the first query closes',
       options: {
         ...harness.baseOptions,
+        env: queryEnv,
         model: 'wp1-model',
         tools: ['Bash'],
         persistSession: false,
@@ -189,6 +201,7 @@ describe('WP1 dist local runtime', () => {
     }))
     const secondCollection = harness.collect(second)
     await harness.waitFor(() => harness.mock.requests.length === 2)
+    expect(process.env.WP1_OVERLAP_VALUE).toBe('overlap-ok')
 
     firstGate.release()
     await first.close('Close first query while second remains active')
@@ -199,6 +212,44 @@ describe('WP1 dist local runtime', () => {
     expect(JSON.stringify(messages)).toContain('overlap-ok')
     await second.close('Close final overlapping query')
     expect(process.env.WP1_OVERLAP_VALUE).toBeUndefined()
+  })
+
+  test('rejects a conflicting overlapping query before any environment write', async () => {
+    harness = await createSdkHarness()
+    const gate = createResponseGate()
+    harness.mock.enqueue({ type: 'text', text: 'first done', gate })
+    const first = harness.track(harness.sdk.query({
+      prompt: 'Hold the first environment',
+      options: {
+        ...harness.baseOptions,
+        env: { ...harness.baseOptions.env, WP1_CONFLICT: 'first' },
+        model: 'wp1-model',
+        tools: [],
+        persistSession: false,
+      },
+    }))
+    const firstCollection = harness.collect(first)
+    await harness.waitFor(() => harness.mock.requests.length === 1)
+
+    const second = harness.sdk.query({
+      prompt: 'This conflicting query must not mutate the first environment',
+      options: {
+        ...harness.baseOptions,
+        env: { ...harness.baseOptions.env, WP1_CONFLICT: 'second' },
+        model: 'wp1-model',
+        tools: [],
+        persistSession: false,
+      },
+    })
+    const { error } = await harness.collect(second)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('Conflicting SDK query environments')
+    expect(process.env.WP1_CONFLICT).toBe('first')
+
+    gate.release()
+    await first.close('Close first after rejected conflict')
+    await firstCollection
+    expect(process.env.WP1_CONFLICT).toBeUndefined()
   })
 
   test('pins the default config home before settings can change HOME', async () => {

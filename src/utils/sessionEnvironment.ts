@@ -179,14 +179,10 @@ async function getSessionEnvironmentSnapshot(): Promise<SessionEnvSnapshot> {
 
   const loaded = await readSessionEnvironmentFiles(listing.paths)
   const snapshot = { script: loaded.script, files }
-  if (
-    generation === sessionEnvGeneration &&
-    listing.complete &&
-    loaded.complete
-  ) {
-    sessionEnvSnapshot = snapshot
-  } else {
-    sessionEnvSnapshot = undefined
+  if (generation === sessionEnvGeneration) {
+    sessionEnvSnapshot = listing.complete && loaded.complete
+      ? snapshot
+      : undefined
   }
   return snapshot
 }
