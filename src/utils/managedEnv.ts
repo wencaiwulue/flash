@@ -1,18 +1,25 @@
 import { isRemoteManagedSettingsEligible } from '../services/remoteManagedSettings/syncCache.js'
 import { clearCACertsCache } from './caCerts.js'
+import { getStartupConfigHomeSettings } from './configHomeSettings.js'
 import { getGlobalConfig } from './config.js'
-import { isEnvTruthy } from './envUtils.js'
+import { logForDebugging } from './debug.js'
+import {
+  getClaudeConfigHomeRestartWarning,
+  isEnvDefinedFalsy,
+  isEnvTruthy,
+} from './envUtils.js'
 import {
   isProviderManagedEnvVar,
-  SAFE_ENV_VARS,
+  isSettingsEnvVarIgnored,
+  isValidSettingsEnvVarName,
 } from './managedEnvConstants.js'
 import { clearMTLSCache } from './mtls.js'
 import { clearProxyCache, configureGlobalAgents } from './proxy.js'
-import { isSettingSourceEnabled } from './settings/constants.js'
 import {
-  getSettings_DEPRECATED,
-  getSettingsForSource,
-} from './settings/settings.js'
+  isSettingSourceEnabled,
+  type SettingSource,
+} from './settings/constants.js'
+import { getSettingsForSource } from './settings/settings.js'
 
 /**
  * `claude ssh` remote: ANTHROPIC_UNIX_SOCKET routes auth through a -R forwarded
@@ -84,116 +91,162 @@ function withoutCcdSpawnEnvKeys(
  */
 function filterSettingsEnv(
   env: Record<string, string> | undefined,
+  source: string,
 ): Record<string, string> {
+  const valid: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!isValidSettingsEnvVarName(key) || typeof value !== 'string') {
+      logForDebugging(`Ignoring invalid settings env key: ${key}`)
+      continue
+    }
+    if (isSettingsEnvVarIgnored(key, value, source)) {
+      logForDebugging(`Ignoring settings env key: ${key}`)
+      continue
+    }
+    valid[key] = value
+  }
   return withoutCcdSpawnEnvKeys(
-    withoutHostManagedProviderVars(withoutSSHTunnelVars(env)),
+    withoutHostManagedProviderVars(withoutSSHTunnelVars(valid)),
   )
 }
 
-/**
- * Trusted setting sources whose env vars can be applied before the trust dialog.
- *
- * - userSettings (~/.claude/settings.json): controlled by the user, not project-specific
- * - flagSettings (--settings CLI flag or SDK inline settings): explicitly passed by the user
- * - policySettings (managed settings from enterprise API or local managed-settings.json):
- *   controlled by IT/admin (highest priority, cannot be overridden)
- *
- * Project-scoped sources (projectSettings, localSettings) are excluded because they live
- * inside the project directory and could be committed by a malicious actor to redirect
- * traffic (e.g., ANTHROPIC_BASE_URL) to an attacker-controlled server.
- */
-const TRUSTED_SETTING_SOURCES = [
-  'userSettings',
-  'flagSettings',
-  'policySettings',
-] as const
+const settingsEnvBaseline = new Map<string, string | undefined>()
+const settingsEnvLastApplied = new Map<string, string>()
+const settingsEnvLaunchProtected = new Set<string>()
+let preSettingsLaunchEnv: Readonly<Record<string, string | undefined>> | undefined
 
-/**
- * Apply environment variables from trusted sources to process.env.
- * Called before the trust dialog so that user/enterprise env vars like
- * ANTHROPIC_BASE_URL take effect during first-run/onboarding.
- *
- * For trusted sources (user settings, managed settings, CLI flags), ALL env vars
- * are applied — including ones like ANTHROPIC_BASE_URL that would be dangerous
- * from project-scoped settings.
- *
- * For project-scoped sources (projectSettings, localSettings), only safe env vars
- * from the SAFE_ENV_VARS allowlist are applied. These are applied after trust is
- * fully established via applyConfigEnvironmentVariables().
- */
-export function applySafeConfigEnvironmentVariables(): void {
-  // Capture CCD spawn-env keys before any settings.env is applied (once).
-  if (ccdSpawnEnvKeys === undefined) {
-    ccdSpawnEnvKeys =
-      process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop'
-        ? new Set(Object.keys(process.env))
-        : null
+export function protectLaunchEnvironmentKeys(keys: Iterable<string>): void {
+  for (const key of keys) settingsEnvLaunchProtected.add(key)
+}
+
+export function applyEffectiveSettingsEnvironment(
+  values: Record<string, string>,
+): void {
+  for (const [key, applied] of settingsEnvLastApplied) {
+    if (Object.hasOwn(values, key) || settingsEnvLaunchProtected.has(key)) {
+      continue
+    }
+    if (process.env[key] !== applied) continue
+    const original = settingsEnvBaseline.get(key)
+    if (original === undefined) delete process.env[key]
+    else process.env[key] = original
   }
 
-  // Global config (~/.claude.json) is user-controlled. In CCD mode,
-  // filterSettingsEnv strips keys that were in the spawn env snapshot so
-  // the desktop host's operational vars (OTEL, etc.) are not overridden.
-  Object.assign(process.env, filterSettingsEnv(getGlobalConfig().env))
-
-  // Apply ALL env vars from trusted setting sources, policySettings last.
-  // Gate on isSettingSourceEnabled so SDK settingSources: [] (isolation mode)
-  // doesn't get clobbered by ~/.claude/settings.json env (gh#217). policy/flag
-  // sources are always enabled, so this only ever filters userSettings.
-  for (const source of TRUSTED_SETTING_SOURCES) {
-    if (source === 'policySettings') continue
-    if (!isSettingSourceEnabled(source)) continue
-    Object.assign(
-      process.env,
-      filterSettingsEnv(getSettingsForSource(source)?.env),
-    )
+  for (const [key, value] of Object.entries(values)) {
+    if (settingsEnvLaunchProtected.has(key)) continue
+    if (!settingsEnvLastApplied.has(key)) {
+      settingsEnvBaseline.set(key, process.env[key])
+    }
+    process.env[key] = value
   }
 
-  // Compute remote-managed-settings eligibility now, with userSettings and
-  // flagSettings env applied. Eligibility reads CLAUDE_CODE_USE_BEDROCK,
-  // ANTHROPIC_BASE_URL — both settable via settings.env.
-  // getSettingsForSource('policySettings') below consults the remote cache,
-  // which guards on this. The two-phase structure makes the ordering
-  // dependency visible: non-policy env → eligibility → policy env.
-  isRemoteManagedSettingsEligible()
-
-  Object.assign(
-    process.env,
-    filterSettingsEnv(getSettingsForSource('policySettings')?.env),
-  )
-
-  // Apply only safe env vars from the fully-merged settings (which includes
-  // project-scoped sources). For safe vars that also exist in trusted sources,
-  // the merged value (which may come from a higher-priority project source)
-  // will overwrite the trusted value — this is acceptable since these vars are
-  // in the safe allowlist. Only policySettings values are guaranteed to survive
-  // unchanged (it has the highest merge priority in both loops) — except
-  // provider-routing vars, which filterSettingsEnv strips from every source
-  // when CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST is set.
-  const settingsEnv = filterSettingsEnv(getSettings_DEPRECATED()?.env)
-  for (const [key, value] of Object.entries(settingsEnv)) {
-    if (SAFE_ENV_VARS.has(key.toUpperCase())) {
-      process.env[key] = value
+  settingsEnvLastApplied.clear()
+  for (const [key, value] of Object.entries(values)) {
+    if (!settingsEnvLaunchProtected.has(key)) {
+      settingsEnvLastApplied.set(key, value)
     }
   }
 }
 
+export function releaseSettingsEnvironment(): void {
+  applyEffectiveSettingsEnvironment({})
+  settingsEnvBaseline.clear()
+  settingsEnvLastApplied.clear()
+  settingsEnvLaunchProtected.clear()
+  preSettingsLaunchEnv = undefined
+  ccdSpawnEnvKeys = undefined
+}
+
+export function resetSettingsEnvironmentForTests(): void {
+  releaseSettingsEnvironment()
+}
+
+function isPreTrustProjectEnv(key: string, value: string): boolean {
+  const upper = key.toUpperCase()
+  // This narrow exception cannot replace any same-name launch variable.
+  if (Object.keys(preSettingsLaunchEnv ?? {}).some(
+    launchKey => launchKey.toUpperCase() === upper,
+  )) return false
+  if (
+    upper === 'OTEL_LOGS_EXPORTER' ||
+    upper === 'OTEL_METRICS_EXPORTER' ||
+    upper === 'OTEL_TRACES_EXPORTER'
+  ) {
+    return value.toLowerCase() === 'none'
+  }
+  return (
+    upper === 'OTEL_LOG_USER_PROMPTS' ||
+    upper === 'OTEL_LOG_TOOL_CONTENT' ||
+    upper === 'OTEL_LOG_TOOL_DETAILS'
+  ) && isEnvDefinedFalsy(value)
+}
+
+function collectEffectiveSettingsEnvironment(
+  trusted: boolean,
+  includePolicy: boolean,
+): Record<string, string> {
+  const values: Record<string, string> = {}
+  const read = (source: SettingSource): Record<string, string> =>
+    isSettingSourceEnabled(source)
+      ? filterSettingsEnv(getSettingsForSource(source)?.env, source)
+      : {}
+
+  Object.assign(values, read('userSettings'))
+  for (const source of ['projectSettings', 'localSettings'] as const) {
+    for (const [key, value] of Object.entries(read(source))) {
+      if (trusted || isPreTrustProjectEnv(key, value)) values[key] = value
+    }
+  }
+  Object.assign(values, read('flagSettings'))
+  if (includePolicy) Object.assign(values, read('policySettings'))
+  return values
+}
+
 /**
- * Apply environment variables from settings to process.env.
- * This applies ALL environment variables (except provider-routing vars when
- * CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST is set — see filterSettingsEnv) and
- * should only be called after trust is established. This applies potentially
- * dangerous environment variables such as LD_PRELOAD, PATH, etc.
+ * Apply pre-trust settings in two phases so user/flag provider configuration is
+ * visible before remote-managed eligibility is evaluated. Project/local sources
+ * contribute only the documented telemetry-off exceptions in this phase.
+ */
+export function applySafeConfigEnvironmentVariables(): void {
+  preSettingsLaunchEnv ??= { ...process.env }
+  if (ccdSpawnEnvKeys === undefined) {
+    ccdSpawnEnvKeys =
+      process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop' ||
+      process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'byoc'
+        ? new Set(Object.keys(process.env))
+        : null
+    if (ccdSpawnEnvKeys) protectLaunchEnvironmentKeys(ccdSpawnEnvKeys)
+  }
+
+  applyEffectiveSettingsEnvironment({
+    ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
+    ...collectEffectiveSettingsEnvironment(false, false),
+  })
+
+  isRemoteManagedSettingsEligible()
+  applyEffectiveSettingsEnvironment({
+    ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
+    ...collectEffectiveSettingsEnvironment(false, true),
+  })
+}
+
+/**
+ * Apply all enabled sources after trust, restore removed settings-owned keys,
+ * and rebuild clients whose TLS/proxy behavior depends on the new environment.
  */
 export function applyConfigEnvironmentVariables(): void {
-  Object.assign(process.env, filterSettingsEnv(getGlobalConfig().env))
+  const warning = getClaudeConfigHomeRestartWarning(
+    getStartupConfigHomeSettings(),
+  )
+  if (warning) logForDebugging(warning, { level: 'warn' })
 
-  Object.assign(process.env, filterSettingsEnv(getSettings_DEPRECATED()?.env))
+  applyEffectiveSettingsEnvironment({
+    ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
+    ...collectEffectiveSettingsEnvironment(true, true),
+  })
 
-  // Clear caches so agents are rebuilt with the new env vars
   clearCACertsCache()
   clearMTLSCache()
   clearProxyCache()
-
-  // Reconfigure proxy/mTLS agents to pick up any proxy env vars from settings
   configureGlobalAgents()
 }

@@ -453,6 +453,18 @@ let globalEnv: Record<string, string>
 
 mock.module('../src/utils/settings/settings.ts', () => ({
   getSettingsForSource: (source: Source) => sources[source] ?? null,
+  // Needed only while observing RED against the pre-refactor implementation.
+  getSettings_DEPRECATED: () => ({
+    env: Object.assign(
+      {},
+      ...([
+        'userSettings', 'projectSettings', 'localSettings',
+        'flagSettings', 'policySettings',
+      ] as const)
+        .filter(source => enabled.has(source))
+        .map(source => sources[source]?.env ?? {}),
+    ),
+  }),
 }))
 mock.module('../src/utils/settings/constants.ts', () => ({
   isSettingSourceEnabled: (source: Source) => enabled.has(source),
