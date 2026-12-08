@@ -416,12 +416,12 @@ export function configureGlobalAgents(): void {
 
   if (axiosBaseline && lastConfiguredAxiosDefaults) {
     const current = currentAxiosDefaults()
-    if (
-      (['proxy', 'httpAgent', 'httpsAgent'] as const).some(
-        key => current[key] !== lastConfiguredAxiosDefaults?.[key],
-      )
-    ) {
-      axiosBaseline = current
+    for (const key of ['proxy', 'httpAgent', 'httpsAgent'] as const) {
+      if (current[key] !== lastConfiguredAxiosDefaults[key]) {
+        // Only the host-changed field becomes the new baseline. Other fields
+        // still belong to the query and must not be copied into host state.
+        axiosBaseline[key] = current[key]
+      }
     }
   }
 

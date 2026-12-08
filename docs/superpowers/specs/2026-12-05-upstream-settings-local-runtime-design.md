@@ -38,6 +38,7 @@ WP1 审计中的四个本地运行时条目仍存在真实行为缺口：
 | SDK 栈式环境所有权 | WP1 dist 运行中冲突、idle takeover 往返与 hooks terminal-error/setup-failure 证据；兼容检查在 env 写入前完成 |
 | 全局配置路径与 watcher 所有权 | `wp1GlobalConfigIsolation.test.ts` 的 pin/default/OAuth/legacy/非法文件用例与 `wp1GlobalConfigWatcherRace.test.ts` 的延迟 A→B 竞态 |
 | 宿主网络状态按 lease 恢复 | `wp1ProxyReset.test.ts` 的 Axios 快照、Bun 无 dispatcher、宿主中途更换 dispatcher 与异常 finally 恢复 |
+| cleanup 重试、共享 watcher 与逐字段 baseline | `wp1CleanupRegistry.test.ts` 的失败项重试/共享 scope，以及真实 release 路径 P0/A0/H1 逐字段恢复测试 |
 | 隔离 HOME 与 auto-memory | Bun 运行时 HOME 红测、dist 默认 pin，以及 `~/memory` 当前 HOME 展开测试 |
 | 项目名白名单 | native `I=/^[A-Za-z0-9_-]{1,64}$/`、`S=/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i` |
 | PowerShell 使用变量映射 | 冻结 env-vars 的 PowerShell persisted variables 语义及任意命令执行边界 |

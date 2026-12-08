@@ -1919,3 +1919,9 @@ Reviewer：`a504a80aab57a75c2`。首次真实终审为 2 Critical / 8 Important�
 | WP1-A-R33 | 同一次 settings 应用中两个 Windows 大小写变体重写 baseline | ownedIdentities 在同一应用内去重，只记录首次宿主值；user/项目大小写双写恢复测试通过 |
 
 新增 cleanupRegistry 测试已登记 coverage。全部 5 项对应测试和 typecheck 通过；完整 SDK 与全量测试将再次执行，矩阵保持 ignored。
+
+## 第四轮复审追加整改台账（2026-12-08）
+
+| Finding ID | 复审发现 | 整改与验证 |
+|---|---|---|
+| WP1-A-R34 | Axios baseline 整对象刷新会把未改变的 query-owned 字段复制到宿主 | baseline 改为逐键更新；真实 `releaseSettingsEnvironment()` 路径验证 proxy=P0、httpAgent=A0、httpsAgent=H1，而不是恢复成 query 配置。决策表同步补 cleanup/network 证据行 |

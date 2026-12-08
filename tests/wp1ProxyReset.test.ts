@@ -23,9 +23,12 @@ mock.module('../src/utils/mtls.ts', () => ({
   getMTLSConfig: () => undefined,
   // Bun exposes tls options without an undici dispatcher in this branch.
   getTLSFetchOptions: () => ({}),
+  getWebSocketTLSOptions: () => ({}),
+  clearMTLSCache: () => {},
 }))
 mock.module('../src/utils/caCerts.ts', () => ({
   getCACertificates: () => undefined,
+  clearCACertsCache: () => {},
 }))
 
 const {
@@ -34,6 +37,7 @@ const {
   configureGlobalAgents,
   restoreEnvironmentNetworkState,
 } = await import('../src/utils/proxy.ts')
+const { releaseSettingsEnvironment } = await import('../src/utils/managedEnv.ts')
 const { setGlobalDispatcher } = await import('undici')
 const originalProxy = process.env.HTTPS_PROXY
 const originalAxios = {
@@ -157,4 +161,25 @@ test('refreshes the Axios baseline on reconfiguration after host replacement', (
   configureGlobalAgents()
   restoreEnvironmentNetworkState(snapshot)
   expect(axios.defaults.httpsAgent).toBe(hostAgent)
+})
+
+test('refreshes each Axios baseline field independently through release', () => {
+  const originalProxyValue = { host: 'proxy-config' }
+  const originalHttpAgent = { name: 'http-a0' }
+  const originalHttpsAgent = { name: 'https-h0' }
+  axios.defaults.proxy = originalProxyValue as typeof axios.defaults.proxy
+  axios.defaults.httpAgent = originalHttpAgent as typeof axios.defaults.httpAgent
+  axios.defaults.httpsAgent = originalHttpsAgent as typeof axios.defaults.httpsAgent
+  const snapshot = captureEnvironmentNetworkState()
+
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  const hostReplacement = { name: 'https-h1' }
+  axios.defaults.httpsAgent = hostReplacement as typeof axios.defaults.httpsAgent
+  delete process.env.HTTPS_PROXY
+  releaseSettingsEnvironment(snapshot)
+
+  expect(axios.defaults.proxy).toBe(originalProxyValue)
+  expect(axios.defaults.httpAgent).toBe(originalHttpAgent)
+  expect(axios.defaults.httpsAgent).toBe(hostReplacement)
 })
