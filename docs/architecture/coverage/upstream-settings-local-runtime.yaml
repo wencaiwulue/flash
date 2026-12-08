@@ -12,6 +12,7 @@ groups:
     files:
       - tests/wp1ConfigPaths.test.ts
       - tests/wp1GlobalConfigIsolation.test.ts
+      - tests/wp1GlobalConfigWatcherRace.test.ts
       - tests/wp1ProxyReset.test.ts
       - tests/wp1SettingsEnv.test.ts
       - tests/wp1SessionEnvironment.test.ts

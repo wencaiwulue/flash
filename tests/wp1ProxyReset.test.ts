@@ -109,3 +109,15 @@ test('captures and restores host axios defaults and dispatcher together', () => 
   expect(axios.defaults.httpsAgent).toBe(hostAgent)
   expect(currentDispatcher).toBe(defaultDispatcher)
 })
+
+test('preserves a dispatcher installed by the host during the lease', () => {
+  const snapshot = captureEnvironmentNetworkState()
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:8080'
+  configureGlobalAgents()
+  expect(currentDispatcher).toBeInstanceOf(FakeProxyAgent)
+
+  const hostReplacement = { name: 'host-installed-during-lease' }
+  setGlobalDispatcher(hostReplacement)
+  restoreEnvironmentNetworkState(snapshot)
+  expect(currentDispatcher).toBe(hostReplacement)
+})

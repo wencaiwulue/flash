@@ -325,6 +325,7 @@ export function getProxyFetchOptions(opts?: { forAnthropicAPI?: boolean }): {
 let proxyInterceptorId: number | undefined
 let dispatcherBeforeCustomConfig: undici.Dispatcher | undefined
 let customDispatcherInstalled = false
+const installedDispatchers = new Set<undici.Dispatcher>()
 
 export type EnvironmentNetworkState = {
   proxy: typeof axios.defaults.proxy
@@ -350,9 +351,16 @@ export function restoreEnvironmentNetworkState(
   axios.defaults.proxy = state.proxy
   axios.defaults.httpAgent = state.httpAgent
   axios.defaults.httpsAgent = state.httpsAgent
+  restoreDispatcherIfOwned(state.dispatcher)
+}
+
+function restoreDispatcherIfOwned(fallback: undici.Dispatcher): void {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const undiciMod = require('undici') as typeof undici
-  undiciMod.setGlobalDispatcher(state.dispatcher)
+  if (installedDispatchers.has(undiciMod.getGlobalDispatcher())) {
+    undiciMod.setGlobalDispatcher(fallback)
+  }
+  installedDispatchers.clear()
   dispatcherBeforeCustomConfig = undefined
   customDispatcherInstalled = false
 }
@@ -365,15 +373,12 @@ function setCustomGlobalDispatcher(dispatcher: undici.Dispatcher): void {
     customDispatcherInstalled = true
   }
   undiciMod.setGlobalDispatcher(dispatcher)
+  installedDispatchers.add(dispatcher)
 }
 
 function restoreDispatcherAfterCustomConfig(): void {
   if (!customDispatcherInstalled) return
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const undiciMod = require('undici') as typeof undici
-  undiciMod.setGlobalDispatcher(dispatcherBeforeCustomConfig!)
-  dispatcherBeforeCustomConfig = undefined
-  customDispatcherInstalled = false
+  restoreDispatcherIfOwned(dispatcherBeforeCustomConfig!)
 }
 
 export function configureGlobalAgents(): void {

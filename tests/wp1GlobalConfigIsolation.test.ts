@@ -134,6 +134,31 @@ test('rejects a malformed redirected global config instead of using defaults', (
   }
 })
 
+test('switches paths when the legacy config file is created or removed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wp1-legacy-global-'))
+  try {
+    process.env.NODE_ENV = 'production'
+    process.env.CLAUDE_CONFIG_DIR = root
+    writeFileSync(join(root, '.claude.json'), JSON.stringify({
+      env: { WP1_GLOBAL_CONFIG: 'standard' },
+    }))
+    _setGlobalConfigCacheForTesting(null)
+    expect(getGlobalClaudeFile()).toBe(join(root, '.claude.json'))
+
+    writeFileSync(join(root, '.config.json'), JSON.stringify({
+      env: { WP1_GLOBAL_CONFIG: 'legacy' },
+    }))
+    expect(getGlobalClaudeFile()).toBe(join(root, '.config.json'))
+    expect(getGlobalConfig().env?.WP1_GLOBAL_CONFIG).toBe('legacy')
+
+    rmSync(join(root, '.config.json'))
+    expect(getGlobalClaudeFile()).toBe(join(root, '.claude.json'))
+    expect(getGlobalConfig().env?.WP1_GLOBAL_CONFIG).toBe('standard')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('restarts the freshness watcher on a cache hit after cleanup', () => {
   const root = mkdtempSync(join(tmpdir(), 'wp1-watcher-global-'))
   try {

@@ -2,9 +2,14 @@
  * Global registry for cleanup functions that should run during graceful shutdown.
  * This module is separate from gracefulShutdown.ts to avoid circular dependencies.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 
-// Global registry for cleanup functions
-const cleanupFunctions = new Set<() => Promise<void>>()
+const cleanupScopeStorage = new AsyncLocalStorage<symbol>()
+const cleanupFunctions = new Map<() => Promise<void>, symbol | undefined>()
+
+export function runWithCleanupScope<T>(scope: symbol, fn: () => T): T {
+  return cleanupScopeStorage.run(scope, fn)
+}
 
 /**
  * Register a cleanup function to run during graceful shutdown.
@@ -12,14 +17,26 @@ const cleanupFunctions = new Set<() => Promise<void>>()
  * @returns Unregister function that removes the cleanup handler
  */
 export function registerCleanup(cleanupFn: () => Promise<void>): () => void {
-  cleanupFunctions.add(cleanupFn)
-  return () => cleanupFunctions.delete(cleanupFn) // Return unregister function
+  cleanupFunctions.set(cleanupFn, cleanupScopeStorage.getStore())
+  return () => cleanupFunctions.delete(cleanupFn)
 }
 
 /**
- * Run all registered cleanup functions.
- * Used internally by gracefulShutdown.
+ * Run registered cleanup functions. Without a scope this preserves the global
+ * process-shutdown behavior. A scoped query cleans only its own registrations;
+ * includeGlobal is enabled only for the final overlapping query owner.
  */
-export async function runCleanupFunctions(): Promise<void> {
-  await Promise.all(Array.from(cleanupFunctions).map(fn => fn()))
+export async function runCleanupFunctions(
+  scope?: symbol,
+  includeGlobal = false,
+): Promise<void> {
+  const selected = [...cleanupFunctions].filter(([, owner]) =>
+    scope === undefined || owner === scope || (includeGlobal && owner === undefined),
+  )
+  if (scope !== undefined) {
+    for (const [fn, owner] of selected) {
+      if (owner === scope) cleanupFunctions.delete(fn)
+    }
+  }
+  await Promise.all(selected.map(([fn]) => fn()))
 }

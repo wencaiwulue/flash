@@ -252,6 +252,66 @@ describe('WP1 dist local runtime', () => {
     expect(process.env.WP1_CONFLICT).toBeUndefined()
   })
 
+  test('clears stale values and launch snapshots during idle owner takeover', async () => {
+    const originalTakeover = process.env.WP1_TAKEOVER
+    const originalOtel = process.env.OTEL_LOGS_EXPORTER
+    harness = await createSdkHarness({
+      projectSettings: { env: { OTEL_LOGS_EXPORTER: 'none' } },
+    })
+    const first = harness.track(harness.sdk.query({
+      prompt: 'Initialize the idle first owner',
+      options: {
+        ...harness.baseOptions,
+        env: { ...harness.baseOptions.env, WP1_TAKEOVER: 'first' },
+        model: 'wp1-model',
+        tools: [],
+        persistSession: false,
+      },
+    }))
+    await first.supportedModels()
+
+    harness.mock.enqueue(
+      {
+        type: 'tool_use',
+        id: 'wp1-takeover-bash',
+        name: 'Bash',
+        input: {
+          command: "printf '%s|%s' \"${WP1_TAKEOVER-unset}\" \"$OTEL_LOGS_EXPORTER\"",
+          description: 'Check idle takeover environment',
+        },
+      },
+      { type: 'text', text: 'done' },
+    )
+    const second = harness.track(harness.sdk.query({
+      prompt: 'Run with a distinct idle environment',
+      options: {
+        ...harness.baseOptions,
+        env: {
+          ...harness.baseOptions.env,
+          WP1_TAKEOVER: undefined,
+          OTEL_LOGS_EXPORTER: 'otlp',
+        },
+        model: 'wp1-model',
+        tools: ['Bash'],
+        persistSession: false,
+        canUseTool: async (_name, input) => ({
+          behavior: 'allow',
+          updatedInput: input,
+        }),
+      },
+    }))
+    const { messages, error } = await harness.collect(second)
+    expect(error).toBeUndefined()
+    expect(JSON.stringify(messages)).toContain('unset|otlp')
+
+    await second.close('Return to the first owner')
+    expect(process.env.WP1_TAKEOVER).toBe('first')
+    expect(process.env.OTEL_LOGS_EXPORTER).toBe('none')
+    await first.close('Restore the host')
+    expect(process.env.WP1_TAKEOVER).toBe(originalTakeover)
+    expect(process.env.OTEL_LOGS_EXPORTER).toBe(originalOtel)
+  })
+
   test('pins the default config home before settings can change HOME', async () => {
     redirectedRoot = join(tmpdir(), `wp1-home-change-${randomUUID()}`)
     const redirectedHome = redirectedRoot

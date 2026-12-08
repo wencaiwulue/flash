@@ -35,6 +35,10 @@ WP1 审计中的四个本地运行时条目仍存在真实行为缺口：
 | 配置目录使用独立启动预解析 | 官方冻结 `env:CLAUDE_CONFIG_DIR` 允许 shell/user/managed；native 存储路径与运行中 `settings_moved` 防护要求先定向读取并固定该键，普通环境应用不能再次移动它 |
 | 全文件与 launch-only 忽略规则 | native `ebn()` 使用 `U` 与 `K()`；`Vl` 仅服务未验证 managed 投影，不能误用为通用 settings.env 黑名单。`CLAUDE_CODE_TRANSCRIPT_LOCAL_GC` 仅在 managed 真值时有例外 |
 | project/local OTEL 例外的 launch 保护 | native `_ur()` 检查启动环境/flag/managed 的同名键；普通 user 值仍可覆盖 shell，但 project/local 的 off 例外不行 |
+| SDK 栈式环境所有权 | WP1 dist 运行中冲突、idle takeover 往返与 hooks terminal-error/setup-failure 证据；兼容检查在 env 写入前完成 |
+| 全局配置路径与 watcher 所有权 | `wp1GlobalConfigIsolation.test.ts` 的 pin/default/OAuth/legacy/非法文件用例与 `wp1GlobalConfigWatcherRace.test.ts` 的延迟 A→B 竞态 |
+| 宿主网络状态按 lease 恢复 | `wp1ProxyReset.test.ts` 的 Axios 快照、Bun 无 dispatcher、宿主中途更换 dispatcher 与异常 finally 恢复 |
+| 隔离 HOME 与 auto-memory | Bun 运行时 HOME 红测、dist 默认 pin，以及 `~/memory` 当前 HOME 展开测试 |
 | 项目名白名单 | native `I=/^[A-Za-z0-9_-]{1,64}$/`、`S=/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i` |
 | PowerShell 使用变量映射 | 冻结 env-vars 的 PowerShell persisted variables 语义及任意命令执行边界 |
 | 四条均可离线验收 | WP1 审计的 externalEvidence 与本 spec 的隔离测试设计 |
@@ -76,7 +80,7 @@ ConfigHome 解析与固定（envUtils）
 CLAUDE_ENV_FILE 父进程文件 + hook 文件
   │
   ▼
-sessionEnvironment：排序、读取、mtime/size 失效、缓存
+sessionEnvironment：排序、读取、path/mtimeMs/ctimeMs/size 失效、失败不缓存
   │
   ├──► Bash provider：在真实 shell 中执行持久化脚本
   └──► PowerShell provider：解析受支持 export → 子进程环境映射
@@ -211,7 +215,8 @@ project/local 的 OTEL 例外仅允许：三个 exporter selector 的 `none`，�
 | 测试文件 | 计划覆盖 |
 |---|---|
 | `tests/wp1ConfigPaths.test.ts` | 绝对路径、启动固定、迁移、项目名白名单/保留名、双消费者同路径、多 worktree 发现、memory override |
-| `tests/wp1GlobalConfigIsolation.test.ts` | 不同 ConfigHome 下全局配置路径、内容与 watcher 所有权 |
+| `tests/wp1GlobalConfigIsolation.test.ts` | 不同 ConfigHome 下全局配置路径、OAuth suffix、legacy 切换、非法文件与 watcher 所有权 |
+| `tests/wp1GlobalConfigWatcherRace.test.ts` | 延迟 watcher 读取在 A→B 后完成时丢弃旧快照 |
 | `tests/wp1ProxyReset.test.ts` | query 代理移除后恢复宿主 dispatcher |
 | `tests/wp1SettingsEnv.test.ts` | 来源、信任、launch 优先、忽略清单、修改/删除/恢复、缓存清理 |
 | `tests/wp1SessionEnvironment.test.ts` | 父文件、hook 顺序、mtime/size、清空/删除和读取失败 |

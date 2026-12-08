@@ -1004,6 +1004,10 @@ function stopGlobalConfigFreshnessWatcher(): void {
   freshnessWatcherFile = undefined
 }
 
+export function _getGlobalConfigCachePathForTests(): string | null {
+  return globalConfigCache.path
+}
+
 export function _getGlobalConfigFreshnessWatcherPathForTests(): string | undefined {
   return freshnessWatcherFile
 }
@@ -1034,6 +1038,9 @@ function startGlobalConfigFreshnessWatcher(
       void getFsImplementation()
         .readFile(file, { encoding: 'utf-8' })
         .then(content => {
+          if (file !== getGlobalClaudeFile() || globalConfigCache.path !== file) {
+            return
+          }
           // A write-through may have advanced the cache while we were reading;
           // don't regress to the stale snapshot watchFile stat'd.
           if (curr.mtimeMs <= globalConfigCache.mtime) return

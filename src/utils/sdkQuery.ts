@@ -72,9 +72,9 @@ import type { AppState } from '../state/AppStateStore.js'
 import { assembleToolPool } from '../tools.js'
 import { parseAgentsFromJson } from '../tools/AgentTool/loadAgentsDir.js'
 import { createFileStateCacheWithSizeLimit } from '../utils/fileStateCache.js'
+import { runCleanupFunctions, runWithCleanupScope } from './cleanupRegistry.js'
 import { asSessionId } from '../types/ids.js'
 import type { Message } from '../types/message.js'
-import { runCleanupFunctions } from './cleanupRegistry.js'
 import {
   clearSessionMetadata,
   flushSessionStorage,
@@ -163,6 +163,7 @@ type QueryEnvironmentOwner = {
   id: symbol
   env: Record<string, string | undefined>
   previousEnv: Map<string, string | undefined>
+  runtimeSnapshot?: Map<string, string | undefined>
   running: boolean
 }
 
@@ -197,12 +198,31 @@ const CONFIG_SCOPED_ENV_KEYS = [
   'NODE_ENV',
 ] as const
 
+function queryEnvironmentKey(key: string): string {
+  return process.platform === 'win32' ? key.toUpperCase() : key
+}
+
+function environmentValue(
+  record: Record<string, string | undefined>,
+  key: string,
+): string | undefined {
+  return Object.entries(record).find(
+    ([name]) => queryEnvironmentKey(name) === queryEnvironmentKey(key),
+  )?.[1]
+}
+
 function sameEnvironmentValues(
   left: Record<string, string | undefined>,
   right: Record<string, string | undefined>,
 ): boolean {
-  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
-  return [...keys].every(key => left[key] === right[key])
+  const canonical = (record: Record<string, string | undefined>) =>
+    Object.fromEntries(
+      Object.entries(record).map(([key, value]) => [queryEnvironmentKey(key), value]),
+    )
+  const canonicalLeft = canonical(left)
+  const canonicalRight = canonical(right)
+  const keys = new Set([...Object.keys(canonicalLeft), ...Object.keys(canonicalRight)])
+  return [...keys].every(key => canonicalLeft[key] === canonicalRight[key])
 }
 
 function restoreEnvironmentMap(
@@ -212,6 +232,19 @@ function restoreEnvironmentMap(
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
+}
+
+function snapshotEnvironment(): Map<string, string | undefined> {
+  return new Map(Object.entries(process.env))
+}
+
+function replaceEnvironment(
+  snapshot: Map<string, string | undefined>,
+): void {
+  for (const key of Object.keys(process.env)) {
+    if (!snapshot.has(key)) delete process.env[key]
+  }
+  restoreEnvironmentMap(snapshot)
 }
 
 function assertCompatibleQueryEnvironment(
@@ -226,7 +259,7 @@ function assertCompatibleQueryEnvironment(
     lease.cwd !== storageCwd ||
     JSON.stringify(lease.settingSources) !== JSON.stringify(options.settingSources) ||
     CONFIG_SCOPED_ENV_KEYS.some(
-      key => lease.currentEnv[key] !== nextEnv[key],
+      key => environmentValue(lease.currentEnv, key) !== environmentValue(nextEnv, key),
     )
   const executionConflict =
     !sameEnvironmentValues(lease.currentEnv, nextEnv) &&
@@ -241,6 +274,7 @@ function assertCompatibleQueryEnvironment(
 function acquireQueryEnvironment(
   options: InternalOptions,
   storageCwd: string,
+  cleanupScope: symbol,
 ): {
   lease: QueryEnvironmentLease
   owner: QueryEnvironmentOwner
@@ -260,10 +294,18 @@ function acquireQueryEnvironment(
     runtimeInitialized: false,
   }
   const owner: QueryEnvironmentOwner = {
-    id: Symbol('sdk-query-environment'),
+    id: cleanupScope,
     env: { ...(options.env ?? {}) },
     previousEnv: new Map<string, string | undefined>(),
-    running: false,
+    running: true,
+  }
+  const previousOwner = lease.owners.at(-1)
+  if (previousOwner && !sameEnvironmentValues(lease.currentEnv, owner.env)) {
+    // An idle takeover must not inherit either options or settings-only keys
+    // from the previous owner. Final host restoration still uses the outer map.
+    previousOwner.runtimeSnapshot = snapshotEnvironment()
+    restoreEnvironmentMap(previousOwner.previousEnv)
+    releaseSettingsEnvironment()
   }
   activeQueryEnvironment = lease
   lease.owners.push(owner)
@@ -283,10 +325,15 @@ function acquireQueryEnvironment(
 
       if (lease.users > 0) {
         if (!wasCurrent) return
-        restoreEnvironmentMap(owner.previousEnv)
         const previousOwner = lease.owners.at(-1)!
+        if (previousOwner.runtimeSnapshot) {
+          replaceEnvironment(previousOwner.runtimeSnapshot)
+        } else {
+          restoreEnvironmentMap(owner.previousEnv)
+        }
         lease.currentOwnerId = previousOwner.id
         lease.currentEnv = previousOwner.env
+        releaseSettingsEnvironment()
         resetSettingsCache()
         applySafeConfigEnvironmentVariables()
         applyConfigEnvironmentVariables()
@@ -314,11 +361,12 @@ function setLeasedQueryEnv(
   key: string,
   value: string | undefined,
 ): void {
-  if (!lease.previousEnv.has(key)) {
-    lease.previousEnv.set(key, process.env[key])
+  const identity = queryEnvironmentKey(key)
+  if (!lease.previousEnv.has(identity)) {
+    lease.previousEnv.set(identity, process.env[key])
   }
-  if (!owner.previousEnv.has(key)) {
-    owner.previousEnv.set(key, process.env[key])
+  if (!owner.previousEnv.has(identity)) {
+    owner.previousEnv.set(identity, process.env[key])
   }
   if (value === undefined) delete process.env[key]
   else process.env[key] = value
@@ -588,6 +636,7 @@ export function createSdkQuery({
   organizationUUID?: string
 }): InternalQuery {
   const abortController = options.abortController ?? new AbortController()
+  const queryCleanupScope = Symbol('sdk-query-cleanup')
   const channel = new UserMessageChannel()
   let currentTurnAbortController: AbortController | undefined
   let remoteController: SdkRemoteController | undefined
@@ -607,6 +656,7 @@ export function createSdkQuery({
   let releaseHooks: (() => void) | undefined
   let restoreEnv: (() => void) | undefined
   let environmentOwner: QueryEnvironmentOwner | undefined
+  let runRequested = false
   let setupAppState: AppState | undefined
 
   if (typeof prompt === 'string') {
@@ -638,12 +688,8 @@ export function createSdkQuery({
   }
 
   const initialize = () => {
-    setupPromise ??= (async () => {
+    setupPromise ??= runWithCleanupScope(queryCleanupScope, async () => {
       validateSdkQuerySessionOptions(options)
-      releaseHooks = registerSdkHooks(options.hooks)
-      releasePersistence = acquireSessionPersistence(
-        options.persistSession !== false,
-      )
       const cwd = options.cwd ?? process.cwd()
       const storageCwd = await canonicalizePath(cwd)
       assertCompatibleQueryEnvironment(options, storageCwd)
@@ -653,7 +699,11 @@ export function createSdkQuery({
       setClientType('sdk')
       setSessionSource('sdk')
 
-      const environment = acquireQueryEnvironment(options, storageCwd)
+      const environment = acquireQueryEnvironment(
+        options,
+        storageCwd,
+        queryCleanupScope,
+      )
       environmentOwner = environment.owner
       restoreEnv = environment.release
       for (const [key, value] of Object.entries(options.env ?? {})) {
@@ -678,6 +728,11 @@ export function createSdkQuery({
         environment.lease.projectName = getProjectDirectoryName()
         environment.lease.runtimeInitialized = true
       }
+
+      releaseHooks = registerSdkHooks(options.hooks)
+      releasePersistence = acquireSessionPersistence(
+        options.persistSession !== false,
+      )
 
       let resolvedSession = session
       let resolvedInitialMessages = initialMessages
@@ -773,7 +828,13 @@ export function createSdkQuery({
         fileCheckpointing,
         releasePersistence: releasePersistence!,
       }
-    })()
+    })
+    void setupPromise.then(
+      () => {
+        if (!runRequested && environmentOwner) environmentOwner.running = false
+      },
+      () => {},
+    )
     void setupPromise.catch(() => {
       releaseHooks?.()
       restoreEnv?.()
@@ -960,6 +1021,7 @@ export function createSdkQuery({
   }
 
   const runInQueryEnvironment = async function* (): AsyncGenerator<SDKMessage, void> {
+    runRequested = true
     await initialize()
     const owner = environmentOwner!
     const lease = activeQueryEnvironment
@@ -972,7 +1034,7 @@ export function createSdkQuery({
     }
     owner.running = true
     try {
-      yield* run()
+      yield* runWithCleanupScope(queryCleanupScope, () => run())
     } finally {
       owner.running = false
     }
@@ -980,8 +1042,9 @@ export function createSdkQuery({
 
   const query = runInQueryEnvironment() as InternalQuery
   let cleanupPromise: Promise<void> | undefined
-  const cleanup = () => {
-    cleanupPromise ??= (async () => {
+  let cleanupHadSetupFailure = false
+  const cleanup = async () => {
+    const pending = cleanupPromise ??= (async () => {
       let setup: Awaited<typeof setupPromise>
       let setupError: unknown
       let setupFailed = false
@@ -989,6 +1052,7 @@ export function createSdkQuery({
         setup = await setupPromise
       } catch (error) {
         setupFailed = true
+        cleanupHadSetupFailure = true
         setupError = error
       }
       try {
@@ -999,9 +1063,12 @@ export function createSdkQuery({
         }
         const appState = setup?.appState ?? setupAppState
         if (appState) {
+          await runCleanupFunctions(
+            queryCleanupScope,
+            activeQueryEnvironment?.users === 1,
+          )
           await Promise.all([
             cleanupClients(appState.mcp.clients),
-            runCleanupFunctions(),
             flushSessionStorage(),
           ])
         }
@@ -1016,7 +1083,12 @@ export function createSdkQuery({
       }
       if (setupFailed) throw setupError
     })()
-    return cleanupPromise
+    try {
+      await pending
+    } catch (error) {
+      if (!cleanupHadSetupFailure && cleanupPromise === pending) cleanupPromise = undefined
+      throw error
+    }
   }
   const originalReturn = query.return.bind(query)
   query.return = async (value: void | undefined) => {

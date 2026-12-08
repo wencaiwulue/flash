@@ -11,6 +11,8 @@ type SourceSettings = { env?: Record<string, string> }
 let sources: Partial<Record<Source, SourceSettings>>
 let enabled: Set<Source>
 let globalEnv: Record<string, string>
+let configureError: Error | undefined
+let restoreCalls = 0
 
 mock.module('../src/utils/settings/settings.ts', () => ({
   getSettingsForSource: (source: Source) => sources[source] ?? null,
@@ -42,8 +44,12 @@ mock.module('../src/utils/caCerts.ts', () => ({ clearCACertsCache: () => {} }))
 mock.module('../src/utils/mtls.ts', () => ({ clearMTLSCache: () => {} }))
 mock.module('../src/utils/proxy.ts', () => ({
   clearProxyCache: () => {},
-  configureGlobalAgents: () => {},
-  restoreEnvironmentNetworkState: () => {},
+  configureGlobalAgents: () => {
+    if (configureError) throw configureError
+  },
+  restoreEnvironmentNetworkState: () => {
+    restoreCalls++
+  },
 }))
 
 const {
@@ -80,6 +86,8 @@ beforeEach(() => {
     'flagSettings', 'policySettings',
   ])
   globalEnv = {}
+  configureError = undefined
+  restoreCalls = 0
 })
 
 afterEach(() => {
@@ -131,6 +139,21 @@ describe('settings-owned environment lifecycle', () => {
     applyEffectiveSettingsEnvironment({ WP1_NEW: 'created' })
     releaseSettingsEnvironment()
     expect(process.env.WP1_NEW).toBeUndefined()
+  })
+
+  test('restores the host network snapshot even when rebuilding throws', () => {
+    configureError = new Error('invalid proxy')
+    try {
+      expect(() => releaseSettingsEnvironment({
+        proxy: undefined,
+        httpAgent: undefined,
+        httpsAgent: undefined,
+        dispatcher: {} as never,
+      })).toThrow('invalid proxy')
+      expect(restoreCalls).toBe(1)
+    } finally {
+      configureError = undefined
+    }
   })
 
   test('tracks deletion through the real settings consumer', () => {

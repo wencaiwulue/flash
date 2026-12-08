@@ -41,6 +41,9 @@ export const getGlobalClaudeFile = memoize(
     hasExplicitClaudeConfigHome(),
     process.env.CLAUDE_CONFIG_DIR ?? '',
     getCurrentHomeDir(),
+    getFsImplementation().existsSync(
+      join(getClaudeConfigHomeDir(), '.config.json'),
+    ),
     fileSuffixForOauthConfig(),
   ].join('\0'),
 )

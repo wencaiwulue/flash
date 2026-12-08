@@ -1888,3 +1888,20 @@ Reviewer：`a504a80aab57a75c2`。首次真实终审为 2 Critical / 8 Important�
 | WP1-A-R20 | 全局路径 fast path existsSync 和路径 cache 增长 | memo key 不再做 existsSync，lease 结束清全局路径 cache；typecheck 与全量测试验证 |
 
 新增 WP1 dist 为 6/6，hooks 两场景通过；完整 SDK 6 文件回归与全量单测均 exit 0。复审通过前维持 93 aligned / 620 ignored。
+
+## 第二轮复审追加整改台账（2026-12-08）
+
+`0867c03d` 的 reviewer 复核仍有 3 Critical / 6 Important。继续按 Finding ID 追加整改，前两轮记录不删除。
+
+| Finding ID | 复审发现 | 整改与验证 |
+|---|---|---|
+| WP1-A-R21 | idle takeover 继承旧值，返回时未恢复前一所有者完整运行时 | 接管前清除 options/settings，保存完整 runtimeSnapshot；返回时按快照替换并删除新增键。idle takeover 的 unset→first 与 OTEL 往返通过 |
+| WP1-A-R22 | hooks/persistence 在兼容检查前注册，初始化未占用运行权，per-query 全局 cleanup 误伤他人资源 | 兼容检查后再注册；初始化即 running、仅方法调用结束后可 idle；cleanupRegistry 增加 AsyncLocalStorage scope，非最后 owner 不执行全局清理。hooks、MCP late setup 与 cleanup-once 回归通过 |
+| WP1-A-R23 | 延迟 watcher 读取可覆盖新 ConfigHome cache | completion 同时检查当前路径与 cache 所有者；`wp1GlobalConfigWatcherRace.test.ts` 证明 A 的延迟结果被丢弃 |
+| WP1-A-R24 | legacy `.config.json` 创建/删除不失效路径 | legacy existence 恢复进入路径键；创建→删除的真实切换测试通过。该正确性优先于 fast-path stat 开销 |
+| WP1-A-R25 | lease/条件恢复会覆盖宿主中途安装的 dispatcher | 跟踪本模块安装的 dispatcher，仅当前仍为其所有时恢复；宿主中途替换测试通过 |
+| WP1-A-R26 | Windows env map 大小写身份导致错误恢复 | settings baseline/lastApplied 和 lease 快照统一 Windows 规范化键；保护、应用与恢复使用同一身份 |
+| WP1-A-R27 | owner 切换复用错误 launch 快照和保护 | 接管及返回均释放 settings 状态并重建 launch 快照；idle OTEL 第二所有者 otlp 与返回后 none 均通过 |
+| WP1-A-R28 | 网络重建异常跳过恢复且 cleanup 永久不可重试；setup 失败又被重放 | 网络恢复放 finally；仅非 setup 的清理失败允许重试，setup failure 保持幂等 Promise。异常恢复测试、MCP late setup 多次 return 均通过 |
+
+新增 watcher race 测试已登记 coverage。最终 WP1 dist 为 7/7，完整 SDK 6 文件与全量单测 exit 0；仍需 reviewer 复核，矩阵不变。

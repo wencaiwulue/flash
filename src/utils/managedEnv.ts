@@ -134,8 +134,9 @@ export function protectLaunchEnvironmentKeys(keys: Iterable<string>): void {
 export function applyEffectiveSettingsEnvironment(
   values: Record<string, string>,
 ): void {
+  const valueKeys = new Set(Object.keys(values).map(settingsEnvKey))
   for (const [key, applied] of settingsEnvLastApplied) {
-    if (Object.hasOwn(values, key) || isLaunchEnvironmentProtected(key)) {
+    if (valueKeys.has(key) || isLaunchEnvironmentProtected(key)) {
       continue
     }
     if (process.env[key] !== applied) continue
@@ -145,9 +146,10 @@ export function applyEffectiveSettingsEnvironment(
   }
 
   for (const [key, value] of Object.entries(values)) {
+    const identity = settingsEnvKey(key)
     if (isLaunchEnvironmentProtected(key)) continue
-    if (!settingsEnvLastApplied.has(key)) {
-      settingsEnvBaseline.set(key, process.env[key])
+    if (!settingsEnvLastApplied.has(identity)) {
+      settingsEnvBaseline.set(identity, process.env[key])
     }
     process.env[key] = value
   }
@@ -155,7 +157,7 @@ export function applyEffectiveSettingsEnvironment(
   settingsEnvLastApplied.clear()
   for (const [key, value] of Object.entries(values)) {
     if (!isLaunchEnvironmentProtected(key)) {
-      settingsEnvLastApplied.set(key, value)
+      settingsEnvLastApplied.set(settingsEnvKey(key), value)
     }
   }
 }
@@ -175,8 +177,11 @@ export function releaseSettingsEnvironment(
   settingsEnvLastApplied.clear()
   settingsEnvLaunchProtected.clear()
   preSettingsLaunchEnv = undefined
-  rebuildEnvironmentNetworkClients()
-  if (hostNetworkState) restoreEnvironmentNetworkState(hostNetworkState)
+  try {
+    rebuildEnvironmentNetworkClients()
+  } finally {
+    if (hostNetworkState) restoreEnvironmentNetworkState(hostNetworkState)
+  }
 }
 
 export function resetSettingsEnvironmentForTests(): void {
