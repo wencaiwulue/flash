@@ -17,6 +17,15 @@ let pinnedConfigHome: string | undefined
 let pinnedConfigHomeSource: ClaudeConfigHomeResolution['source'] | undefined
 let launchConfigHome: string | undefined
 
+function getDefaultConfigHome(): string {
+  // Bun caches os.homedir() at process startup. SDK query options can
+  // deliberately replace HOME/USERPROFILE later, so honor the scoped value.
+  const home = process.platform === 'win32'
+    ? process.env.USERPROFILE || homedir()
+    : process.env.HOME || homedir()
+  return join(home, '.claude')
+}
+
 export function resolveClaudeConfigHome(
   settings: ClaudeConfigHomeSettings = {},
 ): ClaudeConfigHomeResolution {
@@ -34,7 +43,7 @@ export function resolveClaudeConfigHome(
       ? settings.managed
       : source === 'user'
         ? settings.user
-        : join(homedir(), '.claude')
+        : getDefaultConfigHome()
   if (!candidate?.trim() || !isAbsolute(candidate)) {
     throw new Error('CLAUDE_CONFIG_DIR must be a non-empty absolute path')
   }
@@ -46,11 +55,9 @@ export function resolveClaudeConfigHome(
 export const getClaudeConfigHomeDir = memoize(
   (): string => {
     if (pinnedConfigHome !== undefined) return pinnedConfigHome
-    return (
-      process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
-    ).normalize('NFC')
+    return (process.env.CLAUDE_CONFIG_DIR ?? getDefaultConfigHome()).normalize('NFC')
   },
-  () => pinnedConfigHome ?? process.env.CLAUDE_CONFIG_DIR ?? '<default>',
+  () => pinnedConfigHome ?? process.env.CLAUDE_CONFIG_DIR ?? `<default:${getDefaultConfigHome()}>`,
 )
 
 export function pinClaudeConfigHome(

@@ -23,12 +23,16 @@ import { getAutoMemPath } from '../src/memdir/paths.ts'
 const original = {
   config: process.env.CLAUDE_CONFIG_DIR,
   project: process.env.CLAUDE_CODE_PROJECT_DIR_NAME,
+  home: process.env.HOME,
+  userProfile: process.env.USERPROFILE,
 }
 
 afterEach(() => {
   for (const [key, value] of Object.entries({
     CLAUDE_CONFIG_DIR: original.config,
     CLAUDE_CODE_PROJECT_DIR_NAME: original.project,
+    HOME: original.home,
+    USERPROFILE: original.userProfile,
   })) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -59,6 +63,19 @@ describe('ConfigHome', () => {
   test.each(['', 'relative/path'])('rejects invalid launch path %j', value => {
     process.env.CLAUDE_CONFIG_DIR = value
     expect(() => pinClaudeConfigHome()).toThrow('non-empty absolute path')
+  })
+
+  test('uses the current isolated HOME for the default config home', () => {
+    const root = mkdtempSync(join(tmpdir(), 'wp1-home-'))
+    try {
+      delete process.env.CLAUDE_CONFIG_DIR
+      process.env.HOME = root
+      process.env.USERPROFILE = root
+      resetClaudeConfigHomeForTests()
+      expect(getClaudeConfigHomeDir()).toBe(join(root, '.claude'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test('uses launch > managed > user without falling through an invalid high source', () => {

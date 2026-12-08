@@ -16,6 +16,14 @@ import {
   setSessionPersistenceDisabled,
 } from '../bootstrap/state.js'
 import { enableConfigs } from './config.js'
+import { getStartupConfigHomeSettings } from './configHomeSettings.js'
+import { resolveClaudeConfigHome } from './envUtils.js'
+import {
+  applyConfigEnvironmentVariables,
+  applySafeConfigEnvironmentVariables,
+  releaseSettingsEnvironment,
+} from './managedEnv.js'
+import { resetSettingsCache } from './settings/settingsCache.js'
 import type {
   InternalOptions,
   InternalQuery,
@@ -461,24 +469,33 @@ export function createSdkQuery({
       setClientType('sdk')
       setSessionSource('sdk')
 
-      if (options.env) {
-        const previousEnv = new Map<string, string | undefined>()
-        for (const key of Object.keys(options.env)) {
-          previousEnv.set(key, process.env[key])
-        }
-        let envRestored = false
-        restoreEnv = () => {
-          if (envRestored) return
-          envRestored = true
-          for (const [key, value] of previousEnv) {
-            if (value === undefined) delete process.env[key]
-            else process.env[key] = value
-          }
-        }
-        for (const [key, value] of Object.entries(options.env)) {
+      const previousEnv = new Map<string, string | undefined>()
+      let envRestored = false
+      const setQueryEnv = (key: string, value: string | undefined): void => {
+        if (!previousEnv.has(key)) previousEnv.set(key, process.env[key])
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      restoreEnv = () => {
+        if (envRestored) return
+        envRestored = true
+        releaseSettingsEnvironment()
+        for (const [key, value] of previousEnv) {
           if (value === undefined) delete process.env[key]
           else process.env[key] = value
         }
+        resetSettingsCache()
+      }
+      for (const [key, value] of Object.entries(options.env ?? {})) {
+        setQueryEnv(key, value)
+      }
+
+      const configHome = resolveClaudeConfigHome(getStartupConfigHomeSettings())
+      if (configHome.source === 'user' || configHome.source === 'managed') {
+        setQueryEnv('CLAUDE_CONFIG_DIR', configHome.path)
+        // Discard pre-pass reads so remaining settings and session resolution
+        // use the redirected query-owned config home.
+        resetSettingsCache()
       }
 
       let resolvedSession = session
@@ -499,6 +516,8 @@ export function createSdkQuery({
 
       debug('init:start')
       enableConfigs()
+      applySafeConfigEnvironmentVariables()
+      applyConfigEnvironmentVariables()
       debug('init:done')
 
       const appState = getDefaultAppState()
