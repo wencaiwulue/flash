@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import { SandboxSettingsSchema } from '../src/entrypoints/sandboxTypes.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 import {
   composeManagedSettings,
   getManagedSourcesBehavior,
+  removeManagedComposerKeys,
   type ManagedTier,
 } from '../src/utils/settings/managedSettingsComposer.ts'
 
@@ -11,6 +13,13 @@ function tier(
   settings: SettingsJson,
 ): ManagedTier {
   return { source, settings }
+}
+
+function mergeTiers(settings: ManagedTier[]): SettingsJson | null {
+  const highest = tier('remote', {
+    managedSourcesBehavior: 'merge',
+  } as SettingsJson)
+  return composeManagedSettings([highest, ...settings])
 }
 
 describe('managed sources behavior selection', () => {
@@ -78,19 +87,59 @@ describe('first-wins composition', () => {
     })
   })
 
+  test('selects the mode from a mode-only tier but the policy body from a policy-key tier', () => {
+    const result = composeManagedSettings([
+      tier('remote', { managedSourcesBehavior: 'first-wins' } as SettingsJson),
+      tier('mdm', { model: 'mdm', cleanupPeriodDays: 30 }),
+      tier('file', { model: 'file' }),
+    ])
+    expect(result).toEqual({ model: 'mdm', cleanupPeriodDays: 30 })
+  })
+
+  test('returns null when no tier carries a policy key', () => {
+    expect(composeManagedSettings([
+      tier('remote', { managedSourcesBehavior: 'merge' } as SettingsJson),
+    ])).toBeNull()
+  })
+
   test('falls back to HKCU settings only through the caller-provided fallback', () => {
     expect(composeManagedSettings([])).toBeNull()
   })
 })
 
-describe('merge composition', () => {
-  const mergeTiers = (settings: ManagedTier[]): SettingsJson | null => {
-    const highest = tier('remote', {
-      managedSourcesBehavior: 'merge',
-    } as SettingsJson)
-    return composeManagedSettings([highest, ...settings])
-  }
+describe('local login pins', () => {
+  test('keeps local org and method pins from different local tiers in merge mode', () => {
+    const result = mergeTiers([
+      tier('mdm', { forceLoginMethod: 'console' }),
+      tier('file', { forceLoginOrgUUID: 'org-file' }),
+    ])
+    expect(result?.forceLoginMethod).toBe('console')
+    expect(result?.forceLoginOrgUUID).toBe('org-file')
+  })
 
+  test('takes each local pin from the highest local tier that defines it', () => {
+    const result = mergeTiers([
+      tier('mdm', { forceLoginOrgUUID: 'org-mdm' }),
+      tier('file', { forceLoginOrgUUID: 'org-file' }),
+    ])
+    expect(result?.forceLoginOrgUUID).toBe('org-mdm')
+  })
+
+  test('preserves split local pins ahead of remote in first-wins mode', () => {
+    const result = composeManagedSettings([
+      tier('remote', { model: 'remote', forceLoginMethod: 'claudeai' }),
+      tier('mdm', { forceLoginOrgUUID: 'org-mdm' }),
+      tier('file', { forceLoginMethod: 'console' }),
+    ])
+    expect(result).toMatchObject({
+      model: 'remote',
+      forceLoginOrgUUID: 'org-mdm',
+      forceLoginMethod: 'console',
+    })
+  })
+})
+
+describe('merge composition', () => {
   test('merges scalars by highest definition and arrays by append+dedupe', () => {
     const result = mergeTiers([
       tier('mdm', {
@@ -126,7 +175,7 @@ describe('merge composition', () => {
           credentials: {
             awsPairs: [{ accessKeyIdVar: 'A', secretAccessKeyVar: 'B' }],
           },
-          ripgrep: 'mdm-rg',
+          ripgrep: { command: '/opt/mdm/bin/rg', args: ['--hidden'] },
         },
       }),
       tier('file', {
@@ -136,7 +185,7 @@ describe('merge composition', () => {
           credentials: {
             awsPairs: [{ accessKeyIdVar: 'C', secretAccessKeyVar: 'D' }],
           },
-          ripgrep: 'file-rg',
+          ripgrep: { command: '/opt/file/bin/rg', args: ['--no-ignore'] },
         },
       }),
     ])
@@ -147,9 +196,65 @@ describe('merge composition', () => {
         credentials: {
           awsPairs: [{ accessKeyIdVar: 'A', secretAccessKeyVar: 'B' }],
         },
-        ripgrep: 'mdm-rg',
+        ripgrep: { command: '/opt/mdm/bin/rg', args: ['--hidden'] },
       },
     })
+    expect(SandboxSettingsSchema().safeParse(result?.sandbox).success).toBe(true)
+  })
+
+  test('takes ordinary objects whole from the highest defined source', () => {
+    const result = mergeTiers([
+      tier('mdm', {
+        sandbox: {
+          enabled: true,
+          filesystem: { denyRead: ['/mdm-only'] },
+          ripgrep: { command: '/opt/mdm/bin/rg' },
+        },
+      }),
+      tier('file', {
+        sandbox: {
+          enabled: false,
+          network: { allowUnixSockets: ['/tmp/file.sock'] },
+          ripgrep: { command: '/opt/file/bin/rg', args: ['--no-ignore'] },
+        },
+      }),
+    ])
+    expect(result?.sandbox).toEqual({
+      enabled: true,
+      filesystem: { denyRead: ['/mdm-only'] },
+      ripgrep: { command: '/opt/mdm/bin/rg' },
+    })
+    expect(SandboxSettingsSchema().safeParse(result?.sandbox).success).toBe(true)
+  })
+
+  test('merges env with the higher tier winning per variable', () => {
+    const result = mergeTiers([
+      tier('mdm', { env: { WP1_TIER: 'mdm', WP1_ONLY_MDM: 'yes' } }),
+      tier('file', {
+        env: { WP1_TIER: 'file', WP1_ONLY_FILE: 'yes' },
+      }),
+    ])
+    expect(result?.env).toEqual({
+      WP1_TIER: 'mdm',
+      WP1_ONLY_MDM: 'yes',
+      WP1_ONLY_FILE: 'yes',
+    })
+  })
+
+  test('suppresses highest-source-only keys when the highest policy source omits them', () => {
+    const result = mergeTiers([
+      tier('mdm', { model: 'mdm' }),
+      tier('file', {
+        apiKeyHelper: '/file/helper.sh',
+        awsAuthRefresh: 'file-refresh',
+        modelPicker: 'file-picker',
+        permissions: { defaultMode: 'acceptEdits' },
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.apiKeyHelper).toBeUndefined()
+    expect(result?.awsAuthRefresh).toBeUndefined()
+    expect(result?.modelPicker).toBeUndefined()
+    expect(result?.permissions?.defaultMode).toBeUndefined()
   })
 
   test('applies the strictest locks and highest-source-only helpers', () => {
@@ -174,6 +279,36 @@ describe('merge composition', () => {
       parentSettingsBehavior: 'merge',
     })
     expect(result?.managedSourcesBehavior).toBeUndefined()
+  })
+
+  test('applies strict plugin-only customization and disableAutoMode across tiers', () => {
+    const result = mergeTiers([
+      tier('mdm', {
+        strictPluginOnlyCustomization: ['skills'],
+        permissions: { disableBypassPermissionsMode: 'disable' },
+      }),
+      tier('file', {
+        strictPluginOnlyCustomization: true,
+        permissions: {
+          deny: ['Read(.env)'],
+          disableAutoMode: 'disable',
+        },
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.strictPluginOnlyCustomization).toBe(true)
+    expect(result?.permissions).toMatchObject({
+      disableBypassPermissionsMode: 'disable',
+      disableAutoMode: 'disable',
+      deny: ['Read(.env)'],
+    })
+  })
+
+  test('takes the looser strict plugin-only lock from the highest defining source', () => {
+    const result = mergeTiers([
+      tier('mdm', { strictPluginOnlyCustomization: ['skills'] }),
+      tier('file', { strictPluginOnlyCustomization: ['agents'] }),
+    ])
+    expect(result?.strictPluginOnlyCustomization).toEqual(['skills'])
   })
 
   test('unions managed MCP server names and keeps the higher whole entry', () => {
@@ -209,5 +344,96 @@ describe('merge composition', () => {
     ])
     expect(result?.modelOverrides).toBeUndefined()
     expect(result?.availableModels).toEqual(['mdm-model'])
+  })
+})
+
+describe('gateway auth keys', () => {
+  test('ignores remote gateway values and uses the highest local admin policy tier', () => {
+    const result = composeManagedSettings([
+      tier('remote', {
+        model: 'remote',
+        forceLoginMethod: 'gateway',
+        forceLoginGatewayUrl: 'https://remote.example',
+        gatewayInternalNetworks: ['203.0.113.0/24'],
+      } as unknown as SettingsJson),
+      tier('mdm', {
+        forceLoginMethod: 'gateway',
+        forceLoginGatewayUrl: 'https://mdm.example',
+        gatewayInternalNetworks: ['198.51.100.0/24'],
+      } as unknown as SettingsJson),
+      tier('file', {
+        forceLoginGatewayUrl: 'https://file.example',
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.forceLoginGatewayUrl).toBe('https://mdm.example')
+    expect(result?.gatewayInternalNetworks).toEqual(['198.51.100.0/24'])
+    expect(result?.forceLoginMethod).toBe('gateway')
+  })
+
+  test('drops remote gateway values when no local admin tier supplies them', () => {
+    const result = composeManagedSettings([
+      tier('remote', {
+        model: 'remote',
+        forceLoginMethod: 'gateway',
+        forceLoginGatewayUrl: 'https://remote.example',
+        gatewayInternalNetworks: ['203.0.113.0/24'],
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.forceLoginGatewayUrl).toBeUndefined()
+    expect(result?.gatewayInternalNetworks).toBeUndefined()
+    expect(result?.forceLoginMethod).toBeUndefined()
+  })
+
+  test('takes gateway keys only from the highest local policy tier in merge mode', () => {
+    const result = mergeTiers([
+      tier('mdm', { model: 'mdm' }),
+      tier('file', {
+        forceLoginGatewayUrl: 'https://file.example',
+        gatewayInternalNetworks: ['198.51.100.0/24'],
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.forceLoginGatewayUrl).toBeUndefined()
+    expect(result?.gatewayInternalNetworks).toBeUndefined()
+  })
+
+  test('lets a local gateway method replace a remote claude.ai method', () => {
+    const result = composeManagedSettings([
+      tier('remote', { model: 'remote', forceLoginMethod: 'claudeai' }),
+      tier('mdm', {
+        forceLoginMethod: 'gateway',
+        forceLoginGatewayUrl: 'https://mdm.example',
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.forceLoginMethod).toBe('gateway')
+    expect(result?.forceLoginGatewayUrl).toBe('https://mdm.example')
+  })
+})
+
+describe('clone-on-write', () => {
+  test('composed output does not alias tier settings', () => {
+    const remoteSettings = {
+      sandbox: { enabled: true, ripgrep: { command: '/opt/rg' } },
+      env: { WP1_TIER: 'remote' },
+    } as SettingsJson
+    const snapshot = JSON.parse(JSON.stringify(remoteSettings))
+    const result = composeManagedSettings([tier('remote', remoteSettings)])
+    expect(result).not.toBeNull()
+    ;(result!.sandbox as Record<string, unknown>).enabled = false
+    expect(remoteSettings).toEqual(snapshot)
+  })
+
+  test('removeManagedComposerKeys deep-clones before stripping behavior keys', () => {
+    const input = {
+      managedSourcesBehavior: 'merge',
+      parentSettingsBehavior: 'merge',
+      permissions: { deny: ['Read(.env)'] },
+    } as unknown as SettingsJson
+    const result = removeManagedComposerKeys(input)
+    expect(result.managedSourcesBehavior).toBeUndefined()
+    expect(result.parentSettingsBehavior).toBeUndefined()
+    ;(result.permissions as unknown as { deny: string[] }).deny.push('Read(/tmp)')
+    expect(
+      (input.permissions as unknown as { deny: string[] }).deny,
+    ).toEqual(['Read(.env)'])
   })
 })

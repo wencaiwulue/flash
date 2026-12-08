@@ -34,6 +34,7 @@ WP1 审计中的两个条目仍是真实功能缺口：
 | `env` 按变量跨 admin 合并；allowlist/value-whole/highest-source-only 分类不同 | 官方 precedence 表、native `eo()` / customizer 与 `Rt` / `UE` 常量 |
 | 父层输入是 `Options.managedSettings` / `--managed-settings <json>`，且先 restrictive-only 过滤 | 2.1.311 native `Wrs()`、CLI help `--managed-settings <json>`、SDK spawn 参数 |
 | 低 tier 不能通过 `managedSourcesBehavior` 自行提升；HKCU 与父层不参与模式选择 | 冻结 sourceRules 与 native `Ce.find(...)` 选择逻辑 |
+| gateway auth（`forceLoginGatewayUrl`、`gatewayInternalNetworks`、`forceLoginMethod:"gateway"`）绝不从 server-managed 读取，只由本机最高携带 policy key 的 admin 来源提供 | 冻结 `inventory.json` `setting:managedSourcesBehavior` precedence 段（用户批准的评审补充） |
 | 离线验收 | 用户批准：隔离目录、fake remote/MDM、SDK 与 dist 行为证据可用；live 企业系统另列未执行 |
 
 三层证据：官方冻结 `fixtures/upstream-config/2.1.311/inventory.json`；本机精确二进制 `/tmp/wp1-upstream/package/claude`（SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）；本仓库 settings、MDM、remote sync、SDK 与 CLI 实现。
@@ -139,8 +140,8 @@ Options.managedSettings / --managed-settings JSON
 ### 5.1 `setting:managedSourcesBehavior`
 
 - 默认 `first-wins`；只接受 `"first-wins"` 或 `"merge"`，其他值经 schema fail-closed。
-- 该键和 `wslInheritsWindowsSettings` 不算 policy key；选择 winner 与模式时排除。
-- 只从最高携带其他 policy key 的 admin tier 读取；较低来源不能靠写 `merge` 自行提升。
+- 该键和 `wslInheritsWindowsSettings` 不算 policy key；模式选择取最高携带该键或任一 policy key 的 tier，policy body winner 只取最高携带 policy key 的 tier，两者分离。
+- 只从最高携带其他 policy key 的 admin tier 读取；较低来源不能靠写 `merge` 自行提升。仅携带 behavior key 的 tier 只决定模式，不提供策略体；没有任何 policy tier 时返回空（交回 HKCU 回退）。
 - HKCU 和父层不参与模式选择；HKCU 仅在没有 admin tier 时作为回退。
 - `first-wins` 时最高 tier 提供主体策略；`env` 仍按变量跨 admin tiers 合并，最高 tier 的 OTEL 家族保持主导。
 - `merge` 分类规则：
@@ -152,7 +153,8 @@ Options.managedSettings / --managed-settings JSON
   - 认证/辅助配置、`parentSettingsBehavior`、`modelPicker`、`policyHelper`、`permissions.defaultMode`：只读最高 policy tier。
   - `modelOverrides`：最高设置者整体获胜；更高来源设置 `availableModels` 而未设置它时丢弃。
   - `managedMcpServers`：server name 并集，同名 server 取高来源整条配置。
-  - `forceLoginOrgUUID` 与 `forceLoginMethod` 的 claudeai/console：本机 MDM/file 优先于 remote。
+  - `forceLoginOrgUUID` 与 `forceLoginMethod` 的 claudeai/console：本机 MDM/file 优先于 remote；两个 pin 分别取最高定义的本机 tier，可来自不同 tier。
+  - `forceLoginGatewayUrl`、`gatewayInternalNetworks` 与 `forceLoginMethod:"gateway"`：绝不从 server-managed 读取，server-managed 中的值既不生效也不遮蔽本机值；即使 server-managed 同时存在，也只由本机 admin 来源中最高携带 policy key 的 tier 提供，更低本机来源不参与。
 - drop-ins 按文件名排序，后加载者优先级更高；现有 managed-corrupt 失败诊断保持可见。
 
 ### 5.2 `setting:parentSettingsBehavior`

@@ -11,10 +11,13 @@ export type ManagedTier = {
 const MANAGED_MODES = ['first-wins', 'merge'] as const
 export type ManagedSourcesBehavior = (typeof MANAGED_MODES)[number]
 
+const MODE_KEY = 'managedSourcesBehavior'
+// Keys that never count as policy content when choosing the policy-body winner.
+const NON_POLICY_KEYS = new Set([MODE_KEY, 'wslInheritsWindowsSettings'])
+
 const STRICT_BOOLEAN_LOCKS = [
   'allowManagedHooksOnly',
   'allowManagedPermissionRulesOnly',
-  'allowManagedMcpServersOnly',
   'allowManagedMcpServersOnly',
   'disableSkillShellExecution',
   'disableCommandPluginSources',
@@ -24,7 +27,6 @@ const STRICT_BOOLEAN_LOCKS = [
   'enforceAvailableModels',
 ] as const
 
-const DISABLING_VALUES = new Set(['disable'])
 const RESTRICTION_ALLOWLISTS = [
   'availableModels',
   'allowedMcpServers',
@@ -33,6 +35,8 @@ const RESTRICTION_ALLOWLISTS = [
   'allowedChannelPlugins',
 ] as const
 
+// Upstream reads these keys only from the highest policy tier, even when that
+// tier leaves them unset; lower tiers must not leak them through the merge.
 const HIGHEST_SOURCE_ONLY_KEYS = [
   'apiKeyHelper',
   'awsAuthRefresh',
@@ -42,17 +46,48 @@ const HIGHEST_SOURCE_ONLY_KEYS = [
   'proxyAuthHelper',
   'parentSettingsBehavior',
   'modelPicker',
+  'policyHelper',
   'permissions.defaultMode',
 ] as const
+
+const VALUE_WHOLE_PATHS = [
+  'sandbox.credentials.awsPairs',
+  'sandbox.ripgrep',
+] as const
+
+const DISABLING_VALUES = new Set(['disable'])
+const STRICT_ENUM_PERMISSION_LOCKS = [
+  'disableBypassPermissionsMode',
+  'disableAutoMode',
+] as const
+
+const LOCAL_LOGIN_METHODS = new Set(['claudeai', 'console'])
+const GATEWAY_METHOD = 'gateway'
+// Gateway auth is never read from server-managed settings. Among the local
+// admin sources, only the highest-ranked one carrying a policy key supplies it.
+const GATEWAY_KEYS = ['forceLoginGatewayUrl', 'gatewayInternalNetworks'] as const
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function policyKeyCount(settings: SettingsJson): number {
-  return Object.keys(settings).filter(
-    key => key !== 'wslInheritsWindowsSettings',
-  ).length
+// Clone-on-write: composed output never aliases a caller-owned settings object.
+function cloneValue<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(entry => cloneValue(entry)) as T
+  }
+  if (isObject(value)) {
+    const copy: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(value)) {
+      copy[key] = cloneValue(entry)
+    }
+    return copy as T
+  }
+  return value
+}
+
+function hasPolicyKey(settings: SettingsJson): boolean {
+  return Object.keys(settings).some(key => !NON_POLICY_KEYS.has(key))
 }
 
 function definedMode(settings: SettingsJson): ManagedSourcesBehavior | undefined {
@@ -69,10 +104,16 @@ function definedMode(settings: SettingsJson): ManagedSourcesBehavior | undefined
 export function getManagedSourcesBehavior(
   tiers: ManagedTier[],
 ): ManagedSourcesBehavior {
-  const highestPolicyTier = tiers.find(
-    candidate => policyKeyCount(candidate.settings) > 0,
+  // Mode selection: the highest tier carrying the behavior key or a policy key.
+  // This is deliberately independent from the policy-body winner below, which
+  // only considers real policy keys.
+  const modeTier = tiers.find(
+    candidate =>
+      Object.keys(candidate.settings).some(
+        key => key !== 'wslInheritsWindowsSettings',
+      ),
   )
-  return definedMode(highestPolicyTier?.settings ?? {}) ?? 'first-wins'
+  return definedMode(modeTier?.settings ?? {}) ?? 'first-wins'
 }
 
 function deletePath(settings: Record<string, unknown>, path: string): void {
@@ -86,7 +127,7 @@ function deletePath(settings: Record<string, unknown>, path: string): void {
   delete current?.[segments.at(-1)!]
 }
 
-function getPath(settings: SettingsJson, path: string): unknown {
+function getPath(settings: unknown, path: string): unknown {
   let current: unknown = settings
   for (const segment of path.split('.')) {
     if (!isObject(current)) return undefined
@@ -110,32 +151,34 @@ function setPath(
   current[segments.at(-1)!] = value
 }
 
-function mergeEnv(
-  target: Record<string, unknown>,
-  higher: SettingsJson,
-  lower: SettingsJson,
-): void {
-  const merged = {
-    ...isObject(lower.env) ? lower.env : {},
-    ...isObject(higher.env) ? higher.env : {},
+// env merges per variable across admin tiers under both modes; the higher tier
+// wins each variable.
+function mergeEnv(target: Record<string, unknown>, tiers: ManagedTier[]): void {
+  const env: Record<string, unknown> = {}
+  for (const candidate of [...tiers].reverse()) {
+    if (isObject(candidate.settings.env)) {
+      Object.assign(env, candidate.settings.env)
+    }
   }
-  if (Object.keys(merged).length > 0) target.env = merged
+  delete target.env
+  if (Object.keys(env).length > 0) target.env = env
 }
 
 function mergeManagedMcpServers(
   target: Record<string, unknown>,
-  higher: SettingsJson,
-  lower: SettingsJson,
+  tiers: ManagedTier[],
 ): void {
-  const higherServers = higher.managedMcpServers
-  const lowerServers = lower.managedMcpServers
-  if (!isObject(higherServers) && !isObject(lowerServers)) return
-  const union = {
-    ...isObject(lowerServers) ? lowerServers : {},
-    ...isObject(higherServers) ? higherServers : {},
+  const union: Record<string, unknown> = {}
+  for (const candidate of [...tiers].reverse()) {
+    const servers = candidate.settings.managedMcpServers
+    if (!isObject(servers)) continue
+    for (const [name, config] of Object.entries(servers)) {
+      // Same-named servers take the higher tier's whole entry.
+      union[name] = cloneValue(config)
+    }
   }
-  if (Object.keys(union).length === 0) return
-  target.managedMcpServers = union
+  delete target.managedMcpServers
+  if (Object.keys(union).length > 0) target.managedMcpServers = union
 }
 
 function mergeModelOverrides(
@@ -153,16 +196,18 @@ function mergeModelOverrides(
     delete target.modelOverrides
     return
   }
-  target.modelOverrides = tiers[overridesIndex]!.settings.modelOverrides
+  target.modelOverrides = cloneValue(tiers[overridesIndex]!.settings.modelOverrides)
 }
 
-function mergeHighestSourceOnlyKeys(
+function applyHighestSourceOnlyKeys(
   target: Record<string, unknown>,
-  highest: SettingsJson,
+  highest: ManagedTier,
 ): void {
   for (const path of HIGHEST_SOURCE_ONLY_KEYS) {
-    const value = getPath(highest, path)
-    if (value !== undefined) setPath(target, path, value)
+    // Suppress lower-tier values even when the highest tier omits the key.
+    deletePath(target, path)
+    const value = getPath(highest.settings, path)
+    if (value !== undefined) setPath(target, path, cloneValue(value))
   }
 }
 
@@ -171,184 +216,176 @@ function mergeRestrictions(
   tiers: ManagedTier[],
 ): void {
   for (const key of STRICT_BOOLEAN_LOCKS) {
-    const strictValue = tiers.some(
-      candidate => candidate.settings[key as keyof SettingsJson] === true,
-    )
-    if (strictValue) target[key] = true
+    if (tiers.some(candidate => candidate.settings[key] === true)) {
+      target[key] = true
+    }
   }
+
+  // strictPluginOnlyCustomization: `true` locks every surface and is the
+  // strictest value; otherwise the highest defining tier supplies the value.
+  if (
+    tiers.some(candidate => candidate.settings.strictPluginOnlyCustomization === true)
+  ) {
+    target.strictPluginOnlyCustomization = true
+  } else {
+    const highest = tiers.find(
+      candidate => candidate.settings.strictPluginOnlyCustomization !== undefined,
+    )
+    if (highest) {
+      target.strictPluginOnlyCustomization = cloneValue(
+        highest.settings.strictPluginOnlyCustomization,
+      )
+    }
+  }
+
   for (const key of RESTRICTION_ALLOWLISTS) {
     const highest = tiers.find(
-      candidate => candidate.settings[key as keyof SettingsJson] !== undefined,
+      candidate => candidate.settings[key] !== undefined,
     )
-    const value = highest?.settings[key as keyof SettingsJson]
-    if (value !== undefined) target[key] = value
+    const value = highest?.settings[key]
+    if (value !== undefined) target[key] = cloneValue(value)
   }
-  for (const path of ['sandbox.credentials.awsPairs', 'sandbox.ripgrep']) {
+
+  for (const path of VALUE_WHOLE_PATHS) {
     const highest = tiers.find(
       candidate => getPath(candidate.settings, path) !== undefined,
     )
-    const value = highest === undefined ? undefined : getPath(highest.settings, path)
-    if (value !== undefined) setPath(target, path, value)
+    if (!highest) continue
+    setPath(target, path, cloneValue(getPath(highest.settings, path)))
   }
+
   const permissionsTiers = tiers
     .map(candidate => candidate.settings.permissions)
     .filter(isObject)
-    .reverse()
   if (permissionsTiers.length > 0) {
     const permissions: Record<string, unknown> = {}
     for (const key of ['allow', 'ask', 'deny', 'additionalDirectories']) {
-      const values = permissionsTiers
+      // Lower-first append, then dedupe; the highest tier's entries come last.
+      const values = [...permissionsTiers]
+        .reverse()
         .map(entry => entry[key])
         .filter(Array.isArray)
         .flat()
       if (values.length > 0) permissions[key] = uniq(values as string[])
     }
-    const disableBypass = permissionsTiers.find(
-      entry => entry.disableBypassPermissionsMode === 'disable',
-    )?.disableBypassPermissionsMode
-    if (disableBypass !== undefined) {
-      permissions.disableBypassPermissionsMode = disableBypass
+    for (const key of STRICT_ENUM_PERMISSION_LOCKS) {
+      if (permissionsTiers.some(entry => DISABLING_VALUES.has(entry[key] as string))) {
+        permissions[key] = 'disable'
+      }
     }
-    if (Object.keys(permissions).length > 0) target.permissions = permissions
-  }
-}
-
-function deepMergeHigherWins(
-  base: Record<string, unknown>,
-  override: SettingsJson,
-): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...base }
-  for (const [key, value] of Object.entries(override)) {
-    const existing = merged[key]
-    if (Array.isArray(existing) && Array.isArray(value)) {
-      merged[key] = uniq([...existing, ...value])
-    } else if (isObject(existing) && isObject(value)) {
-      merged[key] = deepMergeHigherWins(existing, value as SettingsJson)
+    if (Object.keys(permissions).length > 0) {
+      target.permissions = permissions
     } else {
-      merged[key] = value
+      delete target.permissions
     }
   }
-  return merged
 }
 
-export function composeManagedSettings(
+// Local MDM/file login pins take precedence over server-managed auth pins. Each
+// pin is chosen independently from the highest local tier that defines it, so
+// an org UUID in one local tier and a method in another are both preserved.
+function applyLocalLoginPins(
+  target: Record<string, unknown>,
+  highest: ManagedTier,
   tiers: ManagedTier[],
-): SettingsJson | null {
-  const policyTiers = tiers.filter(
-    candidate => policyKeyCount(candidate.settings) > 0,
+): void {
+  if (highest.source !== 'remote') return
+  const localTiers = tiers.filter(candidate => candidate.source !== 'remote')
+  const orgTier = localTiers.find(
+    candidate => candidate.settings.forceLoginOrgUUID !== undefined,
   )
-  if (policyTiers.length === 0) return null
-  const mode = getManagedSourcesBehavior(policyTiers)
-  const highest = policyTiers[0]!
-
-  if (mode === 'first-wins') {
-    const body: Record<string, unknown> = { ...highest.settings }
-    delete body.managedSourcesBehavior
-    const lowerTiers = policyTiers.slice(1)
-    const lowerEnv = lowerTiers.reduce<Record<string, unknown>>(
-      (merged, candidate) => ({
-        ...isObject(candidate.settings.env) ? candidate.settings.env : {},
-        ...merged,
-      }),
-      {},
-    )
-    if (isObject(body.env)) {
-      body.env = { ...lowerEnv, ...body.env }
-    } else if (Object.keys(lowerEnv).length > 0) {
-      body.env = lowerEnv
-    }
-
-    if (highest.source === 'remote') {
-      const localAuthTier = lowerTiers.find(candidate =>
-        candidate.settings.forceLoginOrgUUID !== undefined ||
-        candidate.settings.forceLoginMethod === 'claudeai' ||
-        candidate.settings.forceLoginMethod === 'console',
-      )
-      if (localAuthTier) {
-        delete body.forceLoginMethod
-        delete body.forceLoginOrgUUID
-        if (localAuthTier.settings.forceLoginOrgUUID !== undefined) {
-          body.forceLoginOrgUUID = localAuthTier.settings.forceLoginOrgUUID
-        }
-        if (
-          localAuthTier.settings.forceLoginMethod === 'claudeai' ||
-          localAuthTier.settings.forceLoginMethod === 'console'
-        ) {
-          body.forceLoginMethod = localAuthTier.settings.forceLoginMethod
-        }
-      }
-    }
-    return body as SettingsJson
+  const methodTier = localTiers.find(candidate =>
+    LOCAL_LOGIN_METHODS.has(getPath(candidate.settings, 'forceLoginMethod') as string),
+  )
+  if (!orgTier && !methodTier) return
+  delete target.forceLoginMethod
+  delete target.forceLoginOrgUUID
+  if (orgTier) {
+    target.forceLoginOrgUUID = cloneValue(orgTier.settings.forceLoginOrgUUID)
   }
+  if (methodTier) {
+    target.forceLoginMethod = getPath(methodTier.settings, 'forceLoginMethod')
+  }
+}
 
+function applyGatewayAuth(
+  target: Record<string, unknown>,
+  tiers: ManagedTier[],
+): void {
+  for (const key of GATEWAY_KEYS) delete target[key]
+  if (getPath(target, 'forceLoginMethod') === GATEWAY_METHOD) {
+    delete target.forceLoginMethod
+  }
+  const localWinner = tiers.find(candidate => candidate.source !== 'remote')
+  if (!localWinner) return
+  for (const key of GATEWAY_KEYS) {
+    const value = getPath(localWinner.settings, key)
+    if (value !== undefined) target[key] = cloneValue(value)
+  }
+  if (getPath(localWinner.settings, 'forceLoginMethod') === GATEWAY_METHOD) {
+    target.forceLoginMethod = GATEWAY_METHOD
+  }
+}
+
+function composeFirstWins(tiers: ManagedTier[]): SettingsJson {
+  const highest = tiers[0]!
+  const body = cloneValue(highest.settings) as Record<string, unknown>
+  delete body.managedSourcesBehavior
+  mergeEnv(body, tiers)
+  applyLocalLoginPins(body, highest, tiers)
+  applyGatewayAuth(body, tiers)
+  return body as SettingsJson
+}
+
+function composeMerge(tiers: ManagedTier[]): SettingsJson {
   const merged: Record<string, unknown> = {}
-  const lowerToHigher = [...policyTiers].reverse()
-  for (const candidate of lowerToHigher) {
-    const body: Record<string, unknown> = { ...candidate.settings }
-    delete body.managedSourcesBehavior
-    Object.assign(merged, deepMergeHigherWins(merged, body as SettingsJson))
-  }
-  mergeEnv(merged, highest.settings, {
-    env: lowerToHigher.slice(0, -1).reduce<Record<string, unknown>>(
-      (all, candidate) => ({
-        ...isObject(candidate.settings.env) ? candidate.settings.env : {},
-        ...all,
-      }),
-      {},
-    ),
-  } as SettingsJson)
-  mergeManagedMcpServers(
-    merged,
-    highest.settings,
-    lowerToHigher.slice(0, -1).reduce<SettingsJson>(
-      (all, candidate) => ({
-        managedMcpServers: {
-          ...isObject(all.managedMcpServers) ? all.managedMcpServers : {},
-          ...isObject(candidate.settings.managedMcpServers)
-            ? candidate.settings.managedMcpServers
-            : {},
-        },
-      }),
-      {},
-    ),
-  )
-  mergeRestrictions(merged, policyTiers)
-  mergeHighestSourceOnlyKeys(merged, highest.settings)
-  mergeModelOverrides(merged, policyTiers)
-
-  if (highest.source === 'remote') {
-    const localTier = lowerToHigher.find(candidate =>
-      candidate.settings.forceLoginOrgUUID !== undefined ||
-      candidate.settings.forceLoginMethod === 'claudeai' ||
-      candidate.settings.forceLoginMethod === 'console',
-    )
-    if (localTier) {
-      delete merged.forceLoginMethod
-      delete merged.forceLoginOrgUUID
-      if (localTier.settings.forceLoginOrgUUID !== undefined) {
-        merged.forceLoginOrgUUID = localTier.settings.forceLoginOrgUUID
-      }
-      if (
-        localTier.settings.forceLoginMethod === 'claudeai' ||
-        localTier.settings.forceLoginMethod === 'console'
-      ) {
-        merged.forceLoginMethod = localTier.settings.forceLoginMethod
+  const highest = tiers[0]!
+  for (const candidate of [...tiers].reverse()) {
+    for (const [key, value] of Object.entries(candidate.settings)) {
+      if (key === MODE_KEY || key === 'env') continue
+      const existing = merged[key]
+      if (Array.isArray(existing) && Array.isArray(value)) {
+        // Ordinary arrays append lower-first with dedupe.
+        merged[key] = uniq([...existing, ...value])
+      } else {
+        // Scalars and ordinary objects are taken whole from the highest source
+        // that defines them; unrelated lower objects are not recursively merged.
+        merged[key] = cloneValue(value)
       }
     }
   }
-
+  mergeEnv(merged, tiers)
+  mergeManagedMcpServers(merged, tiers)
+  mergeRestrictions(merged, tiers)
+  applyHighestSourceOnlyKeys(merged, highest)
+  mergeModelOverrides(merged, tiers)
+  applyLocalLoginPins(merged, highest, tiers)
+  applyGatewayAuth(merged, tiers)
   for (const key of Object.keys(merged)) {
     if (merged[key] === undefined) delete merged[key]
   }
   return merged as SettingsJson
 }
 
+export function composeManagedSettings(
+  tiers: ManagedTier[],
+): SettingsJson | null {
+  // Policy-body winner: only real policy keys count. A tier carrying just the
+  // behavior key selects the mode but never supplies the policy body; with no
+  // policy tier the caller falls back to HKCU settings.
+  const policyTiers = tiers.filter(candidate => hasPolicyKey(candidate.settings))
+  if (policyTiers.length === 0) return null
+  const mode = getManagedSourcesBehavior(tiers)
+  return mode === 'first-wins'
+    ? composeFirstWins(policyTiers)
+    : composeMerge(policyTiers)
+}
+
 export function removeManagedComposerKeys(
   settings: SettingsJson,
 ): SettingsJson {
-  const copy: Record<string, unknown> = { ...settings }
+  const copy = cloneValue(settings) as Record<string, unknown>
   delete copy.managedSourcesBehavior
   deletePath(copy, 'parentSettingsBehavior')
-  void Object.keys(copy)
   return copy as SettingsJson
 }

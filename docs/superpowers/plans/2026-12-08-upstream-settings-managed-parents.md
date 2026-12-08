@@ -171,7 +171,7 @@ describe('merge composition', () => {
           credentials: {
             awsPairs: [{ accessKeyIdVar: 'A', secretAccessKeyVar: 'B' }],
           },
-          ripgrep: 'mdm-rg',
+          ripgrep: { command: '/opt/mdm/bin/rg', args: ['--hidden'] },
         },
       }),
       tier('file', {
@@ -181,7 +181,7 @@ describe('merge composition', () => {
           credentials: {
             awsPairs: [{ accessKeyIdVar: 'C', secretAccessKeyVar: 'D' }],
           },
-          ripgrep: 'file-rg',
+          ripgrep: { command: '/opt/file/bin/rg', args: ['--no-ignore'] },
         },
       }),
     ])
@@ -192,7 +192,7 @@ describe('merge composition', () => {
         credentials: {
           awsPairs: [{ accessKeyIdVar: 'A', secretAccessKeyVar: 'B' }],
         },
-        ripgrep: 'mdm-rg',
+        ripgrep: { command: '/opt/mdm/bin/rg', args: ['--hidden'] },
       },
     })
   })
@@ -633,6 +633,19 @@ Expected: exit 0。
 git add src/utils/settings/managedSettingsComposer.ts tests/wp1ManagedSettingsCompose.test.ts
 git commit -m "Compose managed settings tiers" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
 ```
+
+**Task 1 评审补充（用户已批准）**
+
+独立评审要求以下修正；实现与测试以实际代码为准，本节的代码片段是初始版本，不再作为逐字规格：
+
+- 模式选择与 policy body winner 分离：模式取最高携带 behavior key 或 policy key 的 tier；body winner 只取真正 policy key，仅携带 behavior key 的 tier 不提供策略体，无 policy tier 时返回 `null` 交回 HKCU 回退。
+- `env` 在两种模式下都按变量跨 admin tier 合并，高 tier 逐变量获胜。
+- 本机登录 pin 逐键选择：`forceLoginOrgUUID` 与 claudeai/console 的 `forceLoginMethod` 分别取最高定义的本机 tier，可来自不同 tier；remote winner 时本机 pin 优先。
+- highest-source-only 键在最高 policy tier 未定义时也必须抑制低 tier 值；普通对象整体取最高定义来源，不再递归合并无关字段。
+- 锁处理加入 `strictPluginOnlyCustomization`（任一来源 `true` 最严格）与 `permissions.disableAutoMode`。
+- gateway auth 补充：`forceLoginGatewayUrl`、`gatewayInternalNetworks` 与 `forceLoginMethod:"gateway"` 绝不从 server-managed 读取；只由本机 admin 来源中最高携带 policy key 的 tier 提供。证据见冻结 `inventory.json` 的 `setting:managedSourcesBehavior` precedence 段。
+- 组合结果 clone-on-write，不别名调用方 settings；清理重复/死代码。
+- 回归测试覆盖上述每一项；`sandbox.ripgrep` 测试使用真实 `{ command, args }` 形状并通过 `SandboxSettingsSchema` 校验。
 
 ### Task 2: 父层 restrictive-only 过滤器
 
