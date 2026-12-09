@@ -15,8 +15,25 @@ describe('restrictive-only parent settings', () => {
       permissions: {
         deny: ['Read(.env)'],
         ask: ['Write(/tmp/**)'],
+        allow: ['Read(/project/**)'],
       },
     })
+  })
+
+  test('preserves allow independently of deny or ask rules', () => {
+    for (const permissions of [
+      { deny: ['Read(.env)'] },
+      { ask: ['Write(/tmp/**)'] },
+    ]) {
+      const result = filterParentManagedSettings({
+        permissions: {
+          ...permissions,
+          allow: ['Read(/project/**)'],
+        },
+      }, null)
+
+      expect(result.permissions?.allow).toEqual(['Read(/project/**)'])
+    }
   })
 
   test('keeps allow rules only when the admin has no corresponding lock', () => {
@@ -65,7 +82,10 @@ describe('restrictive-only parent settings', () => {
     }, { sandbox: { filesystem: { allowManagedReadPathsOnly: true } } })
     expect(result).toMatchObject({
       sandbox: {
-        network: { deniedDomains: ['danger.example'] },
+        network: {
+          deniedDomains: ['danger.example'],
+          allowedDomains: ['api.example'],
+        },
         filesystem: { denyRead: ['/secret'], denyWrite: ['/system'] },
         credentials: {
           envVars: [{ name: 'AWS_SECRET_ACCESS_KEY', mode: 'deny' }],
@@ -74,8 +94,20 @@ describe('restrictive-only parent settings', () => {
         },
       },
     })
-    expect(result.sandbox?.network?.allowedDomains).toBeUndefined()
+    expect(result.sandbox?.network?.allowedDomains).toEqual(['api.example'])
     expect(result.sandbox?.filesystem?.allowRead).toBeUndefined()
+  })
+
+  test('suppresses filesystem allowRead only under the filesystem lock', () => {
+    const result = filterParentManagedSettings({
+      sandbox: {
+        network: { allowedDomains: ['api.example'] },
+        filesystem: { allowRead: ['/project'] },
+      },
+    }, { sandbox: { network: { allowManagedDomainsOnly: true } } })
+
+    expect(result.sandbox?.network?.allowedDomains).toBeUndefined()
+    expect(result.sandbox?.filesystem?.allowRead).toEqual(['/project'])
   })
 
   test('keeps denial lists and restrictive allowlists only when admin does not define them', () => {
@@ -123,5 +155,87 @@ describe('restrictive-only parent settings', () => {
       forceLoginOrgUUID: 'org-admin',
     })
     expect(adminOwnsLogin.forceLoginOrgUUID).toBeUndefined()
+  })
+
+  test('handles malformed rule entries without unsafe string assertions', () => {
+    const parent = {
+      permissions: {
+        deny: [42, '!Read(.env)', 'Read(.env)'],
+      },
+    } as unknown as SettingsJson
+
+    expect(filterParentManagedSettings(parent, null)).toEqual({
+      permissions: { deny: [42, 'Read(.env)'] },
+    })
+  })
+
+  test('clones retained collections instead of exposing parent arrays', () => {
+    const parent = {
+      deniedModels: ['bad-model'],
+      deniedMcpServers: [{ name: 'bad-server' }],
+      blockedMarketplaces: ['bad-market'],
+      availableModels: ['safe-model'],
+      strictPluginOnlyCustomization: ['hooks'],
+      permissions: {
+        deny: ['Read(.env)'],
+        allow: ['Read(/project/**)'],
+        additionalDirectories: ['/trusted'],
+      },
+      sandbox: {
+        network: {
+          deniedDomains: ['danger.example'],
+          allowedDomains: ['api.example'],
+        },
+        filesystem: {
+          denyRead: ['/secret'],
+          denyWrite: ['/system'],
+          allowRead: ['/project'],
+        },
+      },
+    } as unknown as SettingsJson
+
+    const result = filterParentManagedSettings(parent, null)
+
+    expect(result.deniedModels).not.toBe(parent.deniedModels)
+    expect(result.deniedMcpServers).not.toBe(parent.deniedMcpServers)
+    expect(result.blockedMarketplaces).not.toBe(parent.blockedMarketplaces)
+    expect(result.availableModels).not.toBe(parent.availableModels)
+    expect(result.strictPluginOnlyCustomization).not.toBe(
+      parent.strictPluginOnlyCustomization,
+    )
+    expect(result.permissions?.deny).not.toBe(parent.permissions?.deny)
+    expect(result.permissions?.allow).not.toBe(parent.permissions?.allow)
+    expect(result.permissions?.additionalDirectories).not.toBe(
+      parent.permissions?.additionalDirectories,
+    )
+    expect(result.sandbox?.network?.allowedDomains).not.toBe(
+      parent.sandbox?.network?.allowedDomains,
+    )
+    expect(result.sandbox?.filesystem?.denyRead).not.toBe(
+      parent.sandbox?.filesystem?.denyRead,
+    )
+    expect(result.sandbox?.filesystem?.denyWrite).not.toBe(
+      parent.sandbox?.filesystem?.denyWrite,
+    )
+    expect(result.sandbox?.filesystem?.allowRead).not.toBe(
+      parent.sandbox?.filesystem?.allowRead,
+    )
+  })
+
+  test('retains only deny credential envVars entries', () => {
+    const result = filterParentManagedSettings({
+      sandbox: {
+        credentials: {
+          envVars: [
+            { name: 'PUBLIC_TOKEN', mode: 'allow' },
+            { name: 'AWS_SECRET_ACCESS_KEY', mode: 'deny' },
+          ],
+        },
+      },
+    } as unknown as SettingsJson, null)
+
+    expect(result.sandbox?.credentials?.envVars).toEqual([
+      { name: 'AWS_SECRET_ACCESS_KEY', mode: 'deny' },
+    ])
   })
 })

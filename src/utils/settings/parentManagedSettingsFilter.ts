@@ -5,7 +5,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isRemovalRule(rule: string): boolean {
+function isRemovalRule(rule: unknown): boolean {
   return typeof rule === 'string' && rule.startsWith('!')
 }
 
@@ -33,7 +33,7 @@ function filterPermissions(
   for (const key of ['deny', 'ask'] as const) {
     const rules = input[key]
     if (Array.isArray(rules)) {
-      const kept = rules.filter(rule => !isRemovalRule(rule as string))
+      const kept = rules.filter(rule => !isRemovalRule(rule))
       if (kept.length > 0) output[key] = kept
     }
   }
@@ -52,16 +52,11 @@ function filterPermissions(
     definedAdminValue(admin, 'allowManagedPermissionRulesOnly') === true ||
     definedAdminPath(admin, 'permissions.allowManagedPermissionRulesOnly') === true
   if (!adminAllowsManagedOnly) {
-    if (
-      output.deny === undefined &&
-      output.ask === undefined &&
-      Array.isArray(input.allow) &&
-      input.allow.length > 0
-    ) {
-      output.allow = input.allow
+    if (Array.isArray(input.allow) && input.allow.length > 0) {
+      output.allow = [...input.allow]
     }
     if (Array.isArray(input.additionalDirectories)) {
-      output.additionalDirectories = input.additionalDirectories
+      output.additionalDirectories = [...input.additionalDirectories]
     }
   }
 
@@ -81,28 +76,29 @@ function filterSandbox(
     : {}
   const networkOutput: Record<string, unknown> = {}
   if (Array.isArray(network.deniedDomains) && network.deniedDomains.length > 0) {
-    networkOutput.deniedDomains = network.deniedDomains
+    networkOutput.deniedDomains = [...network.deniedDomains]
   }
-  const adminLocksSandboxAllowlist =
-    definedAdminPath(admin, 'sandbox.network.allowManagedDomainsOnly') === true ||
-    definedAdminPath(admin, 'sandbox.filesystem.allowManagedReadPathsOnly') === true
-  if (!adminLocksSandboxAllowlist && Array.isArray(network.allowedDomains)) {
-    networkOutput.allowedDomains = network.allowedDomains
+  if (
+    definedAdminPath(admin, 'sandbox.network.allowManagedDomainsOnly') !== true &&
+    Array.isArray(network.allowedDomains)
+  ) {
+    networkOutput.allowedDomains = [...network.allowedDomains]
   }
   if (Object.keys(networkOutput).length > 0) output.network = networkOutput
 
   const filesystem = isObject(input.filesystem) ? input.filesystem : {}
   const filesystemOutput: Record<string, unknown> = {}
   for (const key of ['denyRead', 'denyWrite'] as const) {
-    if (Array.isArray(filesystem[key]) && filesystem[key].length > 0) {
-      filesystemOutput[key] = filesystem[key]
+    const rules = filesystem[key]
+    if (Array.isArray(rules) && rules.length > 0) {
+      filesystemOutput[key] = [...rules]
     }
   }
   if (
     definedAdminPath(admin, 'sandbox.filesystem.allowManagedReadPathsOnly') !== true &&
     Array.isArray(filesystem.allowRead)
   ) {
-    filesystemOutput.allowRead = filesystem.allowRead
+    filesystemOutput.allowRead = [...filesystem.allowRead]
   }
   if (Object.keys(filesystemOutput).length > 0) output.filesystem = filesystemOutput
 
@@ -154,30 +150,32 @@ export function filterParentManagedSettings(
     'strictPluginOnlyCustomization',
   ] as const) {
     const value = parent[key as keyof SettingsJson]
-    if (value !== undefined && value !== false) output[key] = value
+    if (value !== undefined && value !== false) {
+      output[key] = Array.isArray(value) ? [...value] : value
+    }
   }
 
   if (Array.isArray(parent.deniedModels) && parent.deniedModels.length > 0) {
-    output.deniedModels = parent.deniedModels
+    output.deniedModels = [...parent.deniedModels]
   }
   if (
     Array.isArray(parent.deniedMcpServers) &&
     parent.deniedMcpServers.length > 0
   ) {
-    output.deniedMcpServers = parent.deniedMcpServers
+    output.deniedMcpServers = [...parent.deniedMcpServers]
   }
   if (
     Array.isArray(parent.blockedMarketplaces) &&
     parent.blockedMarketplaces.length > 0
   ) {
-    output.blockedMarketplaces = parent.blockedMarketplaces
+    output.blockedMarketplaces = [...parent.blockedMarketplaces]
   }
 
   for (const key of RESTRICTIVE_ALLOWLIST_KEYS) {
     if (definedAdminValue(admin, key) !== undefined) continue
     const value = parent[key as keyof SettingsJson]
     if (value !== undefined && (!Array.isArray(value) || value.length > 0)) {
-      output[key] = value
+      output[key] = Array.isArray(value) ? [...value] : value
     }
   }
 
