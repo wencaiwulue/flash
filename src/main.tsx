@@ -4489,8 +4489,13 @@ async function run(): Promise<CommanderCommand> {
         try {
           if (_pendingSSH.local) {
             process.stderr.write('Starting local ssh-proxy test session...\n')
+            const { validateExtraCliArgs } = await import('./ssh/argv.js')
+            const { managedSettings } = validateExtraCliArgs(
+              _pendingSSH.extraCliArgs,
+            )
             sshSession = await createLocalSSHSession({
               cwd: _pendingSSH.cwd,
+              managedSettings,
               permissionMode: _pendingSSH.permissionMode,
               dangerouslySkipPermissions:
                 _pendingSSH.dangerouslySkipPermissions,

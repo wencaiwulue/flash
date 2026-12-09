@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 await import('../src/utils/settings/settings.ts')
 const actualLog = await import('../src/utils/log.ts')
@@ -13,6 +17,16 @@ const setParentManagedSettingsActual =
   actualManagedSettingsRuntime.setParentManagedSettings
 const loggedErrors: unknown[] = []
 let unexpectedSettingsError: unknown
+const setParentManagedSettingsMock = mock(
+  (
+    settings: Parameters<
+      typeof actualManagedSettingsRuntime.setParentManagedSettings
+    >[0],
+  ) => {
+    if (unexpectedSettingsError) throw unexpectedSettingsError
+    setParentManagedSettingsActual(settings)
+  },
+)
 mock.module('../src/utils/log.ts', () => ({
   ...actualLog,
   logError: (error: unknown) => {
@@ -21,19 +35,14 @@ mock.module('../src/utils/log.ts', () => ({
 }))
 mock.module('../src/utils/settings/managedSettingsRuntime.ts', () => ({
   ...actualManagedSettingsRuntime,
-  setParentManagedSettings: (
-    settings: Parameters<
-      typeof actualManagedSettingsRuntime.setParentManagedSettings
-    >[0],
-  ) => {
-    if (unexpectedSettingsError) throw unexpectedSettingsError
-    setParentManagedSettingsActual(settings)
-  },
+  setParentManagedSettings: setParentManagedSettingsMock,
 }))
 
 const mainManagedSettings = await import('../src/mainManagedSettings.ts')
 const { parseParentManagedSettingsFlag } = mainManagedSettings
-const { eagerParseCliFlag } = await import('../src/utils/cliArgs.ts')
+const { eagerParseCliFlag, eagerParseCliFlagValues } = await import(
+  '../src/utils/cliArgs.ts'
+)
 const { setParentManagedSettings, getParentManagedSettings } = await import(
   '../src/utils/settings/managedSettingsRuntime.ts'
 )
@@ -41,6 +50,7 @@ const { setParentManagedSettings, getParentManagedSettings } = await import(
 afterEach(() => {
   unexpectedSettingsError = undefined
   setParentManagedSettings(undefined)
+  setParentManagedSettingsMock.mockClear()
   loggedErrors.length = 0
   exitMock.mockClear()
 })
@@ -98,7 +108,7 @@ describe('--managed-settings JSON parsing', () => {
     }
   })
 
-  test('installs every repeated occurrence with the last value effective', () => {
+  test('validates every repeated occurrence but installs only the last value', () => {
     mainManagedSettings.installParentManagedSettingsFromArgv(
       [
         'bun',
@@ -112,6 +122,7 @@ describe('--managed-settings JSON parsing', () => {
     expect(getParentManagedSettings()).toEqual({
       permissions: { deny: ['Read(last)'] },
     })
+    expect(setParentManagedSettingsMock).toHaveBeenCalledTimes(1)
   })
 
   test.each([
@@ -152,27 +163,87 @@ describe('--managed-settings JSON parsing', () => {
     expect(exitMock).not.toHaveBeenCalled()
   })
 
-  test('eager parsing respects repeated flags and the end-of-options delimiter', () => {
+  test('eager parsing preserves first-value settings semantics and managed last-value inputs', () => {
     expect(
-      eagerParseCliFlag('--managed-settings', [
+      eagerParseCliFlag('--settings', [
+        'bun',
+        'cli',
+        '--settings',
+        '/tmp/valid-settings.json',
+        '--settings=',
+      ]),
+    ).toBe('/tmp/valid-settings.json')
+    expect(
+      eagerParseCliFlag('--setting-sources', [
+        'bun',
+        'cli',
+        '--setting-sources=project,local',
+        '--setting-sources=',
+      ]),
+    ).toBe('project,local')
+    expect(
+      eagerParseCliFlagValues('--managed-settings', [
         'bun',
         'cli',
         '--managed-settings',
         'first',
         '--managed-settings=last',
       ]),
-    ).toBe('last')
+    ).toEqual(['first', 'last'])
+  })
+
+  test('eager parsing respects only a standalone end-of-options delimiter', () => {
     expect(
-      eagerParseCliFlag('--managed-settings', [
+      eagerParseCliFlagValues('--managed-settings', [
         'bun',
         'cli',
         '--',
         '--managed-settings=not-json',
       ]),
-    ).toBeUndefined()
+    ).toEqual([])
+    expect(
+      eagerParseCliFlagValues('--managed-settings', [
+        'bun',
+        'cli',
+        '--model',
+        '--',
+        '--managed-settings',
+        '{"disableAllHooks":true}',
+      ]),
+    ).toEqual(['{"disableAllHooks":true}'])
   })
 
-  test('extracts every SSH managed-settings argument without reading literals after --', () => {
+  test('eager parsing does not reinterpret required option values as flags', () => {
+    expect(
+      eagerParseCliFlagValues('--managed-settings', [
+        'bun',
+        'cli',
+        '--model',
+        '--managed-settings=not-json',
+        '--managed-settings',
+        '{"disableAllHooks":true}',
+      ]),
+    ).toEqual(['{"disableAllHooks":true}'])
+    expect(
+      eagerParseCliFlagValues('--managed-settings', [
+        'bun',
+        'cli',
+        '--managed-settings',
+        '--managed-settings={"disableAllHooks":true}',
+      ]),
+    ).toEqual(['--managed-settings={"disableAllHooks":true}'])
+    expect(
+      eagerParseCliFlagValues('--setting-sources', [
+        'bun',
+        'cli',
+        '--settings',
+        '--setting-sources',
+        'project,local',
+      ]),
+    ).toEqual([])
+  })
+
+  test('linearly extracts only the effective SSH managed-settings value', () => {
     const args = [
       '--managed-settings',
       '{"permissions":{"deny":["Read(.env)"]}}',
@@ -185,16 +256,68 @@ describe('--managed-settings JSON parsing', () => {
       '--managed-settings',
       'literal',
     ]
-    expect(mainManagedSettings.extractParentManagedSettingsFlags(args)).toEqual([
-      '--managed-settings',
-      '{"permissions":{"deny":["Read(.env)"]}}',
-      '--managed-settings',
-      '{"disableAllHooks":true}',
-      '--managed-settings',
-      '{"deniedModels":["model"]}',
-    ])
-    expect(args).toEqual(['ssh', 'host', '--', '--managed-settings', 'literal'])
+    const spliceSpy = spyOn(args, 'splice')
+    try {
+      expect(mainManagedSettings.extractParentManagedSettingsFlags(args)).toEqual([
+        '--managed-settings',
+        '{"deniedModels":["model"]}',
+      ])
+      expect(args).toEqual(['ssh', 'host', '--', '--managed-settings', 'literal'])
+      expect(spliceSpy).not.toHaveBeenCalled()
+    } finally {
+      spliceSpy.mockRestore()
+    }
   })
+
+  test.each([
+    ['ps', ['ps', '--json']],
+    ['logs', ['logs', '11111111-1111-4111-8111-111111111111']],
+    ['attach', ['attach', '11111111-1111-4111-8111-111111111111']],
+    ['kill', ['kill', '11111111-1111-4111-8111-111111111111']],
+    ['--bg', ['--bg']],
+  ])(
+    'rejects malformed managed settings before BG_SESSIONS %s dispatch',
+    async (_label, commandArgs) => {
+      const root = await mkdtemp(join(tmpdir(), 'wp1-bg-managed-'))
+      const marker = join(root, 'tmux-invoked')
+      const fakeTmux = join(root, 'tmux')
+      await writeFile(
+        fakeTmux,
+        `#!/bin/sh\nprintf invoked >> "${marker}"\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      try {
+        const result = Bun.spawnSync({
+          cmd: [
+            process.execPath,
+            '--feature=BG_SESSIONS',
+            'src/entrypoints/cli.tsx',
+            ...commandArgs,
+            '--managed-settings',
+            'not-json',
+          ],
+          cwd: `${import.meta.dir}/..`,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env.PATH ?? ''}`,
+          },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        })
+        expect(result.exitCode).toBe(1)
+        expect(result.stderr.toString()).toContain(
+          'Error: --managed-settings ignored: invalid JSON object',
+        )
+        expect(result.stderr.toString()).not.toMatch(
+          /INVALID_ARGUMENT|SESSION_NOT_FOUND|ATTACH_REQUIRES_TTY|TMUX_UNAVAILABLE/,
+        )
+        expect(result.stdout.toString()).toBe('')
+        expect(existsSync(marker)).toBe(false)
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 
   test('registers --managed-settings with Commander', () => {
     const result = Bun.spawnSync({
@@ -241,10 +364,21 @@ describe('--managed-settings JSON parsing', () => {
     )
   })
 
-  test('installs managed settings before the tmux worktree fast path can run hooks', async () => {
+  test('awaits MDM composition before the tmux worktree fast path can run hooks', async () => {
     const originalArgv = process.argv
     const actualConfig = await import('../src/utils/config.ts')
+    const actualMdm = await import('../src/utils/settings/mdm/settings.ts')
+    const { composePolicySettings } = await import(
+      '../src/utils/settings/managedSettingsRuntime.ts'
+    )
     let parentAtFastPath: unknown
+    let policyAtFastPath: unknown
+    let ensureStarted = false
+    let fastPathStarted = false
+    let releaseMdm!: () => void
+    const mdmGate = new Promise<void>(resolve => {
+      releaseMdm = resolve
+    })
     let notifyFastPath!: () => void
     const fastPathRan = new Promise<void>(resolve => {
       notifyFastPath = resolve
@@ -253,9 +387,28 @@ describe('--managed-settings JSON parsing', () => {
       ...actualConfig,
       enableConfigs: () => {},
     }))
+    mock.module('../src/utils/settings/mdm/settings.ts', () => ({
+      ...actualMdm,
+      ensureMdmSettingsLoaded: async () => {
+        ensureStarted = true
+        await mdmGate
+        actualMdm.setMdmSettingsCache(
+          {
+            settings: {
+              parentSettingsBehavior: 'merge',
+              permissions: { deny: ['Bash(admin)'] },
+            },
+            errors: [],
+          },
+          { settings: {}, errors: [] },
+        )
+      },
+    }))
     mock.module('../src/utils/worktree.ts', () => ({
       execIntoTmuxWorktree: async () => {
+        fastPathStarted = true
         parentAtFastPath = getParentManagedSettings()
+        policyAtFastPath = composePolicySettings().settings
         notifyFastPath()
         return { handled: true }
       },
@@ -266,14 +419,32 @@ describe('--managed-settings JSON parsing', () => {
       '--worktree',
       '--tmux',
       '--managed-settings',
-      '{"disableAllHooks":true}',
+      '{"permissions":{"deny":["Read(parent)"]}}',
     ]
+    let entrypoint: Promise<unknown> | undefined
     try {
-      await import('../src/entrypoints/cli.tsx')
+      entrypoint = import('../src/entrypoints/cli.tsx')
+      const deadline = Date.now() + 2_000
+      while (!ensureStarted && !fastPathStarted && Date.now() < deadline) {
+        await Bun.sleep(1)
+      }
+      expect(ensureStarted).toBe(true)
+      expect(fastPathStarted).toBe(false)
+      releaseMdm()
+      await entrypoint
       await fastPathRan
-      expect(parentAtFastPath).toEqual({ disableAllHooks: true })
+      expect(parentAtFastPath).toEqual({
+        permissions: { deny: ['Read(parent)'] },
+      })
+      expect(policyAtFastPath).toMatchObject({
+        parentSettingsBehavior: 'merge',
+        permissions: { deny: ['Read(parent)', 'Bash(admin)'] },
+      })
     } finally {
+      releaseMdm()
+      await entrypoint
       process.argv = originalArgv
+      actualMdm.clearMdmSettingsCache()
     }
   })
 })

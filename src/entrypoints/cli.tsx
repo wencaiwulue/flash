@@ -197,6 +197,13 @@ async function main(): Promise<void> {
     return
   }
 
+  // Validate and install parent policy before background-session dispatch,
+  // hook-capable worktree setup, or full CLI initialization can cause effects.
+  const { installParentManagedSettingsFromArgv } = await import(
+    '../mainManagedSettings.js'
+  )
+  installParentManagedSettingsFromArgv(args)
+
   // Fast-path for `claude ps|logs|attach|kill` and `--bg`/`--background`.
   // Session management against the ~/.claude/sessions/ registry. Flag
   // literals are inlined so bg.js only loads when actually dispatching.
@@ -291,13 +298,6 @@ async function main(): Promise<void> {
     return
   }
 
-  // Install parent policy before the tmux/worktree fast path can execute
-  // WorktreeCreate hooks, and before the full CLI begins initialization.
-  const { installParentManagedSettingsFromArgv } = await import(
-    '../mainManagedSettings.js'
-  )
-  installParentManagedSettingsFromArgv(args)
-
   // Fast-path for --worktree --tmux: exec into tmux before loading full CLI
   const hasTmuxFlag = args.includes('--tmux') || args.includes('--tmux=classic')
   if (
@@ -309,6 +309,10 @@ async function main(): Promise<void> {
     profileCheckpoint('cli_tmux_worktree_fast_path')
     const { enableConfigs } = await import('../utils/config.js')
     enableConfigs()
+    const { ensureMdmSettingsLoaded } = await import(
+      '../utils/settings/mdm/settings.js'
+    )
+    await ensureMdmSettingsLoaded()
     const { isWorktreeModeEnabled } = await import(
       '../utils/worktreeModeEnabled.js'
     )
