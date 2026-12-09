@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'bun:test'
 import { mkdtemp, rm } from 'fs/promises'
 import { join } from 'path'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 
 // Import actual modules with ?actual suffix first
 const cleanupRegistryActual = await import('../src/utils/cleanupRegistry.ts?actual')
@@ -8,6 +9,7 @@ const sessionStorageActual = await import('../src/utils/sessionStorage.ts?actual
 const managedParentScopeActual = await import('../src/utils/managedParentScope.ts?actual')
 const managedEnvActual = await import('../src/utils/managedEnv.ts?actual')
 const commandsActual = await import('../src/commands.ts?actual')
+const bootstrapStateActual = await import('../src/bootstrap/state.ts?actual')
 const bootstrapState = await import('../src/bootstrap/state.ts')
 
 test('query.return runs cleanup and session flush exactly once', async () => {
@@ -53,6 +55,7 @@ test('parent release failure still restores environment and persistence and can 
     acquireManagedParentScope: () => ({
       parent: undefined,
       getParent: () => undefined,
+      withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
       markRunning: () => {},
       markIdle: () => {},
       release: () => {
@@ -106,6 +109,101 @@ test('parent release failure still restores environment and persistence and can 
   }
 })
 
+test('markRunning rejection automatically cleans up every query resource', async () => {
+  let markRunningCalls = 0
+  let parentReleaseCalls = 0
+  let hookReleaseCalls = 0
+  let mcpCloseCalls = 0
+  mock.module('../src/utils/managedParentScope.ts', () => ({
+    acquireManagedParentScope: () => ({
+      parent: undefined,
+      getParent: () => undefined,
+      withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
+      markRunning: () => {
+        markRunningCalls++
+        if (markRunningCalls === 2) throw new Error('mark running failed')
+      },
+      markIdle: () => {},
+      release: () => {
+        parentReleaseCalls++
+      },
+    }),
+    resetManagedParentScopesForTests: () => {},
+  }))
+  mock.module('../src/bootstrap/state.ts', () => ({
+    ...bootstrapStateActual,
+    registerHookCallbacks: (
+      hooks: Parameters<typeof bootstrapStateActual.registerHookCallbacks>[0],
+    ) => {
+      const release = bootstrapStateActual.registerHookCallbacks(hooks)
+      return () => {
+        hookReleaseCalls++
+        release()
+      }
+    },
+  }))
+  const { createSdkQuery } = await import('../src/utils/sdkQuery.ts?mark-running-rejection')
+  const mcpServer = new McpServer(
+    { name: 'cleanup-test', version: '1.0.0' },
+    { capabilities: { tools: {} } },
+  )
+  const closeMcpServer = mcpServer.close.bind(mcpServer)
+  mcpServer.close = async () => {
+    mcpCloseCalls++
+    await closeMcpServer()
+  }
+  const home = await mkdtemp(join('/tmp', 'sdk-query-mark-running-'))
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const previousApiKey = process.env.ANTHROPIC_API_KEY
+  const previousEnv = process.env.SDK_QUERY_CLEANUP_ENV
+  const previousDisabled = bootstrapState.isSessionPersistenceDisabled()
+  process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+  process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
+  process.env.SDK_QUERY_CLEANUP_ENV = 'host'
+  bootstrapState.setSessionPersistenceDisabled(false)
+  const query = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      managedSettings: { permissions: { deny: ['Read(.a)'] } },
+      persistSession: false,
+      env: { SDK_QUERY_CLEANUP_ENV: 'query' },
+      hooks: { PreToolUse: [{ hooks: [async () => ({})] }] },
+      mcpServers: {
+        cleanup: { type: 'sdk', name: 'cleanup', instance: mcpServer },
+      },
+    },
+  })
+  try {
+    await query.getSettings()
+    expect(process.env.SDK_QUERY_CLEANUP_ENV).toBe('query')
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(true)
+    expect(mcpCloseCalls).toBe(0)
+    await expect(query.next()).rejects.toThrow('mark running failed')
+    expect(process.env.SDK_QUERY_CLEANUP_ENV).toBe('host')
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(false)
+    expect(parentReleaseCalls).toBe(1)
+    expect(hookReleaseCalls).toBe(1)
+    expect(mcpCloseCalls).toBe(1)
+    await query.return(undefined)
+    expect(parentReleaseCalls).toBe(1)
+    expect(hookReleaseCalls).toBe(1)
+    expect(mcpCloseCalls).toBe(1)
+  } finally {
+    await query.return(undefined).catch(() => {})
+    bootstrapState.setSessionPersistenceDisabled(previousDisabled)
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+    if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = previousApiKey
+    if (previousEnv === undefined) delete process.env.SDK_QUERY_CLEANUP_ENV
+    else process.env.SDK_QUERY_CLEANUP_ENV = previousEnv
+    await rm(home, { recursive: true, force: true })
+    mock.module('../src/utils/managedParentScope.ts', () => managedParentScopeActual)
+    mock.module('../src/bootstrap/state.ts', () => bootstrapStateActual)
+  }
+})
+
 test('setup failure surfaces and retries release errors without repeating successful releases', async () => {
   let parentReleaseCalls = 0
   let parentReleaseShouldFail = true
@@ -114,6 +212,7 @@ test('setup failure surfaces and retries release errors without repeating succes
     acquireManagedParentScope: () => ({
       parent: undefined,
       getParent: () => undefined,
+      withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
       markRunning: () => {},
       markIdle: () => {},
       release: () => {

@@ -1038,7 +1038,14 @@ export function createSdkQuery({
 
   const runInQueryEnvironment = async function* (): AsyncGenerator<SDKMessage, void> {
     runRequested = true
-    await initialize()
+    try {
+      await initialize()
+    } catch (error) {
+      // The setup rejection also triggers fire-and-forget cleanup. Await the
+      // shared attempt so next() cannot reject while owned globals are live.
+      await cleanup()
+      throw error
+    }
     const owner = environmentOwner!
     const lease = activeQueryEnvironment
     if (lease && !sameEnvironmentValues(lease.currentEnv, owner.env)) {
@@ -1049,12 +1056,16 @@ export function createSdkQuery({
       throw error
     }
     owner.running = true
+    let runStarted = false
     try {
       parentScope?.markRunning()
+      runStarted = true
       yield* runWithCleanupScope(queryCleanupScope, () => run())
     } finally {
       owner.running = false
       parentScope?.markIdle()
+      // markRunning can reject before run() installs its own finally cleanup.
+      if (!runStarted) await cleanup()
     }
   }
 
@@ -1132,6 +1143,12 @@ export function createSdkQuery({
       if (releaseFailed && cleanupPromise === pending) cleanupPromise = undefined
       throw error
     }
+  }
+  const withParentSnapshot = async <T>(
+    read: () => T | Promise<T>,
+  ): Promise<T> => {
+    const scope = parentScope
+    return scope ? scope.withParent(read) : read()
   }
   const originalReturn = query.return.bind(query)
   query.return = async (value: void | undefined) => {
@@ -1284,16 +1301,18 @@ export function createSdkQuery({
     },
     reloadPlugins: async () => {
       const setup = await initialize()
-      return reloadSdkPlugins({
-        cwd: options.cwd ?? process.cwd(),
-        loadCommands: getCommands,
-        mcpServers: toMcpStatus(setup.appState.mcp.clients),
-        agents: options.agents,
-        getAppState: () => setup.appState,
-        setAppState: f => {
-          Object.assign(setup.appState, f(setup.appState))
-        },
-      })
+      return withParentSnapshot(() =>
+        reloadSdkPlugins({
+          cwd: options.cwd ?? process.cwd(),
+          loadCommands: getCommands,
+          mcpServers: toMcpStatus(setup.appState.mcp.clients),
+          agents: options.agents,
+          getAppState: () => setup.appState,
+          setAppState: f => {
+            Object.assign(setup.appState, f(setup.appState))
+          },
+        }),
+      )
     },
     stopTask: async (taskId: string) => {
       const setup = await initialize()
@@ -1317,7 +1336,7 @@ export function createSdkQuery({
     },
     getSettings: async () => {
       const setup = await initialize()
-      return getSdkSettings(setup.appState)
+      return withParentSnapshot(() => getSdkSettings(setup.appState))
     },
     enableRemoteControl: async (enabled: boolean) => {
       if (!enabled) {

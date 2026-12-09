@@ -11,6 +11,7 @@ import { getParentManagedSettings } from '../src/utils/settings/managedSettingsR
 
 const parentA = { permissions: { deny: ['Read(.a)'] } } as SettingsJson
 const parentB = { permissions: { deny: ['Read(.b)'] } } as SettingsJson
+const parentC = { permissions: { deny: ['Read(.c)'] } } as SettingsJson
 
 async function withSdkTestHome(run: () => Promise<void>): Promise<void> {
   const home = await mkdtemp(join('/tmp', 'sdk-managed-parent-'))
@@ -41,6 +42,49 @@ describe('SDK managed parent scope', () => {
     expect(first.getParent()).toEqual(parentA)
     first.release()
     expect(first.getParent()).toBeUndefined()
+  })
+
+  test('restores the running owner and then the most recent active owner', async () => {
+    await withSdkTestHome(async () => {
+      resetManagedParentScopesForTests()
+      let finishFirstInput!: () => void
+      const first = createSdkQuery({
+        prompt: (async function* () {
+          await new Promise<void>(resolve => {
+            finishFirstInput = resolve
+          })
+        })(),
+        options: { tools: [], managedSettings: parentA },
+      })
+      const second = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentB },
+      })
+      const third = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentC },
+      })
+      await first.getSettings()
+      await second.getSettings()
+      await third.getSettings()
+      const firstNext = first.next()
+      try {
+        await first.getSettings()
+        expect(getParentManagedSettings()).toEqual(parentA)
+        await third.return(undefined)
+        expect(getParentManagedSettings()).toEqual(parentA)
+        finishFirstInput()
+        await firstNext
+        expect(getParentManagedSettings()).toEqual(parentB)
+      } finally {
+        finishFirstInput()
+        await firstNext.catch(() => {})
+        await third.return(undefined).catch(() => {})
+        await second.return(undefined).catch(() => {})
+        await first.return(undefined).catch(() => {})
+      }
+      expect(getParentManagedSettings()).toBeUndefined()
+    })
   })
 
   test('rejects a running conflicting parent owner', () => {
@@ -203,6 +247,31 @@ describe('SDK managed parent scope', () => {
         await first.return(undefined).catch(() => {})
       }
       expect(getParentManagedSettings()).toBeUndefined()
+    })
+  })
+
+  test('reads setup-only settings in the calling query parent snapshot', async () => {
+    await withSdkTestHome(async () => {
+      resetManagedParentScopesForTests()
+      const first = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentA },
+      })
+      const second = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentB },
+      })
+      try {
+        await first.getSettings()
+        await second.getSettings()
+        const settings = await first.getSettings()
+        expect(settings.effective.permissions?.deny).toContain('Read(.a)')
+        expect(settings.effective.permissions?.deny).not.toContain('Read(.b)')
+        expect(getParentManagedSettings()).toEqual(parentB)
+      } finally {
+        await second.return(undefined).catch(() => {})
+        await first.return(undefined).catch(() => {})
+      }
     })
   })
 

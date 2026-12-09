@@ -7,6 +7,7 @@ import {
 export type ManagedParentScope = {
   parent: SettingsJson | undefined
   getParent(): SettingsJson | undefined
+  withParent<T>(read: () => T | Promise<T>): Promise<T>
   markRunning(): void
   markIdle(): void
   release(): void
@@ -16,9 +17,12 @@ type ManagedParentOwner = {
   parent: SettingsJson | undefined
   canonicalKey: string
   running: boolean
+  activatedAt: number
 }
 
 let owners: ManagedParentOwner[] = []
+let currentOwner: ManagedParentOwner | undefined
+let activationSequence = 0
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize)
@@ -51,6 +55,16 @@ function validateParentSnapshot(parent: SettingsJson | undefined): {
   }
 }
 
+function mostRecentOwner(
+  excluded?: ManagedParentOwner,
+): ManagedParentOwner | undefined {
+  return owners.reduce<ManagedParentOwner | undefined>((latest, candidate) => {
+    if (candidate === excluded) return latest
+    if (!latest || candidate.activatedAt > latest.activatedAt) return candidate
+    return latest
+  }, undefined)
+}
+
 export function acquireManagedParentScope(
   parent?: SettingsJson,
 ): ManagedParentScope {
@@ -67,6 +81,7 @@ export function acquireManagedParentScope(
     parent: snapshot,
     canonicalKey,
     running: false,
+    activatedAt: ++activationSequence,
   }
   owners.push(owner)
   try {
@@ -77,11 +92,31 @@ export function acquireManagedParentScope(
     owners = owners.filter(candidate => candidate !== owner)
     throw error
   }
+  currentOwner = owner
 
   let released = false
   return {
     parent: snapshot,
     getParent: () => getParentManagedSettings(),
+    withParent: async read => {
+      const previousOwner = currentOwner
+      setParentManagedSettings(owner.parent)
+      currentOwner = owner
+      try {
+        return await read()
+      } finally {
+        // A nested operation may have installed another owner while awaiting.
+        // Otherwise restore the owner that was current when this read started.
+        if (currentOwner === owner) {
+          const restoreOwner =
+            previousOwner && owners.includes(previousOwner)
+              ? previousOwner
+              : mostRecentOwner(owner)
+          setParentManagedSettings(restoreOwner?.parent)
+          currentOwner = restoreOwner
+        }
+      }
+    },
     markRunning: () => {
       const conflict = owners.some(
         candidate =>
@@ -97,6 +132,8 @@ export function acquireManagedParentScope(
       // A previously idle owner can resume after another owner took over.
       setParentManagedSettings(owner.parent)
       owner.running = true
+      owner.activatedAt = ++activationSequence
+      currentOwner = owner
     },
     markIdle: () => {
       owner.running = false
@@ -104,8 +141,15 @@ export function acquireManagedParentScope(
     release: () => {
       if (released) return
       owners = owners.filter(candidate => candidate !== owner)
-      // Do not consult the mutable global object when choosing what to restore.
-      setParentManagedSettings(owners.at(-1)?.parent)
+      if (currentOwner !== owner) {
+        released = true
+        return
+      }
+      // Restore by activation recency, not acquisition order. In particular,
+      // closing a newer idle owner must not displace a resumed running owner.
+      const restoreOwner = mostRecentOwner()
+      setParentManagedSettings(restoreOwner?.parent)
+      currentOwner = restoreOwner
       // A failed restoration remains retryable through query cleanup.
       released = true
     },
@@ -114,5 +158,7 @@ export function acquireManagedParentScope(
 
 export function resetManagedParentScopesForTests(): void {
   owners = []
+  currentOwner = undefined
+  activationSequence = 0
   setParentManagedSettings(undefined)
 }
