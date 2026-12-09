@@ -291,6 +291,13 @@ async function main(): Promise<void> {
     return
   }
 
+  // Install parent policy before the tmux/worktree fast path can execute
+  // WorktreeCreate hooks, and before the full CLI begins initialization.
+  const { installParentManagedSettingsFromArgv } = await import(
+    '../mainManagedSettings.js'
+  )
+  installParentManagedSettingsFromArgv(args)
+
   // Fast-path for --worktree --tmux: exec into tmux before loading full CLI
   const hasTmuxFlag = args.includes('--tmux') || args.includes('--tmux=classic')
   if (

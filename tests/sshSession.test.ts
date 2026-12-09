@@ -276,6 +276,20 @@ describe('SSH argv, probe, and artifact validation', () => {
     expect(() => validateExtraCliArgs(['--resume', 'not-a-uuid'])).toThrow(SSHSessionError)
     expect(() => validateExtraCliArgs(['--model', 'sonnet;id'])).toThrow(SSHSessionError)
     expect(() => validateExtraCliArgs(['--settings', '/tmp/x'])).toThrow(SSHSessionError)
+    expect(() => validateExtraCliArgs(['--managed-settings'])).toThrow(SSHSessionError)
+    expect(
+      validateExtraCliArgs([
+        '--managed-settings',
+        '{"disableAllHooks":true}',
+        '--managed-settings',
+        '{"deniedModels":["model"]}',
+      ]),
+    ).toMatchObject({
+      managedSettings: [
+        '{"disableAllHooks":true}',
+        '{"deniedModels":["model"]}',
+      ],
+    })
     const argv = buildMainSSHArgv({
       host: 'user@example.test',
       remoteSocket: '/tmp/remote.sock',
@@ -406,6 +420,32 @@ describe('SSH argv, probe, and artifact validation', () => {
     ])
     expect(first).toBe(second)
     expect(first).toContain(artifact.digest)
+  })
+
+  test('forwards every managed-settings value with safe POSIX quoting', () => {
+    const first = '{"disableAllHooks":true}'
+    const last = '{"permissions":{"deny":["Bash(touch \'policy-marker\')"]}}'
+    const command = buildRemoteCLICommand({
+      cwd: '/remote/work',
+      bunPath: '/cache/bun',
+      mainPath: '/cache/main.js',
+      remoteSocket: '/tmp/remote.sock',
+      authPlaceholder: 'ANTHROPIC_API_KEY',
+      cli: {
+        dangerouslySkipPermissions: false,
+        extraCliArgs: [
+          '--managed-settings',
+          first,
+          '--managed-settings',
+          last,
+        ],
+      },
+      initialSessionId: '11111111-1111-4111-8111-111111111111',
+    })
+    expect(command).toContain(
+      `'--managed-settings' ${posixQuote(first)} '--managed-settings' ${posixQuote(last)}`,
+    )
+    expect(command).not.toContain(`'--managed-settings' ${last}`)
   })
 
   test('reconnect command replaces initial session arguments with explicit resume', () => {

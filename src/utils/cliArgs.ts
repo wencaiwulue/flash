@@ -1,6 +1,8 @@
 /**
  * Parse a CLI flag value early, before Commander.js processes arguments.
  * Supports both space-separated (--flag value) and equals-separated (--flag=value) syntax.
+ * Repeated flags use the last value, matching Commander. Tokens after `--` are
+ * positional literals and are never interpreted as flags.
  *
  * This function is intended for flags that must be parsed before init() runs,
  * such as --settings which affects configuration loading. For normal flag parsing,
@@ -10,22 +12,33 @@
  * @param argv Optional argv array to parse (defaults to process.argv)
  * @returns The value if found, undefined otherwise
  */
+export function eagerParseCliFlagValues(
+  flagName: string,
+  argv: string[] = process.argv,
+): string[] {
+  const values: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--') break
+    // Handle --flag=value syntax
+    if (arg?.startsWith(`${flagName}=`)) {
+      values.push(arg.slice(flagName.length + 1))
+      continue
+    }
+    // Handle --flag value syntax. An empty value preserves a missing final
+    // argument as malformed input for the caller instead of skipping it.
+    if (arg === flagName) {
+      values.push(argv[i + 1] ?? '')
+    }
+  }
+  return values
+}
+
 export function eagerParseCliFlag(
   flagName: string,
   argv: string[] = process.argv,
 ): string | undefined {
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]
-    // Handle --flag=value syntax
-    if (arg?.startsWith(`${flagName}=`)) {
-      return arg.slice(flagName.length + 1)
-    }
-    // Handle --flag value syntax
-    if (arg === flagName && i + 1 < argv.length) {
-      return argv[i + 1]
-    }
-  }
-  return undefined
+  return eagerParseCliFlagValues(flagName, argv).at(-1)
 }
 
 /**

@@ -42,7 +42,7 @@ import { getSystemContext, getUserContext } from './context.js'
 import { init, initializeTelemetryAfterTrust } from './entrypoints/init.js'
 import { addToHistory } from './history.js'
 import type { Root } from './ink.js'
-import { parseParentManagedSettingsFlag } from './mainManagedSettings.js'
+import { extractParentManagedSettingsFlags } from './mainManagedSettings.js'
 import { launchRepl } from './replLauncher.js'
 import {
   hasGrowthBookEnvOverride,
@@ -796,11 +796,6 @@ function eagerLoadSettings(): void {
     loadSettingsFromFlag(settingsFile)
   }
 
-  const managedSettingsJson = eagerParseCliFlag('--managed-settings')
-  if (managedSettingsJson !== undefined) {
-    parseParentManagedSettingsFlag(managedSettingsJson, code => process.exit(code))
-  }
-
   // Parse --setting-sources flag early to control which sources are loaded
   const settingSourcesArg = eagerParseCliFlag('--setting-sources')
   if (settingSourcesArg !== undefined) {
@@ -1070,6 +1065,9 @@ export async function main() {
     // --permission-mode auto` are equivalent. The host check below only needs
     // to guard against `-h`/`--help` (which commander should handle).
     if (rawCliArgs[0] === 'ssh') {
+      _pendingSSH.extraCliArgs.push(
+        ...extractParentManagedSettingsFlags(rawCliArgs),
+      )
       const localIdx = rawCliArgs.indexOf('--local')
       if (localIdx !== -1) {
         _pendingSSH.local = true
