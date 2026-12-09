@@ -17,6 +17,7 @@ import type {
     SDKControlGetSettingsResponse,
     SDKControlReloadPluginsResponse,
 } from './controlTypes.js';
+import type { SettingsJson } from '../../utils/settings/types.js';
 export type { SpawnOptions, SpawnedProcess, Transport };
 /**
  * Permission callback function for controlling tool usage.
@@ -517,6 +518,7 @@ export type Options = {
      * @see https://docs.anthropic.com/en/docs/claude-code/settings#sandbox-settings
      */
     sandbox?: SandboxSettings;
+    managedSettings?: SettingsJson;
     /**
      * Control which filesystem settings to load.
      * - `'user'` - Global user settings (`~/.claude/settings.json`)

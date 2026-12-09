@@ -106,6 +106,12 @@ import {
   type SdkRemoteController,
 } from './sdkRemoteControl.js'
 import type { ThinkingConfig } from './thinking.js'
+import { acquireManagedParentScope } from './managedParentScope.js'
+
+export {
+  acquireManagedParentScope,
+  resetManagedParentScopesForTests,
+} from './managedParentScope.js'
 
 function debug(stage: string): void {
   if (process.env.SDK_DEBUG) console.error(`[sdk-query] ${stage}`)
@@ -656,6 +662,7 @@ export function createSdkQuery({
   let releaseHooks: (() => void) | undefined
   let restoreEnv: (() => void) | undefined
   let environmentOwner: QueryEnvironmentOwner | undefined
+  let parentScope: ReturnType<typeof acquireManagedParentScope> | undefined
   let runRequested = false
   let setupAppState: AppState | undefined
 
@@ -729,6 +736,10 @@ export function createSdkQuery({
         environment.lease.runtimeInitialized = true
       }
 
+      if (options.managedSettings) {
+        parentScope = acquireManagedParentScope(options.managedSettings)
+        parentScope.markRunning()
+      }
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(
         options.persistSession !== false,
@@ -837,6 +848,8 @@ export function createSdkQuery({
     )
     void setupPromise.catch(() => {
       releaseHooks?.()
+      parentScope?.release()
+      parentScope = undefined
       restoreEnv?.()
       releasePersistence?.()
       return cleanup().catch(() => {})
@@ -1078,6 +1091,8 @@ export function createSdkQuery({
           closeChannelOnExternalAbort,
         )
         releaseHooks?.()
+        parentScope?.release()
+        parentScope = undefined
         restoreEnv?.()
         releasePersistence?.()
       }
