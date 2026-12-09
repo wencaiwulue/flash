@@ -163,6 +163,8 @@ Options.managedSettings / --managed-settings JSON
 - 每个 SDK query 都持有 parent owner；省略 `managedSettings` 是显式 no-parent owner，不能继承其他 query 的父层。省略字段以外的 `null`、`false`、`0`、空字符串和其他非标量/非对象值不得当成省略。
 - owner 保留 `SettingsSchema` 校验后的快照，以递归排序对象键后的规范化序列化结果比较；调用方后续修改原对象不得改变冲突判定或恢复值。校验和规范化序列化必须先于 owner 发布，失败不得留下 poisoned owner。
 - setup-only 方法完成和实际运行结束都把 parent owner 置为 idle；idle owner 可被接管并在接管者释放后恢复。已 idle 的 owner 再次运行时必须重新安装自己的快照，并与正在运行的异构 parent 冲突。
+- `withParent` 在另一异构 owner 正在运行时 fail-closed；其异步读取通过 `runWithParentSnapshot` 的 AsyncLocalStorage 快照执行，不得临时替换或恢复 host-global parent。`getParentManagedSettings()` 与 policy 组合必须优先读取 ALS 快照，无 ALS 时才回退 host parent；显式 no-parent ALS 快照不得回退。
+- setup-only `getSettings`、`reloadPlugins`、`supportedModels`、`getContextUsage` 与 `enableRemoteControl` 必须使用同一快照包装。嵌套/并发读取及读取期间 release 不得串用 parent；owner recency 只用于 host 冲突与释放恢复，不用于 async `finally` 回写。
 - parent、environment、persistence 和 hooks 的释放步骤相互隔离；单步异常不得跳过后续恢复。恢复失败不得通过提前设置 released 标志而永久阻止后续 cleanup 重试。
 - `parentSettingsBehavior` 只读最高 admin tier；父层写该键无效。
 - 默认 `first-wins`：admin tier 存在时父层完全丢弃；无 admin 时 restrictive-only 后的父层作为唯一 policy tier。
@@ -198,7 +200,7 @@ Options.managedSettings / --managed-settings JSON
 | `tests/wp1ManagedSettingsCompose.test.ts` | 来源顺序、模式选择、每类合并规则、登录 pin 特例、非法模式 |
 | `tests/wp1ParentManagedSettings.test.ts` | restrictive-only 过滤、丢弃/合并、非法输入、诊断 |
 | `tests/wp1ManagedParentLifecycle.test.ts` | enabled sources、缓存写失败回滚、真实 settings/drop-ins 与 fake MDM/remote |
-| `tests/wp1ManagedParentSdkLease.test.ts` | no-parent ownership、规范化快照、idle 接管/恢复、运行冲突、非法输入与失败清理 |
+| `tests/wp1ManagedParentSdkLease.test.ts` | no-parent ownership、规范化快照、idle 接管/恢复、运行冲突、ALS 嵌套/并发/release-during-read、setup API 快照、非法输入与失败清理 |
 | `tests/sdkQueryLifecycle.test.ts` | parent/environment 释放异常后的 persistence 恢复与 cleanup 重试 |
 | `tests/integration/config-acceptance/wp1-managed-parents.test.ts` | dist SDK `managedSettings`、query 隔离、CLI flag、权限/env 不泄漏 |
 

@@ -1194,11 +1194,13 @@ export function createSdkQuery({
     },
     supportedModels: async () => {
       await initialize()
-      return getModelOptions().map(model => ({
-        value: model.value,
-        label: model.label,
-        description: model.description,
-      }))
+      return withParentSnapshot(() =>
+        getModelOptions().map(model => ({
+          value: model.value,
+          label: model.label,
+          description: model.description,
+        })),
+      )
     },
     mcpServerStatus: async () => {
       const { appState } = await initialize()
@@ -1281,23 +1283,25 @@ export function createSdkQuery({
     },
     getContextUsage: async () => {
       const setup = await initialize()
-      return getSdkContextUsage({
-        messages: setup.mutableMessages ?? [],
-        tools: setup.tools,
-        getAppState: () => setup.appState,
-        setAppState: f => {
-          Object.assign(setup.appState, f(setup.appState))
-        },
-        systemPrompt:
-          typeof options.systemPrompt === 'string'
-            ? options.systemPrompt
-            : undefined,
-        appendSystemPrompt:
-          typeof options.systemPrompt === 'object' &&
-          options.systemPrompt.type === 'preset'
-            ? options.systemPrompt.append
-            : undefined,
-      })
+      return withParentSnapshot(() =>
+        getSdkContextUsage({
+          messages: setup.mutableMessages ?? [],
+          tools: setup.tools,
+          getAppState: () => setup.appState,
+          setAppState: f => {
+            Object.assign(setup.appState, f(setup.appState))
+          },
+          systemPrompt:
+            typeof options.systemPrompt === 'string'
+              ? options.systemPrompt
+              : undefined,
+          appendSystemPrompt:
+            typeof options.systemPrompt === 'object' &&
+            options.systemPrompt.type === 'preset'
+              ? options.systemPrompt.append
+              : undefined,
+        }),
+      )
     },
     reloadPlugins: async () => {
       const setup = await initialize()
@@ -1353,32 +1357,34 @@ export function createSdkQuery({
         }
       }
       const setup = await initialize()
-      const orgUUID = organizationUUID ?? (await getOrganizationUUID())
-      if (!orgUUID) {
-        throw new Error('Remote control requires an organization UUID')
-      }
-      const handle = await remoteControlFactory({
-        dir: options.cwd ?? process.cwd(),
-        name: 'flash SDK',
-        workerType: 'sdk',
-        getAccessToken: () => getClaudeAIOAuthTokens()?.accessToken,
-        baseUrl: getOauthConfig().BASE_API_URL,
-        orgUUID,
-        model: setup.userSpecifiedModel ?? getMainLoopModel(),
+      return withParentSnapshot(async () => {
+        const orgUUID = organizationUUID ?? (await getOrganizationUUID())
+        if (!orgUUID) {
+          throw new Error('Remote control requires an organization UUID')
+        }
+        const handle = await remoteControlFactory({
+          dir: options.cwd ?? process.cwd(),
+          name: 'flash SDK',
+          workerType: 'sdk',
+          getAccessToken: () => getClaudeAIOAuthTokens()?.accessToken,
+          baseUrl: getOauthConfig().BASE_API_URL,
+          orgUUID,
+          model: setup.userSpecifiedModel ?? getMainLoopModel(),
+        })
+        if (!handle) {
+          throw new Error('Remote control initialization failed')
+        }
+        remoteController = startSdkRemoteControl({
+          handle,
+          query,
+          channel,
+        })
+        return {
+          session_url: handle.sessionUrl,
+          connect_url: handle.sessionUrl,
+          environment_id: handle.environmentId,
+        }
       })
-      if (!handle) {
-        throw new Error('Remote control initialization failed')
-      }
-      remoteController = startSdkRemoteControl({
-        handle,
-        query,
-        channel,
-      })
-      return {
-        session_url: handle.sessionUrl,
-        connect_url: handle.sessionUrl,
-        environment_id: handle.environmentId,
-      }
     },
   })
 }

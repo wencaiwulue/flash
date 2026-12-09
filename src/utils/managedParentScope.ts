@@ -1,6 +1,7 @@
 import { SettingsSchema, type SettingsJson } from './settings/types.js'
 import {
   getParentManagedSettings,
+  runWithParentSnapshot,
   setParentManagedSettings,
 } from './settings/managedSettingsRuntime.js'
 
@@ -55,14 +56,25 @@ function validateParentSnapshot(parent: SettingsJson | undefined): {
   }
 }
 
-function mostRecentOwner(
-  excluded?: ManagedParentOwner,
-): ManagedParentOwner | undefined {
+function mostRecentOwner(): ManagedParentOwner | undefined {
   return owners.reduce<ManagedParentOwner | undefined>((latest, candidate) => {
-    if (candidate === excluded) return latest
     if (!latest || candidate.activatedAt > latest.activatedAt) return candidate
     return latest
   }, undefined)
+}
+
+function assertWithParentCompatible(owner: ManagedParentOwner): void {
+  const conflict = owners.some(
+    candidate =>
+      candidate !== owner &&
+      candidate.running &&
+      candidate.canonicalKey !== owner.canonicalKey,
+  )
+  if (conflict) {
+    throw new Error(
+      'Conflicting SDK parent managed settings: overlapping queries must share parent settings',
+    )
+  }
 }
 
 export function acquireManagedParentScope(
@@ -99,23 +111,11 @@ export function acquireManagedParentScope(
     parent: snapshot,
     getParent: () => getParentManagedSettings(),
     withParent: async read => {
-      const previousOwner = currentOwner
-      setParentManagedSettings(owner.parent)
-      currentOwner = owner
-      try {
-        return await read()
-      } finally {
-        // A nested operation may have installed another owner while awaiting.
-        // Otherwise restore the owner that was current when this read started.
-        if (currentOwner === owner) {
-          const restoreOwner =
-            previousOwner && owners.includes(previousOwner)
-              ? previousOwner
-              : mostRecentOwner(owner)
-          setParentManagedSettings(restoreOwner?.parent)
-          currentOwner = restoreOwner
-        }
-      }
+      assertWithParentCompatible(owner)
+      // Scoped async snapshots avoid temporary process-global parent swaps.
+      // Nested and concurrent continuations retain their own validated parent,
+      // even if this owner is released while the read is still pending.
+      return runWithParentSnapshot(owner.parent, read)
     },
     markRunning: () => {
       const conflict = owners.some(

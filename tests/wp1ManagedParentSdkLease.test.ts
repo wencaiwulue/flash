@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm } from 'fs/promises'
 import { join } from 'path'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
@@ -341,6 +341,219 @@ describe('SDK managed parent scope', () => {
         await managed.return(undefined).catch(() => {})
       }
       expect(getParentManagedSettings()).toBeUndefined()
+    })
+  })
+
+  test('withParent rejects a different parent while another owner is running', async () => {
+    resetManagedParentScopesForTests()
+    const idle = acquireManagedParentScope(parentB)
+    const running = acquireManagedParentScope(parentA)
+    running.markRunning()
+    try {
+      await expect(idle.withParent(() => 'wrong')).rejects.toThrow(
+        'Conflicting SDK parent managed settings',
+      )
+      expect(getParentManagedSettings()).toEqual(parentA)
+    } finally {
+      running.release()
+      idle.release()
+    }
+  })
+
+  test('withParent restores the previous owner after a rejected read', async () => {
+    resetManagedParentScopesForTests()
+    const first = acquireManagedParentScope(parentA)
+    const second = acquireManagedParentScope(parentB)
+    try {
+      await expect(first.withParent(async () => {
+        expect(getParentManagedSettings()).toEqual(parentA)
+        throw new Error('read failed')
+      })).rejects.toThrow('read failed')
+      expect(getParentManagedSettings()).toEqual(parentB)
+    } finally {
+      second.release()
+      first.release()
+    }
+  })
+
+  test('withParent keeps host state unchanged and survives release during a read', async () => {
+    resetManagedParentScopesForTests()
+    const first = acquireManagedParentScope(parentA)
+    const second = acquireManagedParentScope(parentB)
+    let markStarted!: () => void
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve
+    })
+    let finishRead!: () => void
+    const gate = new Promise<void>(resolve => {
+      finishRead = resolve
+    })
+    const read = first.withParent(async () => {
+      expect(getParentManagedSettings()).toEqual(parentA)
+      markStarted()
+      await gate
+      expect(getParentManagedSettings()).toEqual(parentA)
+    })
+    try {
+      await started
+      expect(getParentManagedSettings()).toEqual(parentB)
+      first.release()
+      expect(getParentManagedSettings()).toEqual(parentB)
+      finishRead()
+      await read
+      expect(getParentManagedSettings()).toEqual(parentB)
+    } finally {
+      finishRead()
+      await read.catch(() => {})
+      second.release()
+      first.release()
+    }
+  })
+
+  test('nested withParent reads restore the enclosing async snapshot', async () => {
+    resetManagedParentScopesForTests()
+    const first = acquireManagedParentScope(parentA)
+    const second = acquireManagedParentScope(parentB)
+    try {
+      const operation = first.withParent(async () => {
+        expect(getParentManagedSettings()).toEqual(parentA)
+        await second.withParent(async () => {
+          expect(getParentManagedSettings()).toEqual(parentB)
+        })
+        expect(getParentManagedSettings()).toEqual(parentA)
+      })
+      await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('nested withParent timed out')), 100)
+        }),
+      ])
+      expect(getParentManagedSettings()).toEqual(parentB)
+    } finally {
+      second.release()
+      first.release()
+    }
+  })
+
+  test('isolates concurrent reloadPlugins parent snapshots and preserves the host owner', async () => {
+    const sdkControlActual = await import('../src/utils/sdkControl.ts?actual')
+    const seenParents: string[] = []
+    let releaseFirst: () => void = () => {}
+    let markFirstStarted!: () => void
+    const firstStarted = new Promise<void>(resolve => {
+      markFirstStarted = resolve
+    })
+    mock.module('../src/utils/sdkControl.ts', () => ({
+      ...sdkControlActual,
+      reloadSdkPlugins: async () => {
+        seenParents.push(
+          getParentManagedSettings()?.permissions?.deny?.[0] ?? 'no-parent',
+        )
+        if (seenParents.length === 1) {
+          markFirstStarted()
+          await new Promise<void>(resolve => {
+            releaseFirst = resolve
+          })
+        }
+        return {
+          commands: [],
+          agents: [],
+          plugins: [],
+          mcpServers: [],
+          error_count: 0,
+        }
+      },
+    }))
+    const { createSdkQuery: createRacedQuery } = await import(
+      '../src/utils/sdkQuery.ts?with-parent-reload-race'
+    )
+    await withSdkTestHome(async () => {
+      const first = createRacedQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentA },
+      })
+      const second = createRacedQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentB },
+      })
+      let firstReload: Promise<unknown> | undefined
+      let secondReload: Promise<unknown> | undefined
+      try {
+        await first.getSettings()
+        await second.getSettings()
+        expect(getParentManagedSettings()).toEqual(parentB)
+        firstReload = first.reloadPlugins()
+        await firstStarted
+        secondReload = second.reloadPlugins()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(seenParents).toEqual(['Read(.a)', 'Read(.b)'])
+        releaseFirst()
+        await Promise.all([firstReload, secondReload])
+        expect(seenParents).toEqual(['Read(.a)', 'Read(.b)'])
+        expect(getParentManagedSettings()).toEqual(parentB)
+      } finally {
+        releaseFirst()
+        await Promise.allSettled([firstReload, secondReload])
+        await second.return(undefined).catch(() => {})
+        await first.return(undefined).catch(() => {})
+        mock.module('../src/utils/sdkControl.ts', () => sdkControlActual)
+      }
+    })
+  })
+
+  test('uses parent snapshots for model, context, and remote-control setup reads', async () => {
+    const sdkControlActual = await import('../src/utils/sdkControl.ts?actual')
+    const modelOptionsActual = await import('../src/utils/model/modelOptions.ts?actual')
+    mock.module('../src/utils/model/modelOptions.ts', () => ({
+      ...modelOptionsActual,
+      getModelOptions: () => [{
+        value: getParentManagedSettings()?.permissions?.deny?.[0] ?? 'no-parent',
+        label: 'parent probe',
+        description: 'parent probe',
+      }],
+    }))
+    mock.module('../src/utils/sdkControl.ts', () => ({
+      ...sdkControlActual,
+      getSdkContextUsage: () => ({
+        parent: getParentManagedSettings()?.permissions?.deny?.[0] ?? 'no-parent',
+      }),
+    }))
+    const { createSdkQuery: createSetupQuery } = await import(
+      '../src/utils/sdkQuery.ts?with-parent-setup-reads'
+    )
+    await withSdkTestHome(async () => {
+      let remoteParent: string | undefined
+      const first = createSetupQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentA },
+        organizationUUID: 'org-test',
+        remoteControlFactory: async () => {
+          remoteParent = getParentManagedSettings()?.permissions?.deny?.[0]
+          return null
+        },
+      })
+      const second = createSetupQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentB },
+      })
+      try {
+        await first.getSettings()
+        await second.getSettings()
+        const models = await first.supportedModels()
+        expect(models[0]?.value).toBe('Read(.a)')
+        const usage = await first.getContextUsage()
+        expect((usage as unknown as { parent: string }).parent).toBe('Read(.a)')
+        await expect(first.enableRemoteControl(true)).rejects.toThrow(
+          'Remote control initialization failed',
+        )
+        expect(remoteParent).toBe('Read(.a)')
+        expect(getParentManagedSettings()).toEqual(parentB)
+      } finally {
+        await second.return(undefined).catch(() => {})
+        await first.return(undefined).catch(() => {})
+        mock.module('../src/utils/sdkControl.ts', () => sdkControlActual)
+        mock.module('../src/utils/model/modelOptions.ts', () => modelOptionsActual)
+      }
     })
   })
 

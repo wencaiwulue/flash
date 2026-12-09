@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks'
 import mergeWith from 'lodash-es/mergeWith.js'
 import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteManagedSettings/syncCacheState.js'
 import { uniq } from '../array.js'
@@ -15,8 +16,21 @@ import { formatZodError, type ValidationError } from './validation.js'
 
 let parentManagedSettings: SettingsJson | undefined
 
+const parentSnapshotStorage = new AsyncLocalStorage<{
+  parent: SettingsJson | undefined
+}>()
+
 export function getParentManagedSettings(): SettingsJson | undefined {
-  return parentManagedSettings
+  // A wrapper distinguishes an explicit no-parent snapshot from no ALS scope.
+  const scoped = parentSnapshotStorage.getStore()
+  return scoped ? scoped.parent : parentManagedSettings
+}
+
+export async function runWithParentSnapshot<T>(
+  parent: SettingsJson | undefined,
+  read: () => T | Promise<T>,
+): Promise<T> {
+  return parentSnapshotStorage.run({ parent }, read)
 }
 
 export function setParentManagedSettings(
@@ -40,6 +54,7 @@ export function composePolicySettings(): {
   errors: ValidationError[]
 } {
   const errors: ValidationError[] = []
+  const parent = getParentManagedSettings()
   const remote = getRemoteManagedSettingsSyncFromCache()
   const parsedRemote = remote ? SettingsSchema().safeParse(remote) : null
   if (parsedRemote && !parsedRemote.success) {
@@ -80,7 +95,6 @@ export function composePolicySettings(): {
   if (composedAdmin === null) {
     const hkcu = hkcuResult.settings
     const fallback = Object.keys(hkcu).length > 0 ? hkcu : null
-    const parent = parentManagedSettings
     if (fallback === null && parent === undefined) {
       return { settings: withRemoteOrgPin(null), errors }
     }
@@ -93,7 +107,7 @@ export function composePolicySettings(): {
     return { settings: withRemoteOrgPin(fallback), errors }
   }
 
-  if (parentManagedSettings === undefined) {
+  if (parent === undefined) {
     return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
 
@@ -101,13 +115,13 @@ export function composePolicySettings(): {
   if (mode === 'first-wins') {
     return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
-  const parent = filterParentManagedSettings(parentManagedSettings, composedAdmin)
-  if (Object.keys(parent).length === 0) {
+  const filteredParent = filterParentManagedSettings(parent, composedAdmin)
+  if (Object.keys(filteredParent).length === 0) {
     return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
   return {
     settings: withRemoteOrgPin(
-      mergeWith({}, parent, composedAdmin, (objValue: unknown, srcValue: unknown) => {
+      mergeWith({}, filteredParent, composedAdmin, (objValue: unknown, srcValue: unknown) => {
         if (Array.isArray(objValue) && Array.isArray(srcValue)) {
           return uniq([...objValue, ...srcValue])
         }
