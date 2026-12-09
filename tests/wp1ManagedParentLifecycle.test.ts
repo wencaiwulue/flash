@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ValidationError } from '../src/utils/settings/validation.ts'
 
 type SourceSettings = Record<string, unknown> | null
 let remoteSettings: SourceSettings
 let mdmSettings: SourceSettings
 let hkcuSettings: SourceSettings
 let parentSettings: SourceSettings
+let mdmErrors: ValidationError[]
+let hkcuErrors: ValidationError[]
 
 const remoteManagedSettingsActual = await import(
   '../src/services/remoteManagedSettings/syncCacheState.ts?actual'
@@ -22,11 +25,14 @@ mock.module('../src/services/remoteManagedSettings/syncCacheState.ts', () => ({
 }))
 mock.module('../src/utils/settings/mdm/settings.ts', () => ({
   ...mdmSettingsActual,
-  getMdmSettings: () => ({ settings: mdmSettings ?? {}, errors: [] }),
-  getHkcuSettings: () => ({ settings: hkcuSettings ?? {}, errors: [] }),
+  getMdmSettings: () => ({ settings: mdmSettings ?? {}, errors: mdmErrors }),
+  getHkcuSettings: () => ({ settings: hkcuSettings ?? {}, errors: hkcuErrors }),
 }))
 
 const settingsModule = await import('../src/utils/settings/settings.ts')
+const managedSettingsRuntime = await import(
+  '../src/utils/settings/managedSettingsRuntime.ts'
+)
 const { SettingsSchema } = await import('../src/utils/settings/types.ts')
 const { resetSettingsCache } = await import(
   '../src/utils/settings/settingsCache.ts'
@@ -48,6 +54,8 @@ beforeEach(() => {
   mdmSettings = null
   hkcuSettings = null
   parentSettings = null
+  mdmErrors = []
+  hkcuErrors = []
   settingsModule.setParentManagedSettings(undefined)
   useManagedRoot()
   resetSettingsCache()
@@ -208,5 +216,183 @@ describe('parent managed settings through the policy pipeline', () => {
       allowManagedPermissionRulesOnly: true,
       permissions: { deny: ['Read(.parent)'] },
     })
+  })
+
+  test('deep merges same-key parent and admin objects with admin scalar precedence', () => {
+    remoteSettings = {
+      managedSourcesBehavior: 'merge',
+      allowManagedHooksOnly: false,
+      permissions: {
+        deny: ['Read(.admin)', 'Read(.shared)'],
+        ask: ['Bash(admin:*)'],
+        defaultMode: 'acceptEdits',
+        disableBypassPermissionsMode: 'disable',
+      },
+      sandbox: {
+        enabled: true,
+        network: {
+          allowedDomains: ['admin.example', 'shared.example'],
+        },
+        filesystem: {
+          allowRead: ['/admin-read'],
+          denyRead: ['/admin-read-denied'],
+          denyWrite: ['/admin-write-denied'],
+        },
+      },
+    }
+    settingsModule.setParentManagedSettings({
+      allowManagedHooksOnly: true,
+      permissions: {
+        allow: ['Read(/parent/**)'],
+        deny: ['Read(.parent)', 'Read(.shared)'],
+        ask: ['Bash(parent:*)'],
+        additionalDirectories: ['/parent'],
+      },
+      sandbox: {
+        network: {
+          allowedDomains: ['parent.example', 'shared.example'],
+        },
+        filesystem: {
+          allowRead: ['/parent-read'],
+          denyRead: ['/parent-read-denied'],
+          denyWrite: ['/parent-write-denied'],
+        },
+      },
+    } as never)
+
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      allowManagedHooksOnly: false,
+      permissions: {
+        allow: ['Read(/parent/**)'],
+        deny: ['Read(.parent)', 'Read(.shared)', 'Read(.admin)'],
+        ask: ['Bash(parent:*)', 'Bash(admin:*)'],
+        additionalDirectories: ['/parent'],
+        defaultMode: 'acceptEdits',
+        disableBypassPermissionsMode: 'disable',
+      },
+      sandbox: {
+        enabled: true,
+        network: {
+          allowedDomains: ['parent.example', 'shared.example', 'admin.example'],
+        },
+        filesystem: {
+          allowRead: ['/parent-read', '/admin-read'],
+          denyRead: ['/parent-read-denied', '/admin-read-denied'],
+          denyWrite: ['/parent-write-denied', '/admin-write-denied'],
+        },
+      },
+    })
+  })
+
+  test('setting parent settings invalidates warm per-source and merged caches', () => {
+    expect(settingsModule.getSettingsForSource('policySettings')).toBeNull()
+    expect(settingsModule.getInitialSettings().permissions?.deny ?? []).not.toContain(
+      'Read(.warm-parent)',
+    )
+
+    settingsModule.setParentManagedSettings({
+      permissions: { deny: ['Read(.warm-parent)'] },
+    })
+
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      permissions: { deny: ['Read(.warm-parent)'] },
+    })
+    expect(settingsModule.getInitialSettings().permissions?.deny).toContain(
+      'Read(.warm-parent)',
+    )
+  })
+
+  test('clearing parent settings invalidates warm per-source and merged caches', () => {
+    settingsModule.setParentManagedSettings({
+      permissions: { deny: ['Read(.cleared-parent)'] },
+    })
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      permissions: { deny: ['Read(.cleared-parent)'] },
+    })
+    expect(settingsModule.getInitialSettings().permissions?.deny).toContain(
+      'Read(.cleared-parent)',
+    )
+
+    settingsModule.setParentManagedSettings(undefined)
+
+    expect(settingsModule.getSettingsForSource('policySettings')).toBeNull()
+    expect(settingsModule.getInitialSettings().permissions?.deny ?? []).not.toContain(
+      'Read(.cleared-parent)',
+    )
+  })
+})
+
+describe('managed policy validation diagnostics', () => {
+  test('getSettingsWithErrors preserves corrupt managed-file diagnostics', () => {
+    const managedRoot = useManagedRoot()
+    const file = join(managedRoot, 'managed-settings.json')
+    writeFileSync(file, '{"model":')
+
+    const result = settingsModule.getSettingsWithErrors()
+    expect(result.errors).toContainEqual(expect.objectContaining({
+      file,
+      path: '',
+      message: 'Invalid or malformed JSON',
+      severity: 'error',
+    }))
+  })
+
+  test('composition and merged settings preserve every structured source diagnostic', () => {
+    remoteSettings = { model: 42 }
+    mdmErrors = [{
+      file: 'Registry: HKLM',
+      path: 'permissions.deny',
+      message: 'MDM diagnostic',
+      suggestion: 'Fix the HKLM policy',
+      severity: 'warning',
+    }]
+    hkcuSettings = { model: 'hkcu' }
+    hkcuErrors = [{
+      file: 'Registry: HKCU',
+      path: 'cleanupPeriodDays',
+      message: 'HKCU diagnostic',
+      severity: 'error',
+    }]
+
+    const managedRoot = useManagedRoot()
+    const baseFile = join(managedRoot, 'managed-settings.json')
+    writeFileSync(baseFile, JSON.stringify({ model: 42 }))
+    const dropInDir = join(managedRoot, 'managed-settings.d')
+    mkdirSync(dropInDir)
+    const dropInFile = join(dropInDir, '10-invalid.json')
+    writeFileSync(dropInFile, JSON.stringify({ cleanupPeriodDays: -1 }))
+
+    const composed = managedSettingsRuntime.composePolicySettings()
+    expect(composed.settings).toEqual({ model: 'hkcu' })
+    expect(composed.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        file: 'remote managed settings',
+        path: 'model',
+        message: 'Expected string, but received number',
+        severity: 'error',
+      }),
+      ...mdmErrors,
+      expect.objectContaining({
+        file: baseFile,
+        path: 'model',
+        message: 'Expected string, but received number',
+        severity: 'error',
+      }),
+      expect.objectContaining({
+        file: dropInFile,
+        path: 'cleanupPeriodDays',
+        message: 'Number must be greater than or equal to 0',
+        severity: 'error',
+      }),
+      ...hkcuErrors,
+    ]))
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      model: 'hkcu',
+    })
+
+    const merged = settingsModule.getSettingsWithErrors()
+    for (const error of composed.errors) {
+      expect(merged.errors).toContainEqual(error)
+    }
   })
 })

@@ -129,10 +129,7 @@ export function loadManagedFileSettings(): {
   return { settings: found ? merged : null, errors }
 }
 
-setFileManagedSettingsLoader(() => {
-  const { settings, errors } = loadManagedFileSettings()
-  return { settings, errors: errors.map(error => error.message) }
-})
+setFileManagedSettingsLoader(loadManagedFileSettings)
 
 export {
   getParentManagedSettings,
@@ -358,9 +355,8 @@ function getSettingsForSourceUncached(
   source: SettingSource,
 ): SettingsJson | null {
   if (source === 'policySettings') {
-    const { settings: composed, errors: compositionErrors } = composePolicySettings()
+    const { settings: composed } = composePolicySettings()
     if (composed && Object.keys(composed).length > 0) return composed
-    void compositionErrors
     return null
   }
 
@@ -702,16 +698,11 @@ function loadSettingsFromDisk(): SettingsWithErrors {
             settingsMergeCustomizer,
           )
         }
-        for (const message of compositionErrors) {
-          const errorKey = `managed-settings-composition:${message}`
+        for (const error of compositionErrors) {
+          const errorKey = `${error.file}:${error.path}:${error.message}`
           if (!seenErrors.has(errorKey)) {
             seenErrors.add(errorKey)
-            allErrors.push({
-              file: 'managed settings',
-              path: '',
-              message,
-              severity: 'warning',
-            })
+            allErrors.push(error)
           }
         }
         continue

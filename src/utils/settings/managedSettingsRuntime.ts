@@ -1,4 +1,6 @@
+import mergeWith from 'lodash-es/mergeWith.js'
 import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteManagedSettings/syncCacheState.js'
+import { uniq } from '../array.js'
 import { getHkcuSettings, getMdmSettings } from './mdm/settings.js'
 import {
   composeManagedSettings,
@@ -6,8 +8,10 @@ import {
   type ManagedTier,
 } from './managedSettingsComposer.js'
 import { filterParentManagedSettings } from './parentManagedSettingsFilter.js'
+import { resetSettingsCache } from './settingsCache.js'
 import { SettingsSchema } from './types.js'
 import type { SettingsJson } from './types.js'
+import { formatZodError, type ValidationError } from './validation.js'
 
 let parentManagedSettings: SettingsJson | undefined
 
@@ -20,6 +24,7 @@ export function setParentManagedSettings(
 ): void {
   if (settings === undefined) {
     parentManagedSettings = undefined
+    resetSettingsCache()
     return
   }
   const parsed = SettingsSchema().safeParse(settings)
@@ -27,14 +32,19 @@ export function setParentManagedSettings(
     throw new Error('Invalid parent managed settings JSON object')
   }
   parentManagedSettings = parsed.data
+  resetSettingsCache()
 }
 
 export function composePolicySettings(): {
   settings: SettingsJson | null
-  errors: string[]
+  errors: ValidationError[]
 } {
+  const errors: ValidationError[] = []
   const remote = getRemoteManagedSettingsSyncFromCache()
   const parsedRemote = remote ? SettingsSchema().safeParse(remote) : null
+  if (parsedRemote && !parsedRemote.success) {
+    errors.push(...formatZodError(parsedRemote.error, 'remote managed settings'))
+  }
   const preserveInvalidRemoteOrgPin =
     remote !== null &&
     parsedRemote !== null &&
@@ -48,8 +58,13 @@ export function composePolicySettings(): {
     } as SettingsJson
   }
 
-  const mdm = getMdmSettings().settings
+  const mdmResult = getMdmSettings()
+  const mdm = mdmResult.settings
+  errors.push(...mdmResult.errors)
   const file = getFileManagedSettings()
+  errors.push(...file.errors)
+  const hkcuResult = getHkcuSettings()
+  errors.push(...hkcuResult.errors)
   const tiers: ManagedTier[] = []
   if (parsedRemote?.success && Object.keys(parsedRemote.data).length > 0) {
     tiers.push({ source: 'remote', settings: parsedRemote.data })
@@ -63,45 +78,49 @@ export function composePolicySettings(): {
 
   const composedAdmin = composeManagedSettings(tiers)
   if (composedAdmin === null) {
-    const hkcu = getHkcuSettings().settings
+    const hkcu = hkcuResult.settings
     const fallback = Object.keys(hkcu).length > 0 ? hkcu : null
     const parent = parentManagedSettings
     if (fallback === null && parent === undefined) {
-      return { settings: withRemoteOrgPin(null), errors: [] }
+      return { settings: withRemoteOrgPin(null), errors }
     }
     if (fallback === null) {
       return {
         settings: withRemoteOrgPin(filterParentManagedSettings(parent!, null)),
-        errors: [],
+        errors,
       }
     }
-    return { settings: withRemoteOrgPin(fallback), errors: [] }
+    return { settings: withRemoteOrgPin(fallback), errors }
   }
 
   if (parentManagedSettings === undefined) {
-    return { settings: withRemoteOrgPin(composedAdmin), errors: [] }
+    return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
 
   const mode = composedAdmin.parentSettingsBehavior ?? getManagedSourcesBehavior(tiers)
   if (mode === 'first-wins') {
-    return { settings: withRemoteOrgPin(composedAdmin), errors: [] }
+    return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
   const parent = filterParentManagedSettings(parentManagedSettings, composedAdmin)
   if (Object.keys(parent).length === 0) {
-    return { settings: withRemoteOrgPin(composedAdmin), errors: [] }
+    return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
   return {
-    settings: withRemoteOrgPin({
-      ...parent,
-      ...composedAdmin,
-    }),
-    errors: [],
+    settings: withRemoteOrgPin(
+      mergeWith({}, parent, composedAdmin, (objValue: unknown, srcValue: unknown) => {
+        if (Array.isArray(objValue) && Array.isArray(srcValue)) {
+          return uniq([...objValue, ...srcValue])
+        }
+        return undefined
+      }) as SettingsJson,
+    ),
+    errors,
   }
 }
 
 function getFileManagedSettings(): {
   settings: SettingsJson | null
-  errors: string[]
+  errors: ValidationError[]
 } {
   // Implemented in settings.ts because the file loader and drop-in paths live
   // there. The function is injected to keep this module free of cycles.
@@ -112,11 +131,11 @@ function getFileManagedSettings(): {
 }
 
 let fileManagedSettingsLoader:
-  | (() => { settings: SettingsJson | null; errors: string[] })
+  | (() => { settings: SettingsJson | null; errors: ValidationError[] })
   | undefined
 
 export function setFileManagedSettingsLoader(
-  loader: () => { settings: SettingsJson | null; errors: string[] },
+  loader: () => { settings: SettingsJson | null; errors: ValidationError[] },
 ): void {
   fileManagedSettingsLoader = loader
 }
