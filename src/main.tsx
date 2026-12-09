@@ -42,6 +42,7 @@ import { getSystemContext, getUserContext } from './context.js'
 import { init, initializeTelemetryAfterTrust } from './entrypoints/init.js'
 import { addToHistory } from './history.js'
 import type { Root } from './ink.js'
+import { parseParentManagedSettingsFlag } from './mainManagedSettings.js'
 import { launchRepl } from './replLauncher.js'
 import {
   hasGrowthBookEnvOverride,
@@ -793,6 +794,11 @@ function eagerLoadSettings(): void {
   const settingsFile = eagerParseCliFlag('--settings')
   if (settingsFile) {
     loadSettingsFromFlag(settingsFile)
+  }
+
+  const managedSettingsJson = eagerParseCliFlag('--managed-settings')
+  if (managedSettingsJson !== undefined) {
+    parseParentManagedSettingsFlag(managedSettingsJson, code => process.exit(code))
   }
 
   // Parse --setting-sources flag early to control which sources are loaded
@@ -1708,6 +1714,10 @@ async function run(): Promise<CommanderCommand> {
     .option(
       '--settings <file-or-json>',
       'Path to a settings JSON file or a JSON string to load additional settings from',
+    )
+    .option(
+      '--managed-settings <json>',
+      'Managed settings JSON object provided by the parent process',
     )
     .option(
       '--add-dir <directories...>',
