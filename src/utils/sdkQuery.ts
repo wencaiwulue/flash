@@ -1060,8 +1060,8 @@ export function createSdkQuery({
 
   const query = runInQueryEnvironment() as InternalQuery
   let cleanupPromise: Promise<void> | undefined
-  let cleanupHadSetupFailure = false
   const cleanup = async () => {
+    let releaseFailed = false
     const pending = cleanupPromise ??= (async () => {
       let setup: Awaited<typeof setupPromise>
       let setupError: unknown
@@ -1070,7 +1070,6 @@ export function createSdkQuery({
         setup = await setupPromise
       } catch (error) {
         setupFailed = true
-        cleanupHadSetupFailure = true
         setupError = error
       }
       try {
@@ -1120,14 +1119,17 @@ export function createSdkQuery({
         attemptRelease(releasePersistence, () => {
           releasePersistence = undefined
         })
-        if (!setupFailed && releaseError !== undefined) throw releaseError
+        if (releaseError !== undefined) {
+          releaseFailed = true
+          throw releaseError
+        }
       }
       if (setupFailed) throw setupError
     })()
     try {
       await pending
     } catch (error) {
-      if (!cleanupHadSetupFailure && cleanupPromise === pending) cleanupPromise = undefined
+      if (releaseFailed && cleanupPromise === pending) cleanupPromise = undefined
       throw error
     }
   }

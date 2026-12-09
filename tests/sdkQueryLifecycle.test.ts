@@ -7,6 +7,7 @@ const cleanupRegistryActual = await import('../src/utils/cleanupRegistry.ts?actu
 const sessionStorageActual = await import('../src/utils/sessionStorage.ts?actual')
 const managedParentScopeActual = await import('../src/utils/managedParentScope.ts?actual')
 const managedEnvActual = await import('../src/utils/managedEnv.ts?actual')
+const commandsActual = await import('../src/commands.ts?actual')
 const bootstrapState = await import('../src/bootstrap/state.ts')
 
 test('query.return runs cleanup and session flush exactly once', async () => {
@@ -102,6 +103,80 @@ test('parent release failure still restores environment and persistence and can 
     else process.env.SDK_QUERY_CLEANUP_ENV = previousEnv
     await rm(home, { recursive: true, force: true })
     mock.module('../src/utils/managedParentScope.ts', () => managedParentScopeActual)
+  }
+})
+
+test('setup failure surfaces and retries release errors without repeating successful releases', async () => {
+  let parentReleaseCalls = 0
+  let parentReleaseShouldFail = true
+  let setupShouldFail = true
+  mock.module('../src/utils/managedParentScope.ts', () => ({
+    acquireManagedParentScope: () => ({
+      parent: undefined,
+      getParent: () => undefined,
+      markRunning: () => {},
+      markIdle: () => {},
+      release: () => {
+        parentReleaseCalls++
+        if (parentReleaseShouldFail) {
+          throw new Error('parent release failed')
+        }
+      },
+    }),
+    resetManagedParentScopesForTests: () => {},
+  }))
+  mock.module('../src/commands.ts', () => ({
+    ...commandsActual,
+    getCommands: async (cwd: string) => {
+      if (setupShouldFail) throw new Error('setup failed')
+      return commandsActual.getCommands(cwd)
+    },
+  }))
+  const { createSdkQuery } = await import('../src/utils/sdkQuery.ts?setup-and-release-failure')
+  const home = await mkdtemp(join('/tmp', 'sdk-query-setup-release-'))
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const previousApiKey = process.env.ANTHROPIC_API_KEY
+  const previousEnv = process.env.SDK_QUERY_CLEANUP_ENV
+  const previousDisabled = bootstrapState.isSessionPersistenceDisabled()
+  process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+  process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
+  process.env.SDK_QUERY_CLEANUP_ENV = 'host'
+  bootstrapState.setSessionPersistenceDisabled(false)
+  const query = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      managedSettings: { permissions: { deny: ['Read(.a)'] } },
+      persistSession: false,
+      env: { SDK_QUERY_CLEANUP_ENV: 'query' },
+    },
+  })
+  try {
+    await expect(query.getSettings()).rejects.toThrow('setup failed')
+    await expect(query.return(undefined)).rejects.toThrow('parent release failed')
+    const callsAfterFirstReturn = parentReleaseCalls
+    expect(process.env.SDK_QUERY_CLEANUP_ENV).toBe('host')
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(false)
+    await expect(query.return(undefined)).rejects.toThrow('parent release failed')
+    expect(parentReleaseCalls).toBe(callsAfterFirstReturn + 1)
+    parentReleaseShouldFail = false
+    await expect(query.return(undefined)).rejects.toThrow('setup failed')
+    const callsAfterSuccessfulRelease = parentReleaseCalls
+    await expect(query.return(undefined)).rejects.toThrow('setup failed')
+    expect(parentReleaseCalls).toBe(callsAfterSuccessfulRelease)
+  } finally {
+    setupShouldFail = false
+    await query.return(undefined).catch(() => {})
+    bootstrapState.setSessionPersistenceDisabled(previousDisabled)
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+    if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = previousApiKey
+    if (previousEnv === undefined) delete process.env.SDK_QUERY_CLEANUP_ENV
+    else process.env.SDK_QUERY_CLEANUP_ENV = previousEnv
+    await rm(home, { recursive: true, force: true })
+    mock.module('../src/utils/managedParentScope.ts', () => managedParentScopeActual)
+    mock.module('../src/commands.ts', () => commandsActual)
   }
 })
 
