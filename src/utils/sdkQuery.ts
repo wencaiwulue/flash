@@ -154,14 +154,18 @@ function acquireSessionPersistence(persistSession: boolean): () => void {
   let released = false
   return () => {
     if (released) return
-    released = true
     const lease = activePersistenceLease
-    if (!lease || lease.persistSession !== persistSession) return
-    lease.users--
+    if (!lease || lease.persistSession !== persistSession) {
+      released = true
+      return
+    }
+    if (lease.users > 0) lease.users--
     if (lease.users === 0) {
       setSessionPersistenceDisabled(lease.previousDisabled)
       activePersistenceLease = undefined
     }
+    // A throwing restoration must remain retryable by the outer cleanup.
+    released = true
   }
 }
 
@@ -324,25 +328,28 @@ function acquireQueryEnvironment(
     owner,
     release() {
       if (released) return
-      released = true
       lease.owners = lease.owners.filter(candidate => candidate !== owner)
       lease.users = lease.owners.length
       const wasCurrent = lease.currentOwnerId === owner.id
 
       if (lease.users > 0) {
-        if (!wasCurrent) return
+        if (!wasCurrent) {
+          released = true
+          return
+        }
         const previousOwner = lease.owners.at(-1)!
         if (previousOwner.runtimeSnapshot) {
           replaceEnvironment(previousOwner.runtimeSnapshot)
         } else {
           restoreEnvironmentMap(owner.previousEnv)
         }
-        lease.currentOwnerId = previousOwner.id
-        lease.currentEnv = previousOwner.env
         releaseSettingsEnvironment()
         resetSettingsCache()
         applySafeConfigEnvironmentVariables()
         applyConfigEnvironmentVariables()
+        lease.currentOwnerId = previousOwner.id
+        lease.currentEnv = previousOwner.env
+        released = true
         return
       }
 
@@ -357,6 +364,8 @@ function acquireQueryEnvironment(
         resetSettingsCache()
         getGlobalClaudeFile.cache.clear?.()
       }
+      // A failed restoration remains retryable; do not latch released first.
+      released = true
     },
   }
 }
@@ -736,10 +745,8 @@ export function createSdkQuery({
         environment.lease.runtimeInitialized = true
       }
 
-      if (options.managedSettings) {
-        parentScope = acquireManagedParentScope(options.managedSettings)
-        parentScope.markRunning()
-      }
+      parentScope = acquireManagedParentScope(options.managedSettings)
+      parentScope.markRunning()
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(
         options.persistSession !== false,
@@ -842,18 +849,14 @@ export function createSdkQuery({
     })
     void setupPromise.then(
       () => {
-        if (!runRequested && environmentOwner) environmentOwner.running = false
+        if (!runRequested) {
+          if (environmentOwner) environmentOwner.running = false
+          parentScope?.markIdle()
+        }
       },
       () => {},
     )
-    void setupPromise.catch(() => {
-      releaseHooks?.()
-      parentScope?.release()
-      parentScope = undefined
-      restoreEnv?.()
-      releasePersistence?.()
-      return cleanup().catch(() => {})
-    })
+    void setupPromise.catch(() => cleanup().catch(() => {}))
     return setupPromise
   }
 
@@ -1047,9 +1050,11 @@ export function createSdkQuery({
     }
     owner.running = true
     try {
+      parentScope?.markRunning()
       yield* runWithCleanupScope(queryCleanupScope, () => run())
     } finally {
       owner.running = false
+      parentScope?.markIdle()
     }
   }
 
@@ -1090,11 +1095,32 @@ export function createSdkQuery({
           'abort',
           closeChannelOnExternalAbort,
         )
-        releaseHooks?.()
-        parentScope?.release()
-        parentScope = undefined
-        restoreEnv?.()
-        releasePersistence?.()
+        let releaseError: unknown
+        const attemptRelease = (
+          release: (() => void) | undefined,
+          clear: () => void,
+        ) => {
+          if (!release) return
+          try {
+            release()
+            clear()
+          } catch (error) {
+            releaseError ??= error
+          }
+        }
+        attemptRelease(releaseHooks, () => {
+          releaseHooks = undefined
+        })
+        attemptRelease(parentScope?.release, () => {
+          parentScope = undefined
+        })
+        attemptRelease(restoreEnv, () => {
+          restoreEnv = undefined
+        })
+        attemptRelease(releasePersistence, () => {
+          releasePersistence = undefined
+        })
+        if (!setupFailed && releaseError !== undefined) throw releaseError
       }
       if (setupFailed) throw setupError
     })()

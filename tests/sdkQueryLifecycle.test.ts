@@ -5,6 +5,9 @@ import { join } from 'path'
 // Import actual modules with ?actual suffix first
 const cleanupRegistryActual = await import('../src/utils/cleanupRegistry.ts?actual')
 const sessionStorageActual = await import('../src/utils/sessionStorage.ts?actual')
+const managedParentScopeActual = await import('../src/utils/managedParentScope.ts?actual')
+const managedEnvActual = await import('../src/utils/managedEnv.ts?actual')
+const bootstrapState = await import('../src/bootstrap/state.ts')
 
 test('query.return runs cleanup and session flush exactly once', async () => {
   const calls: string[] = []
@@ -39,6 +42,112 @@ test('query.return runs cleanup and session flush exactly once', async () => {
     await query.return(undefined)
     expect(calls).toEqual(['cleanup', 'flush'])
   } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('parent release failure still restores environment and persistence and can retry', async () => {
+  let parentReleaseCalls = 0
+  mock.module('../src/utils/managedParentScope.ts', () => ({
+    acquireManagedParentScope: () => ({
+      parent: undefined,
+      getParent: () => undefined,
+      markRunning: () => {},
+      markIdle: () => {},
+      release: () => {
+        parentReleaseCalls++
+        if (parentReleaseCalls === 1) {
+          throw new Error('parent release failed')
+        }
+      },
+    }),
+    resetManagedParentScopesForTests: () => {},
+  }))
+  const { createSdkQuery } = await import('../src/utils/sdkQuery.ts?parent-release-failure')
+  const home = await mkdtemp(join('/tmp', 'sdk-query-parent-release-'))
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const previousApiKey = process.env.ANTHROPIC_API_KEY
+  const previousEnv = process.env.SDK_QUERY_CLEANUP_ENV
+  const previousDisabled = bootstrapState.isSessionPersistenceDisabled()
+  process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+  process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
+  process.env.SDK_QUERY_CLEANUP_ENV = 'host'
+  bootstrapState.setSessionPersistenceDisabled(false)
+  const query = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      managedSettings: { permissions: { deny: ['Read(.a)'] } },
+      persistSession: false,
+      env: { SDK_QUERY_CLEANUP_ENV: 'query' },
+    },
+  })
+  try {
+    await query.getSettings()
+    expect(process.env.SDK_QUERY_CLEANUP_ENV).toBe('query')
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(true)
+    await expect(query.return(undefined)).rejects.toThrow('parent release failed')
+    expect(process.env.SDK_QUERY_CLEANUP_ENV).toBe('host')
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(false)
+    await query.return(undefined)
+    expect(parentReleaseCalls).toBe(2)
+  } finally {
+    await query.return(undefined).catch(() => {})
+    bootstrapState.setSessionPersistenceDisabled(previousDisabled)
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+    if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = previousApiKey
+    if (previousEnv === undefined) delete process.env.SDK_QUERY_CLEANUP_ENV
+    else process.env.SDK_QUERY_CLEANUP_ENV = previousEnv
+    await rm(home, { recursive: true, force: true })
+    mock.module('../src/utils/managedParentScope.ts', () => managedParentScopeActual)
+  }
+})
+
+test('environment restoration failure does not skip persistence or block retry', async () => {
+  let restoreCalls = 0
+  mock.module('../src/utils/managedEnv.ts', () => ({
+    ...managedEnvActual,
+    releaseSettingsEnvironment: (hostNetworkState?: unknown) => {
+      if (hostNetworkState !== undefined) {
+        restoreCalls++
+        if (restoreCalls === 1) {
+          throw new Error('environment restore failed')
+        }
+      }
+      return managedEnvActual.releaseSettingsEnvironment(
+        hostNetworkState as Parameters<typeof managedEnvActual.releaseSettingsEnvironment>[0],
+      )
+    },
+  }))
+  const { createSdkQuery } = await import('../src/utils/sdkQuery.ts?environment-restore-failure')
+  const home = await mkdtemp(join('/tmp', 'sdk-query-env-release-'))
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const previousApiKey = process.env.ANTHROPIC_API_KEY
+  const previousDisabled = bootstrapState.isSessionPersistenceDisabled()
+  process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+  process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
+  bootstrapState.setSessionPersistenceDisabled(false)
+  const query = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], persistSession: false },
+  })
+  try {
+    await query.getSettings()
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(true)
+    await expect(query.return(undefined)).rejects.toThrow('environment restore failed')
+    expect(restoreCalls).toBe(1)
+    expect(bootstrapState.isSessionPersistenceDisabled()).toBe(false)
+    await query.return(undefined)
+    expect(restoreCalls).toBe(2)
+  } finally {
+    await query.return(undefined).catch(() => {})
+    bootstrapState.setSessionPersistenceDisabled(previousDisabled)
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+    if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = previousApiKey
     await rm(home, { recursive: true, force: true })
   }
 })
