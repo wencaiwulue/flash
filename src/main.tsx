@@ -1064,10 +1064,15 @@ export async function main() {
     // given, so `claude ssh --permission-mode auto host` and `claude ssh host
     // --permission-mode auto` are equivalent. The host check below only needs
     // to guard against `-h`/`--help` (which commander should handle).
-    if (rawCliArgs[0] === 'ssh') {
-      _pendingSSH.extraCliArgs.push(
-        ...extractParentManagedSettingsFlags(rawCliArgs),
-      )
+    // A root-level --managed-settings may precede the ssh subcommand. Extract
+    // into a candidate argv first so non-SSH commands retain their original
+    // argv, then commit the candidate only when ssh is the first remaining
+    // positional. This also preserves literals after the `--` delimiter.
+    const sshArgs = [...rawCliArgs]
+    const managedSettingsArgs = extractParentManagedSettingsFlags(sshArgs)
+    if (sshArgs[0] === 'ssh') {
+      rawCliArgs.splice(0, rawCliArgs.length, ...sshArgs)
+      _pendingSSH.extraCliArgs.push(...managedSettingsArgs)
       const localIdx = rawCliArgs.indexOf('--local')
       if (localIdx !== -1) {
         _pendingSSH.local = true

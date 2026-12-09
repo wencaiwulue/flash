@@ -174,6 +174,8 @@ describe('--managed-settings JSON parsing', () => {
 
   test('extracts every SSH managed-settings argument without reading literals after --', () => {
     const args = [
+      '--managed-settings',
+      '{"permissions":{"deny":["Read(.env)"]}}',
       'ssh',
       '--managed-settings',
       '{"disableAllHooks":true}',
@@ -184,6 +186,8 @@ describe('--managed-settings JSON parsing', () => {
       'literal',
     ]
     expect(mainManagedSettings.extractParentManagedSettingsFlags(args)).toEqual([
+      '--managed-settings',
+      '{"permissions":{"deny":["Read(.env)"]}}',
       '--managed-settings',
       '{"disableAllHooks":true}',
       '--managed-settings',
@@ -208,6 +212,33 @@ describe('--managed-settings JSON parsing', () => {
     expect(result.stderr.toString()).toBe('')
     expect(result.exitCode).toBe(0)
     expect(result.stdout.toString()).toContain('--managed-settings <json>')
+  })
+
+  test('rewrites ssh after a global managed-settings option through the real CLI', () => {
+    const result = Bun.spawnSync({
+      cmd: [
+        process.execPath,
+        '--feature=SSH_REMOTE',
+        'src/entrypoints/cli.tsx',
+        '--managed-settings',
+        '{"disableAllHooks":true}',
+        'ssh',
+        'host',
+        '--print',
+        '--output-format',
+        'not-a-format',
+      ],
+      cwd: `${import.meta.dir}/..`,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr.toString()).toContain(
+      'headless (-p/--print) mode is not supported with claude ssh',
+    )
+    expect(result.stderr.toString()).not.toContain(
+      "unknown option '--managed-settings'",
+    )
   })
 
   test('installs managed settings before the tmux worktree fast path can run hooks', async () => {
