@@ -33,6 +33,12 @@ import {
   getManagedFilePath,
   getManagedSettingsDropInDir,
 } from './managedPath.js'
+import {
+  composePolicySettings,
+  getParentManagedSettings,
+  setFileManagedSettingsLoader,
+  setParentManagedSettings,
+} from './managedSettingsRuntime.js'
 import { getHkcuSettings, getMdmSettings } from './mdm/settings.js'
 import {
   getCachedParsedFile,
@@ -121,6 +127,16 @@ export function loadManagedFileSettings(): {
   }
 
   return { settings: found ? merged : null, errors }
+}
+
+setFileManagedSettingsLoader(() => {
+  const { settings, errors } = loadManagedFileSettings()
+  return { settings, errors: errors.map(error => error.message) }
+})
+
+export {
+  getParentManagedSettings,
+  setParentManagedSettings,
 }
 
 /**
@@ -341,43 +357,11 @@ export function getSettingsForSource(
 function getSettingsForSourceUncached(
   source: SettingSource,
 ): SettingsJson | null {
-  // For policySettings: first source wins (remote > HKLM/plist > file > HKCU)
   if (source === 'policySettings') {
-    const remoteSettings = getRemoteManagedSettingsSyncFromCache()
-    if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-      const parsed = SettingsSchema().safeParse(remoteSettings)
-      if (parsed.success) return parsed.data
-    }
-
-    let fallbackSettings: SettingsJson | null = null
-    const mdmResult = getMdmSettings()
-    if (Object.keys(mdmResult.settings).length > 0) {
-      fallbackSettings = mdmResult.settings
-    } else {
-      const { settings: fileSettings } = loadManagedFileSettings()
-      if (fileSettings) {
-        fallbackSettings = fileSettings
-      } else {
-        const hkcu = getHkcuSettings()
-        if (Object.keys(hkcu.settings).length > 0) {
-          fallbackSettings = hkcu.settings
-        }
-      }
-    }
-
-    // An invalid remote object must not expose unvalidated fields to policy
-    // consumers. Preserve only the raw org pin so auth can reject malformed or
-    // empty values instead of mistaking schema fallback for an unset policy.
-    if (
-      remoteSettings &&
-      Object.prototype.hasOwnProperty.call(remoteSettings, 'forceLoginOrgUUID')
-    ) {
-      return {
-        ...(fallbackSettings ?? {}),
-        forceLoginOrgUUID: remoteSettings.forceLoginOrgUUID,
-      } as SettingsJson
-    }
-    return fallbackSettings
+    const { settings: composed, errors: compositionErrors } = composePolicySettings()
+    if (composed && Object.keys(composed).length > 0) return composed
+    void compositionErrors
+    return null
   }
 
   const settingsFilePath = getSettingsFilePathForSource(source)
@@ -708,69 +692,28 @@ function loadSettingsFromDisk(): SettingsWithErrors {
 
     // Merge settings from each source in priority order with deep merging
     for (const source of getEnabledSettingSources()) {
-      // policySettings: "first source wins" — use the highest-priority source
-      // that has content. Priority: remote > HKLM/plist > managed-settings.json > HKCU
+      // policySettings: compose admin tiers and the restrictive parent slice.
       if (source === 'policySettings') {
-        let policySettings: SettingsJson | null = null
-        const policyErrors: ValidationError[] = []
-
-        // 1. Remote (highest priority)
-        const remoteSettings = getRemoteManagedSettingsSyncFromCache()
-        if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-          const result = SettingsSchema().safeParse(remoteSettings)
-          if (result.success) {
-            policySettings = result.data
-          } else {
-            // Remote exists but is invalid — surface errors even as we fall through
-            policyErrors.push(
-              ...formatZodError(result.error, 'remote managed settings'),
-            )
-          }
-        }
-
-        // 2. Admin-only MDM (HKLM / macOS plist)
-        if (!policySettings) {
-          const mdmResult = getMdmSettings()
-          if (Object.keys(mdmResult.settings).length > 0) {
-            policySettings = mdmResult.settings
-          }
-          policyErrors.push(...mdmResult.errors)
-        }
-
-        // 3. managed-settings.json + managed-settings.d/ (file-based, requires admin)
-        if (!policySettings) {
-          const { settings, errors } = loadManagedFileSettings()
-          if (settings) {
-            policySettings = settings
-          }
-          policyErrors.push(...errors)
-        }
-
-        // 4. HKCU (lowest — user-writable, only if nothing above exists)
-        if (!policySettings) {
-          const hkcu = getHkcuSettings()
-          if (Object.keys(hkcu.settings).length > 0) {
-            policySettings = hkcu.settings
-          }
-          policyErrors.push(...hkcu.errors)
-        }
-
-        // Merge the winning policy source into the settings chain
-        if (policySettings) {
+        const { settings: composed, errors: compositionErrors } = composePolicySettings()
+        if (composed && Object.keys(composed).length > 0) {
           mergedSettings = mergeWith(
             mergedSettings,
-            policySettings,
+            composed,
             settingsMergeCustomizer,
           )
         }
-        for (const error of policyErrors) {
-          const errorKey = `${error.file}:${error.path}:${error.message}`
+        for (const message of compositionErrors) {
+          const errorKey = `managed-settings-composition:${message}`
           if (!seenErrors.has(errorKey)) {
             seenErrors.add(errorKey)
-            allErrors.push(error)
+            allErrors.push({
+              file: 'managed settings',
+              path: '',
+              message,
+              severity: 'warning',
+            })
           }
         }
-
         continue
       }
 

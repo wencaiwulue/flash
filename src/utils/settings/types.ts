@@ -696,6 +696,18 @@ export const SettingsSchema = lazySchema(() =>
         .describe(
           'Organization UUID to require for OAuth login. Accepts a single UUID string or an array of UUIDs (any one is permitted). When set in managed settings, login fails if the authenticated account does not belong to a listed organization.',
         ),
+      managedSourcesBehavior: z
+        .enum(['first-wins', 'merge'])
+        .optional()
+        .describe(
+          'Compose every managed source you deploy instead of using the highest-priority one alone. Lower managed sources cannot opt themselves into merge.',
+        ),
+      parentSettingsBehavior: z
+        .enum(['first-wins', 'merge'])
+        .optional()
+        .describe(
+          'Apply or drop restrictions an SDK or IDE host passes when admin-deployed managed settings are also present. Parent settings are always restrictive-only filtered.',
+        ),
       otelHeadersHelper: z
         .string()
         .optional()

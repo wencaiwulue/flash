@@ -141,7 +141,7 @@ Options.managedSettings / --managed-settings JSON
 
 - 默认 `first-wins`；只接受 `"first-wins"` 或 `"merge"`，其他值经 schema fail-closed。
 - 该键和 `wslInheritsWindowsSettings` 不算 policy key；模式选择取最高携带该键或任一 policy key 的 tier，policy body winner 只取最高携带 policy key 的 tier，两者分离。
-- 只从最高携带其他 policy key 的 admin tier 读取；较低来源不能靠写 `merge` 自行提升。仅携带 behavior key 的 tier 只决定模式，不提供策略体；没有任何 policy tier 时返回空（交回 HKCU 回退）。
+- 模式选择使用最高携带 behavior key 或任一 policy key 的 admin tier；policy body winner 只考虑实际携带 policy key 的 tier。较低来源不能靠写 `merge` 自行提升；仅携带 behavior key 的 tier 只决定模式，不提供策略体；没有任何 policy tier 时返回空（交回 HKCU 回退）。
 - HKCU 和父层不参与模式选择；HKCU 仅在没有 admin tier 时作为回退。
 - `first-wins` 时最高 tier 提供主体策略；`env` 仍按变量跨 admin tiers 合并，最高 tier 的 OTEL 家族保持主导。
 - `merge` 分类规则：
