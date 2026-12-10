@@ -2,6 +2,19 @@ schema_version: 1
 spec_id: upstream-settings-managed-parents
 spec: ../../superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
 status: draft
-# 本 spec 只登记新增测试归属；运行时代码继续由 settings、permissions、
-# sdk-query-sessions 等既有 coverage 主责，避免重复拥有生产文件。
-groups: []
+# 既有运行时代码继续由 settings、permissions、sdk-query-sessions 等 coverage
+# 主责；这里只登记本功能新增的 scope runtime 与测试，避免重复拥有文件。
+groups:
+  - id: sdk-parent-query-scope
+    kind: source
+    section: 4
+    summary: SDK parent/ALS owner scope 与按 owner 隔离的派生存储
+    files:
+      - src/utils/sdkQueryScope.ts
+  - id: sdk-parent-scope-tests
+    kind: test
+    section: 7
+    summary: 真实 plugin/hook/cache 与 cleanup owner 回归
+    files:
+      - tests/sdkQueryPluginScope.test.ts
+      - tests/sdkQueryCleanupOwnership.test.ts

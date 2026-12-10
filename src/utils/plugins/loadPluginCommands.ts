@@ -8,6 +8,7 @@ import {
   substituteArguments,
 } from '../argumentSubstitution.js'
 import { logForDebugging } from '../debug.js'
+import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import { EFFORT_LEVELS, parseEffortValue } from '../effort.js'
 import { isBareMode } from '../envUtils.js'
 import { isENOENT } from '../errors.js'
@@ -674,7 +675,7 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
   const allCommands = perPluginCommands.flat()
   logForDebugging(`Total plugin commands loaded: ${allCommands.length}`)
   return allCommands
-})
+}, () => getQueryScopeCacheKey())
 
 export function clearPluginCommandCache(): void {
   getPluginCommands.cache?.clear?.()
@@ -939,7 +940,7 @@ export const getPluginSkills = memoize(async (): Promise<Command[]> => {
   const allSkills = perPluginSkills.flat()
   logForDebugging(`Total plugin skills loaded: ${allSkills.length}`)
   return allSkills
-})
+}, () => getQueryScopeCacheKey())
 
 export function clearPluginSkillsCache(): void {
   getPluginSkills.cache?.clear?.()

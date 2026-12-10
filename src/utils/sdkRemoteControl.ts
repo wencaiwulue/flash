@@ -88,9 +88,10 @@ export function startSdkRemoteControl({
   channel: UserMessageChannel
 }): SdkRemoteController {
   const pending = new Map<string, PendingPermission>()
+  let stopped = false
   const outputTask = (async () => {
     for await (const message of query) handle.write(message)
-    handle.sendResult()
+    if (!stopped) handle.sendResult()
   })()
   const inboundTask = (async () => {
     for await (const prompt of handle.inboundPrompts()) {
@@ -194,15 +195,16 @@ export function startSdkRemoteControl({
     },
     stop() {
       stopPromise ??= (async () => {
-        // Close the output generator without awaiting it: its cleanup also
-        // invokes this stop() and would otherwise form a self-waiting promise.
+        stopped = true
+        // The output generator's finally invokes query cleanup, which in turn
+        // calls this stop(). Never await that generator from inside stop().
+        void outputTask
         void query.return(undefined)
         await Promise.allSettled([
           handle.teardown(),
           query.interrupt(),
         ])
         await Promise.allSettled([
-          outputTask,
           inboundTask,
           controlTask,
           permissionTask,

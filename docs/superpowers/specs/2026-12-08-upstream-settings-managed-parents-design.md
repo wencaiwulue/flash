@@ -52,7 +52,7 @@ WP1 审计中的两个条目仍是真实功能缺口：
 ### 非目标
 
 - 不实现 `policyHelper` / `policyHelpers`，留在 WP1-C。
-- 不重写 settings cache、change detector 或 MDM 轮询生命周期。
+- 不改变 settings cache 的失效协议、change detector 或 MDM 轮询生命周期；本任务只为 parent-dependent cache 增加 owner 分区。
 - 不把真实企业 MDM、远程 managed 服务端或真实账号运行结果写成通过。
 - 不放宽现有权限、沙箱或 provider 路由安全策略。
 
@@ -75,8 +75,16 @@ remote server-managed / MDM plist+HKLM / managed-settings.json+drop-ins / HKCU �
 Options.managedSettings / --managed-settings <json>
                          │
                          ▼
-        restrictive-only parent filter
+        校验、递归 JSON clone、规范化与深冻结
                          │
+                         ▼
+        restrictive-only parent filter + sdkQueryScope ALS
+                         │
+          ┌──────────────┴──────────────┐
+          │ host baseline/cache         │ query owner store
+          │ （最后 release 恢复）        │ settings/plugin/memo/hooks
+          └──────────────┬──────────────┘
+                         ▼
               无 admin：唯一 policy tier
        admin + first-wins：丢弃父层
        admin + merge：并入 admin 之下
@@ -116,6 +124,19 @@ Options.managedSettings / --managed-settings JSON
 → admin + merge：并入 admin winner 之下
 ```
 
+**SDK owner 执行与派生状态**
+
+```text
+完整 initialize 创建 immutable owner 并进入 ALS
+→ environment/config/hooks/plugin/session 初始化均读取本 owner snapshot
+→ 每个 async-generator next 重新进入同一 owner ALS
+→ setup-only control 登记 in-flight 并激活调用方 environment owner
+→ 控制完成解除活跃；cleanup 先 quiesce 在途控制
+→ 各 cleanup stage 独立幂等执行，最后恢复 host baseline
+```
+
+settings merged/per-source/file cache、pluginSettingsBase、inline plugins、commands/plugin memo 和 hook registry 都按 owner scope 存储或按 scope key memoize；无 ALS 时使用独立 host store，不允许 query 污染 host cache 或其他 query 的 hooks。
+
 **结果与缓存**
 
 ```text
@@ -133,7 +154,7 @@ Options.managedSettings / --managed-settings JSON
 | 组合结果 | 完整组合成功后产生 | 各运行时消费者读取 | clone-on-write 替换 | 组合失败不写缓存 | 设置通知后失效 | 合并与写失败测试 |
 | 诊断集合 | 各 tier 读取时累积 | status/debug 输出 | 去重后更新 | 不包含 secret 值 | 新一轮组合清理 | 错误路径测试 |
 | CLI flag | 启动参数解析 | 主进程一次性消费 | 不迁移到其他来源 | 非法输入 fail-closed | 进程结束 | CLI 集成测试 |
-| SDK parent lease | query 初始化创建 | 当前 query 使用 | 环境所有者切换时恢复 | 冲突 query 不串用 | 最后所有者释放 | 连续/重叠 query 测试 |
+| SDK parent lease | 完整 initialize 前创建 immutable owner | initialize/run/control 各自 ALS 与 environment 边界 | 环境所有者切换时恢复 | 冲突/released 后操作 fail-closed，在途控制先 quiesce | 分 stage 幂等重试，最后恢复 host baseline | 连续/重叠/nested/plugin/cleanup 测试 |
 
 ## 5. 失败语义与工程取舍
 
@@ -159,13 +180,17 @@ Options.managedSettings / --managed-settings JSON
 
 ### 5.2 `setting:parentSettingsBehavior`
 
-- 输入通道为 Agent SDK `Options.managedSettings` 与 CLI `--managed-settings <json>`；两者都解析为 JSON object，数组、null、标量或非法 JSON fail-closed。
+- 输入通道为 Agent SDK `Options.managedSettings` 与 CLI `--managed-settings <json>`；两者都解析为 JSON object，数组、null、标量、Promise/Date/class instance、非有限数、function/undefined/bigint/symbol、循环引用或非法 JSON fail-closed。
 - 每个 SDK query 都持有 parent owner；省略 `managedSettings` 是显式 no-parent owner，不能继承其他 query 的父层。省略字段以外的 `null`、`false`、`0`、空字符串和其他非标量/非对象值不得当成省略。
-- owner 保留 `SettingsSchema` 校验后的快照，以递归排序对象键后的规范化序列化结果比较；调用方后续修改原对象不得改变冲突判定或恢复值。校验和规范化序列化必须先于 owner 发布，失败不得留下 poisoned owner。
-- setup-only 方法完成和实际运行结束都把 parent owner 置为 idle；idle owner 可被接管并在接管者释放后恢复。已 idle 的 owner 再次运行时必须重新安装自己的快照，并与正在运行的异构 parent 冲突。
-- `withParent` 在另一异构 owner 正在运行时 fail-closed；其异步读取通过 `runWithParentSnapshot` 的 AsyncLocalStorage 快照执行，不得临时替换或恢复 host-global parent。`getParentManagedSettings()` 与 policy 组合必须优先读取 ALS 快照，无 ALS 时才回退 host parent；显式 no-parent ALS 快照不得回退。
-- setup-only `getSettings`、`reloadPlugins`、`supportedModels`、`getContextUsage` 与 `enableRemoteControl` 必须使用同一快照包装。嵌套/并发读取及读取期间 release 不得串用 parent；owner recency 只用于 host 冲突与释放恢复，不用于 async `finally` 回写。
-- parent、environment、persistence 和 hooks 的释放步骤相互隔离；单步异常不得跳过后续恢复。恢复失败不得通过提前设置 released 标志而永久阻止后续 cleanup 重试。
+- 输入先递归 JSON clone 切断 passthrough alias，再经 `SettingsSchema` 校验、对象键规范化与深冻结。owner 公开句柄不得修改 snapshot；校验和序列化先于 owner 发布，失败不得留下 poisoned owner。released owner 的新 read/activation 必须 fail-closed，已捕获的 async continuation 除外。
+- 第一个 SDK owner 记录 acquisition 前 host parent baseline；最后 release 恢复该 baseline，而不是清空既有 CLI/host parent。host cache 与各 query owner cache 分区，query 不得污染 host。
+- `sdkQueryScope` 以 ALS 维持 owner store。settings merged/per-source/file cache、pluginSettingsBase、inline plugin paths、commands/plugin memo 和 hook registry 按 owner 隔离；显式清理函数捕获注册时 owner，不能在 cleanup 时误删 ambient owner 状态。
+- 完整 initialize 必须在 owner snapshot 内执行；async-generator 每次 `next()` 都重新进入 owner snapshot，避免 nested initialize/run 继承调用方 ambient parent。
+- setup-only 方法完成和实际运行结束才把 owner 置为 idle；`getSettings`、`reloadPlugins`、`supportedModels`、`getContextUsage`、`enableRemoteControl`、`setMcpServers` 等控制操作登记 in-flight，并在读取期间激活自己的 environment owner。其他异构 running query 不得接管；idle takeover 可以发生并在释放后恢复。
+- `withParent` 在另一异构 owner 正在运行时 fail-closed；异步读取通过 `runWithParentSnapshot` 执行，不临时替换 host parent。嵌套/并发读取及读取期间 release 不得串用 parent；owner recency 只用于 host 冲突与释放恢复。
+- cleanup 先 quiesce 在途控制；late MCP/remote handle 在发布前再次检查 closed 并立即清理。remote stop 不等待自身 output generator，query return 先关闭 input channel，避免 self-wait。
+- remote、registry、MCP、session flush、hooks、parent、environment、persistence 各 cleanup stage 独立、幂等、可重试，已成功 stage 不重放。global cleanup 仅由本 query 捕获的最后一个 environment owner 执行；旧 release retry 发现新 lease 后不得恢复旧快照。
+- `getSdkSettings()` 必须先 fresh load effective/sources，再于同一 owner/environment scope 计算 applied.model/effort，避免混合两个 query 的缓存与环境。
 - `parentSettingsBehavior` 只读最高 admin tier；父层写该键无效。
 - 默认 `first-wins`：admin tier 存在时父层完全丢弃；无 admin 时 restrictive-only 后的父层作为唯一 policy tier。
 - `merge`：restrictive-only 过滤后的父层并入 admin winner 之下。
@@ -200,8 +225,10 @@ Options.managedSettings / --managed-settings JSON
 | `tests/wp1ManagedSettingsCompose.test.ts` | 来源顺序、模式选择、每类合并规则、登录 pin 特例、非法模式 |
 | `tests/wp1ParentManagedSettings.test.ts` | restrictive-only 过滤、丢弃/合并、非法输入、诊断 |
 | `tests/wp1ManagedParentLifecycle.test.ts` | enabled sources、缓存写失败回滚、真实 settings/drop-ins 与 fake MDM/remote |
-| `tests/wp1ManagedParentSdkLease.test.ts` | no-parent ownership、规范化快照、idle 接管/恢复、运行冲突、ALS 嵌套/并发/release-during-read、setup API 快照、非法输入与失败清理 |
-| `tests/sdkQueryLifecycle.test.ts` | parent/environment 释放异常后的 persistence 恢复与 cleanup 重试 |
+| `tests/wp1ManagedParentSdkLease.test.ts` | no-parent/host baseline、真实 model/settings cache/env、nested initialize/run、post-release、immutable JSON snapshot、idle/并发冲突 |
+| `tests/sdkQueryLifecycle.test.ts` | 独立 cleanup stage retry、stale lease/takeover、in-flight MCP/remote、remote self-wait |
+| `tests/sdkQueryPluginScope.test.ts` | 真实本地插件 settings/commands/skills/hooks 在顺序与并发 reload、cleanup、run 中的 owner 隔离 |
+| `tests/sdkQueryCleanupOwnership.test.ts` | 真实 cleanup registry 中其他存活 query 的 global handler 不被 retry 重放，最后 owner 正确清理 |
 | `tests/integration/config-acceptance/wp1-managed-parents.test.ts` | dist SDK `managedSettings`、query 隔离、CLI flag、权限/env 不泄漏 |
 
 实施顺序：先写组合器红测，再接入两个 policy 读取入口；随后父层过滤与 CLI/SDK 输入；最后 dist、文档、矩阵与独立终审。每步遵循 RED → 最小实现 → 回归通过 → 独立提交。

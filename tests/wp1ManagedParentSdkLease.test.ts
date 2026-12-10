@@ -2,12 +2,16 @@ import { describe, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm } from 'fs/promises'
 import { join } from 'path'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
+import { getModelOptions } from '../src/utils/model/modelOptions.ts'
 import {
   acquireManagedParentScope,
   createSdkQuery,
   resetManagedParentScopesForTests,
 } from '../src/utils/sdkQuery.ts'
-import { getParentManagedSettings } from '../src/utils/settings/managedSettingsRuntime.ts'
+import {
+  getParentManagedSettings,
+  setParentManagedSettings,
+} from '../src/utils/settings/managedSettingsRuntime.ts'
 
 const parentA = { permissions: { deny: ['Read(.a)'] } } as SettingsJson
 const parentB = { permissions: { deny: ['Read(.b)'] } } as SettingsJson
@@ -41,7 +45,17 @@ describe('SDK managed parent scope', () => {
     second.release()
     expect(first.getParent()).toEqual(parentA)
     first.release()
-    expect(first.getParent()).toBeUndefined()
+    expect(getParentManagedSettings()).toBeUndefined()
+  })
+
+  test('restores the host parent baseline after the final SDK release', () => {
+    resetManagedParentScopesForTests()
+    const host = { permissions: { deny: ['Read(.host)'] } } as SettingsJson
+    setParentManagedSettings(host)
+    const scope = acquireManagedParentScope(parentA)
+    scope.release()
+    expect(getParentManagedSettings()).toEqual(host)
+    resetManagedParentScopesForTests()
   })
 
   test('restores the running owner and then the most recent active owner', async () => {
@@ -206,7 +220,7 @@ describe('SDK managed parent scope', () => {
       const valid = acquireManagedParentScope(parentA)
       expect(valid.getParent()).toEqual(parentA)
       valid.release()
-      expect(valid.getParent()).toBeUndefined()
+      expect(getParentManagedSettings()).toBeUndefined()
     }
   })
 
@@ -222,7 +236,29 @@ describe('SDK managed parent scope', () => {
     const valid = acquireManagedParentScope(parentA)
     expect(valid.getParent()).toEqual(parentA)
     valid.release()
-    expect(valid.getParent()).toBeUndefined()
+    expect(getParentManagedSettings()).toBeUndefined()
+  })
+
+  test('rejects non-JSON objects and severs caller-owned passthrough aliases', () => {
+    resetManagedParentScopesForTests()
+    expect(() => acquireManagedParentScope(Promise.resolve({}) as SettingsJson)).toThrow(
+      'Invalid parent managed settings JSON object',
+    )
+    const deniedModels = ['model-A']
+    const scope = acquireManagedParentScope({ deniedModels })
+    deniedModels.push('model-B')
+    expect(scope.parent?.deniedModels).toEqual(['model-A'])
+    expect(() => scope.parent?.deniedModels?.push('model-C')).toThrow()
+    scope.release()
+  })
+
+  test('released owners reject new reads and activation', async () => {
+    resetManagedParentScopesForTests()
+    const scope = acquireManagedParentScope(parentA)
+    scope.release()
+    expect(() => scope.markRunning()).toThrow('released')
+    await expect(scope.withParent(() => 'wrong')).rejects.toThrow('released')
+    expect(() => scope.getParent()).toThrow('released')
   })
 
   test('allows an idle managed query to take over and restores its parent', async () => {
@@ -497,6 +533,127 @@ describe('SDK managed parent scope', () => {
         await second.return(undefined).catch(() => {})
         await first.return(undefined).catch(() => {})
         mock.module('../src/utils/sdkControl.ts', () => sdkControlActual)
+      }
+    })
+  })
+
+  test('scopes nested initialize and every generator next to the nested owner', async () => {
+    const queryEngineActual = await import('../src/QueryEngine.ts?actual')
+    const configHomeActual = await import('../src/utils/configHomeSettings.ts?actual')
+    const initializeParents: string[] = []
+    let runParent: string | undefined
+    mock.module('../src/utils/configHomeSettings.ts', () => ({
+      ...configHomeActual,
+      getStartupConfigHomeSettings: () => {
+        initializeParents.push(getParentManagedSettings()?.permissions?.deny?.[0] ?? 'no-parent')
+        return configHomeActual.getStartupConfigHomeSettings()
+      },
+    }))
+    mock.module('../src/QueryEngine.ts', () => ({
+      ...queryEngineActual,
+      ask: async function* () {
+        runParent = getParentManagedSettings()?.permissions?.deny?.[0]
+      },
+    }))
+    const { createSdkQuery: createNestedQuery } = await import(
+      '../src/utils/sdkQuery.ts?nested-owner-boundary'
+    )
+    resetManagedParentScopesForTests()
+    const outer = acquireManagedParentScope(parentA)
+    try {
+      await outer.withParent(async () => {
+        const inner = createNestedQuery({
+          prompt: 'nested run',
+          options: { tools: [], managedSettings: parentB },
+        })
+        try {
+          await inner.supportedModels()
+          expect(initializeParents[0]).toBe('Read(.b)')
+          await inner.next()
+          expect(runParent).toBe('Read(.b)')
+        } finally {
+          await inner.return(undefined).catch(() => {})
+        }
+      })
+    } finally {
+      outer.release()
+      mock.module('../src/utils/configHomeSettings.ts', () => configHomeActual)
+      mock.module('../src/QueryEngine.ts', () => queryEngineActual)
+      resetManagedParentScopesForTests()
+    }
+  })
+
+  test('does not populate host model settings cache from a query owner', async () => {
+    await withSdkTestHome(async () => {
+      setParentManagedSettings({ availableModels: ['sonnet[1m]'] })
+      const hostBefore = getModelOptions().map(model => model.value)
+      expect(hostBefore).toContain('sonnet[1m]')
+      const query = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: { availableModels: ['model-A'] } },
+      })
+      try {
+        await query.supportedModels()
+      } finally {
+        await query.return(undefined)
+      }
+      const hostAfter = getModelOptions().map(model => model.value)
+      expect(hostAfter).toContain('sonnet[1m]')
+      expect(hostAfter).not.toContain('model-A')
+    })
+  })
+
+  test('post-release public controls fail closed', async () => {
+    await withSdkTestHome(async () => {
+      const query = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], managedSettings: parentA },
+      })
+      await query.getSettings()
+      await query.return(undefined)
+      await expect(query.getSettings()).rejects.toThrow('SDK query is closed')
+      await expect(query.supportedModels()).rejects.toThrow('SDK query is closed')
+      await expect(query.supportedCommands()).rejects.toThrow('SDK query is closed')
+      await expect(query.setModel('model-A')).rejects.toThrow('SDK query is closed')
+    })
+  })
+
+  test('uses real model options, settings cache, and environment for the calling owner', async () => {
+    await withSdkTestHome(async () => {
+      const first = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: {
+          tools: [],
+          managedSettings: { availableModels: ['model-A'] },
+          env: {
+            ANTHROPIC_CUSTOM_MODEL_OPTION: 'model-A',
+            ANTHROPIC_MODEL: 'model-A',
+          },
+        },
+      })
+      const second = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: {
+          tools: [],
+          managedSettings: { availableModels: ['model-B'] },
+          env: {
+            ANTHROPIC_CUSTOM_MODEL_OPTION: 'model-B',
+            ANTHROPIC_MODEL: 'model-B',
+          },
+        },
+      })
+      try {
+        await first.getSettings()
+        await second.getSettings()
+        const settings = await first.getSettings()
+        expect(settings.effective.availableModels).toEqual(['model-A'])
+        const values = (await first.supportedModels()).map(model => model.value)
+        expect(values).toContain('model-A')
+        expect(values).not.toContain('model-B')
+        expect(settings.applied.model).toBe('model-A')
+      } finally {
+        await second.return(undefined).catch(() => {})
+        await first.return(undefined).catch(() => {})
       }
     })
   })

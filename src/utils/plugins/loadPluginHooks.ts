@@ -7,6 +7,7 @@ import {
 } from '../../bootstrap/state.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
+import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import { settingsChangeDetector } from '../settings/changeDetector.js'
 import {
   getSettings_DEPRECATED,
@@ -166,7 +167,7 @@ export const loadPluginHooks = memoize(async (): Promise<void> => {
   logForDebugging(
     `Registered ${totalHooks} hooks from ${enabled.length} plugins`,
   )
-})
+}, () => getQueryScopeCacheKey())
 
 export function clearPluginHookCache(): void {
   // Only invalidate the memoize — do NOT wipe STATE.registeredHooks here.

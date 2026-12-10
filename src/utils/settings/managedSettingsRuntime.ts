@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'async_hooks'
 import mergeWith from 'lodash-es/mergeWith.js'
 import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteManagedSettings/syncCacheState.js'
 import { uniq } from '../array.js'
@@ -9,28 +8,26 @@ import {
   type ManagedTier,
 } from './managedSettingsComposer.js'
 import { filterParentManagedSettings } from './parentManagedSettingsFilter.js'
-import { resetSettingsCache } from './settingsCache.js'
+import { resetHostSettingsCache } from './settingsCache.js'
+import {
+  getAmbientParentScope,
+  runWithParentSnapshot,
+} from '../sdkQueryScope.js'
 import { SettingsSchema } from './types.js'
 import type { SettingsJson } from './types.js'
 import { formatZodError, type ValidationError } from './validation.js'
 
 let parentManagedSettings: SettingsJson | undefined
 
-const parentSnapshotStorage = new AsyncLocalStorage<{
-  parent: SettingsJson | undefined
-}>()
+export { runWithParentSnapshot } from '../sdkQueryScope.js'
 
 export function getParentManagedSettings(): SettingsJson | undefined {
-  // A wrapper distinguishes an explicit no-parent snapshot from no ALS scope.
-  const scoped = parentSnapshotStorage.getStore()
+  const scoped = getAmbientParentScope()
   return scoped ? scoped.parent : parentManagedSettings
 }
 
-export async function runWithParentSnapshot<T>(
-  parent: SettingsJson | undefined,
-  read: () => T | Promise<T>,
-): Promise<T> {
-  return parentSnapshotStorage.run({ parent }, read)
+export function getHostParentManagedSettings(): SettingsJson | undefined {
+  return parentManagedSettings
 }
 
 export function setParentManagedSettings(
@@ -38,7 +35,7 @@ export function setParentManagedSettings(
 ): void {
   if (settings === undefined) {
     parentManagedSettings = undefined
-    resetSettingsCache()
+    resetHostSettingsCache()
     return
   }
   const parsed = SettingsSchema().safeParse(settings)
@@ -46,7 +43,7 @@ export function setParentManagedSettings(
     throw new Error('Invalid parent managed settings JSON object')
   }
   parentManagedSettings = parsed.data
-  resetSettingsCache()
+  resetHostSettingsCache()
 }
 
 export function composePolicySettings(): {

@@ -1,81 +1,106 @@
+import {
+  getHostQueryScope,
+  getScopedStore,
+  getScopedStoreForScope,
+} from '../sdkQueryScope.js'
 import type { SettingSource } from './constants.js'
 import type { SettingsJson } from './types.js'
 import type { SettingsWithErrors, ValidationError } from './validation.js'
 
-let sessionSettingsCache: SettingsWithErrors | null = null
+type ParsedSettings = {
+  settings: SettingsJson | null
+  errors: ValidationError[]
+  allowHookEntryRecovery: boolean
+}
+
+type SettingsCacheState = {
+  sessionSettingsCache: SettingsWithErrors | null
+  perSourceCache: Map<SettingSource, SettingsJson | null>
+  parseFileCache: Map<string, ParsedSettings>
+  pluginSettingsBase: Record<string, unknown> | undefined
+}
+
+const SETTINGS_CACHE_STATE = Symbol('settings-cache-state')
+
+function createCacheState(): SettingsCacheState {
+  return {
+    sessionSettingsCache: null,
+    perSourceCache: new Map(),
+    parseFileCache: new Map(),
+    pluginSettingsBase: undefined,
+  }
+}
+
+function cacheState(): SettingsCacheState {
+  return getScopedStore(SETTINGS_CACHE_STATE, createCacheState)
+}
 
 export function getSessionSettingsCache(): SettingsWithErrors | null {
-  return sessionSettingsCache
+  return cacheState().sessionSettingsCache
 }
 
 export function setSessionSettingsCache(value: SettingsWithErrors): void {
-  sessionSettingsCache = value
+  cacheState().sessionSettingsCache = value
 }
-
-/**
- * Per-source cache for getSettingsForSource. Invalidated alongside the
- * merged sessionSettingsCache — same resetSettingsCache() triggers
- * (settings write, --add-dir, plugin init, hooks refresh).
- */
-const perSourceCache = new Map<SettingSource, SettingsJson | null>()
 
 export function getCachedSettingsForSource(
   source: SettingSource,
 ): SettingsJson | null | undefined {
+  const cache = cacheState().perSourceCache
   // undefined = cache miss; null = cached "no settings for this source"
-  return perSourceCache.has(source) ? perSourceCache.get(source) : undefined
+  return cache.has(source) ? cache.get(source) : undefined
 }
 
 export function setCachedSettingsForSource(
   source: SettingSource,
   value: SettingsJson | null,
 ): void {
-  perSourceCache.set(source, value)
+  cacheState().perSourceCache.set(source, value)
 }
-
-/**
- * Path-keyed cache for parseSettingsFile. Both getSettingsForSource and
- * loadSettingsFromDisk call parseSettingsFile on the same paths during
- * startup — this dedupes the disk read + zod parse.
- */
-type ParsedSettings = {
-  settings: SettingsJson | null
-  errors: ValidationError[]
-  allowHookEntryRecovery: boolean
-}
-const parseFileCache = new Map<string, ParsedSettings>()
 
 export function getCachedParsedFile(path: string): ParsedSettings | undefined {
-  return parseFileCache.get(path)
+  return cacheState().parseFileCache.get(path)
 }
 
 export function setCachedParsedFile(path: string, value: ParsedSettings): void {
-  parseFileCache.set(path, value)
+  cacheState().parseFileCache.set(path, value)
+}
+
+function resetCacheState(state: SettingsCacheState): void {
+  state.sessionSettingsCache = null
+  state.perSourceCache.clear()
+  state.parseFileCache.clear()
 }
 
 export function resetSettingsCache(): void {
-  sessionSettingsCache = null
-  perSourceCache.clear()
-  parseFileCache.clear()
+  resetCacheState(cacheState())
+}
+
+export function resetHostSettingsCache(): void {
+  resetCacheState(
+    getScopedStoreForScope(
+      getHostQueryScope(),
+      SETTINGS_CACHE_STATE,
+      createCacheState,
+    ),
+  )
 }
 
 /**
- * Plugin settings base layer for the settings cascade.
- * pluginLoader writes here after loading plugins;
- * loadSettingsFromDisk reads it as the lowest-priority base.
+ * Plugin settings base layer for the settings cascade. It is scoped to the
+ * same query owner as the settings caches, so one query cannot populate another
+ * query's (or the host's) policy-derived state.
  */
-let pluginSettingsBase: Record<string, unknown> | undefined
-
 export function getPluginSettingsBase(): Record<string, unknown> | undefined {
-  return pluginSettingsBase
+  return cacheState().pluginSettingsBase
 }
 
 export function setPluginSettingsBase(
   settings: Record<string, unknown> | undefined,
 ): void {
-  pluginSettingsBase = settings
+  cacheState().pluginSettingsBase = settings
 }
 
 export function clearPluginSettingsBase(): void {
-  pluginSettingsBase = undefined
+  cacheState().pluginSettingsBase = undefined
 }

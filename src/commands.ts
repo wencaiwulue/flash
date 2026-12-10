@@ -167,6 +167,7 @@ import {
   clearPluginSkillsCache,
 } from './utils/plugins/loadPluginCommands.js'
 import memoize from 'lodash-es/memoize.js'
+import { getQueryScopeCacheKey } from './utils/sdkQueryScope.js'
 import { isUsing3PServices, isClaudeAISubscriber } from './utils/auth.js'
 import { isFirstPartyAnthropicBaseUrl } from './utils/model/providers.js'
 import env from './commands/env/index.js'
@@ -470,7 +471,7 @@ const loadAllCommands = memoize(async (cwd: string): Promise<Command[]> => {
     ...pluginSkills,
     ...COMMANDS(),
   ]
-})
+}, (cwd: string) => `${getQueryScopeCacheKey()}:${cwd}`)
 
 /**
  * Returns commands available to the current user. The expensive loading is

@@ -45,6 +45,7 @@ import {
   symlink,
 } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
+import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { getInlinePlugins } from '../../bootstrap/state.js'
 import {
@@ -3103,9 +3104,12 @@ export const loadAllPlugins = memoize(async (): Promise<PluginLoadResult> => {
   // getAgentDefinitionsWithOverrides() — which now call
   // loadAllPluginsCacheOnly — see just-cloned plugins instead of reading
   // an installed_plugins.json that nothing writes mid-session.
-  loadAllPluginsCacheOnly.cache?.set(undefined, Promise.resolve(result))
+  loadAllPluginsCacheOnly.cache?.set(
+    getQueryScopeCacheKey(),
+    Promise.resolve(result),
+  )
   return result
-})
+}, () => getQueryScopeCacheKey())
 
 /**
  * Cache-only variant of loadAllPlugins.
@@ -3143,6 +3147,7 @@ export const loadAllPluginsCacheOnly = memoize(
       loadPluginsFromMarketplaces({ cacheOnly: true }),
     )
   },
+  () => getQueryScopeCacheKey(),
 )
 
 /**

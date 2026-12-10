@@ -12,6 +12,7 @@ import { FILE_READ_TOOL_NAME } from '../../tools/FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from '../../tools/FileWriteTool/prompt.js'
 import { getPluginErrorMessage } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
+import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import { EFFORT_LEVELS, parseEffortValue } from '../effort.js'
 import {
   coerceDescriptionToString,
@@ -341,6 +342,7 @@ export const loadPluginAgents = memoize(
     logForDebugging(`Total plugin agents loaded: ${allAgents.length}`)
     return allAgents
   },
+  () => getQueryScopeCacheKey(),
 )
 
 export function clearPluginAgentCache(): void {

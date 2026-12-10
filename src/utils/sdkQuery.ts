@@ -14,6 +14,7 @@ import {
   switchSession,
   isSessionPersistenceDisabled,
   setSessionPersistenceDisabled,
+  setInlinePlugins,
 } from '../bootstrap/state.js'
 import { enableConfigs } from './config.js'
 import { getStartupConfigHomeSettings } from './configHomeSettings.js'
@@ -314,8 +315,15 @@ function acquireQueryEnvironment(
     // An idle takeover must not inherit either options or settings-only keys
     // from the previous owner. Final host restoration still uses the outer map.
     previousOwner.runtimeSnapshot = snapshotEnvironment()
-    restoreEnvironmentMap(previousOwner.previousEnv)
-    releaseSettingsEnvironment()
+    try {
+      restoreEnvironmentMap(previousOwner.previousEnv)
+      releaseSettingsEnvironment()
+    } catch (error) {
+      // Do not publish the new owner after a failed takeover. Restore the old
+      // owner's complete runtime state so its lease still matches process.env.
+      replaceEnvironment(previousOwner.runtimeSnapshot)
+      throw error
+    }
   }
   activeQueryEnvironment = lease
   lease.owners.push(owner)
@@ -328,6 +336,12 @@ function acquireQueryEnvironment(
     owner,
     release() {
       if (released) return
+      if (activeQueryEnvironment && activeQueryEnvironment !== lease) {
+        // A newer lease owns the process environment. An old retry must not
+        // restore its stale snapshot over that newer query.
+        released = true
+        return
+      }
       lease.owners = lease.owners.filter(candidate => candidate !== owner)
       lease.users = lease.owners.length
       const wasCurrent = lease.currentOwnerId === owner.id
@@ -353,7 +367,7 @@ function acquireQueryEnvironment(
         return
       }
 
-      activeQueryEnvironment = undefined
+      if (activeQueryEnvironment === lease) activeQueryEnvironment = undefined
       try {
         // Restore the host before rebuilding process-global network clients.
         restoreEnvironmentMap(lease.previousEnv)
@@ -385,6 +399,50 @@ function setLeasedQueryEnv(
   }
   if (value === undefined) delete process.env[key]
   else process.env[key] = value
+}
+
+function activateQueryEnvironment(owner: QueryEnvironmentOwner): () => void {
+  const lease = activeQueryEnvironment
+  if (!lease || !lease.owners.includes(owner)) {
+    throw new Error('SDK query environment is released')
+  }
+  const conflict = lease.owners.some(
+    candidate =>
+      candidate !== owner &&
+      candidate.running &&
+      !sameEnvironmentValues(candidate.env, owner.env),
+  )
+  if (conflict) {
+    throw new Error(
+      'Conflicting SDK query environments: overlapping queries must share a running environment',
+    )
+  }
+
+  const current = lease.owners.find(
+    candidate => candidate.id === lease.currentOwnerId,
+  )
+  if (current !== owner) {
+    if (current) {
+      current.runtimeSnapshot = snapshotEnvironment()
+      restoreEnvironmentMap(current.previousEnv)
+      releaseSettingsEnvironment()
+    }
+    lease.currentOwnerId = owner.id
+    lease.currentEnv = owner.env
+  }
+  for (const [key, value] of Object.entries(owner.env)) {
+    setLeasedQueryEnv(lease, owner, key, value)
+  }
+  resetSettingsCache()
+  applySafeConfigEnvironmentVariables()
+  applyConfigEnvironmentVariables()
+  owner.running = true
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    owner.running = false
+  }
 }
 
 export class UserMessageChannel {
@@ -671,9 +729,15 @@ export function createSdkQuery({
   let releaseHooks: (() => void) | undefined
   let restoreEnv: (() => void) | undefined
   let environmentOwner: QueryEnvironmentOwner | undefined
+  let ownedEnvironmentLease: QueryEnvironmentLease | undefined
   let parentScope: ReturnType<typeof acquireManagedParentScope> | undefined
   let runRequested = false
   let setupAppState: AppState | undefined
+  let activeControls = 0
+  let cleanupRequested = false
+  let controlsDrained = true
+  let controlsDrainPromise: Promise<void> | undefined
+  let notifyControlsDrained: (() => void) | undefined
 
   if (typeof prompt === 'string') {
     channel.push({
@@ -705,7 +769,13 @@ export function createSdkQuery({
 
   const initialize = () => {
     setupPromise ??= runWithCleanupScope(queryCleanupScope, async () => {
+      parentScope = acquireManagedParentScope(options.managedSettings)
+      parentScope.markRunning()
+      return parentScope.withParent(async () => {
       validateSdkQuerySessionOptions(options)
+      if (options.plugins) {
+        setInlinePlugins(options.plugins.map(plugin => plugin.path))
+      }
       const cwd = options.cwd ?? process.cwd()
       const storageCwd = await canonicalizePath(cwd)
       assertCompatibleQueryEnvironment(options, storageCwd)
@@ -721,6 +791,7 @@ export function createSdkQuery({
         queryCleanupScope,
       )
       environmentOwner = environment.owner
+      ownedEnvironmentLease = environment.lease
       restoreEnv = environment.release
       for (const [key, value] of Object.entries(options.env ?? {})) {
         setLeasedQueryEnv(environment.lease, environment.owner,key, value)
@@ -745,8 +816,6 @@ export function createSdkQuery({
         environment.lease.runtimeInitialized = true
       }
 
-      parentScope = acquireManagedParentScope(options.managedSettings)
-      parentScope.markRunning()
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(
         options.persistSession !== false,
@@ -846,10 +915,11 @@ export function createSdkQuery({
         fileCheckpointing,
         releasePersistence: releasePersistence!,
       }
+      })
     })
     void setupPromise.then(
       () => {
-        if (!runRequested) {
+        if (!runRequested && activeControls === 0) {
           if (environmentOwner) environmentOwner.running = false
           parentScope?.markIdle()
         }
@@ -1047,22 +1117,17 @@ export function createSdkQuery({
       throw error
     }
     const owner = environmentOwner!
-    const lease = activeQueryEnvironment
-    if (lease && !sameEnvironmentValues(lease.currentEnv, owner.env)) {
-      const error = new Error(
-        'Conflicting SDK query environments: this query is not the active environment owner',
-      )
-      await cleanup()
-      throw error
-    }
-    owner.running = true
+    let deactivateEnvironment = () => {}
     let runStarted = false
     try {
+      deactivateEnvironment = activateQueryEnvironment(owner)
       parentScope?.markRunning()
       runStarted = true
-      yield* runWithCleanupScope(queryCleanupScope, () => run())
+      yield* iterateWithParentSnapshot(() =>
+        runWithCleanupScope(queryCleanupScope, () => run()),
+      )
     } finally {
-      owner.running = false
+      deactivateEnvironment()
       parentScope?.markIdle()
       // markRunning can reject before run() installs its own finally cleanup.
       if (!runStarted) await cleanup()
@@ -1070,9 +1135,19 @@ export function createSdkQuery({
   }
 
   const query = runInQueryEnvironment() as InternalQuery
+  let remoteCleanupDone = false
+  let registryCleanupDone = false
+  let mcpCleanupDone = false
+  let sessionFlushDone = false
+  let abortCleanupDone = false
+  let hooksReleaseDone = false
+  let parentReleaseDone = false
+  let environmentReleaseDone = false
+  let persistenceReleaseDone = false
   let cleanupPromise: Promise<void> | undefined
   const cleanup = async () => {
-    let releaseFailed = false
+    cleanupRequested = true
+    let cleanupFailed = false
     const pending = cleanupPromise ??= (async () => {
       let setup: Awaited<typeof setupPromise>
       let setupError: unknown
@@ -1083,75 +1158,173 @@ export function createSdkQuery({
         setupFailed = true
         setupError = error
       }
-      try {
-        if (remoteController) {
-          const controller = remoteController
-          remoteController = undefined
+      await waitForControls()
+      let cleanupError: unknown
+      const attempt = async (
+        done: () => boolean,
+        markDone: () => void,
+        operation: () => void | Promise<void>,
+      ) => {
+        if (done()) return
+        try {
+          await operation()
+          markDone()
+        } catch (error) {
+          cleanupError ??= error
+        }
+      }
+
+      if (!remoteCleanupDone && remoteController) {
+        const controller = remoteController
+        remoteController = undefined
+        try {
           await controller.stop()
+          remoteCleanupDone = true
+        } catch (error) {
+          remoteController ??= controller
+          cleanupError ??= error
         }
-        const appState = setup?.appState ?? setupAppState
-        if (appState) {
-          await runCleanupFunctions(
-            queryCleanupScope,
-            activeQueryEnvironment?.users === 1,
-          )
-          await Promise.all([
-            cleanupClients(appState.mcp.clients),
-            flushSessionStorage(),
-          ])
-        }
-      } finally {
-        abortController.signal.removeEventListener(
-          'abort',
-          closeChannelOnExternalAbort,
+      }
+      const appState = setup?.appState ?? setupAppState
+      if (appState) {
+        const ownsFinalEnvironment =
+          ownedEnvironmentLease?.owners.length === 1 &&
+          ownedEnvironmentLease.owners[0] === environmentOwner
+        await attempt(
+          () => registryCleanupDone,
+          () => {
+            registryCleanupDone = true
+          },
+          () => runCleanupFunctions(queryCleanupScope, ownsFinalEnvironment),
         )
-        let releaseError: unknown
-        const attemptRelease = (
-          release: (() => void) | undefined,
-          clear: () => void,
-        ) => {
-          if (!release) return
-          try {
-            release()
-            clear()
-          } catch (error) {
-            releaseError ??= error
-          }
-        }
-        attemptRelease(releaseHooks, () => {
-          releaseHooks = undefined
-        })
-        attemptRelease(parentScope?.release, () => {
-          parentScope = undefined
-        })
-        attemptRelease(restoreEnv, () => {
-          restoreEnv = undefined
-        })
-        attemptRelease(releasePersistence, () => {
-          releasePersistence = undefined
-        })
-        if (releaseError !== undefined) {
-          releaseFailed = true
-          throw releaseError
-        }
+        await Promise.all([
+          attempt(
+            () => mcpCleanupDone,
+            () => {
+              mcpCleanupDone = true
+            },
+            () => cleanupClients(appState.mcp.clients),
+          ),
+          attempt(
+            () => sessionFlushDone,
+            () => {
+              sessionFlushDone = true
+            },
+            () => flushSessionStorage(),
+          ),
+        ])
+      }
+      await attempt(
+        () => abortCleanupDone,
+        () => {
+          abortCleanupDone = true
+        },
+        () => {
+          abortController.signal.removeEventListener(
+            'abort',
+            closeChannelOnExternalAbort,
+          )
+        },
+      )
+      await attempt(
+        () => hooksReleaseDone,
+        () => {
+          hooksReleaseDone = true
+        },
+        () => releaseHooks?.(),
+      )
+      await attempt(
+        () => parentReleaseDone,
+        () => {
+          parentReleaseDone = true
+        },
+        () => parentScope?.release(),
+      )
+      await attempt(
+        () => environmentReleaseDone,
+        () => {
+          environmentReleaseDone = true
+        },
+        () => restoreEnv?.(),
+      )
+      await attempt(
+        () => persistenceReleaseDone,
+        () => {
+          persistenceReleaseDone = true
+        },
+        () => releasePersistence?.(),
+      )
+      if (cleanupError !== undefined) {
+        cleanupFailed = true
+        throw cleanupError
       }
       if (setupFailed) throw setupError
     })()
     try {
       await pending
     } catch (error) {
-      if (releaseFailed && cleanupPromise === pending) cleanupPromise = undefined
+      if (cleanupFailed && cleanupPromise === pending) cleanupPromise = undefined
       throw error
     }
   }
-  const withParentSnapshot = async <T>(
-    read: () => T | Promise<T>,
-  ): Promise<T> => {
+  const iterateWithParentSnapshot = async function* (
+    makeIterator: () => AsyncGenerator<SDKMessage, void>,
+  ): AsyncGenerator<SDKMessage, void> {
     const scope = parentScope
-    return scope ? scope.withParent(read) : read()
+    if (!scope) throw new Error('SDK parent scope is not initialized')
+    const iterator = makeIterator()
+    let completed = false
+    try {
+      while (true) {
+        const next = await scope.withParent(() => iterator.next())
+        if (next.done) {
+          completed = true
+          return
+        }
+        yield next.value
+      }
+    } finally {
+      if (!completed) await scope.withParent(() => iterator.return(undefined))
+    }
+  }
+  const withQueryControl = async <T>(
+    read: (
+      setup: NonNullable<Awaited<typeof setupPromise>>,
+    ) => T | Promise<T>,
+  ): Promise<T> => {
+    if (cleanupRequested) throw new Error('SDK query is closed')
+    activeControls++
+    controlsDrained = false
+    controlsDrainPromise ??= new Promise<void>(resolve => {
+      notifyControlsDrained = resolve
+    })
+    try {
+      const setup = await initialize()
+      if (cleanupRequested) throw new Error('SDK query is closed')
+      const deactivateEnvironment = activateQueryEnvironment(environmentOwner!)
+      try {
+        return await parentScope!.withParent(() => read(setup))
+      } finally {
+        deactivateEnvironment()
+        if (runRequested) environmentOwner!.running = true
+        else parentScope?.markIdle()
+      }
+    } finally {
+      activeControls--
+      if (activeControls === 0) {
+        controlsDrained = true
+        notifyControlsDrained?.()
+        notifyControlsDrained = undefined
+        controlsDrainPromise = undefined
+      }
+    }
+  }
+  const waitForControls = async () => {
+    while (!controlsDrained) await controlsDrainPromise
   }
   const originalReturn = query.return.bind(query)
   query.return = async (value: void | undefined) => {
+    channel.close()
     try {
       return await originalReturn(value)
     } finally {
@@ -1164,37 +1337,38 @@ export function createSdkQuery({
       currentTurnAbortController?.abort('interrupt')
     },
     setPermissionMode: async (mode: PermissionMode) => {
-      const { appState } = await initialize()
-      Object.assign(appState, {
-        toolPermissionContext: {
-          ...appState.toolPermissionContext,
-          mode,
-        },
+      return withQueryControl(({ appState }) => {
+        Object.assign(appState, {
+          toolPermissionContext: {
+            ...appState.toolPermissionContext,
+            mode,
+          },
+        })
       })
     },
     setModel: async (model?: string) => {
-      const setup = await initialize()
-      setup.userSpecifiedModel = model
-      Object.assign(setup.appState, { mainLoopModel: model ?? null })
+      return withQueryControl(setup => {
+        setup.userSpecifiedModel = model
+        Object.assign(setup.appState, { mainLoopModel: model ?? null })
+      })
     },
     setMaxThinkingTokens: async (maxThinkingTokens: number | null) => {
-      const setup = await initialize()
-      setup.thinkingConfig =
-        maxThinkingTokens === null
-          ? { type: 'disabled' }
-          : { type: 'enabled', budgetTokens: maxThinkingTokens }
+      return withQueryControl(setup => {
+        setup.thinkingConfig =
+          maxThinkingTokens === null
+            ? { type: 'disabled' }
+            : { type: 'enabled', budgetTokens: maxThinkingTokens }
+      })
     },
     supportedCommands: async () => {
-      const { commands } = await initialize()
-      return commands.map(command => ({
+      return withQueryControl(({ commands }) => commands.map(command => ({
         name: command.name,
         description: command.description,
         argumentHint: command.argumentHint,
-      }))
+      })))
     },
     supportedModels: async () => {
-      await initialize()
-      return withParentSnapshot(() =>
+      return withQueryControl(() =>
         getModelOptions().map(model => ({
           value: model.value,
           label: model.label,
@@ -1203,33 +1377,34 @@ export function createSdkQuery({
       )
     },
     mcpServerStatus: async () => {
-      const { appState } = await initialize()
-      return toMcpStatus(appState.mcp.clients)
+      return withQueryControl(({ appState }) => toMcpStatus(appState.mcp.clients))
     },
     accountInfo: async () => {
-      await initialize()
-      const account = getOauthAccountInfo()
-      if (!account) throw new Error('No authenticated account is available')
-      return account
+      return withQueryControl(() => {
+        const account = getOauthAccountInfo()
+        if (!account) throw new Error('No authenticated account is available')
+        return account
+      })
     },
     rewindFiles: async (
       userMessageId: string,
       rewindOptions?: { dryRun?: boolean },
     ) => {
-      if (options.enableFileCheckpointing === false) {
-        return {
-          canRewind: false,
-          error: 'File checkpointing is not enabled for this SDK query',
+      return withQueryControl(setup => {
+        if (options.enableFileCheckpointing === false) {
+          return {
+            canRewind: false,
+            error: 'File checkpointing is not enabled for this SDK query',
+          }
         }
-      }
-      const setup = await initialize()
-      return setup.fileCheckpointing.rewindFiles(
-        userMessageId,
-        rewindOptions,
-      )
+        return setup.fileCheckpointing.rewindFiles(
+          userMessageId,
+          rewindOptions,
+        )
+      })
     },
     setMcpServers: async (servers: Record<string, McpServerConfig>) => {
-      const setup = await initialize()
+      return withQueryControl(async setup => {
       const previousNames = new Set(
         setup.appState.mcp.clients.map(client => client.name),
       )
@@ -1259,6 +1434,17 @@ export function createSdkQuery({
           }
         },
       })
+      if (cleanupRequested) {
+        await cleanupClients(setup.appState.mcp.clients)
+        setup.appState.mcp = {
+          ...setup.appState.mcp,
+          clients: [],
+          tools: [],
+          commands: [],
+          resources: {},
+        }
+        throw new Error('SDK query is closed')
+      }
       setup.tools = assembleSdkToolPool(setup.appState, options.tools)
       const added: string[] = []
       const errors: Record<string, string> = {}
@@ -1273,6 +1459,7 @@ export function createSdkQuery({
         removed: [...previousNames].filter(name => !(name in servers)),
         errors,
       }
+      })
     },
     streamInput: async (stream: AsyncIterable<SDKUserMessage>) => {
       for await (const message of stream) channel.push(message)
@@ -1282,8 +1469,7 @@ export function createSdkQuery({
       await query.return(undefined)
     },
     getContextUsage: async () => {
-      const setup = await initialize()
-      return withParentSnapshot(() =>
+      return withQueryControl(setup =>
         getSdkContextUsage({
           messages: setup.mutableMessages ?? [],
           tools: setup.tools,
@@ -1304,8 +1490,7 @@ export function createSdkQuery({
       )
     },
     reloadPlugins: async () => {
-      const setup = await initialize()
-      return withParentSnapshot(() =>
+      return withQueryControl(setup =>
         reloadSdkPlugins({
           cwd: options.cwd ?? process.cwd(),
           loadCommands: getCommands,
@@ -1319,28 +1504,27 @@ export function createSdkQuery({
       )
     },
     stopTask: async (taskId: string) => {
-      const setup = await initialize()
-      await stopSdkTask(taskId, {
+      return withQueryControl(setup => stopSdkTask(taskId, {
         getAppState: () => setup.appState,
         setAppState: f => {
           Object.assign(setup.appState, f(setup.appState))
         },
-      })
+      }))
     },
     applyFlagSettings: async (settings: Record<string, unknown>) => {
-      const setup = await initialize()
-      applySdkFlagSettings(settings)
-      if ('model' in settings) {
-        setup.userSpecifiedModel =
-          settings.model == null ? undefined : String(settings.model)
-        Object.assign(setup.appState, {
-          mainLoopModel: setup.userSpecifiedModel ?? null,
-        })
-      }
+      return withQueryControl(setup => {
+        applySdkFlagSettings(settings)
+        if ('model' in settings) {
+          setup.userSpecifiedModel =
+            settings.model == null ? undefined : String(settings.model)
+          Object.assign(setup.appState, {
+            mainLoopModel: setup.userSpecifiedModel ?? null,
+          })
+        }
+      })
     },
     getSettings: async () => {
-      const setup = await initialize()
-      return withParentSnapshot(() => getSdkSettings(setup.appState))
+      return withQueryControl(setup => getSdkSettings(setup.appState))
     },
     enableRemoteControl: async (enabled: boolean) => {
       if (!enabled) {
@@ -1356,8 +1540,7 @@ export function createSdkQuery({
           environment_id: remoteController.handle.environmentId,
         }
       }
-      const setup = await initialize()
-      return withParentSnapshot(async () => {
+      return withQueryControl(async setup => {
         const orgUUID = organizationUUID ?? (await getOrganizationUUID())
         if (!orgUUID) {
           throw new Error('Remote control requires an organization UUID')
@@ -1373,6 +1556,10 @@ export function createSdkQuery({
         })
         if (!handle) {
           throw new Error('Remote control initialization failed')
+        }
+        if (cleanupRequested) {
+          await handle.teardown()
+          throw new Error('SDK query is closed')
         }
         remoteController = startSdkRemoteControl({
           handle,

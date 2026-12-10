@@ -36,7 +36,10 @@ export async function runCleanupFunctions(
   const results = await Promise.allSettled(selected.map(([fn]) => fn()))
   if (scope !== undefined) {
     for (const [index, [fn, owner]] of selected.entries()) {
-      if (owner === scope && results[index]?.status === 'fulfilled') {
+      if (
+        (owner === scope || (includeGlobal && owner === undefined)) &&
+        results[index]?.status === 'fulfilled'
+      ) {
         cleanupFunctions.delete(fn)
       }
     }

@@ -70,12 +70,13 @@ export function getSdkSettings(
 ): ReturnType<typeof getSettingsWithSources> & {
   applied: { model: string; effort: string | null }
 } {
+  const fresh = getSettingsWithSources()
   const model = getMainLoopModel()
   const effort = modelSupportsEffort(model)
     ? resolveAppliedEffort(model, appState?.effortValue)
     : undefined
   return {
-    ...getSettingsWithSources(),
+    ...fresh,
     applied: {
       model,
       effort: typeof effort === 'string' ? effort : null,

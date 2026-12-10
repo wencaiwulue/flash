@@ -20,6 +20,12 @@ import type { ModelSetting } from 'src/utils/model/model.js'
 import type { ModelStrings } from 'src/utils/model/modelStrings.js'
 import type { SettingSource } from 'src/utils/settings/constants.js'
 import { resetSettingsCache } from 'src/utils/settings/settingsCache.js'
+import {
+  getQueryScope,
+  getScopedStore,
+  getScopedStoreForScope,
+  type SdkQueryScope,
+} from 'src/utils/sdkQueryScope.js'
 import type { PluginHookMatcher } from 'src/utils/settings/types.js'
 import { createSignal } from 'src/utils/signal.js'
 
@@ -1240,12 +1246,19 @@ export function preferThirdPartyAuthentication(): boolean {
   return getIsNonInteractiveSession() && STATE.clientType !== 'claude-vscode'
 }
 
+const INLINE_PLUGINS_STATE = Symbol('inline-plugins-state')
+type InlinePluginsState = { plugins: string[] }
+
+function inlinePluginsState(): InlinePluginsState {
+  return getScopedStore(INLINE_PLUGINS_STATE, () => ({ plugins: [] }))
+}
+
 export function setInlinePlugins(plugins: Array<string>): void {
-  STATE.inlinePlugins = plugins
+  inlinePluginsState().plugins = [...plugins]
 }
 
 export function getInlinePlugins(): Array<string> {
-  return STATE.inlinePlugins
+  return inlinePluginsState().plugins
 }
 
 export function setChromeFlagOverride(value: boolean | undefined): void {
@@ -1420,12 +1433,23 @@ export function getInitJsonSchema(): Record<string, unknown> | null {
   return STATE.initJsonSchema
 }
 
+type HookRegistryState = {
+  registeredHooks: State['registeredHooks']
+}
+const HOOK_REGISTRY_STATE = Symbol('hook-registry-state')
+
+function hookRegistry(scope: SdkQueryScope): HookRegistryState {
+  return getScopedStoreForScope(scope, HOOK_REGISTRY_STATE, () => ({
+    registeredHooks: null,
+  }))
+}
+
 export function registerHookCallbacks(
   hooks: Partial<Record<HookEvent, RegisteredHookMatcher[]>>,
 ): () => void {
-  if (!STATE.registeredHooks) {
-    STATE.registeredHooks = {}
-  }
+  const ownerScope = getQueryScope()
+  const registry = hookRegistry(ownerScope)
+  registry.registeredHooks ??= {}
 
   // Each appended item is a distinct occurrence. In particular, two owners may
   // register the exact same matcher object, so the original reference cannot be
@@ -1433,13 +1457,13 @@ export function registerHookCallbacks(
   const occurrences = new Set<RegisteredHookMatcher>()
   for (const [event, matchers] of Object.entries(hooks)) {
     const eventKey = event as HookEvent
-    if (!STATE.registeredHooks[eventKey]) {
-      STATE.registeredHooks[eventKey] = []
+    if (!registry.registeredHooks[eventKey]) {
+      registry.registeredHooks[eventKey] = []
     }
     for (const matcher of matchers) {
       const occurrence = { ...matcher } as RegisteredHookMatcher
       occurrences.add(occurrence)
-      STATE.registeredHooks[eventKey]!.push(occurrence)
+      registry.registeredHooks[eventKey]!.push(occurrence)
     }
   }
 
@@ -1447,34 +1471,35 @@ export function registerHookCallbacks(
   return () => {
     if (released) return
     released = true
-    if (!STATE.registeredHooks) return
+    if (!registry.registeredHooks) return
 
     const remaining: Partial<Record<HookEvent, RegisteredHookMatcher[]>> = {}
-    for (const [event, matchers] of Object.entries(STATE.registeredHooks)) {
+    for (const [event, matchers] of Object.entries(registry.registeredHooks)) {
       const kept = matchers.filter(matcher => !occurrences.has(matcher))
       if (kept.length > 0) remaining[event as HookEvent] = kept
     }
-    STATE.registeredHooks = Object.keys(remaining).length > 0 ? remaining : null
+    registry.registeredHooks = Object.keys(remaining).length > 0 ? remaining : null
   }
 }
 
 export function getRegisteredHooks(): Partial<
   Record<HookEvent, RegisteredHookMatcher[]>
 > | null {
-  return STATE.registeredHooks
+  return hookRegistry(getQueryScope()).registeredHooks
 }
 
 export function clearRegisteredHooks(): void {
-  STATE.registeredHooks = null
+  hookRegistry(getQueryScope()).registeredHooks = null
 }
 
 export function clearRegisteredPluginHooks(): void {
-  if (!STATE.registeredHooks) {
+  const registry = hookRegistry(getQueryScope())
+  if (!registry.registeredHooks) {
     return
   }
 
   const filtered: Partial<Record<HookEvent, RegisteredHookMatcher[]>> = {}
-  for (const [event, matchers] of Object.entries(STATE.registeredHooks)) {
+  for (const [event, matchers] of Object.entries(registry.registeredHooks)) {
     // Keep only callback hooks (those without pluginRoot)
     const callbackHooks = matchers.filter(m => !('pluginRoot' in m))
     if (callbackHooks.length > 0) {
@@ -1482,12 +1507,12 @@ export function clearRegisteredPluginHooks(): void {
     }
   }
 
-  STATE.registeredHooks = Object.keys(filtered).length > 0 ? filtered : null
+  registry.registeredHooks = Object.keys(filtered).length > 0 ? filtered : null
 }
 
 export function resetSdkInitState(): void {
   STATE.initJsonSchema = null
-  STATE.registeredHooks = null
+  hookRegistry(getQueryScope()).registeredHooks = null
 }
 
 export function getPlanSlugCache(): Map<string, string> {

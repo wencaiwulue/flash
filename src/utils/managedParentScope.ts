@@ -1,5 +1,6 @@
 import { SettingsSchema, type SettingsJson } from './settings/types.js'
 import {
+  getHostParentManagedSettings,
   getParentManagedSettings,
   runWithParentSnapshot,
   setParentManagedSettings,
@@ -23,7 +24,42 @@ type ManagedParentOwner = {
 
 let owners: ManagedParentOwner[] = []
 let currentOwner: ManagedParentOwner | undefined
+let hostBaseline: SettingsJson | undefined
 let activationSequence = 0
+
+function cloneJsonValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('non-JSON number')
+    return value
+  }
+  if (typeof value !== 'object' || value === undefined) {
+    throw new Error('non-JSON value')
+  }
+  if (seen.has(value)) throw new Error('cyclic value')
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      return value.map(item => cloneJsonValue(item, seen))
+    }
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new Error('non-JSON object')
+    }
+    const output: Record<string, unknown> = Object.create(null)
+    for (const key of Object.keys(value)) {
+      output[key] = cloneJsonValue(
+        (value as Record<string, unknown>)[key],
+        seen,
+      )
+    }
+    return output
+  } finally {
+    seen.delete(value)
+  }
+}
 
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize)
@@ -38,6 +74,14 @@ function canonicalize(value: unknown): unknown {
   return value
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const child of Object.values(value)) deepFreeze(child)
+  }
+  return value
+}
+
 function validateParentSnapshot(parent: SettingsJson | undefined): {
   snapshot: SettingsJson | undefined
   canonicalKey: string
@@ -46,11 +90,17 @@ function validateParentSnapshot(parent: SettingsJson | undefined): {
     return { snapshot: undefined, canonicalKey: 'undefined' }
   }
   try {
-    const parsed = SettingsSchema().safeParse(parent)
+    // Clone before Zod so passthrough fields cannot retain caller-owned aliases.
+    const cloned = cloneJsonValue(parent, new WeakSet())
+    const parsed = SettingsSchema().safeParse(cloned)
     if (!parsed.success) throw new Error('schema validation failed')
-    const canonicalKey = JSON.stringify(canonicalize(parsed.data))
+    const canonical = canonicalize(parsed.data)
+    const canonicalKey = JSON.stringify(canonical)
     if (canonicalKey === undefined) throw new Error('serialization failed')
-    return { snapshot: parsed.data, canonicalKey }
+    return {
+      snapshot: deepFreeze(canonical) as SettingsJson,
+      canonicalKey,
+    }
   } catch {
     throw new Error('Invalid parent managed settings JSON object')
   }
@@ -88,6 +138,7 @@ export function acquireManagedParentScope(
       'Conflicting SDK parent managed settings: overlapping queries must share parent settings',
     )
   }
+  if (owners.length === 0) hostBaseline = getHostParentManagedSettings()
 
   const owner: ManagedParentOwner = {
     parent: snapshot,
@@ -97,8 +148,6 @@ export function acquireManagedParentScope(
   }
   owners.push(owner)
   try {
-    // Always install a fresh validated snapshot. This also repairs any mutation
-    // of the publicly readable runtime object before an idle takeover.
     setParentManagedSettings(snapshot)
   } catch (error) {
     owners = owners.filter(candidate => candidate !== owner)
@@ -107,29 +156,25 @@ export function acquireManagedParentScope(
   currentOwner = owner
 
   let released = false
+  const assertActive = () => {
+    if (released || !owners.includes(owner)) {
+      throw new Error('SDK parent scope is released')
+    }
+  }
   return {
     parent: snapshot,
-    getParent: () => getParentManagedSettings(),
+    getParent: () => {
+      assertActive()
+      return getParentManagedSettings()
+    },
     withParent: async read => {
+      assertActive()
       assertWithParentCompatible(owner)
-      // Scoped async snapshots avoid temporary process-global parent swaps.
-      // Nested and concurrent continuations retain their own validated parent,
-      // even if this owner is released while the read is still pending.
-      return runWithParentSnapshot(owner.parent, read)
+      return runWithParentSnapshot(owner.parent, read, owner)
     },
     markRunning: () => {
-      const conflict = owners.some(
-        candidate =>
-          candidate !== owner &&
-          candidate.running &&
-          candidate.canonicalKey !== owner.canonicalKey,
-      )
-      if (conflict) {
-        throw new Error(
-          'Conflicting SDK parent managed settings: overlapping queries must share parent settings',
-        )
-      }
-      // A previously idle owner can resume after another owner took over.
+      assertActive()
+      assertWithParentCompatible(owner)
       setParentManagedSettings(owner.parent)
       owner.running = true
       owner.activatedAt = ++activationSequence
@@ -145,11 +190,10 @@ export function acquireManagedParentScope(
         released = true
         return
       }
-      // Restore by activation recency, not acquisition order. In particular,
-      // closing a newer idle owner must not displace a resumed running owner.
       const restoreOwner = mostRecentOwner()
-      setParentManagedSettings(restoreOwner?.parent)
+      setParentManagedSettings(restoreOwner ? restoreOwner.parent : hostBaseline)
       currentOwner = restoreOwner
+      if (!restoreOwner) hostBaseline = undefined
       // A failed restoration remains retryable through query cleanup.
       released = true
     },
@@ -159,6 +203,7 @@ export function acquireManagedParentScope(
 export function resetManagedParentScopesForTests(): void {
   owners = []
   currentOwner = undefined
+  hostBaseline = undefined
   activationSequence = 0
   setParentManagedSettings(undefined)
 }
