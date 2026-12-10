@@ -6,6 +6,7 @@ type QueryScopeMemoizedCache = {
   size: number
   clear(): void
   delete(key: unknown): boolean
+  has(key: unknown): boolean
   set(key: unknown, value: unknown): unknown
 }
 
@@ -135,7 +136,7 @@ export async function runWithParentSnapshot<T>(
   return scopeStorage.run(scope, read)
 }
 
-export function releaseQueryScope(owner: object): void {
+export function finalizeQueryScope(owner: object): void {
   const scope = ownerScopes.get(owner)
   if (!scope) return
   evictMemoizesForScope(scope.id)

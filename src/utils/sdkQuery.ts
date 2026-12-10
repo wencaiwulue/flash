@@ -1290,8 +1290,14 @@ export function createSdkQuery({
     })()
     try {
       await pending
+      // Owner identity remains immutable through every retry. Only final
+      // success evicts memoize entries and releases the scope itself.
+      parentScope?.finalizeCleanup?.()
     } catch (error) {
       if (cleanupFailed && cleanupPromise === pending) cleanupPromise = undefined
+      // A permanent setup error is not a cleanup-stage failure: all resources
+      // are already released, so final eviction must still complete.
+      if (!cleanupFailed) parentScope?.finalizeCleanup?.()
       throw error
     }
   }
