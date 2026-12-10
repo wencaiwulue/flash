@@ -186,9 +186,10 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 - 第一个 SDK owner 记录 acquisition 前 host parent baseline；最后 release 恢复该 baseline，而不是清空既有 CLI/host parent。host cache 与各 query owner cache 分区，query 不得污染 host。
 - `sdkQueryScope` 以 ALS 维持 owner store。settings merged/per-source/file cache、pluginSettingsBase、inline plugin paths、commands/plugin memo 和 hook registry 按 owner 隔离；显式清理函数捕获注册时 owner，不能在 cleanup 时误删 ambient owner 状态。
 - 完整 initialize 必须在 owner snapshot 内执行；async-generator 每次 `next()` 都重新进入 owner snapshot，避免 nested initialize/run 继承调用方 ambient parent。
-- setup-only 方法完成和实际运行结束才把 owner 置为 idle；`getSettings`、`reloadPlugins`、`supportedModels`、`getContextUsage`、`enableRemoteControl`、`setMcpServers` 等控制操作登记 in-flight，并在读取期间激活自己的 environment owner。其他异构 running query 不得接管；idle takeover 可以发生并在释放后恢复。
+- setup-only 方法完成和实际运行结束才把 owner 置为 idle；`getSettings`、`reloadPlugins`、`supportedModels`、`getContextUsage`、`enableRemoteControl`、`setMcpServers` 等控制操作登记 in-flight，并在读取期间激活自己的 environment owner。控制活动按嵌套计数，只有最外层 control 完成且无 running generator 才能 idle；其他异构 running query 不得接管，idle takeover 可以发生并在释放后恢复。
 - `withParent` 在另一异构 owner 正在运行时 fail-closed；异步读取通过 `runWithParentSnapshot` 执行，不临时替换 host parent。嵌套/并发读取及读取期间 release 不得串用 parent；owner recency 只用于 host 冲突与释放恢复。
-- cleanup 先 quiesce 在途控制；late MCP/remote handle 在发布前再次检查 closed 并立即清理。remote stop 不等待自身 output generator，query return 先关闭 input channel，避免 self-wait。
+- `query.return()`/cleanup 全程在被清理 query 的 snapshot 中执行，包括 query-scoped/final global handlers 与 release retry；released guard 只阻止新业务操作，不得阻止必要 cleanup continuation。late MCP/remote handle 在发布前再次检查 closed 并立即清理。remote stop 不等待自身 output generator，query return 先关闭 input channel，避免 self-wait。
+- async-generator 必须保留首个业务异常；iterator return/cleanup 仍在 owner snapshot 内执行，但 secondary cleanup 异常不得覆盖 primary error。
 - remote、registry、MCP、session flush、hooks、parent、environment、persistence 各 cleanup stage 独立、幂等、可重试，已成功 stage 不重放。global cleanup 仅由本 query 捕获的最后一个 environment owner 执行；旧 release retry 发现新 lease 后不得恢复旧快照。
 - `getSdkSettings()` 必须先 fresh load effective/sources，再于同一 owner/environment scope 计算 applied.model/effort，避免混合两个 query 的缓存与环境。
 - `parentSettingsBehavior` 只读最高 admin tier；父层写该键无效。
@@ -229,6 +230,7 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 | `tests/sdkQueryLifecycle.test.ts` | 独立 cleanup stage retry、stale lease/takeover、in-flight MCP/remote、remote self-wait |
 | `tests/sdkQueryPluginScope.test.ts` | 真实本地插件 settings/commands/skills/hooks 在顺序与并发 reload、cleanup、run 中的 owner 隔离 |
 | `tests/sdkQueryCleanupOwnership.test.ts` | 真实 cleanup registry 中其他存活 query 的 global handler 不被 retry 重放，最后 owner 正确清理 |
+| `tests/sdkQueryCleanupSnapshot.test.ts` | query-scoped/final global cleanup handler 在 host 已切换后仍读取被清理 query snapshot |
 | `tests/integration/config-acceptance/wp1-managed-parents.test.ts` | dist SDK `managedSettings`、query 隔离、CLI flag、权限/env 不泄漏 |
 
 实施顺序：先写组合器红测，再接入两个 policy 读取入口；随后父层过滤与 CLI/SDK 输入；最后 dist、文档、矩阵与独立终审。每步遵循 RED → 最小实现 → 回归通过 → 独立提交。

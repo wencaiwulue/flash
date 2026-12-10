@@ -14,6 +14,7 @@ test('cleanup retry never replays global handlers for another surviving query', 
         parent: undefined,
         getParent: () => undefined,
         withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
+        withParentForCleanup: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
         markRunning: () => {},
         markIdle: () => {},
         release: () => {

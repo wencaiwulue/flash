@@ -176,6 +176,11 @@ type QueryEnvironmentOwner = {
   previousEnv: Map<string, string | undefined>
   runtimeSnapshot?: Map<string, string | undefined>
   running: boolean
+  controlCount: number
+}
+
+function isQueryEnvironmentOwnerActive(owner: QueryEnvironmentOwner): boolean {
+  return owner.running || owner.controlCount > 0
 }
 
 type QueryEnvironmentLease = {
@@ -274,7 +279,7 @@ function assertCompatibleQueryEnvironment(
     )
   const executionConflict =
     !sameEnvironmentValues(lease.currentEnv, nextEnv) &&
-    lease.owners.some(owner => owner.running)
+    lease.owners.some(isQueryEnvironmentOwnerActive)
   if (configConflict || executionConflict) {
     throw new Error(
       'Conflicting SDK query environments: overlapping queries must share config sources and cannot replace a running environment',
@@ -309,6 +314,7 @@ function acquireQueryEnvironment(
     env: { ...(options.env ?? {}) },
     previousEnv: new Map<string, string | undefined>(),
     running: true,
+    controlCount: 0,
   }
   const previousOwner = lease.owners.at(-1)
   if (previousOwner && !sameEnvironmentValues(lease.currentEnv, owner.env)) {
@@ -409,7 +415,7 @@ function activateQueryEnvironment(owner: QueryEnvironmentOwner): () => void {
   const conflict = lease.owners.some(
     candidate =>
       candidate !== owner &&
-      candidate.running &&
+      isQueryEnvironmentOwnerActive(candidate) &&
       !sameEnvironmentValues(candidate.env, owner.env),
   )
   if (conflict) {
@@ -436,12 +442,13 @@ function activateQueryEnvironment(owner: QueryEnvironmentOwner): () => void {
   resetSettingsCache()
   applySafeConfigEnvironmentVariables()
   applyConfigEnvironmentVariables()
+  owner.controlCount++
   owner.running = true
   let active = true
   return () => {
     if (!active) return
     active = false
-    owner.running = false
+    owner.controlCount = Math.max(0, owner.controlCount - 1)
   }
 }
 
@@ -732,6 +739,7 @@ export function createSdkQuery({
   let ownedEnvironmentLease: QueryEnvironmentLease | undefined
   let parentScope: ReturnType<typeof acquireManagedParentScope> | undefined
   let runRequested = false
+  let generatorRunning = false
   let setupAppState: AppState | undefined
   let activeControls = 0
   let cleanupRequested = false
@@ -1117,6 +1125,7 @@ export function createSdkQuery({
       throw error
     }
     const owner = environmentOwner!
+    generatorRunning = true
     let deactivateEnvironment = () => {}
     let runStarted = false
     try {
@@ -1128,7 +1137,13 @@ export function createSdkQuery({
       )
     } finally {
       deactivateEnvironment()
-      parentScope?.markIdle()
+      generatorRunning = false
+      if (activeControls === 0) {
+        owner.running = false
+        parentScope?.markIdle()
+      } else {
+        owner.running = true
+      }
       // markRunning can reject before run() installs its own finally cleanup.
       if (!runStarted) await cleanup()
     }
@@ -1145,7 +1160,7 @@ export function createSdkQuery({
   let environmentReleaseDone = false
   let persistenceReleaseDone = false
   let cleanupPromise: Promise<void> | undefined
-  const cleanup = async () => {
+  const cleanupOwnedSnapshot = async () => {
     cleanupRequested = true
     let cleanupFailed = false
     const pending = cleanupPromise ??= (async () => {
@@ -1267,6 +1282,10 @@ export function createSdkQuery({
       throw error
     }
   }
+  const cleanup = async () => {
+    if (!parentScope) return cleanupOwnedSnapshot()
+    return parentScope.withParentForCleanup(() => cleanupOwnedSnapshot())
+  }
   const iterateWithParentSnapshot = async function* (
     makeIterator: () => AsyncGenerator<SDKMessage, void>,
   ): AsyncGenerator<SDKMessage, void> {
@@ -1274,6 +1293,7 @@ export function createSdkQuery({
     if (!scope) throw new Error('SDK parent scope is not initialized')
     const iterator = makeIterator()
     let completed = false
+    let primaryError: unknown
     try {
       while (true) {
         const next = await scope.withParent(() => iterator.next())
@@ -1283,8 +1303,18 @@ export function createSdkQuery({
         }
         yield next.value
       }
+    } catch (error) {
+      primaryError = error
+      throw error
     } finally {
-      if (!completed) await scope.withParent(() => iterator.return(undefined))
+      if (!completed) {
+        try {
+          await scope.withParentForCleanup(() => iterator.return(undefined))
+        } catch (error) {
+          // Secondary cleanup errors must not replace the caller's primary error.
+          if (primaryError === undefined) throw error
+        }
+      }
     }
   }
   const withQueryControl = async <T>(
@@ -1306,12 +1336,14 @@ export function createSdkQuery({
         return await parentScope!.withParent(() => read(setup))
       } finally {
         deactivateEnvironment()
-        if (runRequested) environmentOwner!.running = true
-        else parentScope?.markIdle()
       }
     } finally {
       activeControls--
       if (activeControls === 0) {
+        if (!generatorRunning) {
+          if (environmentOwner) environmentOwner.running = false
+          parentScope?.markIdle()
+        }
         controlsDrained = true
         notifyControlsDrained?.()
         notifyControlsDrained = undefined

@@ -18,3 +18,4 @@ groups:
     files:
       - tests/sdkQueryPluginScope.test.ts
       - tests/sdkQueryCleanupOwnership.test.ts
+      - tests/sdkQueryCleanupSnapshot.test.ts

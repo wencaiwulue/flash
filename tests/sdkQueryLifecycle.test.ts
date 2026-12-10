@@ -75,6 +75,7 @@ test('parent release failure still restores environment and persistence and can 
       parent: undefined,
       getParent: () => undefined,
       withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
+      withParentForCleanup: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
       markRunning: () => {},
       markIdle: () => {},
       release: () => {
@@ -138,6 +139,7 @@ test('markRunning rejection automatically cleans up every query resource', async
       parent: undefined,
       getParent: () => undefined,
       withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
+      withParentForCleanup: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
       markRunning: () => {
         markRunningCalls++
         if (markRunningCalls === 2) throw new Error('mark running failed')
@@ -232,6 +234,7 @@ test('setup failure surfaces and retries release errors without repeating succes
       parent: undefined,
       getParent: () => undefined,
       withParent: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
+      withParentForCleanup: async <T>(read: () => T | Promise<T>): Promise<T> => read(),
       markRunning: () => {},
       markIdle: () => {},
       release: () => {

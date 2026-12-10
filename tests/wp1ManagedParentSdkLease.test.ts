@@ -603,6 +603,53 @@ describe('SDK managed parent scope', () => {
     })
   })
 
+  test('overlapping controls stay active until the slowest operation completes', async () => {
+    await withSdkTestHome(async () => {
+      let markFactoryStarted!: () => void
+      const factoryStarted = new Promise<void>(resolve => {
+        markFactoryStarted = resolve
+      })
+      let finishFactory!: () => void
+      const factoryGate = new Promise<void>(resolve => {
+        finishFactory = resolve
+      })
+      let factoryEnvironment: string | undefined
+      const first = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], env: { SDK_QUERY_CLEANUP_ENV: 'first' } },
+        organizationUUID: 'org-test',
+        remoteControlFactory: async () => {
+          markFactoryStarted()
+          await factoryGate
+          factoryEnvironment = process.env.SDK_QUERY_CLEANUP_ENV
+          return null
+        },
+      })
+      const second = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { tools: [], env: { SDK_QUERY_CLEANUP_ENV: 'second' } },
+      })
+      let slow: Promise<unknown> | undefined
+      try {
+        await first.getSettings()
+        slow = first.enableRemoteControl(true)
+        await factoryStarted
+        await first.getSettings()
+        await expect(second.getSettings()).rejects.toThrow(
+          'Conflicting SDK query environments',
+        )
+        finishFactory()
+        await expect(slow).rejects.toThrow('Remote control initialization failed')
+        expect(factoryEnvironment).toBe('first')
+      } finally {
+        finishFactory()
+        void slow?.catch(() => {})
+        await second.return(undefined).catch(() => {})
+        await first.return(undefined).catch(() => {})
+      }
+    })
+  })
+
   test('post-release public controls fail closed', async () => {
     await withSdkTestHome(async () => {
       const query = createSdkQuery({
@@ -615,6 +662,29 @@ describe('SDK managed parent scope', () => {
       await expect(query.supportedModels()).rejects.toThrow('SDK query is closed')
       await expect(query.supportedCommands()).rejects.toThrow('SDK query is closed')
       await expect(query.setModel('model-A')).rejects.toThrow('SDK query is closed')
+    })
+  })
+
+  test('preserves the primary prompt error over secondary cleanup errors', async () => {
+    await withSdkTestHome(async () => {
+      const boom = new Error('prompt boom')
+      const query = createSdkQuery({
+        prompt: (async function* () {
+          throw boom
+        })(),
+        options: { tools: [], managedSettings: parentA },
+      })
+      try {
+        let caught: unknown
+        try {
+          await query.next()
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBe(boom)
+      } finally {
+        await query.return(undefined).catch(() => {})
+      }
     })
   })
 

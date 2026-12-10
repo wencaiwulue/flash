@@ -10,6 +10,7 @@ export type ManagedParentScope = {
   parent: SettingsJson | undefined
   getParent(): SettingsJson | undefined
   withParent<T>(read: () => T | Promise<T>): Promise<T>
+  withParentForCleanup<T>(read: () => T | Promise<T>): Promise<T>
   markRunning(): void
   markIdle(): void
   release(): void
@@ -172,6 +173,10 @@ export function acquireManagedParentScope(
       assertWithParentCompatible(owner)
       return runWithParentSnapshot(owner.parent, read, owner)
     },
+    withParentForCleanup: read =>
+      // Cleanup is a continuation of the owner, even after its release latch
+      // has started. It must never inherit the next host owner's policy.
+      runWithParentSnapshot(owner.parent, read, owner),
     markRunning: () => {
       assertActive()
       assertWithParentCompatible(owner)
