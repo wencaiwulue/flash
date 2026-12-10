@@ -1,4 +1,4 @@
-import memoize from 'lodash-es/memoize.js'
+import { memoizeWithQueryScope as memoize } from '../sdkQueryScope.js'
 import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js'
 import {
   clearRegisteredPluginHooks,

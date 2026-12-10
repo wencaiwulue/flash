@@ -1,6 +1,5 @@
 import { realpath } from 'fs/promises'
 import ignore from 'ignore'
-import memoize from 'lodash-es/memoize.js'
 import {
   basename,
   dirname,
@@ -24,7 +23,11 @@ import {
   substituteArguments,
 } from '../utils/argumentSubstitution.js'
 import { logForDebugging } from '../utils/debug.js'
-import { getQueryScopeCacheKey, getScopedStore } from '../utils/sdkQueryScope.js'
+import {
+  getQueryScopeCacheKey,
+  getScopedStore,
+  memoizeWithQueryScope as memoize,
+} from '../utils/sdkQueryScope.js'
 import {
   EFFORT_LEVELS,
   type EffortValue,

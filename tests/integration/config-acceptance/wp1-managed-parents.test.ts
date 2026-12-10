@@ -162,6 +162,7 @@ describe('WP1 dist managed and parent settings', () => {
     harness = await createFreshDistHarness()
     await loadOfflineManagedSettings(harness, {
       managedSourcesBehavior: 'merge',
+      parentSettingsBehavior: 'merge',
       permissions: { allow: ['Bash'] },
     })
     const toolUseId = 'wp1-parent-denied'
@@ -217,6 +218,47 @@ describe('WP1 dist managed and parent settings', () => {
     })
   }, TEST_TIMEOUT_MS)
 
+  test('drops parent by default when only admin source merge is enabled', async () => {
+    harness = await createFreshDistHarness()
+    await loadOfflineManagedSettings(harness, {
+      managedSourcesBehavior: 'merge',
+      permissions: { allow: ['Bash'] },
+    })
+    const outputMarker = 'WP1_PARENT_DEFAULT_DROPPED_6C'
+    const outputPath = join(harness.sandbox.project, 'parent-default-dropped.txt')
+    const command = `printf '%s' '${outputMarker}' > ${JSON.stringify(outputPath)}`
+    harness.mock.enqueue(
+      {
+        type: 'tool_use',
+        id: 'wp1-parent-default-dropped',
+        name: 'Bash',
+        input: { command, description: 'Verify independent parent defaults' },
+      },
+      { type: 'text', text: 'parent-default-dropped-ok' },
+    )
+    const query = harness.track(harness.sdk.query({
+      prompt: 'Run the command while parent behavior uses its independent default',
+      options: {
+        ...harness.baseOptions,
+        managedSettings: { permissions: { deny: ['Bash'] } },
+        model: 'wp1-model',
+        tools: ['Bash'],
+        persistSession: false,
+        canUseTool: async (_name, input) => ({
+          behavior: 'allow',
+          updatedInput: input,
+        }),
+      },
+    }))
+    const settings = await query.getSettings()
+    const policy = settings.sources.find(source => source.source === 'policySettings')
+    expect(policy?.settings.permissions).toEqual({ allow: ['Bash'] })
+    const { messages, error } = await harness.collect(query)
+    expect(error).toBeUndefined()
+    expect(await readFile(outputPath, 'utf8')).toBe(outputMarker)
+    expect(success(messages)?.permission_denials ?? []).toHaveLength(0)
+  }, TEST_TIMEOUT_MS)
+
   test('rejects invalid SDK parent settings before execution', async () => {
     harness = await createFreshDistHarness()
     const query = harness.sdk.query({
@@ -241,6 +283,7 @@ describe('WP1 dist managed and parent settings', () => {
     harness = await createFreshDistHarness()
     await loadOfflineManagedSettings(harness, {
       managedSourcesBehavior: 'merge',
+      parentSettingsBehavior: 'merge',
       cleanupPeriodDays: 90,
       allowedHttpHookUrls: ['https://admin.example/*'],
     })
@@ -252,6 +295,16 @@ describe('WP1 dist managed and parent settings', () => {
         ...harness.baseOptions,
         managedSettings: {
           permissions: { deny: ['Read(.managed-file-parent)'] },
+          sandbox: {
+            network: { deniedDomains: ['danger.example'] },
+            credentials: {
+              files: [{
+                path: '/creds.json',
+                mode: 'mask',
+                injectHosts: ['must-not-inject.example'],
+              }],
+            },
+          },
           env: { WP1_PARENT_MUST_NOT_LEAK: 'secret' },
         },
         model: 'wp1-model',
@@ -265,6 +318,12 @@ describe('WP1 dist managed and parent settings', () => {
       cleanupPeriodDays: 90,
       allowedHttpHookUrls: ['https://admin.example/*'],
       permissions: { deny: ['Read(.managed-file-parent)'] },
+      sandbox: {
+        network: { deniedDomains: ['danger.example'] },
+        credentials: {
+          files: [{ path: '/creds.json', mode: 'mask', injectHosts: [] }],
+        },
+      },
     })
     expect(policy?.settings.managedSourcesBehavior).toBeUndefined()
     expect(policy?.settings.env).toBeUndefined()

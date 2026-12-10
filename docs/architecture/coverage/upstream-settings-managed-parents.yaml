@@ -25,8 +25,11 @@ groups:
   - id: sdk-parent-scope-tests
     kind: test
     section: 7
-    summary: 真实 plugin/hook/cache 与 cleanup owner 回归
+    summary: 真实 plugin/hook/cache、cleanup owner、主异常保留与 memoize eviction 回归
     files:
       - tests/sdkQueryPluginScope.test.ts
       - tests/sdkQueryCleanupOwnership.test.ts
       - tests/sdkQueryCleanupSnapshot.test.ts
+      - tests/sdkQueryPrimaryError.test.ts
+      - tests/sdkQueryRunPrimaryError.test.ts
+      - tests/sdkQueryScopeMemoize.test.ts

@@ -166,6 +166,52 @@ describe('merge composition', () => {
     })
   })
 
+  test('takes the fallback model chain whole from the highest defining source', () => {
+    const result = mergeTiers([
+      tier('mdm', { fallbackModel: ['remote-a', 'remote-b'] }),
+      tier('file', { fallbackModel: ['file-a'] }),
+    ])
+    expect(result?.fallbackModel).toEqual(['remote-a', 'remote-b'])
+  })
+
+  test('preserves highest-tier permission fields and strict lower-tier locks', () => {
+    const result = mergeTiers([
+      tier('mdm', {
+        permissions: {
+          blockReadsOutsideWorkingDirectories: true,
+          denyInsteadOfPrompting: true,
+          defaultMode: 'acceptEdits',
+          deny: ['Read(.env)'],
+        },
+      } as unknown as SettingsJson),
+      tier('file', {
+        permissions: {
+          deny: ['Bash'],
+          blockReadsOutsideWorkingDirectories: false,
+        },
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.permissions).toEqual({
+      blockReadsOutsideWorkingDirectories: true,
+      denyInsteadOfPrompting: true,
+      defaultMode: 'acceptEdits',
+      deny: ['Bash', 'Read(.env)'],
+    })
+  })
+
+  test('applies a lower-tier block-read restriction even when the highest tier omits it', () => {
+    const result = mergeTiers([
+      tier('mdm', { permissions: { deny: ['Read(.env)'] } }),
+      tier('file', {
+        permissions: { blockReadsOutsideWorkingDirectories: true },
+      } as unknown as SettingsJson),
+    ])
+    expect(result?.permissions).toMatchObject({
+      blockReadsOutsideWorkingDirectories: true,
+      deny: ['Read(.env)'],
+    })
+  })
+
   test('keeps whole restriction allowlists and value-whole objects from the highest source', () => {
     const result = mergeTiers([
       tier('mdm', {
@@ -261,12 +307,14 @@ describe('merge composition', () => {
     const result = mergeTiers([
       tier('mdm', {
         allowManagedHooksOnly: false,
+        disableAllHooks: false,
         allowManagedPermissionRulesOnly: true,
         apiKeyHelper: '/admin/helper.sh',
         parentSettingsBehavior: 'merge',
       } as SettingsJson),
       tier('file', {
         allowManagedHooksOnly: true,
+        disableAllHooks: true,
         allowManagedPermissionRulesOnly: false,
         apiKeyHelper: '/file/helper.sh',
         parentSettingsBehavior: 'first-wins',
@@ -274,6 +322,7 @@ describe('merge composition', () => {
     ])
     expect(result).toMatchObject({
       allowManagedHooksOnly: true,
+      disableAllHooks: true,
       allowManagedPermissionRulesOnly: true,
       apiKeyHelper: '/admin/helper.sh',
       parentSettingsBehavior: 'merge',

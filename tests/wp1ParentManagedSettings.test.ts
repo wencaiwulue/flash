@@ -145,6 +145,8 @@ describe('restrictive-only parent settings', () => {
       allowManagedHooksOnly: true,
       allowManagedPermissionRulesOnly: true,
       allowManagedMcpServersOnly: true,
+      disableAllHooks: true,
+      disableAutoMode: 'disable',
       disableSkillShellExecution: true,
       strictPluginOnlyCustomization: ['hooks'],
       forceLoginOrgUUID: 'org-parent',
@@ -220,6 +222,48 @@ describe('restrictive-only parent settings', () => {
     expect(result.sandbox?.filesystem?.allowRead).not.toBe(
       parent.sandbox?.filesystem?.allowRead,
     )
+  })
+
+  test('preserves explicitly empty restrictive allowlists', () => {
+    const result = filterParentManagedSettings({
+      availableModels: [],
+      allowedMcpServers: [],
+      allowedProviders: [],
+    }, null)
+    expect(result).toEqual({
+      availableModels: [],
+      allowedMcpServers: [],
+      allowedProviders: [],
+    })
+  })
+
+  test('forces parent file masks to sentinel-only and severs credential entry aliases', () => {
+    const parent = {
+      sandbox: {
+        credentials: {
+          files: [{
+            path: '/creds.json',
+            mode: 'mask',
+            injectHosts: ['must-not-inject.example'],
+            extract: '(secret)',
+          }],
+          envVars: [{ name: 'SECRET', mode: 'deny' }],
+        },
+      },
+    } as unknown as SettingsJson
+    const result = filterParentManagedSettings(parent, null)
+    expect(result).toEqual({
+      sandbox: {
+        credentials: {
+          files: [{ path: '/creds.json', mode: 'mask', injectHosts: [] }],
+          envVars: [{ name: 'SECRET', mode: 'deny' }],
+        },
+      },
+    })
+    const resultFile = result.sandbox?.credentials?.files?.[0] as Record<string, unknown>
+    const resultEnv = result.sandbox?.credentials?.envVars?.[0] as Record<string, unknown>
+    expect(resultFile).not.toBe(parent.sandbox?.credentials?.files?.[0])
+    expect(resultEnv).not.toBe(parent.sandbox?.credentials?.envVars?.[0])
   })
 
   test('retains only deny credential envVars entries', () => {

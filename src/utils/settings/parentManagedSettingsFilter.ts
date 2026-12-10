@@ -1,4 +1,3 @@
-import { uniq } from '../array.js'
 import type { SettingsJson } from './types.js'
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -105,15 +104,24 @@ function filterSandbox(
   const credentials = isObject(input.credentials) ? input.credentials : {}
   const credentialsOutput: Record<string, unknown> = {}
   if (Array.isArray(credentials.envVars)) {
-    const denied = credentials.envVars.filter(
-      entry => isObject(entry) && entry.mode === 'deny',
+    const denied = credentials.envVars.flatMap(entry =>
+      isObject(entry) && entry.mode === 'deny'
+        ? [{ name: entry.name, mode: 'deny' }]
+        : [],
     )
     if (denied.length > 0) credentialsOutput.envVars = denied
   }
   if (Array.isArray(credentials.files)) {
-    const denied = credentials.files.filter(
-      entry => isObject(entry) && (entry.mode === 'deny' || entry.mode === 'mask'),
-    )
+    const denied = credentials.files.flatMap(entry => {
+      if (!isObject(entry)) return []
+      if (entry.mode === 'deny') return [{ path: entry.path, mode: 'deny' }]
+      if (entry.mode === 'mask') {
+        // Parent policy may tighten a mask to sentinel-only, never grant an
+        // injection destination or extraction behavior.
+        return [{ path: entry.path, mode: 'mask', injectHosts: [] }]
+      }
+      return []
+    })
     if (denied.length > 0) credentialsOutput.files = denied
   }
   if (isObject(credentials.sigv4)) {
@@ -141,6 +149,7 @@ export function filterParentManagedSettings(
     'allowManagedHooksOnly',
     'allowManagedPermissionRulesOnly',
     'allowManagedMcpServersOnly',
+    'disableAllHooks',
     'disableSkillShellExecution',
     'disableCommandPluginSources',
     'disableSideloadFlags',
@@ -153,6 +162,10 @@ export function filterParentManagedSettings(
     if (value !== undefined && value !== false) {
       output[key] = Array.isArray(value) ? [...value] : value
     }
+  }
+
+  if (parent.disableAutoMode === 'disable') {
+    output.disableAutoMode = 'disable'
   }
 
   if (Array.isArray(parent.deniedModels) && parent.deniedModels.length > 0) {
@@ -174,7 +187,7 @@ export function filterParentManagedSettings(
   for (const key of RESTRICTIVE_ALLOWLIST_KEYS) {
     if (definedAdminValue(admin, key) !== undefined) continue
     const value = parent[key as keyof SettingsJson]
-    if (value !== undefined && (!Array.isArray(value) || value.length > 0)) {
+    if (value !== undefined) {
       output[key] = Array.isArray(value) ? [...value] : value
     }
   }
@@ -198,5 +211,3 @@ const RESTRICTIVE_ALLOWLIST_KEYS = [
   'strictKnownMarketplaces',
   'allowedChannelPlugins',
 ] as const
-
-export const PARENT_FILTER_ALLOWLIST_KEYS = uniq(RESTRICTIVE_ALLOWLIST_KEYS)

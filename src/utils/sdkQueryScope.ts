@@ -1,5 +1,82 @@
 import { AsyncLocalStorage } from 'async_hooks'
+import memoize from 'lodash-es/memoize.js'
 import type { SettingsJson } from './settings/types.js'
+
+type QueryScopeMemoizedCache = {
+  size: number
+  clear(): void
+  delete(key: unknown): boolean
+  set(key: unknown, value: unknown): unknown
+}
+
+type TrackedMemoize = {
+  cache: QueryScopeMemoizedCache
+  keysByScope: Map<number, Set<unknown>>
+}
+
+const trackedMemoizes = new Set<TrackedMemoize>()
+
+/**
+ * Scope-aware lodash memoize. Resolver keys are recorded per owner so normal
+ * query cleanup can evict results without touching the long-lived host cache.
+ */
+export function memoizeWithQueryScope<T extends (...args: any[]) => any>(
+  fn: T,
+  resolver: (...args: Parameters<T>) => unknown,
+): T & { cache: QueryScopeMemoizedCache } {
+  const keysByScope: TrackedMemoize['keysByScope'] = new Map()
+  const memoized = memoize(fn, (...args: Parameters<T>) => {
+    const scopeId = getQueryScopeCacheKey()
+    const key = resolver(...args)
+    let keys = keysByScope.get(scopeId)
+    if (!keys) {
+      keys = new Set()
+      keysByScope.set(scopeId, keys)
+    }
+    keys.add(key)
+    return key
+  })
+  trackedMemoizes.add({
+    cache: memoized.cache as unknown as QueryScopeMemoizedCache,
+    keysByScope,
+  })
+  return memoized as unknown as T & { cache: QueryScopeMemoizedCache }
+}
+
+function trackMemoizeKey(
+  cache: QueryScopeMemoizedCache,
+  scopeId: number,
+  key: unknown,
+): void {
+  for (const tracked of trackedMemoizes) {
+    if (tracked.cache !== cache) continue
+    let keys = tracked.keysByScope.get(scopeId)
+    if (!keys) {
+      keys = new Set()
+      tracked.keysByScope.set(scopeId, keys)
+    }
+    keys.add(key)
+    return
+  }
+}
+
+export function setQueryScopeMemoizedValue(
+  cache: QueryScopeMemoizedCache,
+  key: unknown,
+  value: unknown,
+): void {
+  trackMemoizeKey(cache, getQueryScopeCacheKey(), key)
+  cache.set(key, value)
+}
+
+function evictMemoizesForScope(scopeId: number): void {
+  for (const tracked of trackedMemoizes) {
+    const keys = tracked.keysByScope.get(scopeId)
+    if (!keys) continue
+    for (const key of keys) tracked.cache.delete(key)
+    tracked.keysByScope.delete(scopeId)
+  }
+}
 
 export type SdkQueryScope = {
   id: number
@@ -56,4 +133,11 @@ export async function runWithParentSnapshot<T>(
     if (owner) ownerScopes.set(owner, scope)
   }
   return scopeStorage.run(scope, read)
+}
+
+export function releaseQueryScope(owner: object): void {
+  const scope = ownerScopes.get(owner)
+  if (!scope) return
+  evictMemoizesForScope(scope.id)
+  ownerScopes.delete(owner)
 }

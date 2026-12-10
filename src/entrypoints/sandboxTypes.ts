@@ -15,6 +15,10 @@ export const SandboxNetworkConfigSchema = lazySchema(() =>
   z
     .object({
       allowedDomains: z.array(z.string()).optional(),
+      deniedDomains: z
+        .array(z.string())
+        .optional()
+        .describe('Block domains for sandboxed commands, even inside an allowed wildcard.'),
       allowManagedDomainsOnly: z
         .boolean()
         .optional()
@@ -86,6 +90,34 @@ export const SandboxFilesystemConfigSchema = lazySchema(() =>
 )
 
 /**
+ * Credential entries accept the upstream mask/deny shape. Keep unknown fields
+ * for the sandbox runtime, but model injectHosts explicitly so SDK/CLI parent
+ * validation cannot silently drop or invent its semantics.
+ */
+export const SandboxCredentialEntrySchema = lazySchema(() =>
+  z
+    .object({
+      injectHosts: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Optional credential-injection destinations. Parent managed settings force this to [] for mask entries.',
+        ),
+    })
+    .passthrough(),
+)
+
+export const SandboxCredentialsSchema = lazySchema(() =>
+  z
+    .object({
+      envVars: z.array(SandboxCredentialEntrySchema()).optional(),
+      files: z.array(SandboxCredentialEntrySchema()).optional(),
+    })
+    .passthrough()
+    .optional(),
+)
+
+/**
  * Sandbox settings schema.
  */
 export const SandboxSettingsSchema = lazySchema(() =>
@@ -120,6 +152,7 @@ export const SandboxSettingsSchema = lazySchema(() =>
         ),
       network: SandboxNetworkConfigSchema(),
       filesystem: SandboxFilesystemConfigSchema(),
+      credentials: SandboxCredentialsSchema(),
       ignoreViolations: z.record(z.string(), z.array(z.string())).optional(),
       enableWeakerNestedSandbox: z.boolean().optional(),
       enableWeakerNetworkIsolation: z

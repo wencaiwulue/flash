@@ -17,6 +17,7 @@ const NON_POLICY_KEYS = new Set([MODE_KEY, 'wslInheritsWindowsSettings'])
 
 const STRICT_BOOLEAN_LOCKS = [
   'allowManagedHooksOnly',
+  'disableAllHooks',
   'allowManagedPermissionRulesOnly',
   'allowManagedMcpServersOnly',
   'disableSkillShellExecution',
@@ -51,6 +52,7 @@ const HIGHEST_SOURCE_ONLY_KEYS = [
 ] as const
 
 const VALUE_WHOLE_PATHS = [
+  'fallbackModel',
   'sandbox.credentials.awsPairs',
   'sandbox.ripgrep',
 ] as const
@@ -258,7 +260,9 @@ function mergeRestrictions(
     .map(candidate => candidate.settings.permissions)
     .filter(isObject)
   if (permissionsTiers.length > 0) {
-    const permissions: Record<string, unknown> = {}
+    // Start with the highest tier's complete object so ordinary and future
+    // restrictive fields are not lost when rule arrays are rebuilt below.
+    const permissions = cloneValue(permissionsTiers[0])
     for (const key of ['allow', 'ask', 'deny', 'additionalDirectories']) {
       // Lower-first append, then dedupe; the highest tier's entries come last.
       const values = [...permissionsTiers]
@@ -271,6 +275,14 @@ function mergeRestrictions(
     for (const key of STRICT_ENUM_PERMISSION_LOCKS) {
       if (permissionsTiers.some(entry => DISABLING_VALUES.has(entry[key] as string))) {
         permissions[key] = 'disable'
+      }
+    }
+    for (const key of [
+      'blockReadsOutsideWorkingDirectories',
+      'blockWritesOutsideWorkingDirectories',
+    ] as const) {
+      if (permissionsTiers.some(entry => entry[key] === true)) {
+        permissions[key] = true
       }
     }
     if (Object.keys(permissions).length > 0) {

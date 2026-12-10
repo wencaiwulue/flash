@@ -1,4 +1,5 @@
 import { SettingsSchema, type SettingsJson } from './settings/types.js'
+import { releaseQueryScope } from './sdkQueryScope.js'
 import {
   getHostParentManagedSettings,
   getParentManagedSettings,
@@ -192,6 +193,7 @@ export function acquireManagedParentScope(
       if (released) return
       owners = owners.filter(candidate => candidate !== owner)
       if (currentOwner !== owner) {
+        releaseQueryScope(owner)
         released = true
         return
       }
@@ -199,6 +201,7 @@ export function acquireManagedParentScope(
       setParentManagedSettings(restoreOwner ? restoreOwner.parent : hostBaseline)
       currentOwner = restoreOwner
       if (!restoreOwner) hostBaseline = undefined
+      releaseQueryScope(owner)
       // A failed restoration remains retryable through query cleanup.
       released = true
     },

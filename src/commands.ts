@@ -167,7 +167,7 @@ import {
   clearPluginSkillsCache,
 } from './utils/plugins/loadPluginCommands.js'
 import memoize from 'lodash-es/memoize.js'
-import { getQueryScopeCacheKey } from './utils/sdkQueryScope.js'
+import { getQueryScopeCacheKey, memoizeWithQueryScope } from './utils/sdkQueryScope.js'
 import { isUsing3PServices, isClaudeAISubscriber } from './utils/auth.js'
 import { isFirstPartyAnthropicBaseUrl } from './utils/model/providers.js'
 import env from './commands/env/index.js'
@@ -451,7 +451,7 @@ export function meetsAvailabilityRequirement(cmd: Command): boolean {
  * Loads all command sources (skills, plugins, workflows). Memoized by cwd
  * because loading is expensive (disk I/O, dynamic imports).
  */
-const loadAllCommands = memoize(async (cwd: string): Promise<Command[]> => {
+const loadAllCommands = memoizeWithQueryScope(async (cwd: string): Promise<Command[]> => {
   const [
     { skillDirCommands, pluginSkills, bundledSkills, builtinPluginSkills },
     pluginCommands,

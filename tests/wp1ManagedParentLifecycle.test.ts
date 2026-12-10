@@ -33,6 +33,9 @@ const settingsModule = await import('../src/utils/settings/settings.ts')
 const managedSettingsRuntime = await import(
   '../src/utils/settings/managedSettingsRuntime.ts'
 )
+const hooksConfigSnapshot = await import(
+  '../src/utils/hooks/hooksConfigSnapshot.ts'
+)
 const { SettingsSchema } = await import('../src/utils/settings/types.ts')
 const { resetSettingsCache } = await import(
   '../src/utils/settings/settingsCache.ts'
@@ -190,6 +193,16 @@ describe('parent managed settings through the policy pipeline', () => {
     })
   })
 
+  test('uses restrictive parent as the sole policy tier instead of HKCU fallback', () => {
+    hkcuSettings = { permissions: { deny: ['Read(hkcu)'] } }
+    settingsModule.setParentManagedSettings({
+      permissions: { deny: ['Read(parent)'] },
+    } as never)
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      permissions: { deny: ['Read(parent)'] },
+    })
+  })
+
   test('drops parent settings under admin first-wins', () => {
     remoteSettings = { model: 'remote' }
     settingsModule.setParentManagedSettings({
@@ -200,9 +213,23 @@ describe('parent managed settings through the policy pipeline', () => {
     })
   })
 
-  test('merges restrictive parent below admin merge without admin lock bypass', () => {
+  test('drops parent by default even when admin sources merge with each other', () => {
     remoteSettings = {
       managedSourcesBehavior: 'merge',
+      permissions: { allow: ['Bash'] },
+    }
+    settingsModule.setParentManagedSettings({
+      permissions: { deny: ['Bash'] },
+    } as never)
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      permissions: { allow: ['Bash'] },
+    })
+  })
+
+  test('merges restrictive parent below explicit admin parent merge without admin lock bypass', () => {
+    remoteSettings = {
+      managedSourcesBehavior: 'merge',
+      parentSettingsBehavior: 'merge',
       allowManagedPermissionRulesOnly: true,
     }
     settingsModule.setParentManagedSettings({
@@ -214,6 +241,7 @@ describe('parent managed settings through the policy pipeline', () => {
     } as never)
     expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
       allowManagedPermissionRulesOnly: true,
+      parentSettingsBehavior: 'merge',
       permissions: { deny: ['Read(.parent)'] },
     })
   })
@@ -221,6 +249,7 @@ describe('parent managed settings through the policy pipeline', () => {
   test('deep merges same-key parent and admin objects with admin scalar precedence', () => {
     remoteSettings = {
       managedSourcesBehavior: 'merge',
+      parentSettingsBehavior: 'merge',
       allowManagedHooksOnly: false,
       permissions: {
         deny: ['Read(.admin)', 'Read(.shared)'],
@@ -262,6 +291,7 @@ describe('parent managed settings through the policy pipeline', () => {
 
     expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
       allowManagedHooksOnly: false,
+      parentSettingsBehavior: 'merge',
       permissions: {
         allow: ['Read(/parent/**)'],
         deny: ['Read(.parent)', 'Read(.shared)', 'Read(.admin)'],
@@ -319,6 +349,44 @@ describe('parent managed settings through the policy pipeline', () => {
     expect(settingsModule.getInitialSettings().permissions?.deny ?? []).not.toContain(
       'Read(.cleared-parent)',
     )
+  })
+
+  test('keeps parent hook and auto-mode restrictions through real policy consumers', () => {
+    settingsModule.setParentManagedSettings({
+      disableAllHooks: true,
+      disableAutoMode: 'disable',
+    } as never)
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      disableAllHooks: true,
+      disableAutoMode: 'disable',
+    })
+    hooksConfigSnapshot.resetHooksConfigSnapshot()
+    expect(hooksConfigSnapshot.shouldDisableAllHooksIncludingManaged()).toBe(true)
+    expect(hooksConfigSnapshot.getHooksConfigFromSnapshot()).toEqual({})
+  })
+
+  test('preserves denied domains and forces parent credential masks to sentinel-only', () => {
+    settingsModule.setParentManagedSettings({
+      sandbox: {
+        network: { deniedDomains: ['danger.example'] },
+        credentials: {
+          files: [{
+            path: '/creds.json',
+            mode: 'mask',
+            injectHosts: ['must-not-inject.example'],
+            extract: '(secret)',
+          }],
+        },
+      },
+    } as never)
+    expect(settingsModule.getSettingsForSource('policySettings')).toEqual({
+      sandbox: {
+        network: { deniedDomains: ['danger.example'] },
+        credentials: {
+          files: [{ path: '/creds.json', mode: 'mask', injectHosts: [] }],
+        },
+      },
+    })
   })
 })
 

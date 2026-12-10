@@ -66,6 +66,29 @@ describe('--managed-settings JSON parsing', () => {
     })
   })
 
+  test('preserves denied domains and credential injectHosts through real CLI validation', () => {
+    parseParentManagedSettingsFlag(JSON.stringify({
+      sandbox: {
+        network: { deniedDomains: ['danger.example'] },
+        credentials: {
+          files: [{
+            path: '/creds.json',
+            mode: 'mask',
+            injectHosts: ['parent-input.example'],
+          }],
+        },
+      },
+    }), exitMock as never)
+    expect(getParentManagedSettings()).toMatchObject({
+      sandbox: {
+        network: { deniedDomains: ['danger.example'] },
+        credentials: {
+          files: [{ injectHosts: ['parent-input.example'] }],
+        },
+      },
+    })
+  })
+
   test.each([
     'not-json',
     '[]',
@@ -318,6 +341,53 @@ describe('--managed-settings JSON parsing', () => {
       }
     },
   )
+
+  test('rejects malformed managed settings before daemon status dispatch', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wp1-daemon-managed-'))
+    try {
+      const result = Bun.spawnSync({
+        cmd: [
+          process.execPath,
+          '--feature=DAEMON',
+          'src/entrypoints/cli.tsx',
+          'daemon',
+          'status',
+          '--managed-settings',
+          'not-json',
+        ],
+        cwd: `${import.meta.dir}/..`,
+        env: {
+          ...process.env,
+          HOME: root,
+          CLAUDE_CONFIG_DIR: join(root, '.claude'),
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+          ANTHROPIC_API_KEY: 'offline-test-placeholder',
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      expect(result.exitCode).toBe(1)
+      expect(result.stdout.toString()).toBe('')
+      expect(result.stderr.toString()).toContain(
+        'Error: --managed-settings ignored: invalid JSON object',
+      )
+      expect(result.stdout.toString()).not.toContain('"running"')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('keeps the exact version fast path unchanged', () => {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, 'src/entrypoints/cli.tsx', '--version'],
+      cwd: `${import.meta.dir}/..`,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(result.exitCode).toBe(0)
+    expect(result.stderr.toString()).toBe('')
+    expect(result.stdout.toString()).toMatch(/\(flash\)/)
+  })
 
   test('registers --managed-settings with Commander', () => {
     const result = Bun.spawnSync({

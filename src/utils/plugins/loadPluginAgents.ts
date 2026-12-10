@@ -1,4 +1,4 @@
-import memoize from 'lodash-es/memoize.js'
+import { memoizeWithQueryScope as memoize } from '../sdkQueryScope.js'
 import { basename } from 'path'
 import { isAutoMemoryEnabled } from '../../memdir/paths.js'
 import type { AgentColorName } from '../../tools/AgentTool/agentColorManager.js'

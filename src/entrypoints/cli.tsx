@@ -75,6 +75,13 @@ async function main(): Promise<void> {
     return
   }
 
+  // Validate and install parent policy before every dispatch that accepts the
+  // global flag. The exact --version path above intentionally remains import-free.
+  const { installParentManagedSettingsFromArgv } = await import(
+    '../mainManagedSettings.js'
+  )
+  installParentManagedSettingsFromArgv(args)
+
   // For all other paths, load the startup profiler
   const { profileCheckpoint } = await import('../utils/startupProfiler.js')
   profileCheckpoint('cli_entry')
@@ -196,13 +203,6 @@ async function main(): Promise<void> {
     await daemonMain(args.slice(1))
     return
   }
-
-  // Validate and install parent policy before background-session dispatch,
-  // hook-capable worktree setup, or full CLI initialization can cause effects.
-  const { installParentManagedSettingsFromArgv } = await import(
-    '../mainManagedSettings.js'
-  )
-  installParentManagedSettingsFromArgv(args)
 
   // Fast-path for `claude ps|logs|attach|kill` and `--bg`/`--background`.
   // Session management against the ~/.claude/sessions/ registry. Flag

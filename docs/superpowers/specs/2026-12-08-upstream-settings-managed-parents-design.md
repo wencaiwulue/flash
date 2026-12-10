@@ -33,6 +33,8 @@ WP1 审计中的两个条目仍是真实功能缺口：
 | admin 顺序为 server-managed > MDM plist/HKLM > managed-settings.json(+drop-ins)，HKCU 仅无 admin 时回退 | 官方冻结 precedence 与 2.1.311 native `AP()` 组合逻辑 |
 | `env` 按变量跨 admin 合并；allowlist/value-whole/highest-source-only 分类不同 | 官方 precedence 表、native `eo()` / customizer 与 `Rt` / `UE` 常量 |
 | 父层输入是 `Options.managedSettings` / `--managed-settings <json>`，且先 restrictive-only 过滤 | 2.1.311 native `Wrs()`、CLI help `--managed-settings <json>`、SDK spawn 参数 |
+| parent 模式与 admin-source 模式独立；未显式设置 `parentSettingsBehavior` 时固定 `first-wins`，不得继承 `managedSourcesBehavior` | 冻结 `setting:parentSettingsBehavior` 默认值与官方设置参考；本机 2.1.311 strings 的 parent tier 默认描述 |
+| parent credential mask 仅允许 sentinel-only；`injectHosts` 是 file/envVar entry 内字符串数组，parent mask 强制为空数组 | 官方 sandbox/credentials 文档；2.1.311 native credential entry schema 与 parent filter（mask → `{path,mode:"mask",injectHosts:[]}`）；本仓库 schema/filter 契约 |
 | 低 tier 不能通过 `managedSourcesBehavior` 自行提升；HKCU 与父层不参与模式选择 | 冻结 sourceRules 与 native `Ce.find(...)` 选择逻辑 |
 | gateway auth（`forceLoginGatewayUrl`、`gatewayInternalNetworks`、`forceLoginMethod:"gateway"`）绝不从 server-managed 读取，只由本机最高携带 policy key 的 admin 来源提供 | 冻结 `inventory.json` `setting:managedSourcesBehavior` precedence 段（用户批准的评审补充） |
 | 离线验收 | 用户批准：隔离目录、fake remote/MDM、SDK 与 dist 行为证据可用；live 企业系统另列未执行 |
@@ -168,7 +170,7 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 - `merge` 分类规则：
   - 普通标量/对象：最高已定义来源获胜。
   - 普通数组：低到高 append + 去重；`fallbackModel` 链整条取最高来源。
-  - 锁/禁用开关：任一来源更严格值生效；无严格值时取最高来源。
+  - 锁/禁用开关（含 `disableAllHooks`）：任一来源更严格值生效；无严格值时取最高来源。`permissions` 重建规则数组时保留最高 tier 的其他普通/限制字段；`blockReadsOutsideWorkingDirectories` / `blockWritesOutsideWorkingDirectories` 任一层为 `true` 即生效。
   - `availableModels`、`allowedMcpServers`、`allowedProviders`、`strictKnownMarketplaces`、`allowedChannelPlugins`：最高已定义来源整表替换。
   - `sandbox.credentials.awsPairs`、`sandbox.ripgrep`：最高已定义来源整体获胜，不拆字段。
   - 认证/辅助配置、`parentSettingsBehavior`、`modelPicker`、`policyHelper`、`permissions.defaultMode`：只读最高 policy tier。
@@ -184,7 +186,7 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 - 每个 SDK query 都持有 parent owner；省略 `managedSettings` 是显式 no-parent owner，不能继承其他 query 的父层。省略字段以外的 `null`、`false`、`0`、空字符串和其他非标量/非对象值不得当成省略。
 - 输入先递归 JSON clone 切断 passthrough alias，再经 `SettingsSchema` 校验、对象键规范化与深冻结。owner 公开句柄不得修改 snapshot；校验和序列化先于 owner 发布，失败不得留下 poisoned owner。released owner 的新 read/activation 必须 fail-closed，已捕获的 async continuation 除外。
 - 第一个 SDK owner 记录 acquisition 前 host parent baseline；最后 release 恢复该 baseline，而不是清空既有 CLI/host parent。host cache 与各 query owner cache 分区，query 不得污染 host。
-- `sdkQueryScope` 以 ALS 维持 owner store。settings merged/per-source/file cache、pluginSettingsBase、inline plugin paths、commands/plugin memo 和 hook registry 按 owner 隔离；显式清理函数捕获注册时 owner，不能在 cleanup 时误删 ambient owner 状态。
+- `sdkQueryScope` 以 ALS 维持 owner store。settings merged/per-source/file cache、pluginSettingsBase、inline plugin paths、commands/plugin memo 和 hook registry 按 owner 隔离；scope-keyed memoize 记录每个 owner 的 resolver key（含手动 warm），最终 release 逐 key eviction，避免长寿命进程累积，host cache 不受影响。显式清理函数捕获注册时 owner，不能在 cleanup 时误删 ambient owner 状态。
 - 完整 initialize 必须在 owner snapshot 内执行；async-generator 每次 `next()` 都重新进入 owner snapshot，避免 nested initialize/run 继承调用方 ambient parent。
 - setup-only 方法完成和实际运行结束才把 owner 置为 idle；`getSettings`、`reloadPlugins`、`supportedModels`、`getContextUsage`、`enableRemoteControl`、`setMcpServers` 等控制操作登记 in-flight，并在读取期间激活自己的 environment owner。控制活动按嵌套计数，只有最外层 control 完成且无 running generator 才能 idle；其他异构 running query 不得接管，idle takeover 可以发生并在释放后恢复。
 - `withParent` 在另一异构 owner 正在运行时 fail-closed；异步读取通过 `runWithParentSnapshot` 执行，不临时替换 host parent。嵌套/并发读取及读取期间 release 不得串用 parent；owner recency 只用于 host 冲突与释放恢复。
@@ -192,15 +194,16 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 - async-generator 必须保留首个业务异常；iterator return/cleanup 仍在 owner snapshot 内执行，但 secondary cleanup 异常不得覆盖 primary error。
 - remote、registry、MCP、session flush、hooks、parent、environment、persistence 各 cleanup stage 独立、幂等、可重试，已成功 stage 不重放。global cleanup 仅由本 query 捕获的最后一个 environment owner 执行；旧 release retry 发现新 lease 后不得恢复旧快照。
 - `getSdkSettings()` 必须先 fresh load effective/sources，再于同一 owner/environment scope 计算 applied.model/effort，避免混合两个 query 的缓存与环境。
-- `parentSettingsBehavior` 只读最高 admin tier；父层写该键无效。
-- 默认 `first-wins`：admin tier 存在时父层完全丢弃；无 admin 时 restrictive-only 后的父层作为唯一 policy tier。
-- `merge`：restrictive-only 过滤后的父层并入 admin winner 之下。
+- `parentSettingsBehavior` 只读最高 admin tier；父层写该键无效。缺省固定为 `first-wins`，绝不回退到 `managedSourcesBehavior`；admin 仅开启 source merge 不等于允许 parent merge。
+- 默认 `first-wins`：admin tier 存在时父层完全丢弃；无 admin 时 restrictive-only 后的父层作为唯一 policy tier，HKCU 不得遮蔽该父层。
+- 只有显式 `parentSettingsBehavior: "merge"` 才把 restrictive-only 过滤后的父层并入 admin winner 之下。
 - restrictive-only 只保留限制性内容：
   - 权限 `deny`、`ask` 与禁用项；`!` 例外移除规则不合并，只记录规则类型/来源。
   - `permissions.allow` 和 `additionalDirectories` 仅在 admin 未设置相应严格锁时保留。
-  - 沙箱 denied/read/write 限制、凭据 mask/deny、空 `injectHosts`、sigv4 deny；`allowedDomains` 与 `allowRead` 仅在对应 admin 锁未开启时保留。
-  - `deniedModels`、`deniedMcpServers`、`blockedMarketplaces` 与 restrictive allowlists；admin 已定义同名 allowlist 时由 admin 控制。
-  - hook/plugin/同步禁用项、`strictPluginOnlyCustomization`、`disableBypassPermissionsMode="disable"`、`disableAutoMode="disable"` 等。
+  - 沙箱 `deniedDomains`、denyRead/denyWrite、凭据 deny 与 sigv4 deny；`allowedDomains` 与 `allowRead` 仅在对应 admin 锁未开启时保留。`deniedDomains` 必须在真实 SettingsSchema→CLI/SDK→filter→policy 路径保留。
+  - parent credential file mask 只保留 `{path, mode:"mask", injectHosts:[]}` 的 sentinel-only 形式；上游明确禁止 parent 授予注入目标，因此剥离原 `injectHosts`、extract/decode 等注入行为，不伪造顶层 `injectHosts` 字段。parent envVar 仅保留 deny。
+  - `deniedModels`、`deniedMcpServers`、`blockedMarketplaces` 与 restrictive allowlists；admin 已定义同名 allowlist 时由 admin 控制。空 restrictive allowlist 可能表示“全部拒绝”，必须保留。
+  - hook/plugin/同步禁用项（含 `disableAllHooks`）、`strictPluginOnlyCustomization`、`disableBypassPermissionsMode="disable"`、顶层或 nested `disableAutoMode="disable"` 等。
   - admin 未设置时允许 `forceLoginOrgUUID` 和 restrictive allowlists。
 - 直接忽略普通 `env`、放宽权限规则、非限制性模型/市场/插件配置和父层自己的两个 behavior 键；忽略只记录键名、路径或规则类型，不记录敏感值。
 
@@ -214,8 +217,8 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 
 - remote > MDM > file 的 winner 与 `merge` 分类合并一致。
 - 较低 tier 写 `managedSourcesBehavior:"merge"` 不能改变模式。
-- 父层默认在 admin 存在时丢弃；`merge` 后不能关闭 admin 锁或放宽权限。
-- 无 admin 时 restrictive-only 父层仍能生效，但普通 `env` 不泄漏。
+- 父层默认在 admin 存在时丢弃；admin 仅设 `managedSourcesBehavior:"merge"` 时父层仍丢弃，只有显式 parent merge 才合并，且不能关闭 admin 锁或放宽权限。
+- 无 admin 时 restrictive-only 父层仍能生效且不被 HKCU 遮蔽，普通 `env` 不泄漏；`deniedDomains` 经真实入口存活，parent credential mask 只能为 sentinel-only。
 - `Options.managedSettings` 在不同 query 间不串用；`--managed-settings` 非法 JSON 不进入策略。
 - 最终运行全量测试、build、typecheck、matrix final、roadmap 和 design gate，全部 exit 0 且无新增无原因 skip。
 
@@ -231,6 +234,9 @@ settings merged/per-source/file cache、pluginSettingsBase、inline plugins、co
 | `tests/sdkQueryPluginScope.test.ts` | 真实本地插件 settings/commands/skills/hooks 在顺序与并发 reload、cleanup、run 中的 owner 隔离 |
 | `tests/sdkQueryCleanupOwnership.test.ts` | 真实 cleanup registry 中其他存活 query 的 global handler 不被 retry 重放，最后 owner 正确清理 |
 | `tests/sdkQueryCleanupSnapshot.test.ts` | query-scoped/final global cleanup handler 在 host 已切换后仍读取被清理 query snapshot |
+| `tests/sdkQueryPrimaryError.test.ts` | initialize 主异常与 cleanup 次异常双失败时保留原 Error 对象并允许 cleanup retry |
+| `tests/sdkQueryRunPrimaryError.test.ts` | run finally 的业务主异常不被 cleanup 次异常覆盖，失败 cleanup 可重试 |
+| `tests/sdkQueryScopeMemoize.test.ts` | 真实 plugin memoize owner entry 在最终 query cleanup 后 eviction，host cache 不受影响 |
 | `tests/integration/config-acceptance/wp1-managed-parents.test.ts` | dist SDK `managedSettings`、query 隔离、CLI flag、权限/env 不泄漏 |
 
 实施顺序：先写组合器红测，再接入两个 policy 读取入口；随后父层过滤与 CLI/SDK 输入；最后 dist、文档、矩阵与独立终审。每步遵循 RED → 最小实现 → 回归通过 → 独立提交。

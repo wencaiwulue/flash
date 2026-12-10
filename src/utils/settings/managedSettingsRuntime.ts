@@ -4,7 +4,6 @@ import { uniq } from '../array.js'
 import { getHkcuSettings, getMdmSettings } from './mdm/settings.js'
 import {
   composeManagedSettings,
-  getManagedSourcesBehavior,
   type ManagedTier,
 } from './managedSettingsComposer.js'
 import { filterParentManagedSettings } from './parentManagedSettingsFilter.js'
@@ -92,12 +91,9 @@ export function composePolicySettings(): {
   if (composedAdmin === null) {
     const hkcu = hkcuResult.settings
     const fallback = Object.keys(hkcu).length > 0 ? hkcu : null
-    if (fallback === null && parent === undefined) {
-      return { settings: withRemoteOrgPin(null), errors }
-    }
-    if (fallback === null) {
+    if (parent !== undefined) {
       return {
-        settings: withRemoteOrgPin(filterParentManagedSettings(parent!, null)),
+        settings: withRemoteOrgPin(filterParentManagedSettings(parent, null)),
         errors,
       }
     }
@@ -108,7 +104,7 @@ export function composePolicySettings(): {
     return { settings: withRemoteOrgPin(composedAdmin), errors }
   }
 
-  const mode = composedAdmin.parentSettingsBehavior ?? getManagedSourcesBehavior(tiers)
+  const mode = composedAdmin.parentSettingsBehavior ?? 'first-wins'
   if (mode === 'first-wins') {
     return { settings: withRemoteOrgPin(composedAdmin), errors }
   }

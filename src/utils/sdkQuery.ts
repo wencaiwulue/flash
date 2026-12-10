@@ -1010,6 +1010,7 @@ export function createSdkQuery({
       )
     }
 
+    let primaryError: unknown
     try {
       for await (const message of channel.iterate()) {
         terminalErrorResult = undefined
@@ -1107,10 +1108,17 @@ export function createSdkQuery({
       }
       if (terminalErrorResult) throwTerminalError(terminalErrorResult)
     } catch (error) {
+      primaryError = error
       debug(`error:${error instanceof Error ? error.stack : String(error)}`)
       throw error
     } finally {
-      await cleanup()
+      try {
+        await cleanup()
+      } catch (error) {
+        // Cleanup remains retryable through query.return(), but a secondary
+        // cleanup failure must not replace the business error from run().
+        if (primaryError === undefined) throw error
+      }
     }
   }
 
@@ -1121,7 +1129,12 @@ export function createSdkQuery({
     } catch (error) {
       // The setup rejection also triggers fire-and-forget cleanup. Await the
       // shared attempt so next() cannot reject while owned globals are live.
-      await cleanup()
+      // A cleanup failure is retryable and must not replace the setup error.
+      try {
+        await cleanup()
+      } catch {
+        // Preserve the original initialize() error object.
+      }
       throw error
     }
     const owner = environmentOwner!
