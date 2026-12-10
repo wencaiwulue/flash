@@ -204,6 +204,26 @@
         "file": "src/utils/shell/powershellProvider.ts",
         "purpose": "injects safe persisted variables before /env and sandbox overrides"
       }
+    ],
+    "managedSourcesBehavior": [
+      {
+        "file": "src/utils/settings/managedSettingsComposer.ts",
+        "purpose": "reads the mode from the highest policy tier and selects first-wins or merge composition"
+      },
+      {
+        "file": "src/utils/settings/types.ts",
+        "purpose": "validates the first-wins/merge enum in managed settings"
+      }
+    ],
+    "parentSettingsBehavior": [
+      {
+        "file": "src/utils/settings/managedSettingsRuntime.ts",
+        "purpose": "reads the key from the highest admin tier to drop or merge the restrictive parent slice"
+      },
+      {
+        "file": "src/utils/settings/parentManagedSettingsFilter.ts",
+        "purpose": "filters parent managed settings to restrictions before admin composition"
+      }
     ]
   }
 }

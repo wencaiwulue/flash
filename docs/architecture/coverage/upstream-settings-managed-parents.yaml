@@ -11,6 +11,17 @@ groups:
     summary: SDK parent/ALS owner scope 与按 owner 隔离的派生存储
     files:
       - src/utils/sdkQueryScope.ts
+  - id: managed-parents-tests
+    kind: test
+    section: 7
+    summary: Managed 来源组合、父层 restrictive-only、CLI/SDK 生命周期与真实 dist 验收
+    files:
+      - tests/wp1ManagedSettingsCompose.test.ts
+      - tests/wp1ParentManagedSettings.test.ts
+      - tests/wp1ManagedParentLifecycle.test.ts
+      - tests/wp1ManagedParentCli.test.ts
+      - tests/wp1ManagedParentSdkLease.test.ts
+      - tests/integration/config-acceptance/wp1-managed-parents.test.ts
   - id: sdk-parent-scope-tests
     kind: test
     section: 7
