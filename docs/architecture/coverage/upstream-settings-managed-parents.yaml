@@ -1,7 +1,7 @@
 schema_version: 1
 spec_id: upstream-settings-managed-parents
 spec: ../../superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
-status: draft
+status: approved
 # 既有运行时代码继续由 settings、permissions、sdk-query-sessions 等 coverage
 # 主责；这里只登记本功能新增的 scope runtime 与测试，避免重复拥有文件。
 groups:

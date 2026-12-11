@@ -3,7 +3,7 @@ id: upstream-settings-managed-parents
 batch: 2
 title: WP1-B：Managed 来源组合与宿主父设置运行时
 date: 2026-12-08
-status: draft
+status: approved
 ---
 
 # WP1-B：Managed 来源组合与宿主父设置运行时

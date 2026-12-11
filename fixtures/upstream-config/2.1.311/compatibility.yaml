@@ -3852,37 +3852,46 @@ entries:
       sourceAnchor: null
     ownerBatch: final
   - id: setting:managedSourcesBehavior
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-11
+      baseline: 2.1.311
+    spec: upstream-settings-managed-parents
+    implementation:
+      - src/utils/settings/managedSettingsComposer.ts
+      - src/utils/settings/managedSettingsRuntime.ts
+      - src/utils/settings/types.ts
+    tests:
+      - tests/wp1ManagedSettingsCompose.test.ts
+      - tests/wp1ManagedParentLifecycle.test.ts
+      - tests/integration/config-acceptance/wp1-managed-parents.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SettingsSchema 与 managedSettingsComposer 使用顶层 managedSourcesBehavior"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SettingsSchema 仅接受 first-wins/merge；非法模式 fail-closed"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "getManagedSourcesBehavior 缺省返回 first-wins；composer 单元测试覆盖"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "只由最高携带 behavior/policy key 的 admin tier 选择；较低 tier、HKCU 与 parent 不能提升"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "first-wins 取最高 policy body；merge 按 env、数组、fallbackModel、allowlist、锁与 permissions 分类组合"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
-    ownerBatch: final
+        status: aligned
+        evidence: "composePolicySettings 驱动 policySettings；真实 dist remote-settings.json 离线 cache 验证来源组合"
+    notes: "离线 composer/lifecycle/dist 验收通过；真实企业 MDM 与远程 managed 服务未执行"
+    exclusion: null
+    ownerBatch: 2
   - id: setting:maxEffortLevel
     status: ignored-by-design
     implementation: []
@@ -4348,37 +4357,55 @@ entries:
     exclusion: null
     ownerBatch: 2
   - id: setting:parentSettingsBehavior
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-11
+      baseline: 2.1.311
+    spec: upstream-settings-managed-parents
+    implementation:
+      - src/mainManagedSettings.ts
+      - src/utils/settings/managedSettingsRuntime.ts
+      - src/utils/settings/parentManagedSettingsFilter.ts
+      - src/utils/managedParentScope.ts
+      - src/utils/sdkQuery.ts
+      - src/entrypoints/sandboxTypes.ts
+    tests:
+      - tests/wp1ParentManagedSettings.test.ts
+      - tests/wp1ManagedParentLifecycle.test.ts
+      - tests/wp1ManagedParentCli.test.ts
+      - tests/wp1ManagedParentSdkLease.test.ts
+      - tests/sdkQueryLifecycle.test.ts
+      - tests/sdkQueryPrimaryError.test.ts
+      - tests/sdkQueryRunPrimaryError.test.ts
+      - tests/sdkQueryScopeMemoize.test.ts
+      - tests/integration/config-acceptance/wp1-managed-parents.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "Options.managedSettings 与 --managed-settings <json> 经 SettingsSchema、immutable owner 与 restrictive-only filter 进入 policySettings"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "parentSettingsBehavior 为 first-wins/merge 枚举；非法 CLI/SDK parent 在业务执行前 fail-closed"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "缺省独立固定 first-wins，不回退 managedSourcesBehavior；source-merge-only 负向 dist 对照丢弃 parent"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "只读最高 admin tier；parent 自己的 behavior 键被过滤，HKCU 不参与模式选择"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "admin first-wins 丢弃 parent；显式 parent merge 合并 restrictive-only 父层于 admin 下；无 admin 时 parent 为 sole tier 且不被 HKCU 遮蔽"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
-    ownerBatch: final
+        status: aligned
+        evidence: "真实 dist 观察 Bash 执行/拒绝、deniedDomains、sentinel-only mask；CLI/SDK lease、cleanup retry 与最终 memoize eviction 回归通过"
+    notes: "离线真实文件/mock/CLI/SDK 验收；live MDM、远程 managed 服务、真实账号及 live SSH/tmux 未执行"
+    exclusion: null
+    ownerBatch: 2
   - id: setting:permissionExplainerEnabled
     status: excluded
     implementation: []
