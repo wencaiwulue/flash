@@ -538,49 +538,53 @@ describe('SDK managed parent scope', () => {
   })
 
   test('scopes nested initialize and every generator next to the nested owner', async () => {
-    const queryEngineActual = await import('../src/QueryEngine.ts?actual')
-    const configHomeActual = await import('../src/utils/configHomeSettings.ts?actual')
-    const initializeParents: string[] = []
-    let runParent: string | undefined
-    mock.module('../src/utils/configHomeSettings.ts', () => ({
-      ...configHomeActual,
-      getStartupConfigHomeSettings: () => {
-        initializeParents.push(getParentManagedSettings()?.permissions?.deny?.[0] ?? 'no-parent')
-        return configHomeActual.getStartupConfigHomeSettings()
-      },
-    }))
-    mock.module('../src/QueryEngine.ts', () => ({
-      ...queryEngineActual,
-      ask: async function* () {
-        runParent = getParentManagedSettings()?.permissions?.deny?.[0]
-      },
-    }))
-    const { createSdkQuery: createNestedQuery } = await import(
-      '../src/utils/sdkQuery.ts?nested-owner-boundary'
-    )
-    resetManagedParentScopesForTests()
-    const outer = acquireManagedParentScope(parentA)
-    try {
-      await outer.withParent(async () => {
-        const inner = createNestedQuery({
-          prompt: 'nested run',
-          options: { tools: [], managedSettings: parentB },
-        })
-        try {
-          await inner.supportedModels()
-          expect(initializeParents[0]).toBe('Read(.b)')
-          await inner.next()
-          expect(runParent).toBe('Read(.b)')
-        } finally {
-          await inner.return(undefined).catch(() => {})
-        }
-      })
-    } finally {
-      outer.release()
-      mock.module('../src/utils/configHomeSettings.ts', () => configHomeActual)
-      mock.module('../src/QueryEngine.ts', () => queryEngineActual)
+    await withSdkTestHome(async () => {
+      const queryEngineActual = await import('../src/QueryEngine.ts?actual')
+      const configHomeActual = await import('../src/utils/configHomeSettings.ts?actual')
+      const initializeParents: string[] = []
+      let runParent: string | undefined
+      mock.module('../src/utils/configHomeSettings.ts', () => ({
+        ...configHomeActual,
+        getStartupConfigHomeSettings: () => {
+          initializeParents.push(
+            getParentManagedSettings()?.permissions?.deny?.[0] ?? 'no-parent',
+          )
+          return configHomeActual.getStartupConfigHomeSettings()
+        },
+      }))
+      mock.module('../src/QueryEngine.ts', () => ({
+        ...queryEngineActual,
+        ask: async function* () {
+          runParent = getParentManagedSettings()?.permissions?.deny?.[0]
+        },
+      }))
+      const { createSdkQuery: createNestedQuery } = await import(
+        '../src/utils/sdkQuery.ts?nested-owner-boundary'
+      )
       resetManagedParentScopesForTests()
-    }
+      const outer = acquireManagedParentScope(parentA)
+      try {
+        await outer.withParent(async () => {
+          const inner = createNestedQuery({
+            prompt: 'nested run',
+            options: { tools: [], managedSettings: parentB },
+          })
+          try {
+            await inner.supportedModels()
+            expect(initializeParents[0]).toBe('Read(.b)')
+            await inner.next()
+            expect(runParent).toBe('Read(.b)')
+          } finally {
+            await inner.return(undefined).catch(() => {})
+          }
+        })
+      } finally {
+        outer.release()
+        mock.module('../src/utils/configHomeSettings.ts', () => configHomeActual)
+        mock.module('../src/QueryEngine.ts', () => queryEngineActual)
+        resetManagedParentScopesForTests()
+      }
+    })
   })
 
   test('does not populate host model settings cache from a query owner', async () => {
