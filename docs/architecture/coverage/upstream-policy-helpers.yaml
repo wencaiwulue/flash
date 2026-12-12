@@ -1,0 +1,7 @@
+schema_version: 1
+spec_id: upstream-policy-helpers
+spec: ../../superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
+status: draft
+# 新增 config/runner/runtime 与测试在实现任务产生并验收后登记；
+# 不在文件不存在时虚报覆盖，既有 settings/CLI/SDK 生产文件仍由原 spec 主责。
+groups: []
