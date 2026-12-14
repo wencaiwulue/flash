@@ -24,6 +24,10 @@ export type PolicyHelperBaseDocument = {
 }
 export type PolicyHelperSelection =
   | {
+      kind: 'invalid'
+      diagnostics: HelperDiagnostic[]
+    }
+  | {
       kind: 'helper'
       serving: 'helper'
       entryKey: string
@@ -49,7 +53,24 @@ export function selectPolicyHelper(
   if (document.source === 'hkcu' || document.source === 'parent') return null
   const raw = document.settings as Record<string, unknown>
   const plural = parsePolicyHelpers(raw.policyHelpers)
+  const diagnostics: HelperDiagnostic[] = plural.diagnostics.map(diagnostic => {
+    if (document.source !== 'remote' || !diagnostic.startupFatal) {
+      return diagnostic
+    }
+    const { startupFatal: _startupFatal, ...warning } = diagnostic
+    return { ...warning, severity: 'warning', statusOnly: true }
+  })
   const chain = platform === 'wsl' ? ['wsl', 'linux'] : [platform]
+  let fallback = plural.defaultPayload
+  for (const key of chain) {
+    const payload =
+      plural.entries[key as 'macos' | 'linux' | 'windows' | 'wsl']
+        ?.defaultSettings
+    if (payload) {
+      fallback = payload
+      break
+    }
+  }
   for (const key of chain) {
     const entry = plural.entries[key as 'macos' | 'linux' | 'windows' | 'wsl']
     if (entry?.path || entry?.script) {
@@ -60,8 +81,8 @@ export function selectPolicyHelper(
         config: entry,
         fromPerOs: true,
         baseSettings: document.settings,
-        fallback: entry.defaultSettings ?? plural.defaultPayload,
-        diagnostics: plural.diagnostics,
+        fallback,
+        diagnostics,
       }
     }
   }
@@ -74,7 +95,7 @@ export function selectPolicyHelper(
         entryKey: key,
         baseSettings: document.settings,
         fallback: entry.defaultSettings,
-        diagnostics: plural.diagnostics,
+        diagnostics,
       }
     }
   }
@@ -85,11 +106,13 @@ export function selectPolicyHelper(
       entryKey: 'default',
       baseSettings: document.settings,
       fallback: plural.defaultPayload,
-      diagnostics: plural.diagnostics,
+      diagnostics,
     }
   }
   // Server-managed settings never execute the singular policyHelper key.
-  if (document.source === 'remote') return null
+  if (document.source === 'remote') {
+    return diagnostics.length > 0 ? { kind: 'invalid', diagnostics } : null
+  }
   const singular = parseSingularPolicyHelper(raw.policyHelper)
   if (singular.config) {
     return {
@@ -99,10 +122,10 @@ export function selectPolicyHelper(
       config: singular.config,
       fromPerOs: false,
       baseSettings: document.settings,
-      diagnostics: singular.diagnostics,
+      diagnostics: [...diagnostics, ...singular.diagnostics],
     }
   }
-  return null
+  return diagnostics.length > 0 ? { kind: 'invalid', diagnostics } : null
 }
 
 const HELPER_WHOLE_PATHS = [
@@ -110,7 +133,6 @@ const HELPER_WHOLE_PATHS = [
   'forceLoginOrgUUID',
   'gatewayInternalNetworks',
   'sandbox.filesystem.allowRead',
-  'sandbox.credentials.awsPairs',
   'sandbox.ripgrep',
   'availableModels',
   'allowedMcpServers',
@@ -145,12 +167,92 @@ export function mergeHelperManagedSettings(
       if (cursor) delete cursor[parts.at(-1)!]
     }
   }
-  return mergeWith({}, left, right, (objValue: unknown, srcValue: unknown) => {
+  const merged = mergeWith({}, left, right, (
+    objValue: unknown,
+    srcValue: unknown,
+    key: string,
+  ) => {
+    if (key === 'modelPicker' && srcValue !== undefined) return srcValue
+    if (
+      (key === 'managedMcpServers' || key === 'extraKnownMarketplaces') &&
+      objValue &&
+      srcValue &&
+      typeof objValue === 'object' &&
+      typeof srcValue === 'object' &&
+      !Array.isArray(objValue) &&
+      !Array.isArray(srcValue)
+    ) {
+      return {
+        ...(objValue as Record<string, unknown>),
+        ...(srcValue as Record<string, unknown>),
+      }
+    }
+    if (
+      key === 'awsPairs' &&
+      Array.isArray(objValue) &&
+      Array.isArray(srcValue)
+    ) {
+      return [...srcValue, ...awsPairSuppressors(objValue, srcValue)]
+    }
     if (Array.isArray(objValue) && Array.isArray(srcValue)) {
-      return uniq([...objValue, ...srcValue])
+      return uniq([...srcValue, ...objValue])
     }
     return undefined
   }) as SettingsJson
+  if (left.env && right.env) {
+    merged.env = mergeEnvironment(
+      left.env as Record<string, string>,
+      right.env as Record<string, string>,
+    )
+  }
+  return merged
+}
+
+function mergeEnvironment(
+  base: Record<string, string>,
+  helper: Record<string, string>,
+): Record<string, string> {
+  const helperByUppercase = new Map<string, string>()
+  for (const [key, value] of Object.entries(helper)) {
+    const uppercase = key.toUpperCase()
+    if (!helperByUppercase.has(uppercase)) helperByUppercase.set(uppercase, value)
+  }
+  const merged: Record<string, string> = {}
+  for (const [key, value] of Object.entries(base)) {
+    merged[key] = helperByUppercase.get(key.toUpperCase()) ?? value
+  }
+  return Object.assign(merged, helper)
+}
+
+const RESERVED_AWS_VARIABLES = new Set([
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+])
+
+function awsPairSuppressors(
+  base: unknown[],
+  helper: unknown[],
+): Record<string, string>[] {
+  const helperNames = new Set(awsPairVariableNames(helper))
+  return uniq(awsPairVariableNames(base))
+    .filter(name => RESERVED_AWS_VARIABLES.has(name) && !helperNames.has(name))
+    .map((name, index) => ({
+      accessKeyIdVar: name,
+      secretAccessKeyVar: `_PARENT_PAIR_SUPPRESSOR_${index + 1}_`,
+    }))
+}
+
+function awsPairVariableNames(pairs: unknown[]): string[] {
+  return pairs.flatMap(pair => {
+    if (!pair || typeof pair !== 'object' || Array.isArray(pair)) return []
+    const record = pair as Record<string, unknown>
+    return [
+      record.accessKeyIdVar,
+      record.secretAccessKeyVar,
+      record.sessionTokenVar,
+    ].filter((name): name is string => typeof name === 'string')
+  })
 }
 
 function getPath(

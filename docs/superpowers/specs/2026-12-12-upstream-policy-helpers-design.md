@@ -41,12 +41,12 @@ WP1-B 完成后，矩阵中仍有四个真实功能缺口：
 | 复数 entry | 公开文档未列复数键，不能据此猜语义 | `IW=[macos,linux,windows,wsl]`，`Pa()`/`we()`/`Ss()` 给出 schema、OS 链和 fallback | 用户批准纳入同 spec；不新增矩阵 ID |
 | inline script | 无公开 schema 可依据 | `script` 最大 65536，`sh`/`pwsh` 固定解释器，stdin 执行不落盘 | 复现固定解释器与平台限制 |
 | retries/onFailure | 单数执行失败拒绝启动；后台刷新保留最后成功 policy | retries 默认 0、上限 5，只重试执行类失败；onFailure 本机默认 refuse、remote 默认 continue | 区分配置错误、执行错误与静态 fallback |
-| outputBehavior | 无复数公开说明 | `Aa()`：replace 默认；merge 深合并到交付来源自身 settings，helper 优先，restriction/value-whole 取整值 | 复用 WP1-B 合并分类，不另写通用 merge |
+| outputBehavior | 无复数公开说明 | `Aa()`：replace 默认；merge 深合并到交付来源自身 settings，helper 优先；`mc()` 普通数组按 helper→base 去重，`fc()`/`dc()` 对 `awsPairs` 保留 helper pairs，并只为 base 中未被 helper 使用的三个保留 AWS 变量名追加 `_PARENT_PAIR_SUPPRESSOR_<n>_` | 复用 WP1-B 合并分类，但按上游专用 customizer 修正普通数组与 `awsPairs`，不另写通用 merge |
 | static payload | 无复数公开说明 | `Pr()`/`Ar()`/`Ct()` 选择、校验和发布 defaultSettings；payload 禁止递归和 envelope 嵌套 | 静态 payload 也走严格 settings 校验 |
 | remote arm/retire | remote 启动时遮蔽本机 helper；后续移除时立即运行本机 helper | `remoteArmGeneration`、`osAdminRetireGeneration` 丢弃被撤销执行输出；verified/approved decision 控制 remote helper | 扩展 remote fetch 通知，缓存存在不等于本次已验证 |
 | SDK 隔离 | Agent SDK 同样受 managed policy 约束 | 上游进程级 runtime；本仓库已有 per-query owner/ALS 约束 | host 单例，SDK 快照/timer/subscription 按 owner 隔离 |
 
-证据锚点：冻结 `fixtures/upstream-config/2.1.311/inventory.json` 四个条目；官方 `settings-reference.md` §policyHelper、§Write the helper output、§Helper failures（抓取 SHA-256 `dfd163f676384019b15809ea95e34c0ba3e9e843781e425e6cdac97fd793aaa0`）；本机精确 2.1.311 二进制 `/tmp/wp1-upstream/package/claude`（SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）中的 `ar`、`er`、`Ss`、`bs`、`Mt`、`Pr`、`Cr` 与 generation 逻辑；本仓库 settings、MDM、remote sync、CLI、SDK 与 `sdkQueryScope` 实现。
+证据锚点：冻结 `fixtures/upstream-config/2.1.311/inventory.json` 四个条目；官方 `settings-reference.md` §policyHelper、§Write the helper output、§Helper failures（抓取 SHA-256 `dfd163f676384019b15809ea95e34c0ba3e9e843781e425e6cdac97fd793aaa0`）；本机精确 2.1.311 二进制 `/tmp/wp1-upstream/package/claude`（SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）中的 `ar`、`er`、`Ss`、`bs`、`Mt`、`Pr`、`_s`、`Cr`、`XPi`、`YE`、`vr`、`fc`、`dc`、`mc`、`s7`、`GE` 与 generation 逻辑；本仓库 settings、MDM、remote sync、CLI、SDK 与 `sdkQueryScope` 实现。
 
 ## 3. 目标与非目标
 
@@ -178,7 +178,7 @@ remote 缓存启动读取不自动等于 verified。fetch 成功并完成 securi
 - OS 链为 macos、linux、windows、wsl→linux；先选链上第一个有 helper 的复数 entry。无 helper entry 时依次尝试当前 OS defaultSettings、map default、单数 policyHelper。
 - helper 失败时 static fallback 顺序为当前 entry、WSL 的 Linux entry、map default。非当前 OS payload 不服务，但仍按上游做结构诊断。
 - 单数和复数默认 `replace`：输出含 managedSettings 时成为唯一 managed tier，忽略 MDM/file/HKCU，并禁止 parent 合并。
-- 复数 `merge`：输出覆盖交付来源自身 settings；普通 scalar/object 由 helper 优先，普通数组 union；fallbackModel、forceLoginOrgUUID、gatewayInternalNetworks、sandbox.filesystem.allowRead、sandbox.credentials.awsPairs、sandbox.ripgrep 与 restriction allowlists 在 helper 提供时取整值。复用 WP1-B 分类，不创造另一套合并语义。
+- 复数 `merge`：输出覆盖交付来源自身 settings；普通 scalar/object 由 helper 优先，普通数组按 helper 在前、base 在后的顺序 union；fallbackModel、forceLoginOrgUUID、gatewayInternalNetworks、sandbox.filesystem.allowRead、sandbox.ripgrep 与 restriction allowlists 在 helper 提供时取整值。`sandbox.credentials.awsPairs` 在双方均为数组时先保留全部 helper pairs，再按 `dc()` 为 base 中未被 helper 使用的 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN` 依次追加 `_PARENT_PAIR_SUPPRESSOR_<n>_` 条目；非保留名不生成 suppressor。复用 WP1-B 分类，不创造另一套合并语义。
 - 输出省略 managedSettings 时，其他来源照常；侧通道按 envelope 单独处理。remote-armed envelope 的 claudeMd/appendSystemPrompt 不注入本机会话。
 - static payload 与 helper 输出遵循同一 replace/merge/no-parent 规则。配置 helper/default 的 `policyHelper`、`policyHelpers` 不得进入普通 policy 消费者。
 

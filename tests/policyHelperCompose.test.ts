@@ -64,6 +64,26 @@ describe('policy helper selection', () => {
     })
   })
 
+  test('selects WSL helper failure fallback independently from the full chain', () => {
+    const result = selectPolicyHelper(document('file', {
+      policyHelpers: {
+        wsl: { path: '/opt/wsl' },
+        linux: { defaultSettings: { cleanupPeriodDays: 10 } },
+        default: { cleanupPeriodDays: 30 },
+      },
+    } as SettingsJson), 'wsl')
+
+    expect(result).toMatchObject({
+      kind: 'helper',
+      entryKey: 'wsl',
+      config: { path: '/opt/wsl' },
+      fallback: {
+        sourceField: 'policyHelpers.linux.defaultSettings',
+        settings: { cleanupPeriodDays: 10 },
+      },
+    })
+  })
+
   test('uses an entry defaultSettings payload before the map default and singular', () => {
     const result = selectPolicyHelper(document('file', {
       policyHelpers: {
@@ -154,6 +174,56 @@ describe('policy helper selection', () => {
       ],
     })
   })
+
+  test('keeps plural startup-fatal diagnostics when singular helper is selected', () => {
+    const result = selectPolicyHelper(document('file', {
+      policyHelpers: { linux: 42 },
+      policyHelper: { path: '/opt/singular' },
+    } as unknown as SettingsJson), 'linux')
+
+    expect(result).toMatchObject({
+      kind: 'helper',
+      entryKey: 'policyHelper',
+      diagnostics: [
+        {
+          path: 'policyHelpers.linux',
+          message: 'expected an OS entry object',
+          startupFatal: true,
+        },
+      ],
+    })
+  })
+
+  test('returns invalid selection diagnostics when no helper or static payload can serve', () => {
+    expect(selectPolicyHelper(document('file', {
+      policyHelpers: { linux: 42 },
+    } as unknown as SettingsJson), 'linux')).toEqual({
+      kind: 'invalid',
+      diagnostics: [
+        {
+          path: 'policyHelpers.linux',
+          message: 'expected an OS entry object',
+          startupFatal: true,
+        },
+      ],
+    })
+  })
+
+  test('returns remote structural diagnostics as status-only warnings', () => {
+    expect(selectPolicyHelper(document('remote', {
+      policyHelpers: { linux: 42 },
+    } as unknown as SettingsJson), 'linux')).toEqual({
+      kind: 'invalid',
+      diagnostics: [
+        {
+          path: 'policyHelpers.linux',
+          message: 'expected an OS entry object',
+          severity: 'warning',
+          statusOnly: true,
+        },
+      ],
+    })
+  })
 })
 
 describe('mergeHelperManagedSettings', () => {
@@ -171,11 +241,29 @@ describe('mergeHelperManagedSettings', () => {
       },
     )).toEqual({
       permissions: {
-        deny: ['Read', 'Bash', 'Write'],
+        deny: ['Bash', 'Write', 'Read'],
         allow: ['Bash'],
       },
       cleanupPeriodDays: 7,
       env: { SHARED: 'helper', BASE_ONLY: 'yes' },
+    })
+  })
+
+  test('overrides base env case variants while preserving helper keys', () => {
+    expect(mergeHelperManagedSettings(
+      { env: { SHARED: 'base', BASE_ONLY: 'yes' } },
+      { env: { shared: 'helper' } },
+    )).toEqual({
+      env: { SHARED: 'helper', BASE_ONLY: 'yes', shared: 'helper' },
+    })
+  })
+
+  test('places helper ordinary array entries before base entries', () => {
+    expect(mergeHelperManagedSettings(
+      { permissions: { deny: ['Read', 'Bash'] } },
+      { permissions: { deny: ['Bash', 'Write'] } },
+    )).toEqual({
+      permissions: { deny: ['Bash', 'Write', 'Read'] },
     })
   })
 
@@ -236,6 +324,78 @@ describe('mergeHelperManagedSettings', () => {
         },
         ripgrep: { command: '/helper/rg' },
       },
+    })
+  })
+
+  test('replaces modelPicker with the whole helper value', () => {
+    expect(mergeHelperManagedSettings(
+      { modelPicker: { options: [{ name: 'base' }], baseOnly: true } },
+      { modelPicker: { options: [{ name: 'helper' }] } },
+    )).toEqual({
+      modelPicker: { options: [{ name: 'helper' }] },
+    })
+  })
+
+  test('replaces same-named MCP servers and marketplaces with whole helper entries', () => {
+    expect(mergeHelperManagedSettings(
+      {
+        managedMcpServers: {
+          shared: {
+            type: 'http', url: 'https://base',
+            headers: { Authorization: 'base' },
+          },
+          baseOnly: { type: 'http', url: 'https://base-only' },
+        },
+        extraKnownMarketplaces: {
+          shared: { source: 'base', credentials: { token: 'base' } },
+          baseOnly: { source: 'base-only' },
+        },
+      } as SettingsJson,
+      {
+        managedMcpServers: {
+          shared: { type: 'http', url: 'https://helper' },
+          helperOnly: { type: 'http', url: 'https://helper-only' },
+        },
+        extraKnownMarketplaces: {
+          shared: { source: 'helper' },
+          helperOnly: { source: 'helper-only' },
+        },
+      } as SettingsJson,
+    )).toEqual({
+      managedMcpServers: {
+        shared: { type: 'http', url: 'https://helper' },
+        baseOnly: { type: 'http', url: 'https://base-only' },
+        helperOnly: { type: 'http', url: 'https://helper-only' },
+      },
+      extraKnownMarketplaces: {
+        shared: { source: 'helper' },
+        baseOnly: { source: 'base-only' },
+        helperOnly: { source: 'helper-only' },
+      },
+    })
+  })
+
+  test('appends suppressors only for unused reserved AWS variable names', () => {
+    expect(mergeHelperManagedSettings(
+      { sandbox: { credentials: { awsPairs: [{
+        accessKeyIdVar: 'AWS_ACCESS_KEY_ID',
+        secretAccessKeyVar: 'AWS_SECRET_ACCESS_KEY',
+      }] } } },
+      { sandbox: { credentials: { awsPairs: [{
+        accessKeyIdVar: 'HELPER_ID', secretAccessKeyVar: 'HELPER_SECRET',
+      }] } } },
+    )).toEqual({
+      sandbox: { credentials: { awsPairs: [
+        { accessKeyIdVar: 'HELPER_ID', secretAccessKeyVar: 'HELPER_SECRET' },
+        {
+          accessKeyIdVar: 'AWS_ACCESS_KEY_ID',
+          secretAccessKeyVar: '_PARENT_PAIR_SUPPRESSOR_1_',
+        },
+        {
+          accessKeyIdVar: 'AWS_SECRET_ACCESS_KEY',
+          secretAccessKeyVar: '_PARENT_PAIR_SUPPRESSOR_2_',
+        },
+      ] } },
     })
   })
 
