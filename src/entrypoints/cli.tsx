@@ -154,12 +154,12 @@ async function main(): Promise<void> {
       args[0] === 'bridge')
   ) {
     profileCheckpoint('cli_bridge_path')
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
     const { runStartupPolicyHelperPass } = await import(
       '../mainPolicyHelper.js'
     )
     await runStartupPolicyHelperPass(true)
+    const { enableConfigs } = await import('../utils/config.js')
+    enableConfigs()
 
     const { getBridgeDisabledReason, checkBridgeMinVersion } = await import(
       '../bridge/bridgeEnabled.js'
@@ -203,10 +203,6 @@ async function main(): Promise<void> {
   // Fast-path for `claude daemon [subcommand]`: long-running supervisor.
   if (feature('DAEMON') && args[0] === 'daemon') {
     profileCheckpoint('cli_daemon_path')
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
-    const { initSinks } = await import('../utils/sinks.js')
-    initSinks()
     const {
       runStartupPolicyHelperPass,
       shouldRunPolicyHelperForArgv,
@@ -214,6 +210,10 @@ async function main(): Promise<void> {
     if (shouldRunPolicyHelperForArgv(args)) {
       await runStartupPolicyHelperPass(true)
     }
+    const { enableConfigs } = await import('../utils/config.js')
+    enableConfigs()
+    const { initSinks } = await import('../utils/sinks.js')
+    initSinks()
     const { daemonMain } = await import('../daemon/main.js')
     await daemonMain(args.slice(1))
     return
@@ -231,14 +231,14 @@ async function main(): Promise<void> {
       hasBackgroundFlag(args))
   ) {
     profileCheckpoint('cli_bg_path')
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
     if (hasBackgroundFlag(args)) {
       const { runStartupPolicyHelperPass } = await import(
         '../mainPolicyHelper.js'
       )
       await runStartupPolicyHelperPass(true)
     }
+    const { enableConfigs } = await import('../utils/config.js')
+    enableConfigs()
     const bg = await import('../cli/bg.js')
     switch (args[0]) {
       case 'ps':
@@ -260,6 +260,10 @@ async function main(): Promise<void> {
   }
 
   if (feature('TEMPLATES') && args[0] === 'template-job-supervisor') {
+    const { runStartupPolicyHelperPass } = await import(
+      '../mainPolicyHelper.js'
+    )
+    await runStartupPolicyHelperPass(true)
     const { templateJobSupervisorMain } = await import(
       '../cli/handlers/templateJobs.js'
     )
@@ -273,6 +277,12 @@ async function main(): Promise<void> {
     (args[0] === 'new' || args[0] === 'list' || args[0] === 'reply')
   ) {
     profileCheckpoint('cli_templates_path')
+    if (args[0] === 'new' || args[0] === 'reply') {
+      const { runStartupPolicyHelperPass } = await import(
+        '../mainPolicyHelper.js'
+      )
+      await runStartupPolicyHelperPass(true)
+    }
     const { templatesMain } = await import('../cli/handlers/templateJobs.js')
     await templatesMain(args)
     // process.exit (not return) — mountFleetView's Ink TUI can leave event
@@ -286,6 +296,12 @@ async function main(): Promise<void> {
     (args[0] === 'open-runner' || args[0] === 'open-runner-server')
   ) {
     profileCheckpoint('cli_open_runner_path')
+    if (args[0] === 'open-runner' && args[1] === 'run') {
+      const { runStartupPolicyHelperPass } = await import(
+        '../mainPolicyHelper.js'
+      )
+      await runStartupPolicyHelperPass(true)
+    }
     if (args[0] === 'open-runner-server') {
       const { openRunnerServerMain } = await import('../open-runner/main.js')
       await openRunnerServerMain(args.slice(1))
@@ -300,6 +316,10 @@ async function main(): Promise<void> {
   // feature() must stay inline for build-time dead code elimination.
   if (feature('OPEN_RUNNER') && args[0] === 'environment-runner') {
     profileCheckpoint('cli_environment_runner_path')
+    const { runStartupPolicyHelperPass } = await import(
+      '../mainPolicyHelper.js'
+    )
+    await runStartupPolicyHelperPass(true)
     const { environmentRunnerMain } = await import(
       '../environment-runner/main.js'
     )
@@ -312,6 +332,10 @@ async function main(): Promise<void> {
   // heartbeat). feature() must stay inline for build-time dead code elimination.
   if (feature('OPEN_RUNNER') && args[0] === 'self-hosted-runner') {
     profileCheckpoint('cli_self_hosted_runner_path')
+    const { runStartupPolicyHelperPass } = await import(
+      '../mainPolicyHelper.js'
+    )
+    await runStartupPolicyHelperPass(true)
     const { selfHostedRunnerMain } = await import(
       '../self-hosted-runner/main.js'
     )
@@ -328,12 +352,12 @@ async function main(): Promise<void> {
       args.some(a => a.startsWith('--worktree=')))
   ) {
     profileCheckpoint('cli_tmux_worktree_fast_path')
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
     const { runStartupPolicyHelperPass } = await import(
       '../mainPolicyHelper.js'
     )
     await runStartupPolicyHelperPass(true)
+    const { enableConfigs } = await import('../utils/config.js')
+    enableConfigs()
     const { isWorktreeModeEnabled } = await import(
       '../utils/worktreeModeEnabled.js'
     )

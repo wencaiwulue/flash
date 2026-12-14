@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -16,10 +16,16 @@ const init = mock(async () => {
   events.push('init')
 })
 const actualMdm = await import('../src/utils/settings/mdm/settings.ts')
+const syncCacheState = await import(
+  '../src/services/remoteManagedSettings/syncCacheState.ts'
+)
 const ensureMdmSettingsLoaded = mock(async () => {
   events.push('mdm')
 })
 
+mock.module('../src/services/remoteManagedSettings/syncCache.js', () => ({
+  isRemoteManagedSettingsEligible: () => syncCacheState.setEligibility(true),
+}))
 mock.module('../src/entrypoints/init.js', () => ({ init }))
 mock.module('../src/utils/settings/policyHelperRuntime.js', () => ({
   runPolicyHelperPass: runPass,
@@ -40,11 +46,7 @@ const {
   getFileManagedSettingsForPolicyHelper,
   setFileManagedSettingsLoader,
 } = await import('../src/utils/settings/managedSettingsRuntime.ts')
-const {
-  resetSyncCache,
-  setEligibility,
-  setSessionCache,
-} = await import('../src/services/remoteManagedSettings/syncCacheState.ts')
+const { resetSyncCache, setEligibility, setSessionCache } = syncCacheState
 const { getPlatform } = await import('../src/utils/platform.ts')
 
 const EMPTY_MDM = { settings: {}, errors: [] }
@@ -243,7 +245,7 @@ mock.module(root + '/src/utils/settings/policyHelperSources.js', () => ({
 const actualConfig = await import(root + '/src/utils/config.ts')
 mock.module(root + '/src/utils/config.js', () => ({
   ...actualConfig,
-  enableConfigs: () => {},
+  enableConfigs: () => { events.push('config') },
 }))
 process.argv = [process.execPath, root + '/src/entrypoints/cli.tsx', ...process.argv.slice(1)]
 ${setup}
@@ -291,6 +293,103 @@ console.log('__POLICY_EVENTS__' + JSON.stringify(events))
   }
 }
 
+async function runColdRemoteSourceChain(
+  settings: Record<string, unknown>,
+): Promise<{
+  selected: { source: string; verified: boolean; approved: boolean } | null
+  serving: string | null
+  runnerCalls: number
+  composed: Record<string, unknown> | null
+}> {
+  const root = await mkdtemp(join(tmpdir(), 'policy-helper-cold-remote-'))
+  const configDir = join(root, '.claude')
+  await mkdir(configDir, { recursive: true })
+  await writeFile(
+    join(configDir, 'remote-settings.json'),
+    JSON.stringify(settings),
+  )
+  const script = `
+import { mock } from 'bun:test'
+const root = ${JSON.stringify(repoRoot)}
+const actualAuth = await import(root + '/src/utils/auth.ts')
+mock.module(root + '/src/utils/auth.js', () => ({
+  ...actualAuth,
+  getClaudeAIOAuthTokens: () => ({
+    accessToken: 'offline-test-token',
+    subscriptionType: null,
+  }),
+  getAnthropicApiKeyWithSource: () => { throw new Error('OAuth double should win') },
+}))
+const actualProviders = await import(root + '/src/utils/model/providers.ts')
+mock.module(root + '/src/utils/model/providers.js', () => ({
+  ...actualProviders,
+  getAPIProvider: () => 'firstParty',
+  isFirstPartyAnthropicBaseUrl: () => true,
+}))
+const mdm = await import(root + '/src/utils/settings/mdm/settings.ts')
+const emptyMdm = { settings: {}, errors: [] }
+mdm.setMdmSettingsCache(emptyMdm, emptyMdm)
+const managed = await import(root + '/src/utils/settings/managedSettingsRuntime.ts')
+managed.setFileManagedSettingsLoader(() => ({
+  settings: { policyHelper: { path: '/opt/local-helper-must-not-run' } },
+  errors: [],
+}))
+const { getStartupPolicyHelperDocument } = await import(root + '/src/utils/settings/policyHelperSources.ts')
+const { runPolicyHelperPass, getPolicyHelperSnapshot } = await import(root + '/src/utils/settings/policyHelperRuntime.ts')
+const document = await getStartupPolicyHelperDocument()
+let runnerCalls = 0
+if (document) {
+  await runPolicyHelperPass({
+    document,
+    platform: 'linux',
+    schedule: false,
+    runner: async () => {
+      runnerCalls++
+      return { attempts: 1, output: { managedSettings: { cleanupPeriodDays: 99 } } }
+    },
+  })
+}
+console.log('__POLICY_CHAIN__' + JSON.stringify({
+  selected: document ? {
+    source: document.source,
+    verified: document.verified,
+    approved: document.approved,
+  } : null,
+  serving: getPolicyHelperSnapshot()?.serving ?? null,
+  runnerCalls,
+  composed: managed.composePolicySettings().settings,
+}))
+`
+  try {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, '-e', script],
+      cwd: repoRoot,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: root,
+        CLAUDE_CONFIG_DIR: configDir,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        NODE_ENV: 'test',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const stdout = result.stdout.toString()
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `Cold remote chain exited ${result.exitCode}\nstdout: ${stdout}\nstderr: ${result.stderr.toString()}`,
+      )
+    }
+    const marker = stdout
+      .split('\n')
+      .find(line => line.startsWith('__POLICY_CHAIN__'))
+    if (!marker) throw new Error(`Missing chain marker in stdout: ${stdout}`)
+    return JSON.parse(marker.slice('__POLICY_CHAIN__'.length))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
 const bgDouble = `
 mock.module(root + '/src/cli/bg.js', () => ({
   psHandler: async () => { events.push('ps') },
@@ -299,6 +398,19 @@ mock.module(root + '/src/cli/bg.js', () => ({
   killHandler: async () => { events.push('kill') },
   handleBgFlag: async () => { events.push('bg') },
 }))
+`
+
+const templateDouble = `
+mock.module(root + '/src/cli/handlers/templateJobs.js', () => ({
+  templateJobSupervisorMain: async () => { events.push('template-supervisor') },
+  templatesMain: async args => { events.push('template:' + args[0]) },
+}))
+const actualExit = process.exit.bind(process)
+process.exit = code => {
+  events.push('exit:' + code)
+  console.log('__POLICY_EVENTS__' + JSON.stringify(events))
+  actualExit(code)
+}
 `
 
 const mainAsyncDoubles = `
@@ -324,7 +436,7 @@ describe('CLI session-creation fast paths', () => {
       setup: bgDouble,
       completionEvent: 'bg',
     })
-    expect(bg.events).toEqual(['mdm', 'helper:true', 'bg'])
+    expect(bg.events).toEqual(['mdm', 'helper:true', 'config', 'bg'])
 
     const ps = await runCliWithPolicyHelperDouble({
       feature: 'BG_SESSIONS',
@@ -332,7 +444,7 @@ describe('CLI session-creation fast paths', () => {
       setup: bgDouble,
       completionEvent: 'ps',
     })
-    expect(ps.events).toEqual(['ps'])
+    expect(ps.events).toEqual(['config', 'ps'])
   })
 
   test('runs before tmux worktree side effects', async () => {
@@ -349,7 +461,12 @@ mock.module(root + '/src/utils/worktree.js', () => ({
 }))
 `,
     })
-    expect(result.events).toEqual(['mdm', 'helper:true', 'worktree'])
+    expect(result.events).toEqual([
+      'mdm',
+      'helper:true',
+      'config',
+      'worktree',
+    ])
   })
 
   test('runs before a daemon worker starts its server', async () => {
@@ -372,6 +489,9 @@ mock.module(root + '/src/daemon/workerRegistry.js', () => ({
 
   test('runs before daemon run but not daemon status', async () => {
     const setup = `
+mock.module(root + '/src/utils/sinks.js', () => ({
+  initSinks: () => { events.push('sinks') },
+}))
 mock.module(root + '/src/daemon/main.js', () => ({
   daemonMain: async args => { events.push('daemon:' + args.join(',')) },
 }))
@@ -385,6 +505,8 @@ mock.module(root + '/src/daemon/main.js', () => ({
     expect(run.events).toEqual([
       'mdm',
       'helper:true',
+      'config',
+      'sinks',
       'daemon:run,remote-control',
     ])
 
@@ -394,7 +516,7 @@ mock.module(root + '/src/daemon/main.js', () => ({
       completionEvent: 'daemon:status',
       setup,
     })
-    expect(status.events).toEqual(['daemon:status'])
+    expect(status.events).toEqual(['config', 'sinks', 'daemon:status'])
   })
 
   test('runs before remote-control creates its bridge session', async () => {
@@ -427,7 +549,101 @@ mock.module(root + '/src/utils/process.js', () => ({
 }))
 `,
     })
-    expect(result.events).toEqual(['mdm', 'helper:true', 'bridge'])
+    expect(result.events).toEqual(['mdm', 'helper:true', 'config', 'bridge'])
+  })
+
+  test.each([
+    {
+      args: ['template-job-supervisor', '/tmp/job'],
+      completionEvent: 'template-supervisor',
+      expected: ['mdm', 'helper:true', 'template-supervisor'],
+    },
+    {
+      args: ['new', 'bug-fix', 'fix', 'it'],
+      completionEvent: 'exit:0',
+      expected: ['mdm', 'helper:true', 'template:new', 'exit:0'],
+    },
+    {
+      args: ['reply', 'job-1', 'continue'],
+      completionEvent: 'exit:0',
+      expected: ['mdm', 'helper:true', 'template:reply', 'exit:0'],
+    },
+    {
+      args: ['list'],
+      completionEvent: 'exit:0',
+      expected: ['template:list', 'exit:0'],
+    },
+  ])(
+    'runs the helper only for session-creating template path $args.0',
+    async ({ args, completionEvent, expected }) => {
+      const result = await runCliWithPolicyHelperDouble({
+        feature: 'TEMPLATES',
+        args,
+        setup: templateDouble,
+        completionEvent,
+      })
+      expect(result.events).toEqual(expected)
+    },
+  )
+
+  test.each([
+    {
+      args: ['open-runner', 'run'],
+      completionEvent: 'open-runner:run',
+      expected: ['mdm', 'helper:true', 'open-runner:run'],
+    },
+    {
+      args: ['open-runner', 'status', 'work-1'],
+      completionEvent: 'open-runner:status',
+      expected: ['open-runner:status'],
+    },
+    {
+      args: ['open-runner', 'events', 'work-1'],
+      completionEvent: 'open-runner:events',
+      expected: ['open-runner:events'],
+    },
+    {
+      args: ['open-runner', 'cancel', 'work-1'],
+      completionEvent: 'open-runner:cancel',
+      expected: ['open-runner:cancel'],
+    },
+  ])(
+    'runs the helper only for open-runner worker path $args.1',
+    async ({ args, completionEvent, expected }) => {
+      const result = await runCliWithPolicyHelperDouble({
+        feature: 'OPEN_RUNNER',
+        args,
+        completionEvent,
+        setup: `
+mock.module(root + '/src/open-runner/main.js', () => ({
+  openRunnerMain: async args => { events.push('open-runner:' + args[0]) },
+  openRunnerServerMain: async () => { events.push('open-runner-server') },
+}))
+`,
+      })
+      expect(result.events).toEqual(expected)
+    },
+  )
+
+  test.each([
+    ['environment-runner', 'environmentRunnerMain'],
+    ['self-hosted-runner', 'selfHostedRunnerMain'],
+  ])('runs the helper before the %s worker starts', async (command, handler) => {
+    const result = await runCliWithPolicyHelperDouble({
+      feature: 'OPEN_RUNNER',
+      args: [command],
+      completionEvent: `worker:${command}`,
+      setup: `
+mock.module(root + '/src/${command}/main.js', () => ({
+  ${handler}: async () => { events.push('worker:${command}') },
+}))
+`,
+    })
+    expect(result.events).toEqual([
+      'mdm',
+      'helper:true',
+      `worker:${command}`,
+    ])
   })
 
   test('uses the Commander action command for install and status helper policy', async () => {
@@ -479,6 +695,54 @@ mock.module(root + '/src/cli/handlers/auth.js', () => ({
   })
 })
 
+test('cold remote cache establishes eligibility before source selection and never runs the local helper', async () => {
+  const result = await runColdRemoteSourceChain({
+    policyHelpers: { default: { cleanupPeriodDays: 7 } },
+  })
+
+  expect(result).toEqual({
+    selected: { source: 'remote', verified: false, approved: false },
+    serving: 'default',
+    runnerCalls: 0,
+    composed: { cleanupPeriodDays: 7 },
+  })
+})
+
+test.each([
+  {
+    name: 'hooks',
+    payload: {
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'printf no' }] },
+        ],
+      },
+    },
+    dangerousKey: 'hooks',
+  },
+  {
+    name: 'dangerous environment',
+    payload: { env: { UNAPPROVED_REMOTE_SECRET: 'do-not-publish' } },
+    dangerousKey: 'env',
+  },
+])(
+  'does not publish unapproved remote static $name through the real source/runtime/composer chain',
+  async ({ payload, dangerousKey }) => {
+    const result = await runColdRemoteSourceChain({
+      policyHelpers: { default: payload },
+    })
+
+    expect(result.selected).toEqual({
+      source: 'remote',
+      verified: false,
+      approved: false,
+    })
+    expect(result.serving).toBeNull()
+    expect(result.runnerCalls).toBe(0)
+    expect(result.composed?.[dangerousKey]).toBeUndefined()
+  },
+)
+
 test('real file-source helper finishes and publishes policy before BG dispatch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-real-'))
   const marker = join(root, 'helper-ran')
@@ -494,6 +758,9 @@ import { mock } from 'bun:test'
 const root = ${JSON.stringify(repoRoot)}
 const events = []
 const actualMdm = await import(root + '/src/utils/settings/mdm/settings.ts')
+mock.module(root + '/src/services/remoteManagedSettings/syncCache.js', () => ({
+  isRemoteManagedSettingsEligible: () => false,
+}))
 mock.module(root + '/src/utils/settings/mdm/settings.js', () => ({
   ...actualMdm,
   ensureMdmSettingsLoaded: async () => {},

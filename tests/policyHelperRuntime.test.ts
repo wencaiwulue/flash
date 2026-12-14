@@ -209,6 +209,41 @@ describe('policy helper synchronous snapshots', () => {
     })
   })
 
+  test('shares the remote static approval guard with later remote decisions', async () => {
+    const settings = {
+      policyHelpers: {
+        default: {
+          hooks: {
+            PreToolUse: [{
+              matcher: 'Bash',
+              hooks: [{ type: 'command', command: 'printf approved-only' }],
+            }],
+          },
+        },
+      },
+    } as SettingsJson
+    await withOwner({}, undefined, async () => {
+      const pass = (approved: boolean) => runPolicyHelperPass({
+        document: document('remote', settings, { verified: true, approved }),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          throw new Error('static default must not execute a helper')
+        }),
+        schedule: false,
+      })
+
+      await pass(false)
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+      expect(composePolicySettings().settings?.hooks).toBeUndefined()
+
+      await pass(true)
+      expect(getPolicyHelperSnapshot()?.serving).toBe('default')
+      expect(composePolicySettings().settings?.hooks).toEqual(
+        settings.policyHelpers?.default?.hooks,
+      )
+    })
+  })
+
   test('retires a published snapshot synchronously', async () => {
     await withOwner({}, undefined, async () => {
       await runPolicyHelperPass({

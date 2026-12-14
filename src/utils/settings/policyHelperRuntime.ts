@@ -1,3 +1,7 @@
+import {
+  extractDangerousSettings,
+  hasDangerousSettings,
+} from '../../components/ManagedSettingsSecurityDialog/utils.js'
 import type {
   HelperDiagnostic,
   HelperOutput,
@@ -84,6 +88,25 @@ export async function runPolicyHelperPass(
     throw new PolicyHelperRefusalError('startup_fatal', startupFatal.message)
   }
   if (selection.kind === 'default') {
+    if (
+      options.document.source === 'remote' &&
+      !options.document.approved &&
+      hasDangerousSettings(extractDangerousSettings(selection.fallback.settings))
+    ) {
+      state.diagnosticState = 'unverified'
+      state.warnings = [
+        ...state.warnings,
+        {
+          path: selection.fallback.sourceField,
+          message: 'remote static policy payload consent_missing; publication refused',
+          severity: 'warning',
+          statusOnly: true,
+        },
+      ]
+      state.abortController = undefined
+      resetSettingsCache()
+      return
+    }
     publishSelection(state, generation, controller, options, selection, null, true)
     return
   }
