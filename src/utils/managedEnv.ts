@@ -237,11 +237,12 @@ function collectEffectiveSettingsEnvironment(
 }
 
 /**
- * Apply pre-trust settings in two phases so user/flag provider configuration is
- * visible before remote-managed eligibility is evaluated. Project/local sources
- * contribute only the documented telemetry-off exceptions in this phase.
+ * Apply global and pre-trust settings without reading policySettings. Startup
+ * policy source selection shares this phase so provider configuration is visible
+ * before remote-managed eligibility is evaluated. Project/local sources
+ * contribute only the documented telemetry-off exceptions.
  */
-export function applySafeConfigEnvironmentVariables(): void {
+export function applyPrePolicyConfigEnvironmentVariables(): void {
   const firstApplication = preSettingsLaunchEnv === undefined
   preSettingsLaunchEnv ??= { ...process.env }
   if (
@@ -256,7 +257,15 @@ export function applySafeConfigEnvironmentVariables(): void {
     ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
     ...collectEffectiveSettingsEnvironment(false, false),
   })
+}
 
+/**
+ * Apply pre-trust settings in two phases so user/flag provider configuration is
+ * visible before remote-managed eligibility is evaluated. Project/local sources
+ * contribute only the documented telemetry-off exceptions in this phase.
+ */
+export function applySafeConfigEnvironmentVariables(): void {
+  applyPrePolicyConfigEnvironmentVariables()
   isRemoteManagedSettingsEligible()
   applyEffectiveSettingsEnvironment({
     ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),

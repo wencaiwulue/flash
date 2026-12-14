@@ -1,5 +1,6 @@
 import { isRemoteManagedSettingsEligible } from '../../services/remoteManagedSettings/syncCache.js'
 import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteManagedSettings/syncCacheState.js'
+import { applyPrePolicyConfigEnvironmentVariables } from '../managedEnv.js'
 import { getPlatform } from '../platform.js'
 import { getMdmSettings } from './mdm/settings.js'
 import { getFileManagedSettingsForPolicyHelper } from './managedSettingsRuntime.js'
@@ -13,6 +14,7 @@ function carriesPolicy(settings: SettingsJson): boolean {
 }
 
 export async function getStartupPolicyHelperDocument(): Promise<PolicyHelperBaseDocument | null> {
+  applyPrePolicyConfigEnvironmentVariables()
   isRemoteManagedSettingsEligible()
   const remote = getRemoteManagedSettingsSyncFromCache()
   if (remote && carriesPolicy(remote)) {

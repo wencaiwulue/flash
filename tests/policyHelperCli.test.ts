@@ -26,6 +26,11 @@ const ensureMdmSettingsLoaded = mock(async () => {
 mock.module('../src/services/remoteManagedSettings/syncCache.js', () => ({
   isRemoteManagedSettingsEligible: () => syncCacheState.setEligibility(true),
 }))
+const actualManagedEnv = await import('../src/utils/managedEnv.ts')
+mock.module('../src/utils/managedEnv.js', () => ({
+  ...actualManagedEnv,
+  applyPrePolicyConfigEnvironmentVariables: () => {},
+}))
 mock.module('../src/entrypoints/init.js', () => ({ init }))
 mock.module('../src/utils/settings/policyHelperRuntime.js', () => ({
   runPolicyHelperPass: runPass,
@@ -295,11 +300,19 @@ console.log('__POLICY_EVENTS__' + JSON.stringify(events))
 
 async function runColdRemoteSourceChain(
   settings: Record<string, unknown>,
+  options: { settingsEnv?: Record<string, string> } = {},
 ): Promise<{
   selected: { source: string; verified: boolean; approved: boolean } | null
   serving: string | null
   runnerCalls: number
   composed: Record<string, unknown> | null
+  providerDiagnostics?: {
+    launchValue: string | null
+    valueAfterSelection: string | null
+    eligibleAfterSelection: boolean
+    eligibleAfterSafeEnv: boolean
+    sourceAfterRepeatedSafeEnv: string | null
+  }
 }> {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cold-remote-'))
   const configDir = join(root, '.claude')
@@ -308,6 +321,12 @@ async function runColdRemoteSourceChain(
     join(configDir, 'remote-settings.json'),
     JSON.stringify(settings),
   )
+  if (options.settingsEnv) {
+    await writeFile(
+      join(configDir, 'settings.json'),
+      JSON.stringify({ env: options.settingsEnv }),
+    )
+  }
   const script = `
 import { mock } from 'bun:test'
 const root = ${JSON.stringify(repoRoot)}
@@ -320,12 +339,6 @@ mock.module(root + '/src/utils/auth.js', () => ({
   }),
   getAnthropicApiKeyWithSource: () => { throw new Error('OAuth double should win') },
 }))
-const actualProviders = await import(root + '/src/utils/model/providers.ts')
-mock.module(root + '/src/utils/model/providers.js', () => ({
-  ...actualProviders,
-  getAPIProvider: () => 'firstParty',
-  isFirstPartyAnthropicBaseUrl: () => true,
-}))
 const mdm = await import(root + '/src/utils/settings/mdm/settings.ts')
 const emptyMdm = { settings: {}, errors: [] }
 mdm.setMdmSettingsCache(emptyMdm, emptyMdm)
@@ -336,6 +349,9 @@ managed.setFileManagedSettingsLoader(() => ({
 }))
 const { getStartupPolicyHelperDocument } = await import(root + '/src/utils/settings/policyHelperSources.ts')
 const { runPolicyHelperPass, getPolicyHelperSnapshot } = await import(root + '/src/utils/settings/policyHelperRuntime.ts')
+const settingsEnv = ${JSON.stringify(options.settingsEnv ?? null)}
+const providerKey = settingsEnv ? Object.keys(settingsEnv)[0] : null
+const launchValue = providerKey ? process.env[providerKey] ?? null : null
 const document = await getStartupPolicyHelperDocument()
 let runnerCalls = 0
 if (document) {
@@ -349,7 +365,7 @@ if (document) {
     },
   })
 }
-console.log('__POLICY_CHAIN__' + JSON.stringify({
+const chain = {
   selected: document ? {
     source: document.source,
     verified: document.verified,
@@ -358,7 +374,25 @@ console.log('__POLICY_CHAIN__' + JSON.stringify({
   serving: getPolicyHelperSnapshot()?.serving ?? null,
   runnerCalls,
   composed: managed.composePolicySettings().settings,
-}))
+}
+if (settingsEnv && providerKey) {
+  const { isRemoteManagedSettingsEligible } = await import(root + '/src/services/remoteManagedSettings/syncCache.ts')
+  const valueAfterSelection = process.env[providerKey] ?? null
+  const eligibleAfterSelection = isRemoteManagedSettingsEligible()
+  const { applySafeConfigEnvironmentVariables } = await import(root + '/src/utils/managedEnv.ts')
+  applySafeConfigEnvironmentVariables()
+  const eligibleAfterSafeEnv = isRemoteManagedSettingsEligible()
+  applySafeConfigEnvironmentVariables()
+  const repeatedDocument = await getStartupPolicyHelperDocument()
+  chain.providerDiagnostics = {
+    launchValue,
+    valueAfterSelection,
+    eligibleAfterSelection,
+    eligibleAfterSafeEnv,
+    sourceAfterRepeatedSafeEnv: repeatedDocument?.source ?? null,
+  }
+}
+console.log('__POLICY_CHAIN__' + JSON.stringify(chain))
 `
   try {
     const result = Bun.spawnSync({
@@ -707,6 +741,42 @@ test('cold remote cache establishes eligibility before source selection and neve
     composed: { cleanupPeriodDays: 7 },
   })
 })
+
+test.each([
+  {
+    name: 'Bedrock',
+    settingsEnv: { CLAUDE_CODE_USE_BEDROCK: '1' },
+    expectedValue: '1',
+  },
+  {
+    name: 'custom ANTHROPIC_BASE_URL',
+    settingsEnv: { ANTHROPIC_BASE_URL: 'https://settings-provider.invalid' },
+    expectedValue: 'https://settings-provider.invalid',
+  },
+])(
+  'settings.json $name excludes remote without poisoning later safe-env eligibility',
+  async ({ settingsEnv, expectedValue }) => {
+    const result = await runColdRemoteSourceChain(
+      { policyHelpers: { default: { disableAllHooks: true } } },
+      { settingsEnv },
+    )
+
+    expect(result.providerDiagnostics).toEqual({
+      launchValue: null,
+      valueAfterSelection: expectedValue,
+      eligibleAfterSelection: false,
+      eligibleAfterSafeEnv: false,
+      sourceAfterRepeatedSafeEnv: 'file',
+    })
+    expect(result.selected).toEqual({
+      source: 'file',
+      verified: true,
+      approved: true,
+    })
+    expect(result.serving).toBe('helper')
+    expect(result.runnerCalls).toBe(1)
+  },
+)
 
 test.each([
   {
