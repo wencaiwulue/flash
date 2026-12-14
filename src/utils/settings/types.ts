@@ -259,6 +259,8 @@ export const SettingsSchema = lazySchema(() =>
         .literal(CLAUDE_CODE_SETTINGS_SCHEMA_URL)
         .optional()
         .describe('JSON Schema reference for flash settings'),
+      policyHelper: z.unknown().optional(),
+      policyHelpers: z.unknown().optional(),
       apiKeyHelper: z
         .string()
         .optional()
