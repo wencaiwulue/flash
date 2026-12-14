@@ -668,6 +668,64 @@ describe('policyHelper runner', () => {
     expect(result.XDG_CONFIG_HOME).toBe('/var/empty/claude-code-policy-helper')
   })
 
+  test.each([
+    [
+      'SERVICE_URL',
+      'https://user:placeholder@example.invalid/',
+      undefined,
+    ],
+    [
+      'PIP_INDEX_URL',
+      'https://user:placeholder@example.invalid/simple',
+      'https://example.invalid/simple',
+    ],
+    [
+      'INPUT_PIP_INDEX_URL',
+      'https://user:placeholder@example.invalid/simple',
+      'https://example.invalid/simple',
+    ],
+    [
+      'NPM_CONFIG_REGISTRY',
+      'https://user:placeholder@example.invalid/',
+      'https://example.invalid/',
+    ],
+    ['GOPROXY', 'https://user:placeholder@example.invalid/', 'off'],
+  ])('removes remote credentials from %s values', (name, value, expected) => {
+    const result = sanitizeRemoteHelperEnvironment({ [name]: value })
+    expect(result[name]).toBe(expected)
+  })
+
+  test.each([
+    [
+      'CARGO_REGISTRIES_EXAMPLE_INDEX',
+      'https://user:placeholder@example.invalid/index',
+      'https://example.invalid/index',
+    ],
+    [
+      'POETRY_REPOSITORIES_EXAMPLE_URL',
+      'https://user:placeholder@example.invalid/simple',
+      'https://example.invalid/simple',
+    ],
+    [
+      'NPM_CONFIG_@EXAMPLE:REGISTRY',
+      'https://user:placeholder@example.invalid/',
+      'https://example.invalid/',
+    ],
+  ])('sanitizes dynamic registry endpoint %s', (name, value, expected) => {
+    const result = sanitizeRemoteHelperEnvironment({ [name]: value })
+    expect(result[name]).toBe(expected)
+  })
+
+  test('preserves ordinary and registry URLs without credentials', () => {
+    const input = {
+      SERVICE_URL: 'https://example.invalid/path',
+      PIP_INDEX_URL: 'https://example.invalid/simple',
+      GOPROXY: 'https://example.invalid/,direct',
+      'NPM_CONFIG_@EXAMPLE:REGISTRY': 'https://example.invalid/',
+    }
+    expect(sanitizeRemoteHelperEnvironment(input)).toMatchObject(input)
+  })
+
   test('uses the upstream safe Windows replacement environment', () => {
     const result = sanitizeRemoteHelperEnvironment(
       { Path: 'placeholder', PSMODULEPATH: 'placeholder' },

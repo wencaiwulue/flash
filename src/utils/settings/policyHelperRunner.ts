@@ -778,14 +778,359 @@ function isRemoteCredentialName(name: string): boolean {
   )
 }
 
+const REMOTE_REGISTRY_ENDPOINT_NAMES = new Set([
+  'PIP_INDEX_URL',
+  'PIP_EXTRA_INDEX_URL',
+  'PIP_FIND_LINKS',
+  'UV_INDEX_URL',
+  'UV_EXTRA_INDEX_URL',
+  'UV_DEFAULT_INDEX',
+  'UV_INDEX',
+  'UV_FIND_LINKS',
+  'UV_PUBLISH_URL',
+  'TWINE_REPOSITORY_URL',
+  'FLIT_INDEX_URL',
+  'HATCH_INDEX_REPO',
+  'NPM_CONFIG_REGISTRY',
+  'YARN_REGISTRY',
+  'YARN_NPM_REGISTRY_SERVER',
+  'YARN_NPM_PUBLISH_REGISTRY',
+  'COREPACK_NPM_REGISTRY',
+  'BUN_CONFIG_REGISTRY',
+  'GOPROXY',
+])
+const REMOTE_REGISTRY_ENDPOINT_PATTERN =
+  /^(?:CARGO_REGISTRIES_[A-Z0-9_]+_INDEX|POETRY_REPOSITORIES_[A-Z0-9_]+_URL|NPM_CONFIG_@[^:]+:REGISTRY)$/i
+const REMOTE_REGISTRY_ALIASES: Record<string, string> = {
+  PIP_EXTRA_INDEX_URL: 'PIP_INDEX_URL',
+  PIP_FIND_LINKS: 'PIP_INDEX_URL',
+  UV_EXTRA_INDEX_URL: 'UV_DEFAULT_INDEX',
+  UV_INDEX: 'UV_DEFAULT_INDEX',
+  UV_FIND_LINKS: 'UV_DEFAULT_INDEX',
+}
+const REMOTE_REGISTRY_ALIAS_TARGETS: Record<string, string[]> = {
+  UV_DEFAULT_INDEX: ['UV_INDEX_URL'],
+}
+const SAFE_REGISTRY_URL = 'http://index.invalid/'
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
+
+function normalizeRemoteRegistryName(name: string): string {
+  return name.toUpperCase().replace(/-/g, '_').replace(/^INPUT_/, '')
+}
+
+function isRemoteRegistryEndpoint(name: string): boolean {
+  const normalized = normalizeRemoteRegistryName(name)
+  return (
+    REMOTE_REGISTRY_ENDPOINT_NAMES.has(normalized) ||
+    REMOTE_REGISTRY_ENDPOINT_PATTERN.test(normalized)
+  )
+}
+
+function remoteRegistryAlias(name: string): string | undefined {
+  return REMOTE_REGISTRY_ALIASES[normalizeRemoteRegistryName(name)]
+}
+
+function decodeUrlComponent(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function stripRegistryUrlCredentials(value: string): {
+  text: string
+  cut: boolean
+  stripped: boolean
+} {
+  const protocolRelative = value.startsWith('//')
+  let url: URL
+  try {
+    url = new URL(protocolRelative ? `https:${value}` : value)
+  } catch {
+    const stripped = value.replace(
+      /^([a-z][a-z0-9+.-]*:)?\/\/[^/?#]*@/i,
+      '$1//',
+    )
+    return containsCredentialValue(stripped)
+      ? { text: SAFE_REGISTRY_URL, cut: true, stripped: false }
+      : { text: stripped, cut: false, stripped: stripped !== value }
+  }
+  const stripped =
+    url.password !== '' ||
+    (url.username !== '' && /(^|\+)https?:$/i.test(url.protocol))
+  if (stripped) {
+    url.username = ''
+    url.password = ''
+  }
+  let cut = false
+  if (containsCredentialValue(decodeUrlComponent(url.search))) {
+    url.search = ''
+    url.hash = ''
+    cut = true
+  }
+  const href = url.href
+  return {
+    text: protocolRelative ? href.replace(/^https:/, '') : href,
+    cut,
+    stripped,
+  }
+}
+
+function sanitizeRegistryValue(
+  name: string,
+  value: string,
+): { value: string; cut: boolean; stripped: boolean } {
+  if (value.trim() === '') return { value, cut: false, stripped: false }
+  const goProxy = /^(?:INPUT_)?GOPROXY$/i.test(name)
+  const alias = !/^INPUT_/i.test(name) && remoteRegistryAlias(name) !== undefined
+  let cut = false
+  let stripped = false
+  let stopped = false
+  const separator = goProxy
+    ? /(\s*[,|]\s*|\s+)/
+    : alias
+      ? /(\s+)/
+      : null
+  let rewritten = (separator === null ? [value] : value.split(separator))
+    .flatMap(part => {
+      if (stopped) return []
+      const prefix = /^([A-Za-z0-9_.-]+=)(?=[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.exec(
+        part,
+      )
+      const key = prefix?.[1] ?? ''
+      const endpoint = part.slice(key.length)
+      if (!endpoint.startsWith('//') && !URL_SCHEME.test(endpoint)) {
+        if (part.trim() !== '' && containsCredentialValue(part)) {
+          cut = true
+          stripped = true
+          return [goProxy ? 'off' : SAFE_REGISTRY_URL]
+        }
+        return [part]
+      }
+      const result = stripRegistryUrlCredentials(endpoint)
+      stripped ||= result.cut || result.stripped
+      if (result.cut || result.stripped) {
+        cut = true
+        if (goProxy) {
+          stopped = true
+          return ['off']
+        }
+      }
+      return [key + result.text]
+    })
+    .join('')
+  if (goProxy) rewritten = rewritten.replace(/[,|\s]+$/, '')
+  if (rewritten !== '' && containsCredentialValue(rewritten)) {
+    return {
+      value: goProxy ? 'off' : SAFE_REGISTRY_URL,
+      cut: true,
+      stripped: true,
+    }
+  }
+  return {
+    value: rewritten === '' ? SAFE_REGISTRY_URL : rewritten,
+    cut,
+    stripped,
+  }
+}
+
+function hasRegistryAliasTarget(
+  input: NodeJS.ProcessEnv,
+  name: string,
+): boolean {
+  return [name, ...(REMOTE_REGISTRY_ALIAS_TARGETS[name] ?? [])].some(
+    key => (input[key] ?? '') !== '',
+  )
+}
+
+function registryAliasFallback(
+  name: string,
+  value: string,
+): { name: string; value: string } | undefined {
+  const alias = /^INPUT_/i.test(name) ? undefined : remoteRegistryAlias(name)
+  if (alias === undefined) return undefined
+  const endpoint = value
+    .split(/\s+|,|\|/)
+    .map(part =>
+      part.replace(
+        /^[A-Za-z0-9_.-]+=(?=[a-z][a-z0-9+.-]*:\/\/|\/\/)/i,
+        '',
+      ),
+    )
+    .find(part => part.startsWith('//') || /^https?:\/\//i.test(part))
+  let fallback = SAFE_REGISTRY_URL
+  if (endpoint !== undefined) {
+    try {
+      const origin = new URL(
+        endpoint.startsWith('//') ? `https:${endpoint}` : endpoint,
+      ).origin
+      fallback = origin === 'null' ? SAFE_REGISTRY_URL : `${origin}/`
+    } catch {
+      fallback = SAFE_REGISTRY_URL
+    }
+  }
+  return { name: alias, value: fallback }
+}
+
+function sanitizeRegistryEndpoints(
+  input: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const rewritten: NodeJS.ProcessEnv = {}
+  for (const [name, original] of Object.entries(input)) {
+    if (original === undefined || !isRemoteRegistryEndpoint(name)) continue
+    const result = sanitizeRegistryValue(name, String(original))
+    if (result.value !== original) rewritten[name] = result.value
+    if (result.cut) {
+      const fallback = registryAliasFallback(name, result.value)
+      if (
+        fallback !== undefined &&
+        !hasRegistryAliasTarget(input, fallback.name) &&
+        rewritten[fallback.name] === undefined
+      ) {
+        rewritten[fallback.name] = fallback.value
+      }
+    }
+  }
+  return rewritten
+}
+
+const PROXY_ENVIRONMENT_NAME =
+  /^(?:(?:https?|ftp|all|no)_proxy|npm_config_(?:https?_)?proxy|npm_config_noproxy|yarn_proxy|(?:yarn|global_agent|docker|claude_code)_(?:https?|no)_proxy|cloudsdk_proxy_[a-z]+|electron_get_use_proxy)$/i
+const SPECIAL_COMMAND_VALUE_NAMES = new Set([
+  'GOFLAGS',
+  'JAVA_TOOL_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  '_JAVA_OPTIONS',
+  'IBM_JAVA_OPTIONS',
+  'OPENJ9_JAVA_OPTIONS',
+  'MAVEN_OPTS',
+  'GRADLE_OPTS',
+  'MAVEN_ARGS',
+  'MAVEN_CONFIG',
+  'ANT_OPTS',
+  'ANT_ARGS',
+  'JAVA_OPTS',
+  'SBT_OPTS',
+  'JVM_OPTS',
+  'LEIN_JVM_OPTS',
+  'ES_JAVA_OPTS',
+  'SONAR_SCANNER_OPTS',
+  'SONAR_SCANNER_JAVA_OPTS',
+])
+const PRIVATE_KEY_VALUE = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/
+const WEBHOOK_VALUE =
+  /https:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/|[\w.-]+\.webhook\.office\.com\/webhookb2\/)[\w\/@.~-]{16,}/i
+const INLINE_CREDENTIAL_VALUE =
+  /(?:(?:^|[;&?#,{]|\/:)\s*|\s)["']?(?!-*jobserver-auth\s*[=:])(?:[a-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|(?:account|access|api|private|subscription)[-_]?key|signature|sig|credential)|[a-z0-9_.-]{0,63}[_.-]auth)["']?\s*[=:]\s*["']?(?!(?:true|false|none|null|yes|no|on|off|enabled|disabled|required|optional)(?:$|[;&,\s"']))[^;&,\s"']+/i
+const NON_CREDENTIAL_AT_VALUE =
+  /^(?:[\w.-]+(?::[\w.-]+)?@sha(?:256|384|512):[0-9a-f]{32,}|npm:(?:@[\w.-]+\/)?[\w.-]+@[\w.^~<>=*|+-]*|[a-z_][\w.-]*:[\w.-]+:v?\d[\w.+\[\](),-]*@(?:jar|war|ear|aar|apk|aab|pom|zip|tar|tgz|module|klib|exe|dll|so|dylib)?)$/i
+const URL_AUTHORITY =
+  /^(?:localhost|[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.(?=[a-z0-9-]*[a-z])[a-z0-9-]+|[a-z0-9_.-]+(?=:\d+(?:[/?#]|$))|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])(?::\d+)?(?:[/?#]|$)/i
+const URL_HOST =
+  /^(?:(?=[a-z0-9._-]*[a-z])[a-z0-9._-]+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\])(?::\d+)?(?:[/?#]|$)/i
+
+function hasKnownTokenPrefix(value: string): boolean {
+  return (
+    /^(?:gh[opusr]_|github_pat_|glpat-|xox[abpr]-|sk-|pk-|AKIA|eyJ|ya29\.|npm_)/.test(
+      value,
+    ) ||
+    (value.length >= 20 && /[0-9]/.test(value) && /[a-z]/i.test(value))
+  )
+}
+
+function isNonCredentialAt(before: string, after: string): boolean {
+  const match = /^([a-z0-9_-]+(?:\.[a-z0-9_-]+)*):\d+([/?#].*)$/is.exec(
+    before,
+  )
+  if (!match) return false
+  if (/[?#&]/.test(match[2]!)) return true
+  if (URL_AUTHORITY.test(after)) return false
+  if (before.endsWith('/')) return true
+  if (/^(?:v?\d|sha\d*:)/i.test(after)) return true
+  return !URL_HOST.test(after)
+}
+
+function hasUrlCredential(value: string): boolean {
+  const whitespace = value.search(/\s/)
+  const authority = whitespace === -1 ? value : value.slice(0, whitespace)
+  const at = authority.lastIndexOf('@')
+  if (at === -1) return false
+  const before = authority.slice(0, at)
+  if (isNonCredentialAt(before, authority.slice(at + 1))) return false
+  return (
+    before.includes(':') ||
+    (!/[/?#]/.test(before) && hasKnownTokenPrefix(before))
+  )
+}
+
+function hasScpLikeCredential(value: string): boolean {
+  if (!/^[^\s/@:]+:(?!\/\/)(?![\\/])[^\s@]*@[^\s/@]+/.test(value)) {
+    return false
+  }
+  if (/^[a-z]:[\\/]/i.test(value) || NON_CREDENTIAL_AT_VALUE.test(value)) {
+    return false
+  }
+  const end = value.search(/\s|$/)
+  const at = value.lastIndexOf('@', end)
+  return (
+    !isNonCredentialAt(value.slice(0, at), value.slice(at + 1)) &&
+    !/^(?:mailto|sips?|xmpp|im|acct):/i.test(value)
+  )
+}
+
+function containsCredentialValue(value: string): boolean {
+  const sample = value.length > 8192 ? value.slice(0, 8192) : value
+  let scheme = sample.indexOf('://')
+  while (scheme !== -1) {
+    if (scheme > 0 && /[a-z0-9+.-]/i.test(sample[scheme - 1] ?? '')) {
+      if (hasUrlCredential(sample.slice(scheme + 3))) return true
+    }
+    scheme = sample.indexOf('://', scheme + 3)
+  }
+  if (sample.startsWith('//') && hasUrlCredential(sample.slice(2))) return true
+  return (
+    hasScpLikeCredential(sample) ||
+    INLINE_CREDENTIAL_VALUE.test(sample) ||
+    WEBHOOK_VALUE.test(sample) ||
+    /["']?sonar\.login["']?\s*[:=]\s*["']?[^\s"',}]{8,}/.test(sample) ||
+    PRIVATE_KEY_VALUE.test(sample) ||
+    /\bauthorization\s*[:=]\s*["']?[a-z][a-z0-9_-]*\s+[A-Za-z0-9._~+\/=-]{8,}/i.test(
+      sample,
+    ) ||
+    /\b(?:[Tt]oken|TOKEN)\s+(?=[A-Za-z0-9_~+=-]*[0-9])(?=[A-Za-z0-9_~+=-]*[A-Z])(?=([A-Za-z0-9_~+=-]{20,}))\1(?![\/.])/.test(
+      sample,
+    ) ||
+    /\b(?:Bearer|Basic)\s+(?=[A-Za-z._~+\/=-]*[0-9]|(?:[A-Za-z0-9._~+\/=-]*?[a-z][A-Z](?![a-z])){2}|[A-Za-z0-9.-]*[_~+\/=])[A-Za-z0-9._~+\/=-]{8,}/.test(
+      sample,
+    )
+  )
+}
+
 export function sanitizeRemoteHelperEnvironment(
   input: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const output: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(input)) {
-    if (!isRemoteCredentialName(key)) output[key] = value
+    if (isRemoteCredentialName(key)) continue
+    const commandValueName = key
+      .toUpperCase()
+      .replace(/^INPUT_/, '')
+      .replace(/-/g, '_')
+    if (
+      value !== undefined &&
+      !/^GIT_CONFIG_(?:COUNT|PARAMETERS|(?:KEY|VALUE)_[0-9]+)$/.test(key) &&
+      !PROXY_ENVIRONMENT_NAME.test(key) &&
+      !isRemoteRegistryEndpoint(key) &&
+      !SPECIAL_COMMAND_VALUE_NAMES.has(commandValueName) &&
+      containsCredentialValue(String(value))
+    ) {
+      continue
+    }
+    output[key] = value
   }
+  Object.assign(output, sanitizeRegistryEndpoints(output))
   output.LC_ALL = 'C'
   output.GIT_CONFIG_NOSYSTEM = '1'
   output.PYTHONNOUSERSITE = '1'
