@@ -1018,6 +1018,587 @@ const SPECIAL_COMMAND_VALUE_NAMES = new Set([
   'SONAR_SCANNER_OPTS',
   'SONAR_SCANNER_JAVA_OPTS',
 ])
+const SPECIAL_COMMAND_VALUE_LIMIT = 8192
+const SAFE_COMMAND_ARGUMENT = /^[A-Za-z0-9_.,:=\/@+~*?-]+$/
+const PIPE_SAFE_COMMAND_ARGUMENT = /^[A-Za-z0-9_.,:=\/@+~|*?-]+$/
+const PIPE_SAFE_COMMAND_NAMES = new Set([
+  'JAVA_TOOL_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  '_JAVA_OPTIONS',
+  'IBM_JAVA_OPTIONS',
+  'OPENJ9_JAVA_OPTIONS',
+])
+const COMMAND_AUTH_VALUE =
+  /(?:\b(?:Bearer|Basic|token)|authorization\s*[:=]\s*["']?(?:[a-z][a-z0-9_-]*)?|-token\s*[:=])\s*["']?$/i
+const ENCRYPT_PASSWORD_OPTION =
+  /^(?:-emp|--encrypt-master-password|-ep|--encrypt-password)$/
+const ENCRYPT_PASSWORD_WITH_VALUE =
+  /^(?:-emp|--encrypt-master-password|-ep|--encrypt-password)=./s
+const COMMAND_VALUE_OPTION =
+  /^(?:-D|--define|-f|--file|-pl|--projects|-rf|--resume-from|-l|--log-file|-t|--toolchains|-gt|--global-toolchains|-itr|--install-toolchains|-P|--activate-profiles|-b|--builder|-T|--threads|-emp|--encrypt-master-password|-ep|--encrypt-password)$/
+const JAVA_OPTION =
+  /^-(?:X(?:mx|ms|ss|mn|rs|int|comp|mixed|batch|diag|debug|future|prof|noclassgc|internalversion|check:jni|share:(?:on|off|auto|dump)|verify(?::[a-z]+)?|log(?::.*)?|loggc:.+|bootclasspath(?:\/[ap])?:.+|runjdwp:.+|dock:.+|startOnFirstThread|showSettings(?::[a-z]+)?)[0-9kKmMgGtT]*$|XX:[+-]?[A-Za-z]\w*(?:=.*)?$|(?:javaagent|agentlib|agentpath):.|verbose(?::[a-z]+)?$|[ed](?:s?a)(?::[a-z][\w$]*(?:\.[\w$]+)*(?:\.\.\.)?)?$|(?:server|client|d64|showversion)$|-(?:add-opens|add-exports|add-reads|add-modules|limit-modules|patch-module|module-path|upgrade-module-path|class-path|enable-native-access|illegal-access|enable-preview|source|release)(?:=.*)?$|(?:cp|classpath|p)$)/s
+const JAVA_PATH_OPTION =
+  /^-(?:-(?:add-opens|add-exports|add-reads|add-modules|limit-modules|patch-module|module-path|upgrade-module-path|class-path|enable-native-access|source|release)|cp|classpath|p)$/
+const SAFE_JAVA_OPTION =
+  /^-(?:X|XX:|javaagent:|agentlib:|agentpath:|verbose|ea\b|da\b|esa$|dsa$|server$|client$|d64$|showversion$|-(?:add-opens|add-exports|add-reads|add-modules|limit-modules|patch-module|module-path|upgrade-module-path|class-path|enable-native-access|illegal-access|enable-preview|source|release)\b|(?:cp|classpath|p)$)/
+const RESIDUAL_COMMAND_PROPERTY =
+  /^-D(?:(?:(?:https?|ftp)\.proxy(?:User|Password)|socksProxy(?:User|Password)|java\.net\.socks\.(?:username|password))=\S*$|[\w.-]*trust-?store-?password=changeit$)/i
+const SETTINGS_PATH_PROPERTY =
+  /^(?:maven\.(?:user\.settings|global\.settings|installation\.settings|project\.settings|settings\.security|repo\.local|home)|settings\.security|gradle\.user\.home|sbt\.(?:boot\.credentials|repository\.config|global\.base|ivy\.home|boot\.directory)|user\.home)$/i
+const SAFE_PATH_PROPERTY =
+  /^(?:javax\.net\.ssl\.trustStore|java\.io\.tmpdir|java\.security\.egd|java\.library\.path|jna\.library\.path|java\.class\.path|(?:https?|ftp)\.nonProxyHosts|socksNonProxyHosts|jna\.tmpdir|java\.util\.logging\.config\.file|log4j2?\.configurationFile|logback\.configurationFile|logging\.config|user\.dir|file\.encoding|maven\.multiModuleProjectDirectory|library\.jansi\.path|jansi\.tmpdir)$/i
+const PASSWORD_ID_PROPERTY = /(?:PASSWORD|PASSWD|SECRET)S?[._-]ID$/i
+const SONAR_CREDENTIAL_PROPERTIES = new Set([
+  'sonar.login',
+  'sonar.token',
+  'sonar.password',
+])
+const SONAR_PROJECT_PROPERTY =
+  /^(?:projectKey|moduleKey|componentKey|ruleKey|resourceKey)$/
+const SONAR_PULL_REQUEST_PROPERTIES = new Set(['sonar.pullrequest.key'])
+const CREDENTIAL_PROPERTY_QUALIFIER =
+  /^(?:PASSWORDS?|PASSWD|PASSPHRASE|SECRETS?|TOKENS?|KEYS?|APIKEY|CREDENTIALS?)$/
+const NON_CREDENTIAL_PROPERTY_SUFFIX =
+  /^(?:USER(?:NAME)?|ID|IDS|STORE|FILE|FILES|PATH|PATHS|DIR|DIRECTORY|LOCATION|URL|URI|HOST|PORT|ALIAS|TYPE|PREFERENCE|SCHEMES?|ENABLED?|DISABLED?|MODE|CLASS|PROVIDER|ALGORITHM|FORMAT|LENGTH|SIZE|BITS|TIMEOUT|TTL|HEADER|NAME|NAMES|PREFIX|SUFFIX|VERSION|ENCODING|POLICY|COUNT|CACHE|SERVICE|ENDPOINT|REGION|SCOPE|SCOPES|AUDIENCE|ISSUER|EXPIRY|EXPIRATION|ROTATION|REQUIRED|OPTIONAL|SECONDS?|SECS?|MS|MILLIS(?:ECONDS)?|MINUTES?|MINS?|HOURS?|DAYS?|AGE|CAPACITY|RATE|INTERVAL|DELAY|PERIOD|DURATION|VALIDITY|LIFETIME|WINDOW|MAX|MIN|LIMIT|THRESHOLD|BUDGET|RETRY|RETRIES|ATTEMPTS)$/
+const BUNDLE_NON_CREDENTIAL_OPTIONS = [
+  'BUILD',
+  'LOCAL',
+  'MIRROR',
+  'PATH',
+  'WITH',
+  'WITHOUT',
+  'CACHE',
+  'DISABLE',
+  'IGNORE',
+  'ONLY',
+]
+const BUNDLE_ENVIRONMENT_NAME =
+  '(?:[A-Za-z0-9]+(?:___[A-Za-z0-9]+)*__)+[A-Za-z]{2,}'
+const BUNDLE_CREDENTIAL_PROPERTY = new RegExp(
+  `^(?:INPUT_)?BUNDLE_(?!(?:${BUNDLE_NON_CREDENTIAL_OPTIONS.join('|')})__(?!${BUNDLE_ENVIRONMENT_NAME}$))\\w*__`,
+  'i',
+)
+const GIT_CONFIG_KEY_EXCEPTION = /^GIT_CONFIG_KEY_[0-9][A-Za-z0-9_]*$/
+
+function normalizeCommandValueName(name: string): string {
+  return name.toUpperCase().replace(/^INPUT_/, '').replace(/-/g, '_')
+}
+
+function isNormalizedSecretProperty(name: string): boolean {
+  const normalized = name.replace(/^AUTH0_/i, '').replace(/-/g, '_')
+  const upper = normalized.toUpperCase()
+  const camelNormalized = normalizeSecretName(normalized)
+  return (
+    (SECRET_NAME.test(upper) ||
+      SECRET_NAME.test(camelNormalized) ||
+      CONNECTION_STRING_NAME.test(upper) ||
+      CONNECTION_STRING_NAME.test(camelNormalized) ||
+      BUNDLE_CREDENTIAL_PROPERTY.test(normalized)) &&
+    !GIT_CONFIG_KEY_EXCEPTION.test(name)
+  )
+}
+
+function hasCredentialPropertyQualifier(name: string): boolean {
+  const parts = normalizeSecretName(name).split(/[._-]+/).filter(Boolean)
+  const last = parts.at(-1) ?? ''
+  const previous = parts.at(-2) ?? ''
+  return (
+    parts.slice(0, -1).some(part => CREDENTIAL_PROPERTY_QUALIFIER.test(part)) &&
+    (!NON_CREDENTIAL_PROPERTY_SUFFIX.test(last) ||
+      (/^IDS?$/.test(last) &&
+        /^(?:PASSWORDS?|PASSWD|SECRETS?)$/.test(previous)))
+  )
+}
+
+function isCredentialPropertyName(name: string): boolean {
+  if (SONAR_CREDENTIAL_PROPERTIES.has(name.toLowerCase())) return true
+  const last = name.split('.').at(-1) ?? ''
+  const parts = normalizeSecretName(last)
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map(part => part.replace(/\d+$/, ''))
+    .filter(Boolean)
+  const final = parts.at(-1)
+  if (!final) return false
+  if (/^sonar\./i.test(name)) {
+    if (final === 'SECURED') return true
+    if (
+      (SONAR_PROJECT_PROPERTY.test(last) ||
+        SONAR_PULL_REQUEST_PROPERTIES.has(name.toLowerCase())) &&
+      !hasCredentialPropertyQualifier(name)
+    ) {
+      return false
+    }
+  }
+  if (
+    isNormalizedSecretProperty(last.replace(/-/g, '_')) ||
+    hasCredentialPropertyQualifier(name) ||
+    CONNECTION_STRING_NAME.test(
+      normalizeSecretName(name).replace(/[.-]/g, '_'),
+    )
+  ) {
+    return true
+  }
+  return final === 'USERNAME' || (final === 'USER' && parts.length > 1)
+}
+
+function hasNonCredentialPropertyValue(name: string, value: string): boolean {
+  const last = name.split('.').at(-1) ?? ''
+  return (
+    /^(?:\d+[a-z]{0,2}|true|false)$/i.test(value) &&
+    !isNormalizedSecretProperty(last.replace(/-/g, '_')) &&
+    !hasCredentialPropertyQualifier(name)
+  )
+}
+
+function isCredentialProperty(name: string, value: string): boolean {
+  const last = name.split('.').at(-1) ?? ''
+  return (
+    isCredentialPropertyName(name) &&
+    (PASSWORD_ID_PROPERTY.test(normalizeSecretName(name)) ||
+      !/(?:user(?:name)?|id|store|file|path|dir|location|url|host|port|alias|type)$/i.test(
+        last,
+      )) &&
+    !hasNonCredentialPropertyValue(name, value)
+  )
+}
+
+function isInlineCredentialProperty(name: string, value: string): boolean {
+  return (
+    isCredentialProperty(name, value) &&
+    !/^(?:[\\/~]|[a-z]:[\\/]|file:)/i.test(value)
+  )
+}
+
+let scrubCommandPaths: boolean | undefined
+
+function environmentFlag(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase()
+  return (
+    normalized === '1' ||
+    normalized === 'true' ||
+    normalized === 'yes' ||
+    normalized === 'on'
+  )
+}
+
+function commandPathScrubbingEnabled(): boolean {
+  const override = process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+  scrubCommandPaths ??=
+    environmentFlag(override) ||
+    (environmentFlag(process.env.GITHUB_ACTIONS) &&
+      !/^(?:0|false|no|off)$/i.test(String(override ?? '').trim()))
+  return scrubCommandPaths
+}
+
+function tokenizeCommandArguments(value: string): string[] | null {
+  const tokens: string[] = []
+  let current = ''
+  let started = false
+  let index = 0
+  while (index < value.length) {
+    const char = value[index]
+    if (char === ' ' || char === '\t' || char === '\n' || char === '\r') {
+      if (started) {
+        tokens.push(current)
+        current = ''
+        started = false
+      }
+      index++
+      continue
+    }
+    if (char === "'" || char === '"') {
+      const end = value.indexOf(char, index + 1)
+      if (end === -1) return null
+      current += value.slice(index + 1, end)
+      started = true
+      index = end + 1
+      continue
+    }
+    current += char
+    started = true
+    index++
+  }
+  if (started) tokens.push(current)
+  return tokens
+}
+
+function normalizeCommandToken(token: string): string {
+  return token.replace(/^-J(?=-)/, '')
+}
+
+function normalizeDefineToken(token: string): string {
+  return token.replace(/^--define=/, '-D')
+}
+
+function isCommandOption(word: string): boolean {
+  return (
+    /^-D[A-Za-z_][\w.-]*=.+$/s.test(word) ||
+    /^-D[A-Za-z_]\w*(?:\.\w+)+=$/.test(word) ||
+    /^-D[A-Za-z_][A-Za-z_.]*$/.test(word) ||
+    (word.startsWith('-J-') && isCommandOption(word.slice(2))) ||
+    /^--[a-z][a-z0-9-]*(?:=.*)?$/s.test(word) ||
+    JAVA_OPTION.test(word) ||
+    /^(?:@|-[A-Za-z]{1,4}\d{0,2}$)/.test(word)
+  )
+}
+
+function nestedCommandWords(word: string): string[] | null {
+  const match = /^-D[^=]+=\s*(-.*)$/s.exec(word)
+  if (match === null) return null
+  return (tokenizeCommandArguments(match[1]!) ?? [])
+    .map(normalizeCommandToken)
+    .filter(token => !RESIDUAL_COMMAND_PROPERTY.test(token))
+}
+
+function containsCommandCredential(words: string[]): boolean {
+  return containsCredentialValue(
+    words
+      .map(word =>
+        isCommandOption(word)
+          ? `; ${word.includes('=') ? word.replace(/^[^=]*=/, '') : ''}`
+          : word,
+      )
+      .join(' '),
+  )
+}
+
+function commandOptionTakesValue(word: string): boolean {
+  return (
+    mavenSettingsPath(word) === '' ||
+    sbtPath(word) === '' ||
+    COMMAND_VALUE_OPTION.test(word) ||
+    JAVA_PATH_OPTION.test(word)
+  )
+}
+
+function mavenSettingsPath(word: string): string | null {
+  if (/^-(?:show-version|strict-checksums)$/.test(word)) return null
+  const match =
+    /^(?:--?settings|--?global-settings|--?install-settings|--?project-settings|-gs|-is|-ps|-s)(?:=(.+))?$/.exec(
+      word,
+    ) ?? /^-g?s=?(.+)$/.exec(word)
+  return match === null ? null : (match[1] ?? '')
+}
+
+function sbtPath(word: string): string | null {
+  const match = /^-{1,2}(?:ivy|sbt-dir|sbt-boot)(?:=(.+))?$/.exec(word)
+  return match === null ? null : (match[1] ?? '')
+}
+
+function hasPathValue(value: string): boolean {
+  return /[\\/]|^[@~]/.test(value)
+}
+
+function shouldRemoveCommandWord(
+  word: string,
+  previous: string | null,
+): boolean {
+  if (ENCRYPT_PASSWORD_WITH_VALUE.test(word)) return true
+  const property = /^-D([^=]+)=(.+)$/s.exec(word)
+  if (property !== null) {
+    const [, name, value] = property
+    if (
+      isInlineCredentialProperty(name!, value!) ||
+      containsCredentialValue(value!)
+    ) {
+      return true
+    }
+    if (commandPathScrubbingEnabled()) {
+      return (
+        SETTINGS_PATH_PROPERTY.test(name!) ||
+        word.includes('\\') ||
+        (!SAFE_PATH_PROPERTY.test(name!) &&
+          !(
+            /^sonar\./i.test(name!) &&
+            !isCredentialPropertyName(name!) &&
+            !/key.?store|cert|pkcs|p12|pfx|\.pem$/i.test(name!)
+          ) &&
+          hasPathValue(value!))
+      )
+    }
+    return false
+  }
+  if (containsCredentialValue(word)) return true
+  if (commandPathScrubbingEnabled()) {
+    return (
+      !SAFE_JAVA_OPTION.test(word) &&
+      !(previous !== null && JAVA_PATH_OPTION.test(previous)) &&
+      hasPathValue(word)
+    )
+  }
+  return false
+}
+
+type CommandArgument = {
+  raw: string
+  word: string
+  residual: boolean
+  remove: boolean
+}
+
+function shouldRemoveCommandArgument(
+  argument: CommandArgument,
+  previous: string | null,
+): boolean {
+  const nested = nestedCommandWords(argument.word)
+  if (nested === null) return shouldRemoveCommandWord(argument.word, previous)
+  const name = /^-D([^=]+)=/.exec(argument.word)![1]!
+  return (
+    (tokenizeCommandArguments(
+      /^-D[^=]+=\s*(-.*)$/s.exec(argument.word)![1]!,
+    ) === null &&
+      /^-D[^=]+=\s*(-.*)$/s.test(argument.word)) ||
+    isInlineCredentialProperty(
+      name,
+      argument.word.slice(name.length + 3),
+    ) ||
+    containsCommandCredential(nested) ||
+    nested.some(
+      (word, index) =>
+        shouldRemoveCommandWord(word, index > 0 ? nested[index - 1]! : null) ||
+        (index + 1 < nested.length &&
+          !isCommandOption(nested[index + 1]!) &&
+          COMMAND_AUTH_VALUE.test(word) &&
+          containsCredentialValue(`${word} ${nested[index + 1]}`)),
+    )
+  )
+}
+
+function sanitizeJvmCommandValue(name: string, value: string): string {
+  const tokens =
+    value.length > SPECIAL_COMMAND_VALUE_LIMIT
+      ? null
+      : tokenizeCommandArguments(value)
+  if (tokens === null) return ''
+  commandPathScrubbingEnabled()
+  const args: CommandArgument[] = tokens.map((raw, index) => {
+    const word =
+      index > 0 && /^(?:-D|--define)$/.test(normalizeCommandToken(tokens[index - 1]!))
+        ? `-D${raw}`
+        : normalizeDefineToken(normalizeCommandToken(raw))
+    return {
+      raw,
+      word,
+      residual: RESIDUAL_COMMAND_PROPERTY.test(word),
+      remove: false,
+    }
+  })
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index]!
+    if (argument.residual) continue
+    const previous = index > 0 ? args[index - 1]!.word : null
+    const next = args[index + 1]
+    argument.remove =
+      argument.remove ||
+      shouldRemoveCommandArgument(argument, previous) ||
+      (next !== undefined &&
+        !next.residual &&
+        !isCommandOption(next.word) &&
+        COMMAND_AUTH_VALUE.test(argument.word) &&
+        containsCredentialValue(`${argument.word} ${next.word}`))
+    if (
+      argument.remove &&
+      next !== undefined &&
+      !isCommandOption(next.word) &&
+      COMMAND_AUTH_VALUE.test(argument.word)
+    ) {
+      next.remove = true
+    }
+  }
+  for (let index = 1; index < args.length; index++) {
+    if (ENCRYPT_PASSWORD_OPTION.test(args[index - 1]!.word)) {
+      args[index]!.remove = true
+    }
+    if (
+      args[index]!.remove &&
+      !normalizeCommandToken(args[index]!.raw).startsWith('-') &&
+      commandOptionTakesValue(args[index - 1]!.word)
+    ) {
+      args[index - 1]!.remove = true
+    }
+  }
+  let remaining = args.filter(argument => !argument.remove)
+  outer: while (
+    containsCommandCredential(
+      remaining
+        .filter(argument => !argument.residual)
+        .flatMap(argument => nestedCommandWords(argument.word) ?? [argument.word]),
+    )
+  ) {
+    const candidates = remaining.filter(argument => !argument.residual)
+    for (let length = 2; length <= 4; length++) {
+      for (let start = 0; start + length <= candidates.length; start++) {
+        const group = candidates.slice(start, start + length)
+        if (
+          containsCommandCredential(
+            group.flatMap(
+              argument => nestedCommandWords(argument.word) ?? [argument.word],
+            ),
+          )
+        ) {
+          for (const argument of group) argument.remove = true
+          remaining = remaining.filter(argument => !argument.remove)
+          continue outer
+        }
+      }
+    }
+    for (const argument of candidates) argument.remove = true
+    remaining = remaining.filter(argument => !argument.remove)
+  }
+  if (remaining.length === args.length) return value
+  const safe = PIPE_SAFE_COMMAND_NAMES.has(normalizeCommandValueName(name))
+    ? PIPE_SAFE_COMMAND_ARGUMENT
+    : SAFE_COMMAND_ARGUMENT
+  return remaining.every(argument => safe.test(argument.raw))
+    ? remaining.map(argument => argument.raw).join(' ')
+    : ''
+}
+
+type GoArgument = {
+  bare: string
+  contribution: string
+  remove: boolean
+}
+
+function sanitizeGoFlags(value: string): string {
+  const tokens = value.split(/\s+/).filter(Boolean)
+  let followsX = false
+  const args: GoArgument[] = tokens.map(token => {
+    const bare = token.replace(/["']/g, '')
+    const contribution = bare.replace(/^--?[\w-]+=/, '')
+    const linker = /(?:^|[=\s])--?X[= ]?([^\s=]+)=(.*)$/.exec(bare)
+    const assignment =
+      linker ??
+      (followsX ? /^()([^\s=-][^\s=]*)=(.*)$/.exec(bare) : null)
+    followsX = /(?:^|=)--?X$/.test(bare)
+    if (assignment === null) {
+      return {
+        bare,
+        contribution,
+        remove:
+          (/(?:^|[=\s])--?X\b/.test(bare) &&
+            !/(?:^|=)--?X$/.test(bare)) ||
+          containsCredentialValue(contribution),
+      }
+    }
+    const target = assignment.at(-2) ?? ''
+    const property = target.split('/').at(-1) ?? ''
+    const assigned = assignment.at(-1) ?? ''
+    const prefix = linker === null ? '' : bare.slice(0, linker.index)
+    return {
+      bare,
+      contribution,
+      remove:
+        isCredentialProperty(property, assigned) ||
+        containsCredentialValue(assigned) ||
+        containsCredentialValue(target) ||
+        (prefix !== '' && containsCredentialValue(prefix)),
+    }
+  })
+  for (let start = 0; start < args.length; start++) {
+    for (
+      let length = 2;
+      length <= 4 && start + length <= args.length;
+      length++
+    ) {
+      const group = args.slice(start, start + length)
+      if (
+        group.some(argument => argument.remove) ||
+        group.slice(1).some(argument => argument.bare.startsWith('-'))
+      ) {
+        break
+      }
+      if (
+        containsCredentialValue(
+          group.map(argument => argument.contribution).join(' '),
+        )
+      ) {
+        for (const argument of group) argument.remove = true
+        break
+      }
+    }
+  }
+  args.forEach((argument, index) => {
+    if (!/(?:^|=)--?X$/.test(argument.bare)) return
+    const next = args[index + 1]
+    argument.remove =
+      next === undefined || next.remove || argument.remove
+    if (next !== undefined) next.remove = argument.remove
+  })
+  const quoteGroups = tokens.map(() => -1)
+  let openQuote = -1
+  let quote = ''
+  tokens.forEach((token, index) => {
+    if (openQuote === -1) {
+      const first = token[0]
+      if (
+        (first === '"' || first === "'") &&
+        !(token.length > 1 && token.endsWith(first))
+      ) {
+        openQuote = index
+        quote = first
+        quoteGroups[index] = openQuote
+      }
+      return
+    }
+    quoteGroups[index] = openQuote
+    if (token.endsWith(quote)) openQuote = -1
+  })
+  if (openQuote !== -1) {
+    args.forEach((argument, index) => {
+      if (quoteGroups[index] === openQuote) argument.remove = true
+    })
+  }
+  args.forEach((argument, index) => {
+    if (argument.remove && quoteGroups[index] !== -1) {
+      args.forEach((candidate, candidateIndex) => {
+        if (quoteGroups[candidateIndex] === quoteGroups[index]) {
+          candidate.remove = true
+        }
+      })
+    }
+  })
+  if (args.every(argument => !argument.remove)) return value
+  return tokens
+    .filter(
+      (token, index) =>
+        !args[index]!.remove &&
+        (quoteGroups[index] !== -1 || SAFE_COMMAND_ARGUMENT.test(token)),
+    )
+    .join(' ')
+}
+
+function sanitizeSpecialCommandValue(
+  name: string,
+  value: string,
+): string | undefined {
+  const normalized = normalizeCommandValueName(name)
+  if (normalized === 'GOFLAGS') {
+    return value.length > SPECIAL_COMMAND_VALUE_LIMIT
+      ? ''
+      : sanitizeGoFlags(value)
+  }
+  if (!SPECIAL_COMMAND_VALUE_NAMES.has(normalized)) return undefined
+  return sanitizeJvmCommandValue(name, value)
+}
+
+function sanitizeSpecialCommandValues(
+  input: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const rewritten: NodeJS.ProcessEnv = {}
+  for (const [name, original] of Object.entries(input)) {
+    if (original === undefined) continue
+    const value = String(original)
+    const sanitized = sanitizeSpecialCommandValue(name, value)
+    if (sanitized !== undefined && sanitized !== value) {
+      rewritten[name] = sanitized
+    }
+  }
+  return rewritten
+}
+
 const PRIVATE_KEY_VALUE = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/
 const WEBHOOK_VALUE =
   /https:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)\/|(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/|[\w.-]+\.webhook\.office\.com\/webhookb2\/)[\w\/@.~-]{16,}/i
@@ -1114,10 +1695,7 @@ export function sanitizeRemoteHelperEnvironment(
   const output: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(input)) {
     if (isRemoteCredentialName(key)) continue
-    const commandValueName = key
-      .toUpperCase()
-      .replace(/^INPUT_/, '')
-      .replace(/-/g, '_')
+    const commandValueName = normalizeCommandValueName(key)
     if (
       value !== undefined &&
       !/^GIT_CONFIG_(?:COUNT|PARAMETERS|(?:KEY|VALUE)_[0-9]+)$/.test(key) &&
@@ -1131,6 +1709,7 @@ export function sanitizeRemoteHelperEnvironment(
     output[key] = value
   }
   Object.assign(output, sanitizeRegistryEndpoints(output))
+  Object.assign(output, sanitizeSpecialCommandValues(output))
   output.LC_ALL = 'C'
   output.GIT_CONFIG_NOSYSTEM = '1'
   output.PYTHONNOUSERSITE = '1'

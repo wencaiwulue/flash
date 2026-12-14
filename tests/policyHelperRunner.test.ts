@@ -726,6 +726,93 @@ describe('policyHelper runner', () => {
     expect(sanitizeRemoteHelperEnvironment(input)).toMatchObject(input)
   })
 
+  test.each([
+    ['MAVEN_OPTS', '-Dservice.password=placeholder', ''],
+    ['GOFLAGS', '-X=main.token=placeholder', ''],
+    [
+      'JAVA_OPTS',
+      '-Xmx512m -Dfile.encoding=UTF-8 -Dservice.apiKey=placeholder',
+      '-Xmx512m -Dfile.encoding=UTF-8',
+    ],
+    [
+      'MAVEN_OPTS',
+      '-Dapp.mode=prod -Dservice.password=placeholder -Dworker.count=2',
+      '-Dapp.mode=prod -Dworker.count=2',
+    ],
+    [
+      'GRADLE_OPTS',
+      '  -Dorg.gradle.daemon=false   -Dorg.gradle.project.authToken=placeholder\t-Dapp.mode=prod  ',
+      '-Dorg.gradle.daemon=false -Dapp.mode=prod',
+    ],
+    [
+      'SBT_OPTS',
+      '-Dsbt.log.noformat=true -Dsbt.boot.credentials=placeholder -Xmx1g',
+      '-Dsbt.log.noformat=true -Xmx1g',
+    ],
+    [
+      'SONAR_SCANNER_OPTS',
+      '-Dsonar.host.url=https://sonar.example.invalid -Dsonar.token=placeholder -Dsonar.projectKey=example',
+      '-Dsonar.host.url=https://sonar.example.invalid -Dsonar.projectKey=example',
+    ],
+    [
+      'MAVEN_ARGS',
+      '-D service.password=placeholder -D app.mode=prod --batch-mode',
+      '-D app.mode=prod --batch-mode',
+    ],
+    [
+      'MAVEN_ARGS',
+      '--define=service.password=placeholder --define=app.mode=prod --batch-mode',
+      '--define=app.mode=prod --batch-mode',
+    ],
+    [
+      'input_maven_opts',
+      '-DSERVICE.PASSWORD=placeholder -Dapp.mode=prod',
+      '-Dapp.mode=prod',
+    ],
+    [
+      'maven-opts',
+      '-Dservice.password=placeholder -Dapp.mode=prod',
+      '-Dapp.mode=prod',
+    ],
+    [
+      'MAVEN_OPTS',
+      '"-Dservice.password=placeholder" -Dapp.mode=prod',
+      '-Dapp.mode=prod',
+    ],
+    [
+      'MAVEN_OPTS',
+      '-Dapp.greeting="hello world" -Dservice.password=placeholder',
+      '',
+    ],
+    [
+      'GOFLAGS',
+      '-X=main.version=1.2.3 -X=main.token=placeholder -mod=readonly',
+      '-X=main.version=1.2.3 -mod=readonly',
+    ],
+    [
+      'GOFLAGS',
+      '"-X=main.token=place holder" -mod=readonly',
+      '-mod=readonly',
+    ],
+  ])('sanitizes special command arguments in %s', (name, value, expected) => {
+    expect(sanitizeRemoteHelperEnvironment({ [name]: value })[name]).toBe(
+      expected,
+    )
+  })
+
+  test('preserves special command arguments without credentials verbatim', () => {
+    const input = {
+      JAVA_OPTS: '-Xmx512m -Dfile.encoding=UTF-8',
+      MAVEN_OPTS: '  -Dapp.greeting="hello world"\t-Xmx512m  ',
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false',
+      SBT_OPTS: '-Dsbt.log.noformat=true',
+      SONAR_SCANNER_OPTS:
+        '-Dsonar.host.url=https://sonar.example.invalid -Dsonar.projectKey=example',
+      GOFLAGS: '  -X=main.version=1.2.3\t-mod=readonly  ',
+    }
+    expect(sanitizeRemoteHelperEnvironment(input)).toMatchObject(input)
+  })
+
   test('uses the upstream safe Windows replacement environment', () => {
     const result = sanitizeRemoteHelperEnvironment(
       { Path: 'placeholder', PSMODULEPATH: 'placeholder' },
