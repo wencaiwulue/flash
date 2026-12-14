@@ -39,10 +39,11 @@ import React from 'react'
 import { getOauthConfig } from './constants/oauth.js'
 import { getRemoteSessionUrl } from './constants/product.js'
 import { getSystemContext, getUserContext } from './context.js'
-import { init, initializeTelemetryAfterTrust } from './entrypoints/init.js'
+import { initializeTelemetryAfterTrust } from './entrypoints/init.js'
 import { addToHistory } from './history.js'
 import type { Root } from './ink.js'
 import { extractParentManagedSettingsFlags } from './mainManagedSettings.js'
+import { runMainPreActionInitialization } from './mainPolicyHelper.js'
 import { launchRepl } from './replLauncher.js'
 import {
   hasGrowthBookEnvOverride,
@@ -1306,7 +1307,7 @@ async function run(): Promise<CommanderCommand> {
 
   // Use preAction hook to run initialization only when executing a command,
   // not when displaying help. This avoids the need for env variable signaling.
-  program.hook('preAction', async thisCommand => {
+  program.hook('preAction', async (thisCommand, actionCommand) => {
     profileCheckpoint('preAction_start')
     // Await async subprocess loads started at module evaluation (lines 12-20).
     // Nearly free — subprocesses complete during the ~135ms of imports above.
@@ -1318,7 +1319,7 @@ async function run(): Promise<CommanderCommand> {
       ensureKeychainPrefetchCompleted(),
     ])
     profileCheckpoint('preAction_after_mdm')
-    await init()
+    await runMainPreActionInitialization(actionCommand.name())
     profileCheckpoint('preAction_after_init')
 
     // process.title on Windows sets the console title directly; on POSIX,

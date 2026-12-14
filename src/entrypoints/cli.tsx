@@ -132,6 +132,10 @@ async function main(): Promise<void> {
   // workers are lean. If a worker kind needs configs/auth (assistant will),
   // it calls them inside its run() fn.
   if (feature('DAEMON') && args[0] === '--daemon-worker') {
+    const { runStartupPolicyHelperPass } = await import(
+      '../mainPolicyHelper.js'
+    )
+    await runStartupPolicyHelperPass(true)
     const { runDaemonWorker } = await import('../daemon/workerRegistry.js')
     await runDaemonWorker(args[1])
     return
@@ -152,6 +156,10 @@ async function main(): Promise<void> {
     profileCheckpoint('cli_bridge_path')
     const { enableConfigs } = await import('../utils/config.js')
     enableConfigs()
+    const { runStartupPolicyHelperPass } = await import(
+      '../mainPolicyHelper.js'
+    )
+    await runStartupPolicyHelperPass(true)
 
     const { getBridgeDisabledReason, checkBridgeMinVersion } = await import(
       '../bridge/bridgeEnabled.js'
@@ -199,6 +207,13 @@ async function main(): Promise<void> {
     enableConfigs()
     const { initSinks } = await import('../utils/sinks.js')
     initSinks()
+    const {
+      runStartupPolicyHelperPass,
+      shouldRunPolicyHelperForArgv,
+    } = await import('../mainPolicyHelper.js')
+    if (shouldRunPolicyHelperForArgv(args)) {
+      await runStartupPolicyHelperPass(true)
+    }
     const { daemonMain } = await import('../daemon/main.js')
     await daemonMain(args.slice(1))
     return
@@ -218,6 +233,12 @@ async function main(): Promise<void> {
     profileCheckpoint('cli_bg_path')
     const { enableConfigs } = await import('../utils/config.js')
     enableConfigs()
+    if (hasBackgroundFlag(args)) {
+      const { runStartupPolicyHelperPass } = await import(
+        '../mainPolicyHelper.js'
+      )
+      await runStartupPolicyHelperPass(true)
+    }
     const bg = await import('../cli/bg.js')
     switch (args[0]) {
       case 'ps':
@@ -309,10 +330,10 @@ async function main(): Promise<void> {
     profileCheckpoint('cli_tmux_worktree_fast_path')
     const { enableConfigs } = await import('../utils/config.js')
     enableConfigs()
-    const { ensureMdmSettingsLoaded } = await import(
-      '../utils/settings/mdm/settings.js'
+    const { runStartupPolicyHelperPass } = await import(
+      '../mainPolicyHelper.js'
     )
-    await ensureMdmSettingsLoaded()
+    await runStartupPolicyHelperPass(true)
     const { isWorktreeModeEnabled } = await import(
       '../utils/worktreeModeEnabled.js'
     )

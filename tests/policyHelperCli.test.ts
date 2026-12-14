@@ -1,0 +1,546 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const events: string[] = []
+const runPass = mock(
+  async (options: {
+    document: { source: string }
+    startsSession?: boolean
+  }) => {
+    events.push(`helper:${options.startsSession}`)
+  },
+)
+const init = mock(async () => {
+  events.push('init')
+})
+const actualMdm = await import('../src/utils/settings/mdm/settings.ts')
+const ensureMdmSettingsLoaded = mock(async () => {
+  events.push('mdm')
+})
+
+mock.module('../src/entrypoints/init.js', () => ({ init }))
+mock.module('../src/utils/settings/policyHelperRuntime.js', () => ({
+  runPolicyHelperPass: runPass,
+}))
+mock.module('../src/utils/settings/mdm/settings.js', () => ({
+  ...actualMdm,
+  ensureMdmSettingsLoaded,
+}))
+
+const {
+  runMainPreActionInitialization,
+  shouldRunPolicyHelperForArgv,
+} = await import('../src/mainPolicyHelper.ts')
+const {
+  getStartupPolicyHelperDocument,
+} = await import('../src/utils/settings/policyHelperSources.ts')
+const {
+  getFileManagedSettingsForPolicyHelper,
+  setFileManagedSettingsLoader,
+} = await import('../src/utils/settings/managedSettingsRuntime.ts')
+const {
+  resetSyncCache,
+  setEligibility,
+  setSessionCache,
+} = await import('../src/services/remoteManagedSettings/syncCacheState.ts')
+const { getPlatform } = await import('../src/utils/platform.ts')
+
+const EMPTY_MDM = { settings: {}, errors: [] }
+
+beforeEach(() => {
+  events.length = 0
+  runPass.mockClear()
+  runPass.mockImplementation(async options => {
+    events.push(`helper:${options.startsSession}`)
+  })
+  init.mockClear()
+  ensureMdmSettingsLoaded.mockClear()
+  resetSyncCache()
+  actualMdm.setMdmSettingsCache(EMPTY_MDM, EMPTY_MDM)
+  setFileManagedSettingsLoader(() => ({
+    settings: { policyHelper: { path: '/opt/helper' } },
+    errors: [],
+  }))
+})
+
+afterEach(() => {
+  resetSyncCache()
+  actualMdm.setMdmSettingsCache(EMPTY_MDM, EMPTY_MDM)
+})
+
+describe('CLI policy helper startup', () => {
+  test('runs after MDM setup and before init', async () => {
+    await runMainPreActionInitialization()
+
+    expect(events).toEqual(['mdm', 'helper:true', 'init'])
+    expect(runPass.mock.calls[0]?.[0].document).toMatchObject({
+      source: 'file',
+      settings: { policyHelper: { path: '/opt/helper' } },
+      verified: true,
+      approved: true,
+    })
+  })
+
+  test('propagates startup refusal before init', async () => {
+    runPass.mockRejectedValueOnce(
+      new Error('policyHelper failed: timed out after 1000ms'),
+    )
+
+    await expect(runMainPreActionInitialization()).rejects.toThrow(
+      'timed out after 1000ms',
+    )
+    expect(init).not.toHaveBeenCalled()
+  })
+
+  test('does not run helper for version or status-only commands', async () => {
+    for (const argv of [
+      ['--version'],
+      ['-v'],
+      ['-V'],
+      ['daemon'],
+      ['daemon', 'status'],
+      ['daemon', 'ps'],
+      ['daemon', 'logs'],
+      ['daemon', 'kill'],
+      ['auth', 'status'],
+    ]) {
+      expect(shouldRunPolicyHelperForArgv(argv)).toBe(false)
+    }
+    expect(shouldRunPolicyHelperForArgv(['--bg', 'echo', 'ok'])).toBe(true)
+    expect(shouldRunPolicyHelperForArgv(['--worktree'])).toBe(true)
+    expect(shouldRunPolicyHelperForArgv(['ssh', 'host'])).toBe(true)
+
+    await runMainPreActionInitialization('status')
+    expect(runPass).not.toHaveBeenCalled()
+    expect(init).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(['install', 'update', 'upgrade'])(
+    'runs %s without treating remote refusal as a session refusal',
+    async commandName => {
+      await runMainPreActionInitialization(commandName)
+
+      expect(runPass.mock.calls[0]?.[0].startsSession).toBe(false)
+      expect(init).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
+describe('startup policy helper sources', () => {
+  test('selects remote policy before local sources without marking it verified', async () => {
+    setEligibility(true)
+    setSessionCache({
+      policyHelpers: {
+        default: { defaultSettings: { disableAllHooks: true } },
+      },
+    })
+    actualMdm.setMdmSettingsCache(
+      { settings: { policyHelper: { path: '/opt/mdm' } }, errors: [] },
+      EMPTY_MDM,
+    )
+
+    await expect(getStartupPolicyHelperDocument()).resolves.toEqual({
+      source: 'remote',
+      settings: {
+        policyHelpers: {
+          default: { defaultSettings: { disableAllHooks: true } },
+        },
+      },
+      verified: false,
+      approved: false,
+    })
+  })
+
+  test('ignores behavior-only remote keys and selects admin MDM policy', async () => {
+    setEligibility(true)
+    setSessionCache({ managedSourcesBehavior: 'merge' })
+    actualMdm.setMdmSettingsCache(
+      { settings: { policyHelper: { path: '/opt/mdm' } }, errors: [] },
+      EMPTY_MDM,
+    )
+
+    await expect(getStartupPolicyHelperDocument()).resolves.toEqual({
+      source: getPlatform() === 'macos' ? 'plist' : 'hklm',
+      settings: { policyHelper: { path: '/opt/mdm' } },
+      verified: true,
+      approved: true,
+    })
+  })
+
+  test('adapts the registered file loader without dropping diagnostics', async () => {
+    const loaded = {
+      settings: null,
+      errors: [{ path: 'policyHelper' as const, message: 'invalid helper' }],
+    }
+    setFileManagedSettingsLoader(() => loaded)
+
+    expect(getFileManagedSettingsForPolicyHelper()).toBe(loaded)
+    await expect(getStartupPolicyHelperDocument()).resolves.toBeNull()
+  })
+
+  test('does not execute HKCU policy helpers', async () => {
+    setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
+    actualMdm.setMdmSettingsCache(EMPTY_MDM, {
+      settings: { policyHelper: { path: 'C:/user-helper.exe' } },
+      errors: [],
+    })
+
+    await expect(getStartupPolicyHelperDocument()).resolves.toBeNull()
+  })
+})
+
+const repoRoot = join(import.meta.dir, '..')
+
+type CliDoubleOptions = {
+  feature: string
+  args: string[]
+  setup: string
+  completionEvent?: string
+}
+
+async function runCliWithPolicyHelperDouble({
+  feature,
+  args,
+  setup,
+  completionEvent,
+}: CliDoubleOptions): Promise<{ events: string[]; stdout: string }> {
+  const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-double-'))
+  const script = `
+import { mock } from 'bun:test'
+const root = ${JSON.stringify(repoRoot)}
+const events = []
+const actualMdm = await import(root + '/src/utils/settings/mdm/settings.ts')
+mock.module(root + '/src/utils/settings/mdm/settings.js', () => ({
+  ...actualMdm,
+  ensureMdmSettingsLoaded: async () => { events.push('mdm') },
+}))
+mock.module(root + '/src/utils/settings/mdm/rawRead.js', () => ({
+  startMdmRawRead: () => {},
+}))
+mock.module(root + '/src/utils/secureStorage/keychainPrefetch.js', () => ({
+  startKeychainPrefetch: () => {},
+  ensureKeychainPrefetchCompleted: async () => { events.push('keychain') },
+}))
+mock.module(root + '/src/entrypoints/init.js', () => ({
+  init: async () => { events.push('init') },
+  initializeTelemetryAfterTrust: () => {},
+}))
+mock.module(root + '/src/utils/settings/policyHelperRuntime.js', () => ({
+  runPolicyHelperPass: async options => {
+    events.push('helper:' + options.startsSession)
+  },
+}))
+mock.module(root + '/src/utils/settings/policyHelperSources.js', () => ({
+  getStartupPolicyHelperDocument: async () => ({
+    source: 'file',
+    settings: { policyHelper: { path: '/opt/helper' } },
+    verified: true,
+    approved: true,
+  }),
+}))
+const actualConfig = await import(root + '/src/utils/config.ts')
+mock.module(root + '/src/utils/config.js', () => ({
+  ...actualConfig,
+  enableConfigs: () => {},
+}))
+process.argv = [process.execPath, root + '/src/entrypoints/cli.tsx', ...process.argv.slice(1)]
+${setup}
+await import(root + '/src/entrypoints/cli.tsx')
+const completionEvent = ${JSON.stringify(completionEvent ?? null)}
+if (completionEvent !== null) {
+  const deadline = Date.now() + 5000
+  while (!events.includes(completionEvent) && Date.now() < deadline) {
+    await Bun.sleep(5)
+  }
+  if (!events.includes(completionEvent)) {
+    throw new Error('Timed out waiting for ' + completionEvent + ': ' + JSON.stringify(events))
+  }
+}
+console.log('__POLICY_EVENTS__' + JSON.stringify(events))
+`
+  try {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, `--feature=${feature}`, '-e', script, '--', ...args],
+      cwd: repoRoot,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: root,
+        CLAUDE_CONFIG_DIR: join(root, '.claude'),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        ANTHROPIC_API_KEY: 'offline-test-placeholder',
+        NODE_ENV: 'test',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const stdout = result.stdout.toString()
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `CLI double exited ${result.exitCode}\nstdout: ${stdout}\nstderr: ${result.stderr.toString()}`,
+      )
+    }
+    const marker = stdout
+      .split('\n')
+      .find(line => line.startsWith('__POLICY_EVENTS__'))
+    if (!marker) throw new Error(`Missing event marker in stdout: ${stdout}`)
+    return { events: JSON.parse(marker.slice('__POLICY_EVENTS__'.length)), stdout }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+const bgDouble = `
+mock.module(root + '/src/cli/bg.js', () => ({
+  psHandler: async () => { events.push('ps') },
+  logsHandler: async () => { events.push('logs') },
+  attachHandler: async () => { events.push('attach') },
+  killHandler: async () => { events.push('kill') },
+  handleBgFlag: async () => { events.push('bg') },
+}))
+`
+
+const mainAsyncDoubles = `
+const actualRemoteSettings = await import(root + '/src/services/remoteManagedSettings/index.ts')
+mock.module(root + '/src/services/remoteManagedSettings/index.js', () => ({
+  ...actualRemoteSettings,
+  loadRemoteManagedSettings: async () => {},
+  refreshRemoteManagedSettings: async () => {},
+}))
+const actualPolicyLimits = await import(root + '/src/services/policyLimits/index.ts')
+mock.module(root + '/src/services/policyLimits/index.js', () => ({
+  ...actualPolicyLimits,
+  loadPolicyLimits: async () => {},
+  refreshPolicyLimits: async () => {},
+}))
+`
+
+describe('CLI session-creation fast paths', () => {
+  test('runs before creating a background session but not for ps', async () => {
+    const bg = await runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS',
+      args: ['--bg', 'echo', 'ok'],
+      setup: bgDouble,
+      completionEvent: 'bg',
+    })
+    expect(bg.events).toEqual(['mdm', 'helper:true', 'bg'])
+
+    const ps = await runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS',
+      args: ['ps'],
+      setup: bgDouble,
+      completionEvent: 'ps',
+    })
+    expect(ps.events).toEqual(['ps'])
+  })
+
+  test('runs before tmux worktree side effects', async () => {
+    const result = await runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS',
+      args: ['--worktree', '--tmux'],
+      completionEvent: 'worktree',
+      setup: `
+mock.module(root + '/src/utils/worktree.js', () => ({
+  execIntoTmuxWorktree: async () => {
+    events.push('worktree')
+    return { handled: true }
+  },
+}))
+`,
+    })
+    expect(result.events).toEqual(['mdm', 'helper:true', 'worktree'])
+  })
+
+  test('runs before a daemon worker starts its server', async () => {
+    const result = await runCliWithPolicyHelperDouble({
+      feature: 'DAEMON',
+      args: ['--daemon-worker', 'remote-control'],
+      completionEvent: 'worker:remote-control',
+      setup: `
+mock.module(root + '/src/daemon/workerRegistry.js', () => ({
+  runDaemonWorker: async kind => { events.push('worker:' + kind) },
+}))
+`,
+    })
+    expect(result.events).toEqual([
+      'mdm',
+      'helper:true',
+      'worker:remote-control',
+    ])
+  })
+
+  test('runs before daemon run but not daemon status', async () => {
+    const setup = `
+mock.module(root + '/src/daemon/main.js', () => ({
+  daemonMain: async args => { events.push('daemon:' + args.join(',')) },
+}))
+`
+    const run = await runCliWithPolicyHelperDouble({
+      feature: 'DAEMON',
+      args: ['daemon', 'run', 'remote-control'],
+      completionEvent: 'daemon:run,remote-control',
+      setup,
+    })
+    expect(run.events).toEqual([
+      'mdm',
+      'helper:true',
+      'daemon:run,remote-control',
+    ])
+
+    const status = await runCliWithPolicyHelperDouble({
+      feature: 'DAEMON',
+      args: ['daemon', 'status'],
+      completionEvent: 'daemon:status',
+      setup,
+    })
+    expect(status.events).toEqual(['daemon:status'])
+  })
+
+  test('runs before remote-control creates its bridge session', async () => {
+    const result = await runCliWithPolicyHelperDouble({
+      feature: 'BRIDGE_MODE',
+      args: ['remote-control'],
+      completionEvent: 'bridge',
+      setup: `
+mock.module(root + '/src/bridge/bridgeEnabled.js', () => ({
+  getBridgeDisabledReason: async () => null,
+  checkBridgeMinVersion: () => null,
+}))
+mock.module(root + '/src/bridge/types.js', () => ({
+  BRIDGE_LOGIN_ERROR: 'offline login required',
+}))
+mock.module(root + '/src/bridge/bridgeMain.js', () => ({
+  bridgeMain: async () => { events.push('bridge') },
+}))
+mock.module(root + '/src/utils/auth.js', () => ({
+  getClaudeAIOAuthTokens: () => ({ accessToken: 'offline-test-token' }),
+}))
+mock.module(root + '/src/services/policyLimits/index.js', () => ({
+  waitForPolicyLimitsToLoad: async () => {},
+  isPolicyAllowed: () => true,
+}))
+const actualProcess = await import(root + '/src/utils/process.ts')
+mock.module(root + '/src/utils/process.js', () => ({
+  ...actualProcess,
+  exitWithError: message => { throw new Error(message) },
+}))
+`,
+    })
+    expect(result.events).toEqual(['mdm', 'helper:true', 'bridge'])
+  })
+
+  test('uses the Commander action command for install and status helper policy', async () => {
+    const install = await runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS',
+      args: ['install'],
+      completionEvent: 'install',
+      setup: mainAsyncDoubles + `
+mock.module(root + '/src/cli/handlers/util.js', () => ({
+  installHandler: async () => { events.push('install') },
+}))
+`,
+    })
+    expect(install.events).toEqual([
+      'mdm',
+      'keychain',
+      'mdm',
+      'helper:false',
+      'init',
+      'install',
+    ])
+
+    const status = await runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS',
+      args: ['--managed-settings', '{}', 'auth', 'status'],
+      completionEvent: 'auth-status',
+      setup: mainAsyncDoubles + `
+mock.module(root + '/src/cli/handlers/auth.js', () => ({
+  authStatus: () => { events.push('auth-status') },
+}))
+`,
+    })
+    expect(status.events).toEqual([
+      'mdm',
+      'keychain',
+      'init',
+      'auth-status',
+    ])
+  })
+
+  test('keeps version import-free of the policy helper', async () => {
+    const result = await runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS',
+      args: ['--version'],
+      setup: '',
+    })
+    expect(result.events).toEqual([])
+    expect(result.stdout).toMatch(/\(flash\)/)
+  })
+})
+
+test('real file-source helper finishes and publishes policy before BG dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-real-'))
+  const marker = join(root, 'helper-ran')
+  const helper = join(root, 'helper.sh')
+  await writeFile(
+    helper,
+    `#!/bin/sh\nprintf ran > ${JSON.stringify(marker)}\nprintf '%s' '{"managedSettings":{"disableAllHooks":true}}'\n`,
+    { mode: 0o755 },
+  )
+
+  const script = `
+import { mock } from 'bun:test'
+const root = ${JSON.stringify(repoRoot)}
+const events = []
+const actualMdm = await import(root + '/src/utils/settings/mdm/settings.ts')
+mock.module(root + '/src/utils/settings/mdm/settings.js', () => ({
+  ...actualMdm,
+  ensureMdmSettingsLoaded: async () => {},
+}))
+const actualConfig = await import(root + '/src/utils/config.ts')
+mock.module(root + '/src/utils/config.js', () => ({
+  ...actualConfig,
+  enableConfigs: () => {},
+}))
+mock.module(root + '/src/cli/bg.js', () => ({
+  handleBgFlag: async () => {
+    const { composePolicySettings } = await import(root + '/src/utils/settings/managedSettingsRuntime.ts')
+    events.push('bg:' + composePolicySettings().settings?.disableAllHooks)
+  },
+}))
+await import(root + '/src/mainManagedSettings.ts')
+const managedSettingsRuntime = await import(root + '/src/utils/settings/managedSettingsRuntime.ts')
+managedSettingsRuntime.setFileManagedSettingsLoader(() => ({
+  settings: { policyHelper: { path: ${JSON.stringify(helper)}, timeoutMs: 2000 } },
+  errors: [],
+}))
+process.argv = [process.execPath, root + '/src/entrypoints/cli.tsx', '--bg']
+await import(root + '/src/entrypoints/cli.tsx')
+const deadline = Date.now() + 5000
+while (events.length === 0 && Date.now() < deadline) await Bun.sleep(5)
+console.log('__POLICY_EVENTS__' + JSON.stringify(events))
+`
+  try {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, '--feature=BG_SESSIONS', '-e', script],
+      cwd: repoRoot,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: root,
+        CLAUDE_CONFIG_DIR: join(root, '.claude'),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        ANTHROPIC_API_KEY: 'offline-test-placeholder',
+        NODE_ENV: 'test',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    expect(result.stderr.toString()).toBe('')
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout.toString()).toContain('__POLICY_EVENTS__["bg:true"]')
+    expect(await readFile(marker, 'utf8')).toBe('ran')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

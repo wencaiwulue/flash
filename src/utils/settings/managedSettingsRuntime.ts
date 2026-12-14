@@ -151,6 +151,13 @@ function getFileManagedSettings(): {
   return fileManagedSettingsLoader()
 }
 
+export function getFileManagedSettingsForPolicyHelper(): {
+  settings: SettingsJson | null
+  errors: ValidationError[]
+} {
+  return getFileManagedSettings()
+}
+
 let fileManagedSettingsLoader:
   | (() => { settings: SettingsJson | null; errors: ValidationError[] })
   | undefined
