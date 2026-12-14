@@ -80,9 +80,16 @@ export function validatePolicyHelperPath(
   }
   const api = windows ? path.win32 : path.posix
   if (!api.isAbsolute(value)) return 'path must be absolute'
+  if (!windows && value.length > 1 && value.endsWith('/')) {
+    return 'path must be in normalized form'
+  }
   if (api.normalize(value) !== value) return 'path must be in normalized form'
   if (windows) {
-    if (value.startsWith('\\\\?\\') || /^[A-Za-z]:[^\\/]/.test(value)) {
+    if (
+      value.startsWith('\\\\?\\') ||
+      /^[A-Za-z]:[^\\/]/.test(value) ||
+      /^[\\/][^\\/]/.test(value)
+    ) {
       return 'path must be drive-qualified and normalized'
     }
     const suffix = fromPerOs ? /\.(exe|ps1)$/i : /\.exe$/i
@@ -123,11 +130,30 @@ export function parseSingularPolicyHelper(input: unknown): {
   config: HelperConfig | null
   diagnostics: HelperDiagnostic[]
 } {
+  const ignoredDiagnostics: HelperDiagnostic[] = []
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    for (const key of [
+      'script',
+      'outputBehavior',
+      'onFailure',
+      'retries',
+      'defaultSettings',
+    ]) {
+      if (key in input) {
+        ignoredDiagnostics.push({
+          path: `policyHelper.${key}`,
+          message: `${key} is not supported on policyHelper; ignoring it`,
+          severity: 'warning',
+        })
+      }
+    }
+  }
   const parsed = singularSchema.safeParse(input)
   if (!parsed.success) {
     return {
       config: null,
       diagnostics: [
+        ...ignoredDiagnostics,
         {
           path: 'policyHelper',
           message: parsed.error.issues[0]?.message ?? 'invalid policyHelper',
@@ -142,10 +168,13 @@ export function parseSingularPolicyHelper(input: unknown): {
   if (pathError) {
     return {
       config: null,
-      diagnostics: [{ path: 'policyHelper.path', message: pathError }],
+      diagnostics: [
+        ...ignoredDiagnostics,
+        { path: 'policyHelper.path', message: pathError },
+      ],
     }
   }
-  return { config: { ...parsed.data }, diagnostics: [] }
+  return { config: { ...parsed.data }, diagnostics: ignoredDiagnostics }
 }
 
 const entrySchema = z
@@ -215,17 +244,14 @@ function parseStaticPayload(
     return { error: `${sourceField} must be a managed-settings object` }
   }
   const clone = structuredClone(input) as Record<string, unknown>
-  for (const key of [
-    'policyHelper',
-    'policyHelpers',
-    'managedSettings',
-    'claudeMd',
-    'appendSystemPrompt',
-  ]) {
+  for (const key of ['policyHelper', 'policyHelpers']) {
     delete clone[key]
   }
   for (const key of [
     'path',
+    'managedSettings',
+    'claudeMd',
+    'appendSystemPrompt',
     'script',
     'interpreter',
     'outputBehavior',
@@ -263,12 +289,13 @@ export function parsePolicyHelpers(input: unknown): PolicyHelpersDocument {
   const raw = input as Record<string, unknown>
   for (const key of POLICY_HELPER_OS_KEYS) {
     const value = raw[key]
-    if (
-      value === undefined ||
-      value === null ||
-      typeof value !== 'object' ||
-      Array.isArray(value)
-    ) {
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'object' || Array.isArray(value)) {
+      result.diagnostics.push({
+        path: `policyHelpers.${key}`,
+        message: 'expected an OS entry object',
+        startupFatal: true,
+      })
       continue
     }
     const rawEntry = value as Record<string, unknown>
@@ -338,6 +365,21 @@ export function parsePolicyHelpers(input: unknown): PolicyHelpersDocument {
         continue
       }
     }
+    const expectedInterpreter = key === 'windows' ? 'pwsh' : 'sh'
+    if (
+      parsed.data.interpreter !== undefined &&
+      parsed.data.interpreter !== expectedInterpreter
+    ) {
+      result.diagnostics.push({
+        path: `policyHelpers.${key}.interpreter`,
+        message: `interpreter must be ${expectedInterpreter} on ${key}`,
+        startupFatal: true,
+      })
+      if (staticResult && !('error' in staticResult)) {
+        result.entries[key] = { defaultSettings: staticResult }
+      }
+      continue
+    }
     if (
       key === 'windows' &&
       parsed.data.script &&
@@ -348,6 +390,9 @@ export function parsePolicyHelpers(input: unknown): PolicyHelpersDocument {
         message: 'script must be ASCII-only on Windows',
         startupFatal: true,
       })
+      if (staticResult && !('error' in staticResult)) {
+        result.entries[key] = { defaultSettings: staticResult }
+      }
       continue
     }
     const { defaultSettings: _rawPayload, ...config } = parsed.data
