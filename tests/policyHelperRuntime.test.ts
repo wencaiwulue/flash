@@ -108,6 +108,21 @@ function deferred<T>(): {
   return { promise, resolve }
 }
 
+function manualRefreshTick(): () => void | Promise<void> {
+  let tick: (() => void | Promise<void>) | undefined
+  const timer = { unref: mock(() => {}) } as unknown as ReturnType<typeof setInterval>
+  globalThis.setInterval = ((callback: () => void | Promise<void>) => {
+    tick = callback
+    return timer
+  }) as unknown as typeof setInterval
+  return () => tick!()
+}
+
+async function flushUnhandledRejections(): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
+
 describe('policy helper synchronous snapshots', () => {
   test('publishes replace output without parent merge or remote org pinning', async () => {
     remoteSettings = { forceLoginOrgUUID: 'remote-org', model: 42 }
@@ -392,6 +407,78 @@ describe('policy helper refresh', () => {
 })
 
 describe('policy helper diagnostics', () => {
+  test('refuses a singular helper when plural startup-fatal config has no static fallback', async () => {
+    await withOwner({}, undefined, async () => {
+      let runs = 0
+      const execution = runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: { linux: 42 },
+          policyHelper: { path: '/opt/singular' },
+        } as unknown as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          runs++
+          return {
+            attempts: 1,
+            output: { managedSettings: { cleanupPeriodDays: 99 } },
+          }
+        }),
+        schedule: false,
+      })
+
+      await expect(execution).rejects.toEqual(expect.objectContaining({
+        name: 'PolicyHelperRefusalError',
+        code: 'startup_fatal',
+        message: 'expected an OS entry object',
+      }))
+      expect(runs).toBe(0)
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+      expect(composePolicySettings().settings).toBeNull()
+      expect(getPolicyHelperDiagnostics()).toEqual({
+        state: 'refuse_pending',
+        applied: 'none',
+        entry: {
+          key: 'policyHelper',
+          path: '/opt/singular',
+          script: undefined,
+        },
+        warnings: [{
+          path: 'policyHelpers.linux',
+          message: 'expected an OS entry object',
+          startupFatal: true,
+        }],
+      })
+    })
+  })
+
+  test('preserves the static fallback exception for startup-fatal helper selections', async () => {
+    await withOwner({}, undefined, async () => {
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: {
+            macos: 42,
+            linux: {
+              path: '/opt/helper',
+              defaultSettings: { cleanupPeriodDays: 30 },
+            },
+          },
+        } as unknown as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          error: { code: 'exit_nonzero', message: 'failed' },
+        })),
+        schedule: false,
+      })
+
+      expect(getPolicyHelperSnapshot()).toMatchObject({
+        serving: 'default',
+        output: { managedSettings: { cleanupPeriodDays: 30 } },
+        lastFailure: { code: 'exit_nonzero', message: 'failed' },
+      })
+    })
+  })
+
   test('rejects local startup-fatal invalid selection and clears diagnostics on null selection', async () => {
     await withOwner({}, undefined, async () => {
       let runs = 0
@@ -487,6 +574,191 @@ describe('policy helper diagnostics', () => {
         applied: 'none',
       })
     })
+  })
+})
+
+describe('policy helper immutable snapshots', () => {
+  test('clones source settings, helper output, and static fallback at publication', async () => {
+    const settings = {
+      policyHelpers: {
+        linux: {
+          path: '/opt/helper',
+          outputBehavior: 'merge',
+          defaultSettings: { cleanupPeriodDays: 30 },
+        },
+      },
+      permissions: { deny: ['Base'] },
+    }
+    const sourceDocument = document('file', settings as SettingsJson)
+    const output = {
+      managedSettings: { permissions: { deny: ['Helper'] } },
+    }
+    await withOwner({}, undefined, async () => {
+      await runPolicyHelperPass({
+        document: sourceDocument,
+        platform: 'linux',
+        runner: fakeRunner(() => ({ attempts: 1, output })),
+        schedule: false,
+      })
+
+      settings.policyHelpers.linux.path = '/opt/tampered'
+      settings.policyHelpers.linux.defaultSettings.cleanupPeriodDays = 99
+      settings.permissions.deny.push('LateBase')
+      output.managedSettings.permissions.deny.push('LateHelper')
+
+      expect(composePolicySettings().settings).toEqual({
+        permissions: { deny: ['Helper', 'Base'] },
+      })
+      expect(getPolicyHelperSnapshot()).toMatchObject({
+        config: { path: '/opt/helper' },
+        baseSettings: { permissions: { deny: ['Base'] } },
+        output: { managedSettings: { permissions: { deny: ['Helper'] } } },
+        fallback: { settings: { cleanupPeriodDays: 30 } },
+      })
+    })
+  })
+
+  test('deep-freezes published config, settings, output, fallback, and warnings', async () => {
+    await withOwner({}, undefined, async () => {
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: {
+            macos: 42,
+            linux: {
+              path: '/opt/helper',
+              outputBehavior: 'merge',
+              defaultSettings: { cleanupPeriodDays: 30 },
+            },
+          },
+          permissions: { deny: ['Base'] },
+        } as unknown as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          output: { managedSettings: { permissions: { deny: ['Helper'] } } },
+        })),
+        schedule: false,
+      })
+
+      const snapshot = getPolicyHelperSnapshot()!
+      expect(Object.isFrozen(snapshot)).toBe(true)
+      expect(Object.isFrozen(snapshot.config)).toBe(true)
+      expect(Object.isFrozen(snapshot.baseSettings.permissions)).toBe(true)
+      expect(Object.isFrozen(snapshot.output.managedSettings)).toBe(true)
+      expect(Object.isFrozen(snapshot.fallback)).toBe(true)
+      expect(Object.isFrozen(snapshot.warnings)).toBe(true)
+      expect(Object.isFrozen(snapshot.warnings[0])).toBe(true)
+
+      expect(() => {
+        snapshot.config!.path = '/opt/tampered'
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.baseSettings.permissions as { deny: string[] }).deny.push('LateBase')
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.output.managedSettings!.permissions as { deny: string[] }).deny.push('LateHelper')
+      }).toThrow(TypeError)
+      expect(() => {
+        snapshot.fallback!.settings.cleanupPeriodDays = 99
+      }).toThrow(TypeError)
+      expect(() => {
+        snapshot.warnings[0]!.message = 'tampered warning'
+      }).toThrow(TypeError)
+
+      expect(composePolicySettings()).toEqual({
+        settings: { permissions: { deny: ['Helper', 'Base'] } },
+        errors: [{
+          path: 'policyHelpers.macos',
+          message: 'expected an OS entry object',
+          startupFatal: true,
+        }],
+      })
+    })
+  })
+
+  test('refresh uses the frozen publication config and base settings', async () => {
+    const settings = {
+      policyHelpers: {
+        linux: { path: '/opt/helper', outputBehavior: 'merge' },
+      },
+      permissions: { deny: ['Base'] },
+    }
+    const sourceDocument = document('file', settings as SettingsJson)
+    const configs: unknown[] = []
+    await withOwner({}, undefined, async () => {
+      let calls = 0
+      await runPolicyHelperPass({
+        document: sourceDocument,
+        platform: 'linux',
+        runner: async config => {
+          configs.push(config)
+          calls++
+          return {
+            attempts: 1,
+            output: {
+              managedSettings: {
+                permissions: { deny: [calls === 1 ? 'Initial' : 'Refresh'] },
+              },
+            },
+          }
+        },
+        schedule: false,
+      })
+      const publishedConfig = getPolicyHelperSnapshot()!.config
+
+      settings.policyHelpers.linux.path = '/opt/tampered'
+      settings.permissions.deny.push('LateBase')
+      await refreshPolicyHelper()
+
+      expect(configs).toHaveLength(2)
+      expect(configs[1]).toBe(publishedConfig)
+      expect(Object.isFrozen(configs[1])).toBe(true)
+      expect(configs[1]).toMatchObject({ path: '/opt/helper' })
+      expect(composePolicySettings().settings).toEqual({
+        permissions: { deny: ['Refresh', 'Base'] },
+      })
+    })
+  })
+
+  test('isolates owners that share a mutable source document', async () => {
+    const a = {}
+    const b = {}
+    const settings = {
+      policyHelpers: {
+        linux: { path: '/opt/helper', outputBehavior: 'merge' },
+      },
+      permissions: { deny: ['Base'] },
+    }
+    const sharedDocument = document('file', settings as SettingsJson)
+    const options = (deny: string) => ({
+      document: sharedDocument,
+      platform: 'linux' as const,
+      runner: fakeRunner(() => ({
+        attempts: 1,
+        output: { managedSettings: { permissions: { deny: [deny] } } },
+      })),
+      schedule: false,
+    })
+    await runWithParentSnapshot(undefined, () => runPolicyHelperPass(options('A'), a), a)
+    await runWithParentSnapshot(undefined, () => runPolicyHelperPass(options('B'), b), b)
+
+    settings.policyHelpers.linux.path = '/opt/tampered'
+    settings.permissions.deny.push('LateBase')
+
+    await runWithParentSnapshot(undefined, async () => {
+      expect(composePolicySettings().settings).toEqual({
+        permissions: { deny: ['A', 'Base'] },
+      })
+      expect(getPolicyHelperSnapshot()?.config?.path).toBe('/opt/helper')
+      await disposePolicyHelper()
+    }, a)
+    await runWithParentSnapshot(undefined, async () => {
+      expect(composePolicySettings().settings).toEqual({
+        permissions: { deny: ['B', 'Base'] },
+      })
+      expect(getPolicyHelperSnapshot()?.config?.path).toBe('/opt/helper')
+      await disposePolicyHelper()
+    }, b)
   })
 })
 
@@ -596,6 +868,108 @@ describe('policy helper scheduling and cleanup', () => {
       await expect(pending).rejects.toBeInstanceOf(PolicyHelperRefusalError)
       expect(getPolicyHelperSnapshot()).toBeUndefined()
     })
+  })
+
+  for (const invalidate of ['dispose', 'retire', 'new pass'] as const) {
+    test(`consumes a scheduled refresh cancelled by ${invalidate}`, async () => {
+      const tick = manualRefreshTick()
+      const pendingResult = deferred<PolicyHelperRunResult>()
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => unhandled.push(reason)
+      process.on('unhandledRejection', onUnhandled)
+      try {
+        await withOwner({}, undefined, async () => {
+          let calls = 0
+          await runPolicyHelperPass({
+            document: document('file', {
+              policyHelper: {
+                path: '/opt/helper',
+                refreshIntervalMs: 60000,
+              },
+            } as SettingsJson),
+            platform: 'linux',
+            runner: fakeRunner(() => {
+              calls++
+              if (calls === 1) {
+                return {
+                  attempts: 1,
+                  output: { managedSettings: { cleanupPeriodDays: 7 } },
+                }
+              }
+              return pendingResult.promise
+            }),
+          })
+
+          tick()
+          expect(calls).toBe(2)
+          if (invalidate === 'dispose') {
+            await disposePolicyHelper()
+          } else if (invalidate === 'retire') {
+            retirePolicyHelper('test retirement')
+          } else {
+            await runPolicyHelperPass({
+              document: document('file', {}),
+              platform: 'linux',
+              schedule: false,
+            })
+          }
+          pendingResult.resolve({
+            attempts: 1,
+            output: { managedSettings: { cleanupPeriodDays: 99 } },
+          })
+          await flushUnhandledRejections()
+
+          expect(unhandled).toEqual([])
+          expect(getPolicyHelperSnapshot()).toBeUndefined()
+        })
+      } finally {
+        process.off('unhandledRejection', onUnhandled)
+      }
+    })
+  }
+
+  test('turns scheduled runner exceptions into diagnostics and preserves policy', async () => {
+    const tick = manualRefreshTick()
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      await withOwner({}, undefined, async () => {
+        let calls = 0
+        await runPolicyHelperPass({
+          document: document('file', {
+            policyHelper: {
+              path: '/opt/helper',
+              refreshIntervalMs: 60000,
+            },
+          } as SettingsJson),
+          platform: 'linux',
+          runner: fakeRunner(() => {
+            calls++
+            if (calls > 1) throw new Error('scheduled runner failure')
+            return {
+              attempts: 1,
+              output: { managedSettings: { cleanupPeriodDays: 7 } },
+            }
+          }),
+        })
+
+        tick()
+        await flushUnhandledRejections()
+
+        expect(unhandled).toEqual([])
+        expect(getPolicyHelperSnapshot()).toMatchObject({
+          output: { managedSettings: { cleanupPeriodDays: 7 } },
+          lastFailure: {
+            code: 'exit_nonzero',
+            message: 'scheduled runner failure',
+          },
+        })
+        expect(getPolicyHelperDiagnostics().state).toBe('exit_nonzero')
+      })
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   test('isolates host and concurrent owner snapshots', async () => {

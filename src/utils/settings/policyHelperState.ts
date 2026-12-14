@@ -58,3 +58,17 @@ export function getPolicyHelperState(): PolicyHelperState {
 export function getPolicyHelperSnapshot(): PolicyHelperSnapshot | undefined {
   return getPolicyHelperState().snapshot
 }
+
+export function freezePolicyHelperSnapshot(
+  snapshot: PolicyHelperSnapshot,
+): PolicyHelperSnapshot {
+  return deepFreeze(structuredClone(snapshot))
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) deepFreeze(nested)
+    Object.freeze(value)
+  }
+  return value
+}

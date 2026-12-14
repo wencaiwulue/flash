@@ -14,6 +14,7 @@ import {
   type PolicyHelperSelection,
 } from './policyHelperSelection.js'
 import {
+  freezePolicyHelperSnapshot,
   getPolicyHelperSnapshot,
   getPolicyHelperState,
   type PolicyHelperDiagnosticEntry,
@@ -74,6 +75,14 @@ export async function runPolicyHelperPass(
   }
 
   state.diagnosticEntry = diagnosticEntry(selection)
+  const startupFatal = selection.diagnostics.find(
+    diagnostic => diagnostic.startupFatal,
+  )
+  if (selection.kind === 'helper' && !selection.fallback && startupFatal) {
+    state.diagnosticState = 'refuse_pending'
+    resetSettingsCache()
+    throw new PolicyHelperRefusalError('startup_fatal', startupFatal.message)
+  }
   if (selection.kind === 'default') {
     publishSelection(state, generation, controller, options, selection, null, true)
     return
@@ -182,7 +191,7 @@ export async function refreshPolicyHelper(): Promise<void> {
 
   if (result.error) {
     const fallback = snapshot.fallback
-    state.snapshot =
+    state.snapshot = freezePolicyHelperSnapshot(
       snapshot.serving === 'helper' && fallback
         ? {
             ...snapshot,
@@ -192,18 +201,19 @@ export async function refreshPolicyHelper(): Promise<void> {
             output: { managedSettings: fallback.settings },
             lastFailure: result.error,
           }
-        : { ...snapshot, lastFailure: result.error }
+        : { ...snapshot, lastFailure: result.error },
+    )
     resetSettingsCache()
     return
   }
 
-  state.snapshot = {
+  state.snapshot = freezePolicyHelperSnapshot({
     ...snapshot,
     serving: 'helper',
     mergesOutput: config.outputBehavior === 'merge',
     output: result.output ?? {},
     lastFailure: undefined,
-  }
+  })
   resetSettingsCache()
 }
 
@@ -259,7 +269,7 @@ function publishSelection(
   const fallback = selected.fallback
   const payload =
     output?.managedSettings ?? (servingFallback ? fallback?.settings : undefined)
-  state.snapshot = {
+  state.snapshot = freezePolicyHelperSnapshot({
     config: selected.kind === 'helper' ? selected.config : null,
     fromPerOs: selected.kind === 'helper' ? selected.fromPerOs : false,
     source: options.document.source,
@@ -279,10 +289,10 @@ function publishSelection(
     warnings: selected.diagnostics,
     fallback,
     lastFailure: lastFailure ?? undefined,
-  }
+  })
   state.defaultFailure = undefined
   state.diagnosticState = undefined
-  state.warnings = selected.diagnostics
+  state.warnings = state.snapshot.warnings
   state.diagnosticEntry = diagnosticEntry(selected)
   resetSettingsCache()
   scheduleRefresh(state, generation, options, selected)
@@ -300,7 +310,29 @@ function scheduleRefresh(
   if (state.refreshTimer) clearInterval(state.refreshTimer)
   const timer = setInterval(() => {
     if (state.generation !== generation) return
-    return refreshPolicyHelper()
+    return refreshPolicyHelper().catch(error => {
+      const expectedCancellation =
+        error instanceof PolicyHelperRefusalError &&
+        error.code === 'aborted' &&
+        state.generation !== generation
+      if (expectedCancellation) return
+      if (getPolicyHelperState() !== state || state.generation !== generation) {
+        return
+      }
+      const failure = {
+        code: 'exit_nonzero' as const,
+        message: error instanceof Error ? error.message : String(error),
+      }
+      if (state.snapshot) {
+        state.snapshot = freezePolicyHelperSnapshot({
+          ...state.snapshot,
+          lastFailure: failure,
+        })
+      } else {
+        state.defaultFailure = failure
+      }
+      resetSettingsCache()
+    })
   }, interval)
   if (typeof timer === 'object' && 'unref' in timer) timer.unref()
   state.refreshTimer = timer
