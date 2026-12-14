@@ -1,0 +1,633 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import type { PolicyHelperRunResult } from '../src/utils/settings/policyHelperRunner.ts'
+import type {
+  PolicyHelperBaseDocument,
+  PolicyHelperSource,
+} from '../src/utils/settings/policyHelperSelection.ts'
+import type { SettingsJson } from '../src/utils/settings/types.ts'
+import { runWithParentSnapshot } from '../src/utils/sdkQueryScope.ts'
+
+let remoteSettings: Record<string, unknown> | null = null
+let mdmReads = 0
+let fileReads = 0
+
+const remoteManagedSettingsActual = await import(
+  '../src/services/remoteManagedSettings/syncCacheState.ts?actual'
+)
+const mdmSettingsActual = await import(
+  '../src/utils/settings/mdm/settings.ts?actual'
+)
+
+mock.module('../src/services/remoteManagedSettings/syncCacheState.ts', () => ({
+  ...remoteManagedSettingsActual,
+  getRemoteManagedSettingsSyncFromCache: () => remoteSettings,
+}))
+mock.module('../src/utils/settings/mdm/settings.ts', () => ({
+  ...mdmSettingsActual,
+  getMdmSettings: () => {
+    mdmReads++
+    return { settings: {}, errors: [] }
+  },
+  getHkcuSettings: () => ({ settings: {}, errors: [] }),
+}))
+
+const {
+  PolicyHelperRefusalError,
+  disposePolicyHelper,
+  getPolicyHelperDiagnostics,
+  getPolicyHelperSnapshot,
+  refreshPolicyHelper,
+  retirePolicyHelper,
+  runPolicyHelperPass,
+} = await import('../src/utils/settings/policyHelperRuntime.ts')
+const { composePolicySettings, setFileManagedSettingsLoader } = await import(
+  '../src/utils/settings/managedSettingsRuntime.ts'
+)
+
+const originalSetInterval = globalThis.setInterval
+const originalClearInterval = globalThis.clearInterval
+
+beforeEach(() => {
+  remoteSettings = null
+  mdmReads = 0
+  fileReads = 0
+  setFileManagedSettingsLoader(() => {
+    fileReads++
+    return { settings: null, errors: [] }
+  })
+})
+
+afterEach(async () => {
+  await disposePolicyHelper()
+  globalThis.setInterval = originalSetInterval
+  globalThis.clearInterval = originalClearInterval
+})
+
+function document(
+  source: PolicyHelperSource,
+  settings: SettingsJson,
+  overrides: Partial<Pick<PolicyHelperBaseDocument, 'verified' | 'approved'>> = {},
+): PolicyHelperBaseDocument {
+  return {
+    source,
+    settings,
+    verified: true,
+    approved: true,
+    ...overrides,
+  }
+}
+
+function fakeRunner(
+  run: () => PolicyHelperRunResult | Promise<PolicyHelperRunResult>,
+): NonNullable<Parameters<typeof runPolicyHelperPass>[0]['runner']> {
+  return async () => run()
+}
+
+async function withOwner<T>(
+  owner: object,
+  parent: SettingsJson | undefined,
+  read: () => T | Promise<T>,
+): Promise<T> {
+  return runWithParentSnapshot(parent, async () => {
+    try {
+      return await read()
+    } finally {
+      await disposePolicyHelper()
+    }
+  }, owner)
+}
+
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+} {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(res => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+describe('policy helper synchronous snapshots', () => {
+  test('publishes replace output without parent merge or remote org pinning', async () => {
+    remoteSettings = { forceLoginOrgUUID: 'remote-org', model: 42 }
+    await withOwner({}, { permissions: { deny: ['Parent'] } }, async () => {
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelper: { path: '/opt/helper' },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          output: { managedSettings: { permissions: { deny: ['Helper'] } } },
+        })),
+        schedule: false,
+      })
+
+      expect(getPolicyHelperSnapshot()?.output.managedSettings).toEqual({
+        permissions: { deny: ['Helper'] },
+      })
+      expect(composePolicySettings()).toEqual({
+        settings: { permissions: { deny: ['Helper'] } },
+        errors: [],
+      })
+      expect(mdmReads).toBe(0)
+      expect(fileReads).toBe(0)
+    })
+  })
+
+  test('uses the pure merge path without merging parent settings', async () => {
+    await withOwner({}, { permissions: { deny: ['Parent'] } }, async () => {
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: {
+            linux: { path: '/opt/helper', outputBehavior: 'merge' },
+          },
+          permissions: { deny: ['Base'] },
+          env: { SHARED: 'base', BASE_ONLY: 'yes' },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          output: {
+            managedSettings: {
+              permissions: { deny: ['Helper'] },
+              env: { SHARED: 'helper' },
+            },
+          },
+        })),
+        schedule: false,
+      })
+
+      expect(composePolicySettings().settings).toEqual({
+        permissions: { deny: ['Helper', 'Base'] },
+        env: { SHARED: 'helper', BASE_ONLY: 'yes' },
+      })
+    })
+  })
+
+  test('serves a static default and surfaces remote status-only diagnostics', async () => {
+    await withOwner({}, undefined, async () => {
+      await runPolicyHelperPass({
+        document: document('remote', {
+          policyHelpers: {
+            linux: 42,
+            default: { cleanupPeriodDays: 10 },
+          },
+        } as unknown as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          throw new Error('static default must not execute a helper')
+        }),
+        schedule: false,
+      })
+
+      expect(getPolicyHelperSnapshot()?.serving).toBe('default')
+      const composed = composePolicySettings()
+      expect(composed.settings).toEqual({ cleanupPeriodDays: 10 })
+      expect(composed.errors).toContainEqual({
+        path: 'policyHelpers.linux',
+        message: 'expected an OS entry object',
+        severity: 'warning',
+        statusOnly: true,
+      })
+    })
+  })
+
+  test('retires a published snapshot synchronously', async () => {
+    await withOwner({}, undefined, async () => {
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: { default: { cleanupPeriodDays: 10 } },
+        } as SettingsJson),
+        platform: 'linux',
+        schedule: false,
+      })
+      expect(getPolicyHelperSnapshot()).toBeDefined()
+
+      retirePolicyHelper('configuration removed')
+
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+      expect(getPolicyHelperDiagnostics()).toEqual({
+        state: 'none',
+        applied: 'none',
+        warnings: [],
+      })
+    })
+  })
+})
+
+describe('policy helper refresh', () => {
+  test('keeps the last good output on failure and replaces it on recovery', async () => {
+    await withOwner({}, undefined, async () => {
+      let fail = false
+      let cleanupPeriodDays = 7
+      const options = {
+        document: document('file', {
+          policyHelper: {
+            path: '/opt/helper',
+            refreshIntervalMs: 60000,
+          },
+        } as SettingsJson),
+        platform: 'linux' as const,
+        runner: fakeRunner(() =>
+          fail
+            ? {
+                attempts: 1,
+                error: { code: 'exit_nonzero' as const, message: 'failed' },
+              }
+            : {
+                attempts: 1,
+                output: { managedSettings: { cleanupPeriodDays } },
+              },
+        ),
+        schedule: false,
+      }
+      await runPolicyHelperPass(options)
+
+      fail = true
+      await refreshPolicyHelper()
+      expect(getPolicyHelperSnapshot()?.output.managedSettings).toEqual({
+        cleanupPeriodDays: 7,
+      })
+      expect(getPolicyHelperSnapshot()?.lastFailure).toEqual({
+        code: 'exit_nonzero',
+        message: 'failed',
+      })
+      expect(getPolicyHelperDiagnostics().state).toBe('exit_nonzero')
+
+      fail = false
+      cleanupPeriodDays = 9
+      await refreshPolicyHelper()
+      expect(getPolicyHelperSnapshot()?.output.managedSettings).toEqual({
+        cleanupPeriodDays: 9,
+      })
+      expect(getPolicyHelperSnapshot()?.lastFailure).toBeUndefined()
+      expect(getPolicyHelperDiagnostics().state).toBe('ok')
+    })
+  })
+
+  test('switches to static fallback on refresh failure and recovers to helper output', async () => {
+    await withOwner({}, undefined, async () => {
+      let fail = false
+      const options = {
+        document: document('file', {
+          policyHelpers: {
+            linux: {
+              path: '/opt/helper',
+              refreshIntervalMs: 60000,
+              defaultSettings: { cleanupPeriodDays: 30 },
+            },
+          },
+        } as SettingsJson),
+        platform: 'linux' as const,
+        runner: fakeRunner(() =>
+          fail
+            ? {
+                attempts: 1,
+                error: { code: 'timed_out' as const, message: 'timeout' },
+              }
+            : {
+                attempts: 1,
+                output: { managedSettings: { cleanupPeriodDays: 7 } },
+              },
+        ),
+        schedule: false,
+      }
+      await runPolicyHelperPass(options)
+
+      fail = true
+      await refreshPolicyHelper()
+      expect(getPolicyHelperSnapshot()).toMatchObject({
+        serving: 'default',
+        output: { managedSettings: { cleanupPeriodDays: 30 } },
+        lastFailure: { code: 'timed_out', message: 'timeout' },
+      })
+
+      await refreshPolicyHelper()
+      expect(getPolicyHelperSnapshot()).toMatchObject({
+        serving: 'default',
+        output: { managedSettings: { cleanupPeriodDays: 30 } },
+        lastFailure: { code: 'timed_out' },
+      })
+
+      fail = false
+      await refreshPolicyHelper()
+      expect(getPolicyHelperSnapshot()).toMatchObject({
+        serving: 'helper',
+        output: { managedSettings: { cleanupPeriodDays: 7 } },
+      })
+      expect(getPolicyHelperSnapshot()?.lastFailure).toBeUndefined()
+    })
+  })
+
+  test('uses a static fallback for an initial plural helper failure', async () => {
+    await withOwner({}, undefined, async () => {
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: {
+            linux: {
+              path: '/opt/helper',
+              defaultSettings: { cleanupPeriodDays: 30 },
+            },
+          },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          error: { code: 'exit_nonzero', message: 'failed' },
+        })),
+        schedule: false,
+      })
+
+      expect(getPolicyHelperSnapshot()).toMatchObject({
+        serving: 'default',
+        output: { managedSettings: { cleanupPeriodDays: 30 } },
+        lastFailure: { code: 'exit_nonzero', message: 'failed' },
+      })
+      expect(getPolicyHelperDiagnostics()).toMatchObject({
+        state: 'exit_nonzero',
+        applied: 'fallback',
+      })
+    })
+  })
+
+  test('single-flights overlapping refreshes', async () => {
+    await withOwner({}, undefined, async () => {
+      const pending = deferred<PolicyHelperRunResult>()
+      let calls = 0
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelper: { path: '/opt/helper' },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          calls++
+          if (calls === 1) {
+            return {
+              attempts: 1,
+              output: { managedSettings: { cleanupPeriodDays: 7 } },
+            }
+          }
+          return pending.promise
+        }),
+        schedule: false,
+      })
+
+      const first = refreshPolicyHelper()
+      const second = refreshPolicyHelper()
+      await second
+      expect(calls).toBe(2)
+
+      pending.resolve({
+        attempts: 1,
+        output: { managedSettings: { cleanupPeriodDays: 9 } },
+      })
+      await first
+      expect(getPolicyHelperSnapshot()?.output.managedSettings).toEqual({
+        cleanupPeriodDays: 9,
+      })
+    })
+  })
+})
+
+describe('policy helper diagnostics', () => {
+  test('rejects local startup-fatal invalid selection and clears diagnostics on null selection', async () => {
+    await withOwner({}, undefined, async () => {
+      let runs = 0
+      const invalid = runPolicyHelperPass({
+        document: document('file', {
+          policyHelpers: { linux: 42 },
+        } as unknown as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          runs++
+          return { attempts: 1, output: {} }
+        }),
+        schedule: false,
+      })
+
+      await expect(invalid).rejects.toEqual(expect.objectContaining({
+        name: 'PolicyHelperRefusalError',
+        code: 'startup_fatal',
+      }))
+      expect(runs).toBe(0)
+      expect(getPolicyHelperDiagnostics()).toEqual({
+        state: 'refuse_pending',
+        applied: 'none',
+        warnings: [{
+          path: 'policyHelpers.linux',
+          message: 'expected an OS entry object',
+          startupFatal: true,
+        }],
+      })
+
+      await runPolicyHelperPass({
+        document: document('file', {}),
+        platform: 'linux',
+        schedule: false,
+      })
+      expect(getPolicyHelperDiagnostics()).toEqual({
+        state: 'none',
+        applied: 'none',
+        warnings: [],
+      })
+    })
+  })
+
+  test('does not execute an unverified remote helper and records both warnings', async () => {
+    await withOwner({}, undefined, async () => {
+      let runs = 0
+      await runPolicyHelperPass({
+        document: document('remote', {
+          policyHelpers: { linux: { path: '/opt/helper' } },
+        } as SettingsJson, { verified: false, approved: false }),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          runs++
+          return { attempts: 1, output: {} }
+        }),
+        schedule: false,
+      })
+
+      expect(runs).toBe(0)
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+      expect(getPolicyHelperDiagnostics()).toEqual({
+        state: 'unverified',
+        applied: 'none',
+        entry: { key: 'linux', path: '/opt/helper', script: undefined },
+        warnings: [
+          expect.objectContaining({ message: expect.stringContaining('unverified') }),
+          expect.objectContaining({ message: expect.stringContaining('consent_missing') }),
+        ],
+      })
+    })
+  })
+
+  test('always refuses singular helper failures', async () => {
+    await withOwner({}, undefined, async () => {
+      const execution = runPolicyHelperPass({
+        document: document('file', {
+          policyHelper: { path: '/opt/helper' },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          error: { code: 'parse_failed', message: 'bad output' },
+        })),
+        schedule: false,
+      })
+
+      await expect(execution).rejects.toEqual(expect.objectContaining({
+        name: 'PolicyHelperRefusalError',
+        code: 'parse_failed',
+      }))
+      expect(getPolicyHelperDiagnostics()).toMatchObject({
+        state: 'parse_failed',
+        applied: 'none',
+      })
+    })
+  })
+})
+
+describe('policy helper scheduling and cleanup', () => {
+  test('uses an unref manual refresh timer and clears it on dispose', async () => {
+    const owner = {}
+    let tick: (() => Promise<void>) | undefined
+    let intervalMs: number | undefined
+    let clears = 0
+    const unref = mock(() => {})
+    const timer = { unref } as unknown as ReturnType<typeof setInterval>
+    globalThis.setInterval = ((callback: () => Promise<void>, ms: number) => {
+      tick = callback
+      intervalMs = ms
+      return timer
+    }) as unknown as typeof setInterval
+    globalThis.clearInterval = ((value: ReturnType<typeof setInterval>) => {
+      expect(value).toBe(timer)
+      clears++
+    }) as unknown as typeof clearInterval
+
+    await runWithParentSnapshot(undefined, async () => {
+      let calls = 0
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelper: {
+            path: '/opt/helper',
+            refreshIntervalMs: 60000,
+          },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => ({
+          attempts: 1,
+          output: { managedSettings: { cleanupPeriodDays: ++calls } },
+        })),
+      })
+
+      expect(intervalMs).toBe(60000)
+      expect(unref).toHaveBeenCalledTimes(1)
+      await tick!()
+      expect(calls).toBe(2)
+      await disposePolicyHelper()
+      expect(clears).toBe(1)
+
+      await tick!()
+      expect(calls).toBe(2)
+    }, owner)
+  })
+
+  test('drops a late result after dispose instead of recreating the scope', async () => {
+    await withOwner({}, undefined, async () => {
+      const pendingResult = deferred<PolicyHelperRunResult>()
+      const pending = runPolicyHelperPass({
+        document: document('file', {
+          policyHelper: { path: '/opt/helper' },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => pendingResult.promise),
+        schedule: false,
+      })
+
+      await disposePolicyHelper()
+      pendingResult.resolve({
+        attempts: 1,
+        output: { managedSettings: { cleanupPeriodDays: 99 } },
+      })
+
+      await expect(pending).rejects.toEqual(expect.objectContaining({
+        name: 'PolicyHelperRefusalError',
+        code: 'aborted',
+        message: expect.stringContaining('cancelled'),
+      }))
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+      expect(getPolicyHelperDiagnostics().applied).toBe('none')
+    })
+  })
+
+  test('aborts a late refresh result without publishing it', async () => {
+    await withOwner({}, undefined, async () => {
+      const pendingResult = deferred<PolicyHelperRunResult>()
+      let calls = 0
+      await runPolicyHelperPass({
+        document: document('file', {
+          policyHelper: { path: '/opt/helper' },
+        } as SettingsJson),
+        platform: 'linux',
+        runner: fakeRunner(() => {
+          calls++
+          if (calls === 1) {
+            return {
+              attempts: 1,
+              output: { managedSettings: { cleanupPeriodDays: 7 } },
+            }
+          }
+          return pendingResult.promise
+        }),
+        schedule: false,
+      })
+      const pending = refreshPolicyHelper()
+
+      await disposePolicyHelper()
+      pendingResult.resolve({
+        attempts: 1,
+        output: { managedSettings: { cleanupPeriodDays: 99 } },
+      })
+
+      await expect(pending).rejects.toBeInstanceOf(PolicyHelperRefusalError)
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+    })
+  })
+
+  test('isolates host and concurrent owner snapshots', async () => {
+    const a = {}
+    const b = {}
+    const options = (path: string, deny: string) => ({
+      document: document('file', {
+        policyHelper: { path },
+      } as SettingsJson),
+      platform: 'linux' as const,
+      runner: fakeRunner(() => ({
+        attempts: 1,
+        output: { managedSettings: { permissions: { deny: [deny] } } },
+      })),
+      schedule: false,
+    })
+
+    await runWithParentSnapshot(undefined, () => runPolicyHelperPass(options('/opt/a', 'A'), a), a)
+    await runWithParentSnapshot(undefined, () => runPolicyHelperPass(options('/opt/b', 'B'), b), b)
+
+    expect(getPolicyHelperSnapshot()).toBeUndefined()
+    await runWithParentSnapshot(undefined, async () => {
+      expect(getPolicyHelperSnapshot()?.output.managedSettings).toEqual({
+        permissions: { deny: ['A'] },
+      })
+      await disposePolicyHelper()
+    }, a)
+    await runWithParentSnapshot(undefined, async () => {
+      expect(getPolicyHelperSnapshot()?.output.managedSettings).toEqual({
+        permissions: { deny: ['B'] },
+      })
+      await disposePolicyHelper()
+    }, b)
+  })
+})

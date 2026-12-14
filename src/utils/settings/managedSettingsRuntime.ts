@@ -7,6 +7,8 @@ import {
   type ManagedTier,
 } from './managedSettingsComposer.js'
 import { filterParentManagedSettings } from './parentManagedSettingsFilter.js'
+import { mergeHelperManagedSettings } from './policyHelperSelection.js'
+import { getPolicyHelperSnapshot } from './policyHelperState.js'
 import { resetHostSettingsCache } from './settingsCache.js'
 import {
   getAmbientParentScope,
@@ -50,6 +52,18 @@ export function composePolicySettings(): {
   errors: ValidationError[]
 } {
   const errors: ValidationError[] = []
+  const helperSnapshot = getPolicyHelperSnapshot()
+  if (helperSnapshot?.output.managedSettings !== undefined) {
+    const helperPolicy = helperSnapshot.output.managedSettings
+    errors.push(...helperSnapshot.warnings)
+    return {
+      settings: helperSnapshot.mergesOutput
+        ? mergeHelperManagedSettings(helperSnapshot.baseSettings, helperPolicy)
+        : structuredClone(helperPolicy),
+      errors,
+    }
+  }
+
   const parent = getParentManagedSettings()
   const remote = getRemoteManagedSettingsSyncFromCache()
   const parsedRemote = remote ? SettingsSchema().safeParse(remote) : null

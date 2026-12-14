@@ -1,0 +1,383 @@
+import type {
+  HelperDiagnostic,
+  HelperOutput,
+  HelperRunErrorCode,
+  PolicyHelperOsKey,
+} from './policyHelperConfig.js'
+import {
+  runPolicyHelper,
+  type PolicyHelperRunResult,
+} from './policyHelperRunner.js'
+import {
+  selectPolicyHelper,
+  type PolicyHelperBaseDocument,
+  type PolicyHelperSelection,
+} from './policyHelperSelection.js'
+import {
+  getPolicyHelperSnapshot,
+  getPolicyHelperState,
+  type PolicyHelperDiagnosticEntry,
+  type PolicyHelperState,
+} from './policyHelperState.js'
+import { resetSettingsCache } from './settingsCache.js'
+
+export { getPolicyHelperSnapshot } from './policyHelperState.js'
+
+export type PolicyHelperPassOptions = {
+  document: PolicyHelperBaseDocument
+  platform: PolicyHelperOsKey
+  runner?: typeof runPolicyHelper
+  schedule?: boolean
+  startsSession?: boolean
+}
+
+export class PolicyHelperRefusalError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = 'PolicyHelperRefusalError'
+  }
+}
+
+type HelperFailure = { code: HelperRunErrorCode; message: string }
+
+export async function runPolicyHelperPass(
+  options: PolicyHelperPassOptions,
+  _owner?: object,
+): Promise<void> {
+  const state = getPolicyHelperState()
+  resetRuntime(state)
+  const generation = state.generation
+  const controller = new AbortController()
+  state.abortController = controller
+  const selection = selectPolicyHelper(options.document, options.platform)
+  state.warnings = selection?.diagnostics ?? []
+
+  if (!selection) {
+    state.abortController = undefined
+    resetSettingsCache()
+    return
+  }
+
+  if (selection.kind === 'invalid') {
+    if (selection.diagnostics.some(diagnostic => diagnostic.startupFatal)) {
+      state.diagnosticState = 'refuse_pending'
+      resetSettingsCache()
+      throw new PolicyHelperRefusalError(
+        'startup_fatal',
+        selection.diagnostics.find(diagnostic => diagnostic.startupFatal)?.message ??
+          'policy helper configuration is invalid',
+      )
+    }
+    state.abortController = undefined
+    resetSettingsCache()
+    return
+  }
+
+  state.diagnosticEntry = diagnosticEntry(selection)
+  if (selection.kind === 'default') {
+    publishSelection(state, generation, controller, options, selection, null, true)
+    return
+  }
+
+  if (
+    options.document.source === 'remote' &&
+    (!options.document.verified || !options.document.approved)
+  ) {
+    state.diagnosticState = 'unverified'
+    state.warnings = [
+      ...state.warnings,
+      ...remoteVerificationDiagnostics(options.document),
+    ]
+    state.abortController = undefined
+    resetSettingsCache()
+    return
+  }
+
+  const runner = options.runner ?? runPolicyHelper
+  state.runner = runner
+  const execution = runner(selection.config, {
+    fromPerOs: selection.fromPerOs,
+    remote: options.document.source === 'remote',
+    signal: controller.signal,
+    isCurrent: () => isCurrent(state, generation, controller),
+  })
+  state.inFlight = execution
+  let result: PolicyHelperRunResult
+  try {
+    result = await execution
+  } finally {
+    if (state.inFlight === execution) state.inFlight = undefined
+  }
+  assertCurrent(state, generation, controller)
+
+  if (result.error) {
+    if (selection.fallback) {
+      publishSelection(
+        state,
+        generation,
+        controller,
+        options,
+        selection,
+        result.error,
+        true,
+      )
+      return
+    }
+    state.defaultFailure = result.error
+    const onFailure =
+      selection.config.onFailure ??
+      (options.document.source === 'remote' ? 'continue' : 'refuse')
+    if (
+      onFailure === 'continue' ||
+      (options.document.source === 'remote' && options.startsSession === false)
+    ) {
+      if (onFailure !== 'continue') state.diagnosticState = 'refuse_pending'
+      state.abortController = undefined
+      resetSettingsCache()
+      return
+    }
+    resetSettingsCache()
+    throw new PolicyHelperRefusalError(result.error.code, result.error.message)
+  }
+
+  publishSelection(
+    state,
+    generation,
+    controller,
+    options,
+    selection,
+    null,
+    false,
+    result.output,
+  )
+}
+
+export async function refreshPolicyHelper(): Promise<void> {
+  const state = getPolicyHelperState()
+  const snapshot = state.snapshot
+  const config = snapshot?.config
+  if (!snapshot || !config || state.refreshInFlight || state.inFlight) return
+
+  const generation = state.generation
+  state.abortController?.abort()
+  const controller = new AbortController()
+  state.abortController = controller
+  state.refreshInFlight = true
+  const runner = state.runner ?? runPolicyHelper
+  const execution = runner(config, {
+    fromPerOs: snapshot.fromPerOs,
+    remote: snapshot.remote,
+    signal: controller.signal,
+    isCurrent: () => isCurrent(state, generation, controller),
+  })
+  state.inFlight = execution
+  let result: PolicyHelperRunResult
+  try {
+    result = await execution
+  } finally {
+    if (state.generation === generation) state.refreshInFlight = false
+    if (state.inFlight === execution) state.inFlight = undefined
+  }
+  assertCurrent(state, generation, controller)
+
+  if (result.error) {
+    const fallback = snapshot.fallback
+    state.snapshot =
+      snapshot.serving === 'helper' && fallback
+        ? {
+            ...snapshot,
+            serving: 'default',
+            mergesOutput:
+              fallback.mergesOutput || config.outputBehavior === 'merge',
+            output: { managedSettings: fallback.settings },
+            lastFailure: result.error,
+          }
+        : { ...snapshot, lastFailure: result.error }
+    resetSettingsCache()
+    return
+  }
+
+  state.snapshot = {
+    ...snapshot,
+    serving: 'helper',
+    mergesOutput: config.outputBehavior === 'merge',
+    output: result.output ?? {},
+    lastFailure: undefined,
+  }
+  resetSettingsCache()
+}
+
+export function retirePolicyHelper(_reason: string): void {
+  const state = getPolicyHelperState()
+  resetRuntime(state)
+  resetSettingsCache()
+}
+
+export async function disposePolicyHelper(): Promise<void> {
+  const state = getPolicyHelperState()
+  resetRuntime(state)
+  resetSettingsCache()
+  // Detach rather than await the execution: abort-aware cleanup must also work
+  // for runners whose test double settles only after dispose returns.
+}
+
+export function getPolicyHelperDiagnostics(): {
+  state: 'none' | 'ok' | 'refuse_pending' | 'unverified' | HelperRunErrorCode
+  applied: 'none' | 'output' | 'fallback'
+  entry?: PolicyHelperDiagnosticEntry
+  warnings: HelperDiagnostic[]
+} {
+  const state = getPolicyHelperState()
+  const snapshot = state.snapshot
+  const failure = snapshot?.lastFailure ?? state.defaultFailure
+  return {
+    state:
+      state.diagnosticState ??
+      failure?.code ??
+      (snapshot ? 'ok' : 'none'),
+    applied: snapshot
+      ? snapshot.serving === 'default'
+        ? 'fallback'
+        : 'output'
+      : 'none',
+    ...(state.diagnosticEntry ? { entry: state.diagnosticEntry } : {}),
+    warnings: snapshot?.warnings ?? state.warnings,
+  }
+}
+
+function publishSelection(
+  state: PolicyHelperState,
+  generation: number,
+  controller: AbortController,
+  options: PolicyHelperPassOptions,
+  selected: Exclude<PolicyHelperSelection, { kind: 'invalid' }>,
+  lastFailure: HelperFailure | null,
+  servingFallback: boolean,
+  output?: HelperOutput,
+): void {
+  assertCurrent(state, generation, controller)
+  const fallback = selected.fallback
+  const payload =
+    output?.managedSettings ?? (servingFallback ? fallback?.settings : undefined)
+  state.snapshot = {
+    config: selected.kind === 'helper' ? selected.config : null,
+    fromPerOs: selected.kind === 'helper' ? selected.fromPerOs : false,
+    source: options.document.source,
+    entryKey: selected.entryKey,
+    serving:
+      servingFallback || selected.kind === 'default' ? 'default' : 'helper',
+    remote: options.document.source === 'remote',
+    mergesOutput:
+      selected.kind === 'default'
+        ? selected.fallback.mergesOutput
+        : servingFallback
+          ? fallback?.mergesOutput === true ||
+            selected.config.outputBehavior === 'merge'
+          : selected.config.outputBehavior === 'merge',
+    baseSettings: selected.baseSettings,
+    output: output ?? { managedSettings: payload },
+    warnings: selected.diagnostics,
+    fallback,
+    lastFailure: lastFailure ?? undefined,
+  }
+  state.defaultFailure = undefined
+  state.diagnosticState = undefined
+  state.warnings = selected.diagnostics
+  state.diagnosticEntry = diagnosticEntry(selected)
+  resetSettingsCache()
+  scheduleRefresh(state, generation, options, selected)
+}
+
+function scheduleRefresh(
+  state: PolicyHelperState,
+  generation: number,
+  options: PolicyHelperPassOptions,
+  selected: Exclude<PolicyHelperSelection, { kind: 'invalid' }>,
+): void {
+  if (selected.kind !== 'helper' || options.schedule === false) return
+  const interval = selected.config.refreshIntervalMs ?? 0
+  if (interval <= 0) return
+  if (state.refreshTimer) clearInterval(state.refreshTimer)
+  const timer = setInterval(() => {
+    if (state.generation !== generation) return
+    return refreshPolicyHelper()
+  }, interval)
+  if (typeof timer === 'object' && 'unref' in timer) timer.unref()
+  state.refreshTimer = timer
+}
+
+function resetRuntime(state: PolicyHelperState): void {
+  state.generation++
+  if (state.refreshTimer) clearInterval(state.refreshTimer)
+  state.refreshTimer = undefined
+  state.abortController?.abort()
+  state.abortController = undefined
+  state.inFlight = undefined
+  state.refreshInFlight = false
+  state.snapshot = undefined
+  state.defaultFailure = undefined
+  state.runner = undefined
+  state.warnings = []
+  state.diagnosticState = undefined
+  state.diagnosticEntry = undefined
+}
+
+function isCurrent(
+  state: PolicyHelperState,
+  generation: number,
+  controller: AbortController,
+): boolean {
+  return (
+    getPolicyHelperState() === state &&
+    state.generation === generation &&
+    !controller.signal.aborted
+  )
+}
+
+function assertCurrent(
+  state: PolicyHelperState,
+  generation: number,
+  controller: AbortController,
+): void {
+  if (!isCurrent(state, generation, controller)) {
+    throw new PolicyHelperRefusalError(
+      'aborted',
+      'policy helper execution was cancelled',
+    )
+  }
+}
+
+function diagnosticEntry(
+  selection: Exclude<PolicyHelperSelection, { kind: 'invalid' }>,
+): PolicyHelperDiagnosticEntry {
+  return selection.kind === 'helper'
+    ? {
+        key: selection.entryKey,
+        path: selection.config.path,
+        script: selection.config.script,
+      }
+    : { key: selection.entryKey }
+}
+
+function remoteVerificationDiagnostics(
+  document: PolicyHelperBaseDocument,
+): HelperDiagnostic[] {
+  const warnings: HelperDiagnostic[] = []
+  if (!document.verified) {
+    warnings.push({
+      path: 'policyHelpers',
+      message: 'remote policy helper is unverified; execution refused',
+      severity: 'warning',
+      statusOnly: true,
+    })
+  }
+  if (!document.approved) {
+    warnings.push({
+      path: 'policyHelpers',
+      message: 'remote policy helper consent_missing; execution refused',
+      severity: 'warning',
+      statusOnly: true,
+    })
+  }
+  return warnings
+}
