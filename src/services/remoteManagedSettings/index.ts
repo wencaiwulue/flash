@@ -85,9 +85,21 @@ async function publishRemotePolicyDecision(
   decision: RemotePolicyDecision,
 ): Promise<void> {
   const generation = remoteManagedSettingsGeneration
+  const failures: unknown[] = []
   for (const listener of [...remotePolicyDecisionListeners]) {
-    if (generation !== remoteManagedSettingsGeneration) return
-    await listener(decision)
+    if (generation !== remoteManagedSettingsGeneration) break
+    try {
+      await listener(decision)
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length > 0) {
+    const first = failures[0]
+    throw new AggregateError(
+      failures,
+      first instanceof Error ? first.message : String(first),
+    )
   }
 }
 
@@ -569,18 +581,20 @@ async function fetchAndLoadRemoteManagedSettings(
     approved: true,
   })
   if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
-  try {
-    const path = getSettingsPath()
-    await unlink(path)
-    logForDebugging('Remote settings: Deleted cached file (404 response)')
-  } catch (e) {
-    const code = getErrnoCode(e)
-    if (code !== 'ENOENT') {
-      logForDebugging(
-        `Remote settings: Failed to delete cached file - ${e instanceof Error ? e.message : 'unknown error'}`,
-      )
+  await enqueueRemoteSettingsPersistence(async () => {
+    try {
+      const path = getSettingsPath()
+      await unlink(path)
+      logForDebugging('Remote settings: Deleted cached file (empty response)')
+    } catch (e) {
+      const code = getErrnoCode(e)
+      if (code !== 'ENOENT') {
+        logForDebugging(
+          `Remote settings: Failed to delete cached file - ${e instanceof Error ? e.message : 'unknown error'}`,
+        )
+      }
     }
-  }
+  })
   return newSettings
 }
 
@@ -688,17 +702,22 @@ async function pollRemoteSettings(): Promise<void> {
 
   try {
     await fetchAndLoadRemoteManagedSettings(generation)
-    if (!isRemoteManagedSettingsFetchCurrent(generation)) return
+  } catch (error) {
+    // Every subscriber has had a chance to apply the decision. Record the
+    // aggregate failure, then bring ordinary settings consumers to the same
+    // session-cache state instead of silently skipping notification.
+    logForDebugging(
+      `Remote settings: Background poll publication failed - ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (!isRemoteManagedSettingsFetchCurrent(generation)) return
 
-    // Check if settings actually changed
-    const newCache = getRemoteManagedSettingsSyncFromCache()
-    const newSettings = newCache ? jsonStringify(newCache) : null
-    if (newSettings !== previousSettings) {
-      logForDebugging('Remote settings: Changed during background poll')
-      settingsChangeDetector.notifyChange('policySettings')
-    }
-  } catch {
-    // Don't fail closed for background polling - just continue
+  // Check if settings actually changed
+  const newCache = getRemoteManagedSettingsSyncFromCache()
+  const newSettings = newCache ? jsonStringify(newCache) : null
+  if (newSettings !== previousSettings) {
+    logForDebugging('Remote settings: Changed during background poll')
+    settingsChangeDetector.notifyChange('policySettings')
   }
 }
 

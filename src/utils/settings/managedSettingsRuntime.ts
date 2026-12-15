@@ -47,7 +47,7 @@ export function setParentManagedSettings(
   resetHostSettingsCache()
 }
 
-export function composePolicySettings(): {
+function composePolicySettingsUnfiltered(): {
   settings: SettingsJson | null
   errors: ValidationError[]
 } {
@@ -137,6 +137,18 @@ export function composePolicySettings(): {
     ),
     errors,
   }
+}
+
+export function composePolicySettings(): {
+  settings: SettingsJson | null
+  errors: ValidationError[]
+} {
+  const composed = composePolicySettingsUnfiltered()
+  if (composed.settings === null) return composed
+  const settings = structuredClone(composed.settings)
+  delete settings.policyHelper
+  delete settings.policyHelpers
+  return { settings, errors: composed.errors }
 }
 
 function getFileManagedSettings(): {

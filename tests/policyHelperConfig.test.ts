@@ -180,6 +180,20 @@ describe('policyHelper config', () => {
     )
   })
 
+  test('refresh evidence names the real scheduler and preserves disabled-timer semantics', async () => {
+    const evidence = await Bun.file(
+      new URL('../fixtures/upstream-config/env-consumers.json', import.meta.url),
+    ).json() as {
+      consumers: Record<string, Array<{ file: string; purpose: string }>>
+    }
+    const runtime = evidence.consumers['policyHelper.refreshIntervalMs']?.find(
+      consumer => consumer.file === 'src/utils/settings/policyHelperRuntime.ts',
+    )
+    expect(runtime?.purpose).toContain('scheduleRefresh()')
+    expect(runtime?.purpose).not.toContain('startRefreshTimer()')
+    expect(runtime?.purpose).toContain('0 or omission disables the timer')
+  })
+
   test('rejects recursive payloads and validates the complete envelope', () => {
     expect(parsePolicyHelperEnvelope('{"permissions":{"deny":["Bash"]}}')).toMatchObject({
       output: {},

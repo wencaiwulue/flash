@@ -32,6 +32,7 @@ const {
 } = await import('../src/utils/settings/managedSettingsRuntime.ts')
 const {
   disposePolicyHelper,
+  refreshPolicyHelper,
   retirePolicyHelper,
   runPolicyHelperPass,
 } = await import('../src/utils/settings/policyHelperRuntime.ts')
@@ -158,6 +159,54 @@ describe('remote policy helper decisions', () => {
     expect(composePolicySettings().settings?.hooks).toBeUndefined()
   })
 
+  test.each([
+    {
+      name: 'ordinary policy from a verified 200/304 decision',
+      settings: { cleanupPeriodDays: 30 },
+      verified: true,
+      approved: true,
+    },
+    {
+      name: 'an unverified stale or fetch-failure decision',
+      settings: {},
+      verified: false,
+      approved: false,
+    },
+    {
+      name: 'an unverified non-empty cached decision',
+      settings: { cleanupPeriodDays: 30 },
+      verified: false,
+      approved: false,
+    },
+    {
+      name: 'a verified remote singular-only document',
+      settings: { policyHelper: { path: '/opt/remote-singular' } },
+      verified: true,
+      approved: true,
+    },
+  ])('does not unshadow a local helper for $name', async ({ settings, verified, approved }) => {
+    startupDocument = {
+      source: 'file',
+      settings: { policyHelper: { path: '/opt/local' } },
+      verified: true,
+      approved: true,
+    }
+    let runs = 0
+    await handleRemotePolicyDecision({ settings, verified, approved }, {
+      runner: async () => {
+        runs++
+        return {
+          attempts: 1,
+          output: { managedSettings: { permissions: { deny: ['local'] } } },
+        }
+      },
+      schedule: false,
+    })
+
+    expect(runs).toBe(0)
+    expect(getPolicyHelperSnapshot()).toBeUndefined()
+  })
+
   test('allows an empty verified remote document to unshadow a local helper', async () => {
     startupDocument = {
       source: 'file',
@@ -165,6 +214,7 @@ describe('remote policy helper decisions', () => {
       verified: true,
       approved: true,
     }
+    const onChange = mock(() => {})
     await handleRemotePolicyDecision({
       settings: {},
       verified: true,
@@ -175,7 +225,10 @@ describe('remote policy helper decisions', () => {
         output: { managedSettings: { permissions: { deny: ['local'] } } },
       }),
       schedule: false,
+      onChange,
     })
+    await refreshPolicyHelper()
+    expect(onChange).toHaveBeenCalled()
     expect(getPolicyHelperSnapshot()?.source).toBe('file')
     expect(composePolicySettings().settings).toEqual({
       permissions: { deny: ['local'] },

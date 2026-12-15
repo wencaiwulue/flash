@@ -5,6 +5,8 @@ import { registerCleanup } from './utils/cleanupRegistry.js'
 import { enableConfigs } from './utils/config.js'
 import { logForDebugging } from './utils/debug.js'
 import { getPlatform } from './utils/platform.js'
+import { applyConfigEnvironmentVariables } from './utils/managedEnv.js'
+import { settingsChangeDetector } from './utils/settings/changeDetector.js'
 import { exitWithError } from './utils/process.js'
 import { ensureMdmSettingsLoaded } from './utils/settings/mdm/settings.js'
 import type { PolicyHelperOsKey } from './utils/settings/policyHelperConfig.js'
@@ -30,6 +32,7 @@ function ensureHostRemotePolicyDecisionSubscription(): void {
     const pending = handleRemotePolicyDecision(decision, {
       startsSession: hostRemoteStartsSession,
       isActive: () => !hostRemoteCleanupRequested,
+      onChange: notifyHostPolicyHelperChange,
       onRefusal: error => {
         if (!hostRemoteStartsSession) {
           logForDebugging(`Remote policy helper refusal: ${error.message}`)
@@ -81,9 +84,15 @@ export function shouldRunPolicyHelperForArgv(argv: string[]): boolean {
   return true
 }
 
+function notifyHostPolicyHelperChange(): void {
+  settingsChangeDetector.notifyChange('policySettings')
+  applyConfigEnvironmentVariables()
+}
+
 export async function runStartupPolicyHelperPass(
   startsSession = true,
   hostRemoteDecisions = true,
+  onChange: () => void = notifyHostPolicyHelperChange,
 ): Promise<void> {
   hostRemoteStartsSession = startsSession
   if (hostRemoteDecisions) ensureHostRemotePolicyDecisionSubscription()
@@ -92,7 +101,7 @@ export async function runStartupPolicyHelperPass(
   const document = await getStartupPolicyHelperDocument()
   if (!document) return
   await runPolicyHelperPass(
-    { document, platform: getPlatform() as PolicyHelperOsKey, startsSession },
+    { document, platform: getPlatform() as PolicyHelperOsKey, startsSession, onChange },
     undefined,
   )
 }

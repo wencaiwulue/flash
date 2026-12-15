@@ -8,6 +8,7 @@ const runPass = mock(
   async (options: {
     document: { source: string }
     startsSession?: boolean
+    onChange?: () => void
   }) => {
     events.push(`helper:${options.startsSession}`)
   },
@@ -91,6 +92,7 @@ describe('CLI policy helper startup', () => {
     await runMainPreActionInitialization()
 
     expect(events).toEqual(['config', 'mdm', 'helper:true', 'init'])
+    expect(runPass.mock.calls[0]?.[0].onChange).toBeFunction()
     expect(runPass.mock.calls[0]?.[0].document).toMatchObject({
       source: 'file',
       settings: { policyHelper: { path: '/opt/helper' } },

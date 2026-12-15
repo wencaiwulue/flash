@@ -4,6 +4,7 @@ import * as fsPromises from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { settingsChangeDetector } from '../src/utils/settings/changeDetector.ts'
+import * as debug from '../src/utils/debug.ts'
 import {
   getRemoteManagedSettingsSyncFromCache,
   getSettingsPath,
@@ -290,6 +291,71 @@ describe('remote managed settings persistence', () => {
       openImplementation = undefined
       unlinkImplementation = undefined
       await Promise.allSettled([staleLoad, clearing])
+    }
+  })
+
+  test.each([204, 404])('empty %i response deletes an older gated save through the persistence queue', async status => {
+    const staleSettings = {
+      policyHelpers: { default: { cleanupPeriodDays: 30 } },
+    } as SettingsJson
+    const responses: AxiosResponse[] = [
+      {
+        status: 200,
+        data: { uuid: 'old-save', checksum: 'old-save', settings: staleSettings },
+      },
+      { status },
+    ]
+    axiosGet = async () => responses.shift()!
+    let releaseOpen!: () => void
+    const openGate = new Promise<void>(resolve => {
+      releaseOpen = resolve
+    })
+    let markOpenStarted!: () => void
+    const openStarted = new Promise<void>(resolve => {
+      markOpenStarted = resolve
+    })
+    openImplementation = async (...args) => {
+      markOpenStarted()
+      await openGate
+      return actualOpen(...args)
+    }
+    const {
+      clearRemoteManagedSettingsCache,
+      loadRemoteManagedSettings,
+    } = await import('../src/services/remoteManagedSettings/index.ts')
+    let staleLoad: Promise<void> | undefined
+    let emptyLoad: Promise<void> | undefined
+    try {
+      staleLoad = loadRemoteManagedSettings()
+      await openStarted
+      emptyLoad = loadRemoteManagedSettings()
+      releaseOpen()
+      await Promise.all([staleLoad, emptyLoad])
+
+      await expect(readFile(getSettingsPath(), 'utf8')).rejects.toMatchObject({
+        code: 'ENOENT',
+      })
+
+      openImplementation = undefined
+      const freshSettings = {
+        policyHelpers: { default: { cleanupPeriodDays: 90 } },
+      } as SettingsJson
+      axiosGet = async () => ({
+        status: 200,
+        data: { uuid: 'fresh', checksum: 'fresh', settings: freshSettings },
+      })
+      await loadRemoteManagedSettings()
+      expect(JSON.parse(await readFile(getSettingsPath(), 'utf8'))).toEqual(
+        freshSettings,
+      )
+      await clearRemoteManagedSettingsCache()
+      await expect(readFile(getSettingsPath(), 'utf8')).rejects.toMatchObject({
+        code: 'ENOENT',
+      })
+    } finally {
+      releaseOpen()
+      openImplementation = undefined
+      await Promise.allSettled([staleLoad, emptyLoad])
     }
   })
 
@@ -826,6 +892,76 @@ describe('remote managed settings decision publication', () => {
     } finally {
       intervals.mockRestore()
       notify.mockRestore()
+    }
+  })
+
+  test.each([0, 1])('background poll delivers to every subscriber when listener %i throws, then logs and notifies consistently', async failingIndex => {
+    const intervals = spyOn(globalThis, 'setInterval')
+    const notify = spyOn(settingsChangeDetector, 'notifyChange').mockImplementation(() => {})
+    const debugSpy = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    const releases: Array<() => void> = []
+    try {
+      axiosGet = async () => ({
+        status: 200,
+        data: {
+          uuid: 'background-initial',
+          checksum: 'background-initial',
+          settings: { cleanupPeriodDays: 30 },
+        },
+      })
+      const {
+        loadRemoteManagedSettings,
+        subscribeRemotePolicyDecisions,
+      } = await import('../src/services/remoteManagedSettings/index.ts')
+      await loadRemoteManagedSettings()
+      const poll = intervals.mock.calls.find(call => call[1] === 3600000)?.[0] as
+        | (() => void)
+        | undefined
+      expect(poll).toBeDefined()
+      const notifyBeforePoll = notify.mock.calls.length
+
+      axiosGet = async () => ({
+        status: 200,
+        data: {
+          uuid: 'background-change',
+          checksum: 'background-change',
+          settings: { cleanupPeriodDays: 60 },
+        },
+      })
+      const calls: number[] = []
+      for (let index = 0; index < 3; index++) {
+        releases.push(subscribeRemotePolicyDecisions(decision => {
+          if (decision.settings.cleanupPeriodDays !== 60) return
+          calls.push(index)
+          if (index === failingIndex) {
+            throw new Error(`background-listener-${failingIndex}-failed`)
+          }
+        }))
+      }
+      poll!()
+      const deadline = Date.now() + 1000
+      while (calls.length < (failingIndex === 0 ? 1 : 2) && Date.now() < deadline) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(calls).toEqual([0, 1, 2])
+      expect(getRemoteManagedSettingsSyncFromCache()).toEqual({ cleanupPeriodDays: 60 })
+      expect(notify).toHaveBeenCalledTimes(notifyBeforePoll + 1)
+      expect(unhandled).toEqual([])
+      expect(debugSpy.mock.calls.some(call =>
+        String(call[0]).includes(`background-listener-${failingIndex}-failed`),
+      )).toBe(true)
+    } finally {
+      for (const release of releases) release()
+      process.off('unhandledRejection', onUnhandled)
+      debugSpy.mockRestore()
+      notify.mockRestore()
+      intervals.mockRestore()
     }
   })
 

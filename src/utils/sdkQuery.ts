@@ -827,6 +827,20 @@ export function createSdkQuery({
         environment.lease.runtimeInitialized = true
       }
 
+      const onPolicyHelperChange = () => {
+        const owner = environmentOwner
+        if (cleanupRequested || !owner) return
+        const lease = activeQueryEnvironment
+        if (
+          lease?.currentOwnerId !== owner.id ||
+          !isQueryEnvironmentOwnerActive(owner)
+        ) {
+          return
+        }
+        resetSettingsCache()
+        applySafeConfigEnvironmentVariables()
+        applyConfigEnvironmentVariables()
+      }
       releaseRemotePolicyDecisionSubscription = subscribeRemotePolicyDecisions(
         decision => {
           if (cleanupRequested) return
@@ -837,6 +851,7 @@ export function createSdkQuery({
             await handleRemotePolicyDecision(decision, {
               startsSession: true,
               isActive: () => !cleanupRequested,
+              onChange: onPolicyHelperChange,
               onRefusal: error => abortController.abort(error),
             })
           })
@@ -848,7 +863,7 @@ export function createSdkQuery({
           return pending
         },
       )
-      await runStartupPolicyHelperPass(true, false)
+      await runStartupPolicyHelperPass(true, false, onPolicyHelperChange)
 
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(

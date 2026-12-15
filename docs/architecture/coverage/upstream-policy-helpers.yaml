@@ -21,9 +21,11 @@ groups:
   - id: policy-helper-behavior-tests
     kind: test
     section: 7
-    summary: 配置、执行、组合、生命周期、CLI/SDK/remote 与真实 dist 离线验收
+    summary: 配置、执行、组合、生命周期、诊断、prompt、CLI/SDK/remote 与真实 dist 离线验收
     files:
       - tests/policyHelperConfig.test.ts
+      - tests/policyHelperDiagnostics.test.ts
+      - tests/policyHelperPrompt.test.ts
       - tests/policyHelperRunner.test.ts
       - tests/policyHelperCompose.test.ts
       - tests/policyHelperRuntime.test.ts

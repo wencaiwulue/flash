@@ -17,6 +17,7 @@ import { parseAgentsFromJson } from '../tools/AgentTool/loadAgentsDir.js'
 import type { McpServerStatus } from '../entrypoints/sdk/coreTypes.js'
 import type { SDKControlReloadPluginsResponse } from '../entrypoints/sdk/controlTypes.js'
 import type { getCommands } from '../commands.js'
+import { getPolicyHelperStatusDiagnostics } from './settings/policyHelperRuntime.js'
 
 type SdkAppStateContext = {
   getAppState: () => AppState
@@ -67,16 +68,39 @@ export function applySdkFlagSettings(settings: Record<string, unknown>): void {
 
 export function getSdkSettings(
   appState: AppState,
-): ReturnType<typeof getSettingsWithSources> & {
+): Omit<ReturnType<typeof getSettingsWithSources>, 'sources'> & {
+  sources: Array<
+    ReturnType<typeof getSettingsWithSources>['sources'][number] & {
+      policyHelper?: ReturnType<typeof getPolicyHelperStatusDiagnostics>
+    }
+  >
   applied: { model: string; effort: string | null }
 } {
   const fresh = getSettingsWithSources()
+  const policyHelper = getPolicyHelperStatusDiagnostics()
+  const hasPolicyHelperDiagnostics =
+    policyHelper.state !== 'none' ||
+    policyHelper.applied !== 'none' ||
+    policyHelper.entry !== undefined ||
+    policyHelper.warnings.length > 0
+  const sources = fresh.sources.map(source =>
+    source.source === 'policySettings' && hasPolicyHelperDiagnostics
+      ? { ...source, policyHelper }
+      : source,
+  )
+  if (
+    hasPolicyHelperDiagnostics &&
+    !sources.some(source => source.source === 'policySettings')
+  ) {
+    sources.push({ source: 'policySettings', settings: {}, policyHelper })
+  }
   const model = getMainLoopModel()
   const effort = modelSupportsEffort(model)
     ? resolveAppliedEffort(model, appState?.effortValue)
     : undefined
   return {
     ...fresh,
+    sources,
     applied: {
       model,
       effort: typeof effort === 'string' ? effort : null,

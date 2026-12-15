@@ -1,0 +1,135 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { getPlatform } from '../src/utils/platform.ts'
+import { getDefaultAppState } from '../src/state/AppStateStore.ts'
+import type { SettingsJson } from '../src/utils/settings/types.ts'
+
+let remoteSettings: SettingsJson | null = null
+const remoteActual = await import('../src/services/remoteManagedSettings/syncCacheState.ts?actual')
+mock.module('../src/services/remoteManagedSettings/syncCacheState.ts', () => ({
+  ...remoteActual,
+  getRemoteManagedSettingsSyncFromCache: () => remoteSettings,
+}))
+const mdmActual = await import('../src/utils/settings/mdm/settings.ts?actual')
+mock.module('../src/utils/settings/mdm/settings.ts', () => ({
+  ...mdmActual,
+  getMdmSettings: () => ({ settings: {}, errors: [] }),
+  getHkcuSettings: () => ({ settings: {}, errors: [] }),
+}))
+
+const {
+  disposePolicyHelper,
+  refreshPolicyHelper,
+  runPolicyHelperPass,
+} = await import('../src/utils/settings/policyHelperRuntime.ts')
+const { setFileManagedSettingsLoader } = await import(
+  '../src/utils/settings/managedSettingsRuntime.ts'
+)
+const { buildSettingSourcesProperties } = await import('../src/utils/status.tsx')
+const { getSdkSettings } = await import('../src/utils/sdkControl.ts')
+
+const os = getPlatform()
+const longRefreshOutput = `refresh-output-${'x'.repeat(3000)}`
+
+beforeEach(() => {
+  remoteSettings = null
+  setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
+})
+afterEach(async () => {
+  await disposePolicyHelper()
+})
+
+function policySourceDiagnostics() {
+  const settings = getSdkSettings(getDefaultAppState()) as ReturnType<typeof getSdkSettings> & {
+    sources: Array<{ source: string; policyHelper?: Record<string, unknown> }>
+  }
+  return settings.sources.find(source => source.source === 'policySettings')?.policyHelper
+}
+
+function statusText(): string {
+  return JSON.stringify(buildSettingSourcesProperties())
+}
+
+describe('policy helper public diagnostics', () => {
+  test('connects helper/static entry, applied state, refresh failure, unverified consent, and dropped singular warnings to /status and SDK sources without secrets or full output', async () => {
+    let fail = false
+    await runPolicyHelperPass({
+      document: {
+        source: 'file',
+        settings: {
+          policyHelpers: {
+            [os]: {
+              script: 'SECRET_SCRIPT_BODY_MUST_NOT_APPEAR',
+              interpreter: 'sh',
+              defaultSettings: { cleanupPeriodDays: 30 },
+            },
+          },
+        } as SettingsJson,
+        verified: true,
+        approved: true,
+      },
+      platform: os,
+      runner: async () => fail
+        ? { attempts: 1, error: { code: 'exit_nonzero', message: longRefreshOutput } }
+        : { attempts: 1, output: { managedSettings: { cleanupPeriodDays: 7 } } },
+      schedule: false,
+    })
+
+    expect(policySourceDiagnostics()).toMatchObject({
+      source: 'file',
+      serving: 'helper',
+      applied: 'output',
+      state: 'ok',
+      entry: { key: os },
+    })
+    expect(statusText()).toContain('Policy helper')
+    expect(statusText()).toContain('helper')
+    expect(statusText()).not.toContain('SECRET_SCRIPT_BODY_MUST_NOT_APPEAR')
+    expect(JSON.stringify(policySourceDiagnostics())).not.toContain('SECRET_SCRIPT_BODY_MUST_NOT_APPEAR')
+
+    fail = true
+    await refreshPolicyHelper()
+    expect(policySourceDiagnostics()).toMatchObject({
+      source: 'file',
+      serving: 'default',
+      applied: 'fallback',
+      state: 'exit_nonzero',
+      failure: { code: 'exit_nonzero' },
+    })
+    expect(statusText()).toContain('fallback')
+    expect(statusText()).toContain('exit_nonzero')
+    expect(statusText()).not.toContain(longRefreshOutput)
+    expect(JSON.stringify(policySourceDiagnostics())).not.toContain(longRefreshOutput)
+
+    await runPolicyHelperPass({
+      document: {
+        source: 'remote',
+        settings: { policyHelpers: { [os]: { path: '/opt/unverified' } } } as SettingsJson,
+        verified: false,
+        approved: false,
+      },
+      platform: os,
+      schedule: false,
+    })
+    expect(policySourceDiagnostics()).toMatchObject({
+      source: 'remote',
+      applied: 'none',
+      state: 'unverified',
+    })
+    expect(JSON.stringify(policySourceDiagnostics())).toContain('consent_missing')
+    expect(statusText()).toContain('unverified')
+    expect(statusText()).toContain('consent_missing')
+
+    await runPolicyHelperPass({
+      document: {
+        source: 'file',
+        settings: { policyHelper: { path: 'relative/not-absolute' } } as SettingsJson,
+        verified: true,
+        approved: true,
+      },
+      platform: os,
+      schedule: false,
+    })
+    expect(JSON.stringify(policySourceDiagnostics())).toContain('policyHelper.path')
+    expect(statusText()).toContain('policyHelper.path')
+  })
+})

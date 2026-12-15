@@ -141,6 +141,17 @@ describe('policy helper selection', () => {
     } as SettingsJson), 'linux')).toBeNull()
   })
 
+  test('retains diagnostics for a dropped invalid singular entry', () => {
+    expect(selectPolicyHelper(document('file', {
+      policyHelper: { path: 'relative/not-absolute' },
+    } as SettingsJson), 'linux')).toEqual({
+      kind: 'invalid',
+      diagnostics: [
+        expect.objectContaining({ path: 'policyHelper.path' }),
+      ],
+    })
+  })
+
   test('ignores all helper configuration from HKCU and parent settings', () => {
     for (const source of ['hkcu', 'parent'] as const) {
       expect(selectPolicyHelper(document(source, {

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { PolicyHelperRunResult } from '../src/utils/settings/policyHelperRunner.ts'
-import type {
-  PolicyHelperBaseDocument,
-  PolicyHelperSource,
+import {
+  selectPolicyHelper,
+  type PolicyHelperBaseDocument,
+  type PolicyHelperSource,
 } from '../src/utils/settings/policyHelperSelection.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 import { runWithParentSnapshot } from '../src/utils/sdkQueryScope.ts'
@@ -43,6 +44,10 @@ const {
 const { composePolicySettings, setFileManagedSettingsLoader } = await import(
   '../src/utils/settings/managedSettingsRuntime.ts'
 )
+const {
+  applyConfigEnvironmentVariables,
+  resetSettingsEnvironmentForTests,
+} = await import('../src/utils/managedEnv.ts')
 
 const originalSetInterval = globalThis.setInterval
 const originalClearInterval = globalThis.clearInterval
@@ -124,6 +129,43 @@ async function flushUnhandledRejections(): Promise<void> {
 }
 
 describe('policy helper synchronous snapshots', () => {
+  test.each([
+    { name: 'unverified remote', mode: 'unverified' },
+    { name: 'onFailure continue', mode: 'continue' },
+    { name: 'successful output without managedSettings', mode: 'no-managed-output' },
+  ])('strips recursive helper keys from ordinary policy for $name without mutating the source document', async ({ mode }) => {
+    const settings = {
+      policyHelpers: {
+        linux: { path: '/opt/helper', onFailure: 'continue' },
+      },
+      policyHelper: { path: '/opt/singular' },
+      cleanupPeriodDays: 30,
+    } as SettingsJson
+    await withOwner({}, undefined, async () => {
+      if (mode === 'unverified') remoteSettings = settings
+      else {
+        setFileManagedSettingsLoader(() => ({ settings, errors: [] }))
+      }
+      await runPolicyHelperPass({
+        document: document(
+          mode === 'unverified' ? 'remote' : 'file',
+          settings,
+          mode === 'unverified' ? { verified: false, approved: false } : {},
+        ),
+        platform: 'linux',
+        runner: fakeRunner(() => mode === 'continue'
+          ? { attempts: 1, error: { code: 'exit_nonzero', message: 'failed' } }
+          : { attempts: 1, output: {} }),
+        schedule: false,
+      })
+
+      expect(composePolicySettings().settings).toEqual({ cleanupPeriodDays: 30 })
+      expect(settings.policyHelpers).toBeDefined()
+      expect(settings.policyHelper).toBeDefined()
+    })
+    expect(selectPolicyHelper(document('file', settings), 'linux')?.kind).toBe('helper')
+  })
+
   test('publishes replace output without parent merge or remote org pinning', async () => {
     remoteSettings = { forceLoginOrgUUID: 'remote-org', model: 42 }
     await withOwner({}, { permissions: { deny: ['Parent'] } }, async () => {
@@ -267,7 +309,137 @@ describe('policy helper synchronous snapshots', () => {
   })
 })
 
+describe('policy helper onFailure continue', () => {
+  test.each([
+    { source: 'file' as const, outputBehavior: undefined, name: 'local replace' },
+    { source: 'remote' as const, outputBehavior: undefined, name: 'remote replace' },
+    { source: 'file' as const, outputBehavior: 'merge' as const, name: 'local merge' },
+    { source: 'remote' as const, outputBehavior: 'merge' as const, name: 'remote merge' },
+  ])('serves only the delivery document for $name, notices status, and refreshes or retires normally', async ({ source, outputBehavior }) => {
+    const settings = {
+      policyHelpers: {
+        linux: { path: '/opt/helper', onFailure: 'continue', outputBehavior },
+      },
+      cleanupPeriodDays: 30,
+      parentSettingsBehavior: 'merge',
+      permissions: { deny: ['Base'] },
+    } as SettingsJson
+    await withOwner({}, { permissions: { deny: ['Parent'] } }, async () => {
+      if (source === 'remote') remoteSettings = settings
+      else setFileManagedSettingsLoader(() => ({ settings, errors: [] }))
+      let fail = true
+      await runPolicyHelperPass({
+        document: document(source, settings),
+        platform: 'linux',
+        runner: fakeRunner(() => fail
+          ? { attempts: 1, error: { code: 'exit_nonzero', message: 'failed' } }
+          : {
+              attempts: 1,
+              output: { managedSettings: { permissions: { deny: ['Helper'] } } },
+            }),
+        schedule: false,
+      })
+
+      const expectedBase = {
+        cleanupPeriodDays: 30,
+        parentSettingsBehavior: 'merge',
+        permissions: { deny: ['Base'] },
+      }
+      expect(composePolicySettings().settings).toEqual(expectedBase)
+      expect(getPolicyHelperSnapshot()?.serving).toBe('base')
+      expect(getPolicyHelperDiagnostics()).toMatchObject({
+        state: 'exit_nonzero',
+        applied: 'base',
+        entry: { key: 'linux', path: '/opt/helper' },
+      })
+      expect(getPolicyHelperDiagnostics().warnings).toContainEqual(
+        expect.objectContaining({
+          message: expect.stringContaining('onFailure "continue"'),
+          statusOnly: true,
+        }),
+      )
+
+      fail = false
+      await refreshPolicyHelper()
+      expect(getPolicyHelperSnapshot()?.serving).toBe('helper')
+      expect(composePolicySettings().settings).toEqual(
+        outputBehavior === 'merge'
+          ? { ...expectedBase, permissions: { deny: ['Helper', 'Base'] } }
+          : { permissions: { deny: ['Helper'] } },
+      )
+
+      retirePolicyHelper('test retire')
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+      expect(getPolicyHelperDiagnostics().applied).toBe('none')
+    })
+  })
+})
+
 describe('policy helper refresh', () => {
+  test('reapplies, removes, and restores policy env through the host change callback across helper/static transitions', async () => {
+    const sharedKey = 'WP1C_REFRESH_ENV_SHARED'
+    const removedKey = 'WP1C_REFRESH_ENV_REMOVED'
+    const previousShared = process.env[sharedKey]
+    const previousRemoved = process.env[removedKey]
+    process.env[sharedKey] = 'launch-shared'
+    process.env[removedKey] = 'launch-removed'
+    try {
+      await withOwner({}, undefined, async () => {
+        let phase = 'helper'
+        const options = {
+          document: document('file', {
+            policyHelpers: {
+              linux: {
+                path: '/opt/helper',
+                defaultSettings: {
+                  env: { [sharedKey]: 'static', [removedKey]: 'static-only' },
+                },
+              },
+            },
+          } as SettingsJson),
+          platform: 'linux' as const,
+          runner: fakeRunner(() => phase === 'helper'
+            ? {
+                attempts: 1,
+                output: {
+                  managedSettings: {
+                    env: { [sharedKey]: 'before', [removedKey]: 'helper-only' },
+                  },
+                },
+              }
+            : phase === 'fallback'
+              ? { attempts: 1, error: { code: 'exit_nonzero', message: 'failed' } }
+              : {
+                  attempts: 1,
+                  output: { managedSettings: { env: { [sharedKey]: 'after' } } },
+                }),
+          schedule: false,
+          onChange: applyConfigEnvironmentVariables,
+        }
+        await runPolicyHelperPass(options)
+        applyConfigEnvironmentVariables()
+        expect(process.env[sharedKey]).toBe('before')
+        expect(process.env[removedKey]).toBe('helper-only')
+
+        phase = 'fallback'
+        await refreshPolicyHelper()
+        expect(process.env[sharedKey]).toBe('static')
+        expect(process.env[removedKey]).toBe('static-only')
+
+        phase = 'recovered'
+        await refreshPolicyHelper()
+        expect(process.env[sharedKey]).toBe('after')
+        expect(process.env[removedKey]).toBe('launch-removed')
+      })
+    } finally {
+      resetSettingsEnvironmentForTests()
+      if (previousShared === undefined) delete process.env[sharedKey]
+      else process.env[sharedKey] = previousShared
+      if (previousRemoved === undefined) delete process.env[removedKey]
+      else process.env[removedKey] = previousRemoved
+    }
+  })
+
   test('keeps the last good output on failure and replaces it on recovery', async () => {
     await withOwner({}, undefined, async () => {
       let fail = false
@@ -472,6 +644,7 @@ describe('policy helper diagnostics', () => {
       expect(getPolicyHelperDiagnostics()).toEqual({
         state: 'refuse_pending',
         applied: 'none',
+        source: 'file',
         entry: {
           key: 'policyHelper',
           path: '/opt/singular',
@@ -537,6 +710,7 @@ describe('policy helper diagnostics', () => {
       expect(getPolicyHelperDiagnostics()).toEqual({
         state: 'refuse_pending',
         applied: 'none',
+        source: 'file',
         warnings: [{
           path: 'policyHelpers.linux',
           message: 'expected an OS entry object',
@@ -577,6 +751,7 @@ describe('policy helper diagnostics', () => {
       expect(getPolicyHelperDiagnostics()).toEqual({
         state: 'unverified',
         applied: 'none',
+        source: 'remote',
         entry: { key: 'linux', path: '/opt/helper', script: undefined },
         warnings: [
           expect.objectContaining({ message: expect.stringContaining('unverified') }),

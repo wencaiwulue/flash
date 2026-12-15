@@ -15,7 +15,7 @@ export type PolicyHelperSnapshot = {
   fromPerOs: boolean
   source: PolicyHelperSource
   entryKey: string
-  serving: 'helper' | 'default'
+  serving: 'helper' | 'default' | 'base'
   remote: boolean
   mergesOutput: boolean
   baseSettings: SettingsJson
@@ -41,8 +41,10 @@ export type PolicyHelperState = {
   defaultFailure?: { code: HelperRunErrorCode; message: string }
   pendingRefusal?: Error
   runner?: typeof runPolicyHelper
+  onChange?: () => void
   warnings: HelperDiagnostic[]
   diagnosticState?: 'refuse_pending' | 'unverified'
+  diagnosticSource?: PolicyHelperSource
   diagnosticEntry?: PolicyHelperDiagnosticEntry
 }
 
@@ -58,6 +60,22 @@ export function getPolicyHelperState(): PolicyHelperState {
 
 export function getPolicyHelperSnapshot(): PolicyHelperSnapshot | undefined {
   return getPolicyHelperState().snapshot
+}
+
+export function getPolicyHelperPromptContributions(): {
+  claudeMd?: string
+  appendSystemPrompt?: string
+} {
+  const snapshot = getPolicyHelperSnapshot()
+  if (!snapshot || snapshot.remote) return {}
+  return {
+    ...(snapshot.output.claudeMd !== undefined
+      ? { claudeMd: snapshot.output.claudeMd }
+      : {}),
+    ...(snapshot.output.appendSystemPrompt !== undefined
+      ? { appendSystemPrompt: snapshot.output.appendSystemPrompt }
+      : {}),
+  }
 }
 
 export function freezePolicyHelperSnapshot(

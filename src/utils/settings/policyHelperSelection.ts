@@ -113,7 +113,9 @@ export function selectPolicyHelper(
   if (document.source === 'remote') {
     return diagnostics.length > 0 ? { kind: 'invalid', diagnostics } : null
   }
-  const singular = parseSingularPolicyHelper(raw.policyHelper)
+  const singular = raw.policyHelper === undefined
+    ? { config: null, diagnostics: [] }
+    : parseSingularPolicyHelper(raw.policyHelper)
   if (singular.config) {
     return {
       kind: 'helper',
@@ -125,7 +127,10 @@ export function selectPolicyHelper(
       diagnostics: [...diagnostics, ...singular.diagnostics],
     }
   }
-  return diagnostics.length > 0 ? { kind: 'invalid', diagnostics } : null
+  const allDiagnostics = [...diagnostics, ...singular.diagnostics]
+  return allDiagnostics.length > 0
+    ? { kind: 'invalid', diagnostics: allDiagnostics }
+    : null
 }
 
 const HELPER_WHOLE_PATHS = [

@@ -110,6 +110,7 @@ import {
 } from './bootstrap/state.js'
 import { createBudgetTracker, checkTokenBudget } from './query/tokenBudget.js'
 import { count } from './utils/array.js'
+import { getPolicyHelperPromptContributions } from './utils/settings/policyHelperState.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const snipModule = feature('HISTORY_SNIP')
@@ -446,9 +447,21 @@ async function* queryLoop(
       messagesForQuery = collapseResult.messages
     }
 
-    const fullSystemPrompt = asSystemPrompt(
-      appendSystemContext(systemPrompt, systemContext),
-    )
+    const promptContributions = getPolicyHelperPromptContributions()
+    const requestUserContext = promptContributions.claudeMd
+      ? {
+          ...userContext,
+          claudeMd: [userContext.claudeMd, promptContributions.claudeMd]
+            .filter(Boolean)
+            .join('\n\n'),
+        }
+      : userContext
+    const fullSystemPrompt = asSystemPrompt([
+      ...appendSystemContext(systemPrompt, systemContext),
+      ...(promptContributions.appendSystemPrompt
+        ? [promptContributions.appendSystemPrompt]
+        : []),
+    ])
 
     queryCheckpoint('query_autocompact_start')
     const { compactionResult, consecutiveFailures } = await deps.autocompact(
@@ -657,7 +670,7 @@ async function* queryLoop(
           let streamingFallbackOccured = false
           queryCheckpoint('query_api_streaming_start')
           for await (const message of deps.callModel({
-            messages: prependUserContext(messagesForQuery, userContext),
+            messages: prependUserContext(messagesForQuery, requestUserContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             tools: toolUseContext.options.tools,
@@ -683,7 +696,8 @@ async function* queryLoop(
               allowedAgentTypes:
                 toolUseContext.options.agentDefinitions.allowedAgentTypes,
               hasAppendSystemPrompt:
-                !!toolUseContext.options.appendSystemPrompt,
+                !!toolUseContext.options.appendSystemPrompt ||
+                !!promptContributions.appendSystemPrompt,
               maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
               mcpTools: appState.mcp.tools,

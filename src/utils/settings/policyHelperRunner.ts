@@ -5,6 +5,7 @@ import { posix as posixPath, win32 as win32Path } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { logForDebugging } from '../debug.js'
 import { getPlatform } from '../platform.js'
+import { truncateToWidthNoEllipsis } from '../truncate.js'
 import {
   POLICY_HELPER_DEFAULT_TIMEOUT_MS,
   POLICY_HELPER_MAX_OUTPUT_BYTES,
@@ -87,6 +88,18 @@ function defaultSleep(
   })
 }
 
+export function boundPolicyHelperFailureDiagnostic(
+  error: NonNullable<PolicyHelperRunResult['error']>,
+): NonNullable<PolicyHelperRunResult['error']> {
+  const limit = 2048
+  if (error.message.length <= limit) return error
+  const shown = truncateToWidthNoEllipsis(error.message, limit)
+  return {
+    ...error,
+    message: `${shown}… (+${error.message.length - shown.length} chars not shown; the full output is in the debug log)`,
+  }
+}
+
 export async function runPolicyHelper(
   config: HelperConfig,
   options: PolicyHelperRunnerOptions,
@@ -99,7 +112,10 @@ export async function runPolicyHelper(
     if (options.signal?.aborted || options.isCurrent?.() === false) {
       return { attempts: attempt, error: abortError() }
     }
-    const result = await runAttempt(config, options)
+    const attemptResult = await runAttempt(config, options)
+    const result = attemptResult.error
+      ? { ...attemptResult, error: boundPolicyHelperFailureDiagnostic(attemptResult.error) }
+      : attemptResult
     if (!result.error) return { ...result, attempts: attempt }
     if (options.signal?.aborted || options.isCurrent?.() === false) {
       return { ...result, attempts: attempt, error: abortError() }
@@ -266,6 +282,9 @@ async function runAttempt(
   const stdout = stdoutBytes.toString('utf8')
   const stderr = stderrBytes.toString('utf8')
   if (stderr) logForDebugging(`policyHelper stderr: ${stderr}`)
+  if (stdout && result.exitCode !== 0) {
+    logForDebugging(`policyHelper stdout: ${stdout}`)
+  }
   if (
     result.isMaxBuffer ||
     stdoutBytes.byteLength > POLICY_HELPER_MAX_OUTPUT_BYTES ||

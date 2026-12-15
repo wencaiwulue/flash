@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks'
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -50,6 +51,7 @@ mock.module('../src/services/remoteManagedSettings/index.ts', () => ({
 }))
 
 const policyHelperEvents: string[] = []
+let sdkRefreshEnv = 'before'
 let remoteSourceGate: Promise<void> | undefined
 let notifyRemoteSourceStarted: (() => void) | undefined
 const policyHelperSourcesActual = await import(
@@ -87,7 +89,14 @@ mock.module('../src/utils/settings/policyHelperRunner.ts', () => ({
     policyHelperEvents.push(`runner:${config.path ?? 'script'}`)
     return {
       attempts: 1,
-      output: { managedSettings: { permissions: { deny: ['LateLocal'] } } },
+      output: {
+        managedSettings: {
+          permissions: { deny: ['LateLocal'] },
+          ...(config.path === '/opt/sdk-refresh'
+            ? { env: { WP1C_SDK_REFRESH_ENV: sdkRefreshEnv } }
+            : {}),
+        },
+      },
     }
   },
 }))
@@ -122,6 +131,7 @@ beforeEach(async () => {
   policyHelperEvents.length = 0
   remoteSourceGate = undefined
   notifyRemoteSourceStarted = undefined
+  sdkRefreshEnv = 'before'
   resetManagedParentScopesForTests()
   setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
 })
@@ -313,6 +323,76 @@ describe('SDK policy helper owner scope', () => {
       expect(getPolicyHelperSnapshot()).toBeUndefined()
     } finally {
       await query.return(undefined).catch(() => {})
+    }
+  })
+
+  test('applies refresh env only while its owner is active, without mutating an idle owner or another query', async () => {
+    const key = 'WP1C_SDK_REFRESH_ENV'
+    const previous = process.env[key]
+    process.env[key] = 'host'
+    const originalSetInterval = globalThis.setInterval
+    let refreshTick: (() => void | Promise<void>) | undefined
+    let releaseControl!: () => void
+    const controlGate = new Promise<void>(resolve => {
+      releaseControl = resolve
+    })
+    let markControlStarted!: () => void
+    const controlStarted = new Promise<void>(resolve => {
+      markControlStarted = resolve
+    })
+    globalThis.setInterval = ((callback: () => void | Promise<void>, ms: number, ...args: unknown[]) => {
+      if (ms === 60000) {
+        refreshTick = AsyncResource.bind(callback)
+        return { unref: () => {} } as ReturnType<typeof setInterval>
+      }
+      return originalSetInterval(callback, ms, ...args)
+    }) as typeof setInterval
+    const query = createSdkQuery({
+      prompt: (async function* () {})(),
+      options: { tools: [] },
+      organizationUUID: 'offline-org',
+      remoteControlFactory: async () => {
+        markControlStarted()
+        await controlGate
+        return null
+      },
+    })
+    let enabling: Promise<unknown> | undefined
+    try {
+      await query.getSettings()
+      const listener = [...remoteListeners][0]!
+      await listener({
+        settings: {
+          policyHelpers: {
+            [os]: { path: '/opt/sdk-refresh', refreshIntervalMs: 60000 },
+          },
+        },
+        verified: true,
+        approved: true,
+      })
+      expect(refreshTick).toBeDefined()
+
+      sdkRefreshEnv = 'idle-refresh'
+      await refreshTick!()
+      expect(process.env[key]).toBe('host')
+
+      sdkRefreshEnv = 'active-refresh'
+      enabling = query.enableRemoteControl(true)
+      await controlStarted
+      await refreshTick!()
+      expect(policyHelperEvents.filter(event => event === 'runner:/opt/sdk-refresh')).toHaveLength(3)
+      expect(process.env[key]).toBe('active-refresh')
+
+      releaseControl()
+      await expect(enabling).rejects.toThrow('Remote control initialization failed')
+      enabling = undefined
+    } finally {
+      releaseControl()
+      if (enabling) await enabling.catch(() => {})
+      globalThis.setInterval = originalSetInterval
+      await query.return(undefined).catch(() => {})
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
     }
   })
 

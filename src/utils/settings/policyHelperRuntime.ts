@@ -10,12 +10,14 @@ import type {
 } from './policyHelperConfig.js'
 import {
   runPolicyHelper,
+  boundPolicyHelperFailureDiagnostic,
   type PolicyHelperRunResult,
 } from './policyHelperRunner.js'
 import {
   selectPolicyHelper,
   type PolicyHelperBaseDocument,
   type PolicyHelperSelection,
+  type PolicyHelperSource,
 } from './policyHelperSelection.js'
 import {
   freezePolicyHelperSnapshot,
@@ -34,6 +36,7 @@ export type PolicyHelperPassOptions = {
   runner?: typeof runPolicyHelper
   schedule?: boolean
   startsSession?: boolean
+  onChange?: () => void
 }
 
 export class PolicyHelperRefusalError extends Error {
@@ -65,12 +68,15 @@ export async function runPolicyHelperPass(
     throw pendingRefusal
   }
   const generation = state.generation
+  state.onChange = options.onChange
+  state.diagnosticSource = options.document.source
   const controller = new AbortController()
   state.abortController = controller
   const selection = selectPolicyHelper(options.document, options.platform)
   state.warnings = selection?.diagnostics ?? []
 
   if (!selection) {
+    state.diagnosticSource = undefined
     state.abortController = undefined
     resetSettingsCache()
     return
@@ -120,7 +126,7 @@ export async function runPolicyHelperPass(
       resetSettingsCache()
       return
     }
-    publishSelection(state, generation, controller, options, selection, null, true)
+    publishSelection(state, generation, controller, options, selection, null, 'default')
     return
   }
 
@@ -164,7 +170,7 @@ export async function runPolicyHelperPass(
         options,
         selection,
         result.error,
-        true,
+        'default',
       )
       return
     }
@@ -172,11 +178,20 @@ export async function runPolicyHelperPass(
     const onFailure =
       selection.config.onFailure ??
       (options.document.source === 'remote' ? 'continue' : 'refuse')
-    if (
-      onFailure === 'continue' ||
-      (options.document.source === 'remote' && options.startsSession === false)
-    ) {
-      if (onFailure !== 'continue') state.diagnosticState = 'refuse_pending'
+    if (onFailure === 'continue') {
+      publishSelection(
+        state,
+        generation,
+        controller,
+        options,
+        selection,
+        result.error,
+        'base',
+      )
+      return
+    }
+    if (options.document.source === 'remote' && options.startsSession === false) {
+      state.diagnosticState = 'refuse_pending'
       state.abortController = undefined
       resetSettingsCache()
       return
@@ -192,7 +207,7 @@ export async function runPolicyHelperPass(
     options,
     selection,
     null,
-    false,
+    'helper',
     result.output,
   )
 }
@@ -240,6 +255,7 @@ export async function refreshPolicyHelper(): Promise<void> {
         : { ...snapshot, lastFailure: result.error },
     )
     resetSettingsCache()
+    state.onChange?.()
     return
   }
 
@@ -251,6 +267,7 @@ export async function refreshPolicyHelper(): Promise<void> {
     lastFailure: undefined,
   })
   resetSettingsCache()
+  state.onChange?.()
 }
 
 export function retirePolicyHelper(_reason: string): void {
@@ -270,8 +287,11 @@ export async function disposePolicyHelper(): Promise<void> {
 
 export function getPolicyHelperDiagnostics(): {
   state: 'none' | 'ok' | 'refuse_pending' | 'unverified' | HelperRunErrorCode
-  applied: 'none' | 'output' | 'fallback'
+  applied: 'none' | 'output' | 'fallback' | 'base'
+  source?: PolicyHelperSource
+  serving?: 'helper' | 'default' | 'base'
   entry?: PolicyHelperDiagnosticEntry
+  failure?: HelperFailure
   warnings: HelperDiagnostic[]
 } {
   const state = getPolicyHelperState()
@@ -285,10 +305,49 @@ export function getPolicyHelperDiagnostics(): {
     applied: snapshot
       ? snapshot.serving === 'default'
         ? 'fallback'
-        : 'output'
+        : snapshot.serving === 'base'
+          ? 'base'
+          : 'output'
       : 'none',
     ...(state.diagnosticEntry ? { entry: state.diagnosticEntry } : {}),
+    ...(snapshot?.source ?? state.diagnosticSource
+      ? { source: snapshot?.source ?? state.diagnosticSource }
+      : {}),
+    ...(snapshot ? { serving: snapshot.serving } : {}),
+    ...(failure ? { failure } : {}),
     warnings: snapshot?.warnings ?? state.warnings,
+  }
+}
+
+export function getPolicyHelperStatusDiagnostics(): Omit<
+  ReturnType<typeof getPolicyHelperDiagnostics>,
+  'entry' | 'failure' | 'warnings'
+> & {
+  entry?: Pick<PolicyHelperDiagnosticEntry, 'key' | 'path'>
+  failure?: HelperFailure
+  warnings: HelperDiagnostic[]
+} {
+  const diagnostics = getPolicyHelperDiagnostics()
+  return {
+    ...diagnostics,
+    ...(diagnostics.entry
+      ? {
+          entry: {
+            key: diagnostics.entry.key,
+            ...(diagnostics.entry.path ? { path: diagnostics.entry.path } : {}),
+          },
+        }
+      : {}),
+    ...(diagnostics.failure
+      ? { failure: boundPolicyHelperFailureDiagnostic(diagnostics.failure) }
+      : {}),
+    warnings: diagnostics.warnings.map(warning => ({
+      ...warning,
+      message: boundPolicyHelperFailureDiagnostic({
+        code: 'exit_nonzero',
+        message: warning.message,
+      }).message,
+    })),
   }
 }
 
@@ -299,31 +358,46 @@ function publishSelection(
   options: PolicyHelperPassOptions,
   selected: Exclude<PolicyHelperSelection, { kind: 'invalid' }>,
   lastFailure: HelperFailure | null,
-  servingFallback: boolean,
+  serving: 'helper' | 'default' | 'base',
   output?: HelperOutput,
 ): void {
   assertCurrent(state, generation, controller)
   const fallback = selected.fallback
   const payload =
-    output?.managedSettings ?? (servingFallback ? fallback?.settings : undefined)
+    output?.managedSettings ??
+    (serving === 'default'
+      ? fallback?.settings
+      : serving === 'base'
+        ? selected.baseSettings
+        : undefined)
+  const warnings = serving === 'base'
+    ? [
+        ...selected.diagnostics,
+        {
+          path: `policyHelpers.${selected.entryKey}`,
+          message: `policyHelpers entry skipped (onFailure "continue"): ${lastFailure?.message ?? 'helper failed'}; flash started without the helper's output`,
+          severity: 'warning' as const,
+          statusOnly: true,
+        },
+      ]
+    : selected.diagnostics
   state.snapshot = freezePolicyHelperSnapshot({
     config: selected.kind === 'helper' ? selected.config : null,
     fromPerOs: selected.kind === 'helper' ? selected.fromPerOs : false,
     source: options.document.source,
     entryKey: selected.entryKey,
-    serving:
-      servingFallback || selected.kind === 'default' ? 'default' : 'helper',
+    serving: selected.kind === 'default' ? 'default' : serving,
     remote: options.document.source === 'remote',
     mergesOutput:
       selected.kind === 'default'
         ? selected.fallback.mergesOutput
-        : servingFallback
+        : serving === 'default'
           ? fallback?.mergesOutput === true ||
             selected.config.outputBehavior === 'merge'
-          : selected.config.outputBehavior === 'merge',
+          : serving === 'helper' && selected.config.outputBehavior === 'merge',
     baseSettings: selected.baseSettings,
     output: output ?? { managedSettings: payload },
-    warnings: selected.diagnostics,
+    warnings,
     fallback,
     lastFailure: lastFailure ?? undefined,
   })
@@ -369,6 +443,7 @@ function scheduleRefresh(
         state.defaultFailure = failure
       }
       resetSettingsCache()
+      state.onChange?.()
     })
   }, interval)
   if (typeof timer === 'object' && 'unref' in timer) timer.unref()
@@ -386,8 +461,10 @@ function resetRuntime(state: PolicyHelperState): void {
   state.snapshot = undefined
   state.defaultFailure = undefined
   state.runner = undefined
+  state.onChange = undefined
   state.warnings = []
   state.diagnosticState = undefined
+  state.diagnosticSource = undefined
   state.diagnosticEntry = undefined
 }
 

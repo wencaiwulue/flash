@@ -16,6 +16,7 @@ import {
   runPolicyHelper,
   sanitizeRemoteHelperEnvironment,
 } from '../src/utils/settings/policyHelperRunner.ts'
+import * as debug from '../src/utils/debug.ts'
 
 const dirs: string[] = []
 afterEach(async () => {
@@ -133,15 +134,14 @@ describe('policyHelper runner', () => {
   })
 
   test('distinguishes timeout, nonzero exit, oversize, and invalid schema', async () => {
-    const slow = await helper('sleep 2')
-    expect(
-      (
-        await runPolicyHelper(
-          { path: slow, timeoutMs: 1000 },
-          { fromPerOs: false },
-        )
-      ).error?.code,
-    ).toBe('timed_out')
+    const slow = await helper('printf timeout-output-must-not-leak; sleep 2')
+    const timeout = await runPolicyHelper(
+      { path: slow, timeoutMs: 1000 },
+      { fromPerOs: false },
+    )
+    expect(timeout.error?.code).toBe('timed_out')
+    expect(timeout.error?.message).toBe('timed out after 1000ms')
+    expect(timeout.error?.message).not.toContain('timeout-output-must-not-leak')
 
     const failing = await helper('printf failure >&2; exit 3')
     expect(
@@ -172,6 +172,62 @@ describe('policyHelper runner', () => {
         )
       ).error?.code,
     ).toBe('schema_rejected')
+  })
+
+  test('bounds nonzero stderr diagnostics at the upstream 2048-character boundary and keeps full output in debug', async () => {
+    const output = `stderr-secret-${'x'.repeat(3000)}`
+    const file = await helper(
+      `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`process.stderr.write(${JSON.stringify(output)});process.stdout.write('stdout-must-not-be-used');process.exit(7)`)}`,
+    )
+    const debugSpy = spyOn(debug, 'logForDebugging')
+    try {
+      const result = await runPolicyHelper({ path: file }, { fromPerOs: false })
+      const full = `exited with code 7: ${output}`
+      const shown = full.slice(0, 2048)
+      expect(result.error?.code).toBe('exit_nonzero')
+      expect(result.error?.message).toBe(
+        `${shown}… (+${full.length - shown.length} chars not shown; the full output is in the debug log)`,
+      )
+      expect(result.error?.message).not.toContain('stdout-must-not-be-used')
+      expect(result.error?.message).not.toContain(output)
+      expect(debugSpy.mock.calls.some(call => String(call[0]).includes(output))).toBe(true)
+    } finally {
+      debugSpy.mockRestore()
+    }
+  })
+
+  test('falls back to bounded stdout when stderr is empty and logs its full value only to debug', async () => {
+    const output = `stdout-secret-${'y'.repeat(3000)}`
+    const file = await helper(
+      `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`process.stdout.write(${JSON.stringify(output)});process.exit(9)`)}`,
+    )
+    const debugSpy = spyOn(debug, 'logForDebugging')
+    try {
+      const result = await runPolicyHelper({ path: file }, { fromPerOs: false })
+      const full = `exited with code 9: ${output}`
+      const shown = full.slice(0, 2048)
+      expect(result.error?.message).toBe(
+        `${shown}… (+${full.length - shown.length} chars not shown; the full output is in the debug log)`,
+      )
+      expect(result.error?.message).not.toContain(output)
+      expect(debugSpy.mock.calls.some(call => String(call[0]).includes(output))).toBe(true)
+    } finally {
+      debugSpy.mockRestore()
+    }
+  })
+
+  test('truncates multibyte nonzero diagnostics without splitting a grapheme or surrogate pair', async () => {
+    const output = '🔐'.repeat(1500)
+    const file = await helper(
+      `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`process.stderr.write(${JSON.stringify(output)});process.exit(4)`)}`,
+    )
+    const result = await runPolicyHelper({ path: file }, { fromPerOs: false })
+    const full = `exited with code 4: ${output}`
+    expect(result.error?.message).toContain('… (+')
+    expect(result.error?.message).toContain('chars not shown; the full output is in the debug log')
+    expect(result.error?.message).not.toContain(output)
+    expect(result.error?.message).not.toMatch(/[\uD800-\uDBFF]…/u)
+    expect(full.length).toBeGreaterThan(2048)
   })
 
   test('accepts stdout at exactly 1 MiB', async () => {

@@ -43,6 +43,7 @@ import {
   getSettingsForSource,
 } from './settings/settings.js'
 import type { ThemeName } from './theme.js'
+import { getPolicyHelperStatusDiagnostics } from './settings/policyHelperRuntime.js'
 
 export type Property = {
   label?: string
@@ -240,12 +241,35 @@ export function buildSettingSourcesProperties(): Property[] {
     })
     .filter((name): name is string => name !== null)
 
-  return [
+  const properties: Property[] = [
     {
       label: 'Setting sources',
       value: sourceNames,
     },
   ]
+  const helper = getPolicyHelperStatusDiagnostics()
+  if (
+    helper.state !== 'none' ||
+    helper.applied !== 'none' ||
+    helper.entry ||
+    helper.warnings.length > 0
+  ) {
+    const entry = helper.entry
+      ? `${helper.entry.key}${helper.entry.path ? ` (${helper.entry.path})` : ''}`
+      : 'none'
+    properties.push({
+      label: 'Policy helper',
+      value: `source=${helper.source ?? 'unknown'}; serving=${helper.serving ?? 'none'}; entry=${entry}; applied=${helper.applied}; state=${helper.state}`,
+    })
+    const diagnostics = [
+      ...(helper.failure ? [`${helper.failure.code}: ${helper.failure.message}`] : []),
+      ...helper.warnings.map(warning => `${warning.path}: ${warning.message}`),
+    ]
+    if (diagnostics.length > 0) {
+      properties.push({ label: 'Policy helper diagnostics', value: diagnostics })
+    }
+  }
+  return properties
 }
 
 export async function buildInstallationDiagnostics(): Promise<Diagnostic[]> {

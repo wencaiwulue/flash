@@ -262,7 +262,7 @@
       },
       {
         "file": "src/utils/settings/policyHelperRuntime.ts",
-        "purpose": "startRefreshTimer() schedules selected helper refreshes from refreshIntervalMs; 0 or omission disables the timer"
+        "purpose": "scheduleRefresh() schedules selected helper refreshes from refreshIntervalMs; 0 or omission disables the timer"
       }
     ]
   }

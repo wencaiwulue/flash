@@ -34,6 +34,7 @@ export type PolicyHelperRemoteOptions = {
   startsSession?: boolean
   isActive?: () => boolean
   onRefusal?: (error: Error) => void
+  onChange?: () => void
 }
 
 export async function handleRemotePolicyDecision(
@@ -66,21 +67,26 @@ export async function handleRemotePolicyDecision(
         runner: options.runner,
         schedule: options.schedule,
         startsSession: options.startsSession,
+        onChange: options.onChange,
       })
       return
     }
     retirePolicyHelper('remote helper configuration was removed')
-    // An empty verified remote document can unshadow a local OS-admin helper.
-    const local = await getStartupPolicyHelperDocument()
-    if (options.isActive && !options.isActive()) return
-    if (local && local.source !== 'remote') {
-      await runPolicyHelperPass({
-        document: local,
-        platform,
-        runner: options.runner,
-        schedule: options.schedule,
-        startsSession: options.startsSession,
-      })
+    // Only a verified remote document with no policy keys left can unshadow a
+    // local OS-admin helper. Any remaining payload continues to shadow it.
+    if (decision.verified && Object.keys(settings).length === 0) {
+      const local = await getStartupPolicyHelperDocument()
+      if (options.isActive && !options.isActive()) return
+      if (local && local.source !== 'remote') {
+        await runPolicyHelperPass({
+          document: local,
+          platform,
+          runner: options.runner,
+          schedule: options.schedule,
+          startsSession: options.startsSession,
+          onChange: options.onChange,
+        })
+      }
     }
   } catch (error) {
     if (
