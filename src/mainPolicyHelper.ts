@@ -18,13 +18,18 @@ import { getStartupPolicyHelperDocument } from './utils/settings/policyHelperSou
 
 let releaseHostRemoteSubscription: (() => void) | undefined
 let hostRemoteStartsSession = true
+let hostRemoteCleanupRequested = false
+const pendingHostRemotePolicyDecisions = new Set<Promise<void>>()
 
 function ensureHostRemotePolicyDecisionSubscription(): void {
   if (releaseHostRemoteSubscription) return
 
-  const release = subscribeRemotePolicyDecisions(async decision => {
-    await handleRemotePolicyDecision(decision, {
+  hostRemoteCleanupRequested = false
+  const release = subscribeRemotePolicyDecisions(decision => {
+    if (hostRemoteCleanupRequested) return
+    const pending = handleRemotePolicyDecision(decision, {
       startsSession: hostRemoteStartsSession,
+      isActive: () => !hostRemoteCleanupRequested,
       onRefusal: error => {
         if (!hostRemoteStartsSession) {
           logForDebugging(`Remote policy helper refusal: ${error.message}`)
@@ -37,15 +42,27 @@ function ensureHostRemotePolicyDecisionSubscription(): void {
         exitWithError(error.message)
       },
     })
+    pendingHostRemotePolicyDecisions.add(pending)
+    void pending.then(
+      () => pendingHostRemotePolicyDecisions.delete(pending),
+      () => pendingHostRemotePolicyDecisions.delete(pending),
+    )
+    return pending
   })
   releaseHostRemoteSubscription = release
   const unregister = registerCleanup(async () => {
+    hostRemoteCleanupRequested = true
     release()
     if (releaseHostRemoteSubscription === release) {
       releaseHostRemoteSubscription = undefined
     }
     unregister()
     await disposePolicyHelper()
+    try {
+      await Promise.all([...pendingHostRemotePolicyDecisions])
+    } finally {
+      await disposePolicyHelper()
+    }
   })
 }
 

@@ -893,7 +893,11 @@ test.each([
 )
 
 async function runCliRemotePolicyChain(
-  mode: 'lifecycle' | 'interactive-refusal' | 'noninteractive-refusal',
+  mode:
+    | 'lifecycle'
+    | 'interactive-refusal'
+    | 'noninteractive-refusal'
+    | 'gated-cleanup',
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-remote-'))
   const os = getPlatform()
@@ -913,7 +917,9 @@ const secondSettings = ${JSON.stringify(remoteSettings('/opt/second'))}
 const refusalSettings = ${JSON.stringify(remoteSettings('/opt/refuse'))}
 const responses = mode === 'lifecycle'
   ? [firstSettings, secondSettings, null, secondSettings, firstSettings]
-  : [refusalSettings, secondSettings]
+  : mode === 'gated-cleanup'
+    ? [secondSettings, firstSettings]
+    : [refusalSettings, secondSettings]
 if (interactive) {
   const { mkdir, writeFile } = await import('node:fs/promises')
   const configDir = process.env.CLAUDE_CONFIG_DIR
@@ -974,6 +980,30 @@ mock.module(root + '/src/utils/settings/policyHelperRunner.js', () => ({
     }
   },
 }))
+const hostEvents = []
+let localSourceGate
+let notifyLocalSourceStarted
+const actualSources = await import(root + '/src/utils/settings/policyHelperSources.ts?actual')
+mock.module(root + '/src/utils/settings/policyHelperSources.js', () => ({
+  ...actualSources,
+  getStartupPolicyHelperDocument: async () => {
+    if (localSourceGate) {
+      hostEvents.push('source')
+      notifyLocalSourceStarted?.()
+      await localSourceGate
+    }
+    return actualSources.getStartupPolicyHelperDocument()
+  },
+}))
+const actualRuntime = await import(root + '/src/utils/settings/policyHelperRuntime.ts?actual')
+const actualDispose = actualRuntime.disposePolicyHelper
+mock.module(root + '/src/utils/settings/policyHelperRuntime.js', () => ({
+  ...actualRuntime,
+  disposePolicyHelper: async () => {
+    hostEvents.push('dispose')
+    return actualDispose()
+  },
+}))
 const nativeSetInterval = globalThis.setInterval
 let poll
 globalThis.setInterval = (callback, milliseconds, ...args) => {
@@ -1026,6 +1056,53 @@ if (mode === 'lifecycle') {
   assert.deepEqual(runs, ['/opt/first', '/opt/second', '/opt/second'])
   assert.equal(state.getPolicyHelperSnapshot(), undefined)
   await runCleanupFunctions()
+} else if (mode === 'gated-cleanup') {
+  managed.setFileManagedSettingsLoader(() => ({
+    settings: { policyHelper: { path: '/opt/late-local', refreshIntervalMs: 60000 } },
+    errors: [],
+  }))
+  let releaseSource
+  localSourceGate = new Promise(resolve => { releaseSource = resolve })
+  const sourceStarted = new Promise(resolve => {
+    notifyLocalSourceStarted = resolve
+  })
+  const clearing = remote.clearRemoteManagedSettingsCache()
+  await sourceStarted
+  let cleanupDone = false
+  const cleanup = runCleanupFunctions().then(() => { cleanupDone = true })
+  const deadline = Date.now() + 2000
+  while (!hostEvents.includes('dispose') && Date.now() < deadline) {
+    await Bun.sleep(1)
+  }
+  assert.deepEqual(hostEvents, ['source', 'dispose'])
+  assert.equal(cleanupDone, false)
+  releaseSource()
+  await clearing
+  await cleanup
+  assert.deepEqual(hostEvents, ['source', 'dispose', 'dispose'])
+  assert.deepEqual(runs, [])
+  assert.equal(state.getPolicyHelperSnapshot(), undefined)
+  assert.equal(state.getPolicyHelperState().refreshTimer, undefined)
+  assert.equal(managed.composePolicySettings().settings?.permissions, undefined)
+
+  await remote.loadRemoteManagedSettings()
+  assert.deepEqual(runs, [])
+  assert.equal(state.getPolicyHelperSnapshot(), undefined)
+  assert.equal(state.getPolicyHelperState().refreshTimer, undefined)
+
+  localSourceGate = undefined
+  managed.setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
+  await runStartupPolicyHelperPass()
+  await runStartupPolicyHelperPass()
+  await remote.loadRemoteManagedSettings()
+  assert.deepEqual(runs, ['/opt/first'])
+  assert.equal(state.getPolicyHelperSnapshot()?.config?.path, '/opt/first')
+  assert.ok(state.getPolicyHelperState().refreshTimer)
+  await runCleanupFunctions()
+  await runCleanupFunctions()
+  assert.deepEqual(hostEvents, ['source', 'dispose', 'dispose', 'dispose', 'dispose'])
+  assert.equal(state.getPolicyHelperSnapshot(), undefined)
+  assert.equal(state.getPolicyHelperState().refreshTimer, undefined)
 } else {
   await remote.loadRemoteManagedSettings()
   if (mode === 'interactive-refusal') {
@@ -1090,6 +1167,12 @@ process.exit(0)
 
 test('real CLI host arms, replaces, poll-retires, and cleans up remote helpers without a local helper', async () => {
   const result = await runCliRemotePolicyChain('lifecycle')
+  expect(result.stderr).toBe('')
+  expect(result.exitCode).toBe(0)
+})
+
+test('real CLI host awaits a gated local unshadow, disposes last, and can initialize again', async () => {
+  const result = await runCliRemotePolicyChain('gated-cleanup')
   expect(result.stderr).toBe('')
   expect(result.exitCode).toBe(0)
 })

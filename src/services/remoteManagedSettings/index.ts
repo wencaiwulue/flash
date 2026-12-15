@@ -59,6 +59,7 @@ const POLLING_INTERVAL_MS = 60 * 60 * 1000 // 1 hour
 
 // Background polling state
 let pollingIntervalId: ReturnType<typeof setInterval> | null = null
+let remoteManagedSettingsGeneration = 0
 
 const remotePolicyDecisionListeners = new Set<RemotePolicyDecisionListener>()
 
@@ -412,6 +413,9 @@ async function saveSettings(settings: SettingsJson): Promise<void> {
  * Clear all remote settings (session, persistent, and stop polling)
  */
 export async function clearRemoteManagedSettingsCache(): Promise<void> {
+  // Invalidate every response that started before this reset, even if it succeeds.
+  remoteManagedSettingsGeneration++
+
   // Stop background polling
   stopBackgroundPolling()
 
@@ -436,13 +440,22 @@ export async function clearRemoteManagedSettingsCache(): Promise<void> {
   })
 }
 
+function isRemoteManagedSettingsFetchCurrent(generation: number): boolean {
+  return (
+    generation === remoteManagedSettingsGeneration &&
+    isRemoteManagedSettingsEligible()
+  )
+}
+
 /**
  * Fetch and load remote settings with file caching
  * Internal function that handles the full load/fetch logic
  * Fails open - returns null if fetch fails and no cache exists
  */
-async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null> {
-  if (!isRemoteManagedSettingsEligible()) {
+async function fetchAndLoadRemoteManagedSettings(
+  generation = remoteManagedSettingsGeneration,
+): Promise<SettingsJson | null> {
+  if (!isRemoteManagedSettingsFetchCurrent(generation)) {
     return null
   }
 
@@ -459,6 +472,10 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     result = await fetchWithRetry(cachedChecksum)
   } catch {
     result = { success: false, error: 'Remote settings fetch failed' }
+  }
+
+  if (!isRemoteManagedSettingsFetchCurrent(generation)) {
+    return null
   }
 
   if (!result.success) {
@@ -486,6 +503,7 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
       cachedSettings,
       cachedSettings,
     )
+    if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
     if (!handleSecurityCheckResult(securityResult)) return cachedSettings
     setSessionCache(cachedSettings)
     await publishRemotePolicyDecision({
@@ -506,6 +524,7 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
       cachedSettings,
       newSettings,
     )
+    if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
     if (!handleSecurityCheckResult(securityResult)) {
       // User rejected - don't apply settings, return cached or null
       logForDebugging(
@@ -520,6 +539,7 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
       verified: true,
       approved: true,
     })
+    if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
     await saveSettings(newSettings)
     logForDebugging('Remote settings: Applied new settings successfully')
     return newSettings
@@ -533,6 +553,7 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     verified: true,
     approved: true,
   })
+  if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
   try {
     const path = getSettingsPath()
     await unlink(path)
@@ -558,6 +579,8 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
  * until remote settings have been fetched.
  */
 export async function loadRemoteManagedSettings(): Promise<void> {
+  const generation = remoteManagedSettingsGeneration
+
   // Set up the promise for other systems to wait on
   // Only if the user is eligible for remote settings AND promise not already set up
   // (initializeRemoteManagedSettingsLoadingPromise may have been called earlier)
@@ -586,7 +609,8 @@ export async function loadRemoteManagedSettings(): Promise<void> {
   }
 
   try {
-    const settings = await fetchAndLoadRemoteManagedSettings()
+    const settings = await fetchAndLoadRemoteManagedSettings(generation)
+    if (!isRemoteManagedSettingsFetchCurrent(generation)) return
 
     // Start background polling to pick up settings changes mid-session
     if (isRemoteManagedSettingsEligible()) {
@@ -624,7 +648,9 @@ export async function refreshRemoteManagedSettings(): Promise<void> {
   }
 
   // Try to load new settings (fails open if fetch fails)
-  await fetchAndLoadRemoteManagedSettings()
+  const generation = remoteManagedSettingsGeneration
+  await fetchAndLoadRemoteManagedSettings(generation)
+  if (!isRemoteManagedSettingsFetchCurrent(generation)) return
   logForDebugging('Remote settings: Refreshed after auth change')
 
   // Notify listeners. notifyChange resets the settings cache internally;
@@ -636,6 +662,7 @@ export async function refreshRemoteManagedSettings(): Promise<void> {
  * Background polling callback - fetches settings and triggers hot-reload if changed
  */
 async function pollRemoteSettings(): Promise<void> {
+  const generation = remoteManagedSettingsGeneration
   if (!isRemoteManagedSettingsEligible()) {
     return
   }
@@ -645,7 +672,8 @@ async function pollRemoteSettings(): Promise<void> {
   const previousSettings = prevCache ? jsonStringify(prevCache) : null
 
   try {
-    await fetchAndLoadRemoteManagedSettings()
+    await fetchAndLoadRemoteManagedSettings(generation)
+    if (!isRemoteManagedSettingsFetchCurrent(generation)) return
 
     // Check if settings actually changed
     const newCache = getRemoteManagedSettingsSyncFromCache()

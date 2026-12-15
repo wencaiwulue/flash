@@ -439,4 +439,182 @@ describe('remote managed settings decision publication', () => {
       permissions: { deny: ['/opt/local'] },
     })
   })
+
+  test.each([
+    { name: '200-after-clear', status: 200, invalidation: 'clear' },
+    { name: '200-after-logout', status: 200, invalidation: 'logout' },
+    { name: '200-after-ineligible', status: 200, invalidation: 'ineligible' },
+    { name: '304-after-clear', status: 304, invalidation: 'clear' },
+    { name: 'empty-after-clear', status: 204, invalidation: 'clear' },
+  ])('a stale $name load cannot rearm after invalidation, but a fresh fetch can', async ({
+    name,
+    status,
+    invalidation,
+  }) => {
+    const decisions = await armRemoteHelper()
+    const os = (await import('../src/utils/platform.ts')).getPlatform()
+    let releaseFetch!: (response: AxiosResponse) => void
+    let markFetchStarted!: () => void
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve
+    })
+    axiosGet = () => {
+      markFetchStarted()
+      return new Promise<AxiosResponse>(resolve => {
+        releaseFetch = resolve
+      })
+    }
+    const notify = spyOn(settingsChangeDetector, 'notifyChange').mockImplementation(
+      () => {},
+    )
+    const intervals = spyOn(globalThis, 'setInterval')
+    const { loadRemoteManagedSettings } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    try {
+      const staleLoad = loadRemoteManagedSettings()
+      await fetchStarted
+      if (invalidation === 'logout') {
+        const { clearAuthRelatedCaches } = await import(
+          '../src/commands/logout/logout.tsx'
+        )
+        await clearAuthRelatedCaches()
+      } else if (invalidation === 'ineligible') {
+        apiProvider = 'bedrock'
+        const { refreshRemoteManagedSettings } = await import(
+          '../src/services/remoteManagedSettings/index.ts'
+        )
+        await refreshRemoteManagedSettings()
+      } else {
+        const { clearRemoteManagedSettingsCache } = await import(
+          '../src/services/remoteManagedSettings/index.ts'
+        )
+        await clearRemoteManagedSettingsCache()
+      }
+      const decisionCount = decisions.length
+      const notifyCount = notify.mock.calls.length
+      const pollingTimerCount = intervals.mock.calls.filter(
+        call => call[1] === 3600000,
+      ).length
+      releaseFetch(status === 200
+        ? {
+            status,
+            data: {
+              uuid: 'stale',
+              checksum: 'stale',
+              settings: {
+                policyHelpers: {
+                  [os]: { path: '/opt/stale', refreshIntervalMs: 60000 },
+                },
+              },
+            },
+          }
+        : { status })
+      await staleLoad
+
+      expect(decisions).toHaveLength(decisionCount)
+      expect(notify).toHaveBeenCalledTimes(notifyCount)
+      expect(intervals.mock.calls.filter(call => call[1] === 3600000)).toHaveLength(
+        pollingTimerCount,
+      )
+      expect(getRemoteManagedSettingsSyncFromCache()).toBeNull()
+      await expectRemoteHelperRevoked(decisions)
+
+      if (invalidation === 'ineligible') {
+        apiProvider = 'firstParty'
+        const { resetSyncCache } = await import(
+          '../src/services/remoteManagedSettings/syncCache.ts'
+        )
+        resetSyncCache()
+      }
+      const freshSettings = {
+        policyHelpers: {
+          [os]: { path: `/opt/fresh-${name}`, refreshIntervalMs: 60000 },
+        },
+      } as SettingsJson
+      axiosGet = async () => ({
+        status: 200,
+        data: { uuid: 'fresh', checksum: 'fresh', settings: freshSettings },
+      })
+      await loadRemoteManagedSettings()
+      const { getPolicyHelperSnapshot, getPolicyHelperState } = await import(
+        '../src/utils/settings/policyHelperState.ts'
+      )
+      const { composePolicySettings } = await import(
+        '../src/utils/settings/managedSettingsRuntime.ts'
+      )
+      expect(decisions.at(-1)).toEqual({
+        settings: freshSettings,
+        verified: true,
+        approved: true,
+      })
+      expect(getPolicyHelperSnapshot()?.config?.path).toBe(`/opt/fresh-${name}`)
+      expect(getPolicyHelperState().refreshTimer).toBeDefined()
+      expect(composePolicySettings().settings).toEqual({
+        permissions: { deny: [`/opt/fresh-${name}`] },
+      })
+      expect(intervals.mock.calls.filter(call => call[1] === 3600000)).toHaveLength(
+        pollingTimerCount + 1,
+      )
+    } finally {
+      intervals.mockRestore()
+      notify.mockRestore()
+    }
+  })
+
+  test('a stale background poll cannot publish or notify after clear', async () => {
+    const intervals = spyOn(globalThis, 'setInterval')
+    const decisions = await armRemoteHelper()
+    const poll = intervals.mock.calls.find(call => call[1] === 3600000)?.[0] as
+      | (() => void)
+      | undefined
+    expect(poll).toBeDefined()
+    let releaseFetch!: (response: AxiosResponse) => void
+    let markFetchStarted!: () => void
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve
+    })
+    const os = (await import('../src/utils/platform.ts')).getPlatform()
+    axiosGet = () => {
+      markFetchStarted()
+      return new Promise<AxiosResponse>(resolve => {
+        releaseFetch = resolve
+      })
+    }
+    const notify = spyOn(settingsChangeDetector, 'notifyChange').mockImplementation(
+      () => {},
+    )
+    try {
+      poll!()
+      await fetchStarted
+      const { clearRemoteManagedSettingsCache } = await import(
+        '../src/services/remoteManagedSettings/index.ts'
+      )
+      await clearRemoteManagedSettingsCache()
+      const decisionCount = decisions.length
+      const notifyCount = notify.mock.calls.length
+      releaseFetch({
+        status: 200,
+        data: {
+          uuid: 'stale-poll',
+          checksum: 'stale-poll',
+          settings: {
+            policyHelpers: {
+              [os]: { path: '/opt/stale-poll', refreshIntervalMs: 60000 },
+            },
+          },
+        },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(decisions).toHaveLength(decisionCount)
+      expect(notify).toHaveBeenCalledTimes(notifyCount)
+      expect(getRemoteManagedSettingsSyncFromCache()).toBeNull()
+      await expectRemoteHelperRevoked(decisions)
+    } finally {
+      notify.mockRestore()
+      intervals.mockRestore()
+    }
+  })
 })
