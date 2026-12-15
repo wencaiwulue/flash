@@ -2020,12 +2020,14 @@ export async function bridgeMain(args: string[]): Promise<void> {
 
   const dir = resolve('.')
 
-  // The bridge fast-path bypasses init.ts, so we must enable config reading
-  // before any code that transitively calls getGlobalConfig()
-  const { enableConfigs, checkHasTrustDialogAccepted } = await import(
-    '../utils/config.js'
-  )
-  enableConfigs()
+  // The bridge fast-path bypasses init.ts, so config reading must be enabled
+  // before any code that transitively calls getGlobalConfig(). The shared
+  // startup policy pass may already have done so.
+  const { areConfigsEnabled, enableConfigs, checkHasTrustDialogAccepted } =
+    await import('../utils/config.js')
+  if (!areConfigsEnabled()) {
+    enableConfigs()
+  }
 
   // Initialize analytics and error reporting sinks. The bridge bypasses the
   // setup() init flow, so we call initSinks() directly to attach sinks here.

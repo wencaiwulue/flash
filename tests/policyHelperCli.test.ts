@@ -257,9 +257,13 @@ mock.module(root + '/src/utils/settings/policyHelperSources.js', () => ({
   }),
 }))
 const actualConfig = await import(root + '/src/utils/config.ts')
+const enableActualConfigs = actualConfig.enableConfigs
 mock.module(root + '/src/utils/config.js', () => ({
   ...actualConfig,
-  enableConfigs: () => { events.push('config') },
+  enableConfigs: () => {
+    enableActualConfigs()
+    events.push('config')
+  },
 }))
 process.argv = [process.execPath, root + '/src/entrypoints/cli.tsx', ...process.argv.slice(1)]
 ${setup}
@@ -595,7 +599,7 @@ mock.module(root + '/src/daemon/main.js', () => ({
     expect(status.events).toEqual(['config', 'sinks', 'daemon:status'])
   })
 
-  test('runs before remote-control creates its bridge session', async () => {
+  test('runs before the real remote-control bridge without re-enabling configs', async () => {
     const result = await runCliWithPolicyHelperDouble({
       feature: 'BRIDGE_MODE',
       args: ['remote-control'],
@@ -608,8 +612,13 @@ mock.module(root + '/src/bridge/bridgeEnabled.js', () => ({
 mock.module(root + '/src/bridge/types.js', () => ({
   BRIDGE_LOGIN_ERROR: 'offline login required',
 }))
-mock.module(root + '/src/bridge/bridgeMain.js', () => ({
-  bridgeMain: async () => { events.push('bridge') },
+mock.module(root + '/src/utils/sinks.js', () => ({
+  initSinks: () => { events.push('bridge') },
+}))
+const actualGrowthbook = await import(root + '/src/services/analytics/growthbook.ts')
+mock.module(root + '/src/services/analytics/growthbook.js', () => ({
+  ...actualGrowthbook,
+  checkGate_CACHED_OR_BLOCKING: () => new Promise(() => {}),
 }))
 mock.module(root + '/src/utils/auth.js', () => ({
   getClaudeAIOAuthTokens: () => ({ accessToken: 'offline-test-token' }),
