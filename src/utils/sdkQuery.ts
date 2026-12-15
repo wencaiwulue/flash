@@ -108,6 +108,10 @@ import {
 } from './sdkRemoteControl.js'
 import type { ThinkingConfig } from './thinking.js'
 import { acquireManagedParentScope } from './managedParentScope.js'
+import { runStartupPolicyHelperPass } from '../mainPolicyHelper.js'
+import { subscribeRemotePolicyDecisions } from '../services/remoteManagedSettings/index.js'
+import { handleRemotePolicyDecision } from './settings/policyHelperRemote.js'
+import { disposePolicyHelper } from './settings/policyHelperRuntime.js'
 
 export {
   acquireManagedParentScope,
@@ -734,6 +738,8 @@ export function createSdkQuery({
 
   let releasePersistence: (() => void) | undefined
   let releaseHooks: (() => void) | undefined
+  let releaseRemotePolicyDecisionSubscription: (() => void) | undefined
+  const pendingRemotePolicyDecisions = new Set<Promise<void>>()
   let restoreEnv: (() => void) | undefined
   let environmentOwner: QueryEnvironmentOwner | undefined
   let ownedEnvironmentLease: QueryEnvironmentLease | undefined
@@ -781,9 +787,6 @@ export function createSdkQuery({
       parentScope.markRunning()
       return parentScope.withParent(async () => {
       validateSdkQuerySessionOptions(options)
-      if (options.plugins) {
-        setInlinePlugins(options.plugins.map(plugin => plugin.path))
-      }
       const cwd = options.cwd ?? process.cwd()
       const storageCwd = await canonicalizePath(cwd)
       assertCompatibleQueryEnvironment(options, storageCwd)
@@ -824,6 +827,28 @@ export function createSdkQuery({
         environment.lease.runtimeInitialized = true
       }
 
+      releaseRemotePolicyDecisionSubscription = subscribeRemotePolicyDecisions(
+        decision => {
+          if (cleanupRequested) return
+          // Remote continuations update the owner's ALS store without activating
+          // its process-global parent over another running query.
+          const pending = parentScope!.withParentForCleanup(async () => {
+            if (cleanupRequested) return
+            await handleRemotePolicyDecision(decision, {
+              startsSession: true,
+              onRefusal: error => abortController.abort(error),
+            })
+          })
+          pendingRemotePolicyDecisions.add(pending)
+          void pending.then(
+            () => pendingRemotePolicyDecisions.delete(pending),
+            () => pendingRemotePolicyDecisions.delete(pending),
+          )
+          return pending
+        },
+      )
+      await runStartupPolicyHelperPass(true)
+
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(
         options.persistSession !== false,
@@ -849,6 +874,9 @@ export function createSdkQuery({
       enableConfigs()
       applySafeConfigEnvironmentVariables()
       applyConfigEnvironmentVariables()
+      if (options.plugins) {
+        setInlinePlugins(options.plugins.map(plugin => plugin.path))
+      }
       debug('init:done')
 
       const appState = getDefaultAppState()
@@ -1169,6 +1197,8 @@ export function createSdkQuery({
   let sessionFlushDone = false
   let abortCleanupDone = false
   let hooksReleaseDone = false
+  let remotePolicySubscriptionCleanupDone = false
+  let policyHelperDisposeDone = false
   let parentReleaseDone = false
   let environmentReleaseDone = false
   let persistenceReleaseDone = false
@@ -1260,6 +1290,23 @@ export function createSdkQuery({
           hooksReleaseDone = true
         },
         () => releaseHooks?.(),
+      )
+      await attempt(
+        () => remotePolicySubscriptionCleanupDone,
+        () => {
+          remotePolicySubscriptionCleanupDone = true
+        },
+        () => releaseRemotePolicyDecisionSubscription?.(),
+      )
+      await attempt(
+        () => policyHelperDisposeDone,
+        () => {
+          policyHelperDisposeDone = true
+        },
+        async () => {
+          await disposePolicyHelper()
+          await Promise.all([...pendingRemotePolicyDecisions])
+        },
       )
       await attempt(
         () => parentReleaseDone,

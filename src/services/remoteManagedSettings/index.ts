@@ -24,6 +24,10 @@ import {
 import { registerCleanup } from '../../utils/cleanupRegistry.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { classifyAxiosError, getErrnoCode } from '../../utils/errors.js'
+import type {
+  RemotePolicyDecision,
+  RemotePolicyDecisionListener,
+} from '../../utils/settings/policyHelperRemote.js'
 import { settingsChangeDetector } from '../../utils/settings/changeDetector.js'
 import {
   type SettingsJson,
@@ -55,6 +59,25 @@ const POLLING_INTERVAL_MS = 60 * 60 * 1000 // 1 hour
 
 // Background polling state
 let pollingIntervalId: ReturnType<typeof setInterval> | null = null
+
+const remotePolicyDecisionListeners = new Set<RemotePolicyDecisionListener>()
+
+export function subscribeRemotePolicyDecisions(
+  listener: RemotePolicyDecisionListener,
+): () => void {
+  remotePolicyDecisionListeners.add(listener)
+  return () => {
+    remotePolicyDecisionListeners.delete(listener)
+  }
+}
+
+async function publishRemotePolicyDecision(
+  decision: RemotePolicyDecision,
+): Promise<void> {
+  for (const listener of [...remotePolicyDecisionListeners]) {
+    await listener(decision)
+  }
+}
 
 // Promise that resolves when initial remote settings loading completes
 // This allows other systems to wait for remote settings before initializing
@@ -436,6 +459,11 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
           'Remote settings: Using stale cache after fetch failure',
         )
         setSessionCache(cachedSettings)
+        await publishRemotePolicyDecision({
+          settings: cachedSettings,
+          verified: false,
+          approved: false,
+        })
         return cachedSettings
       }
       // No cache available - fail open, continue without remote settings
@@ -445,7 +473,17 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     // Handle 304 Not Modified - cached settings are still valid
     if (result.settings === null && cachedSettings) {
       logForDebugging('Remote settings: Cache still valid (304 Not Modified)')
+      const securityResult = await checkManagedSettingsSecurity(
+        cachedSettings,
+        cachedSettings,
+      )
+      if (!handleSecurityCheckResult(securityResult)) return cachedSettings
       setSessionCache(cachedSettings)
+      await publishRemotePolicyDecision({
+        settings: cachedSettings,
+        verified: true,
+        approved: true,
+      })
       return cachedSettings
     }
 
@@ -468,6 +506,11 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
       }
 
       setSessionCache(newSettings)
+      await publishRemotePolicyDecision({
+        settings: newSettings,
+        verified: true,
+        approved: true,
+      })
       await saveSettings(newSettings)
       logForDebugging('Remote settings: Applied new settings successfully')
       return newSettings
@@ -476,6 +519,11 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     // Empty settings (404 response) - delete cached file if it exists
     // This ensures stale settings don't persist when a user's remote settings are removed
     setSessionCache(newSettings)
+    await publishRemotePolicyDecision({
+      settings: newSettings,
+      verified: true,
+      approved: true,
+    })
     try {
       const path = getSettingsPath()
       await unlink(path)
@@ -494,6 +542,11 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     if (cachedSettings) {
       logForDebugging('Remote settings: Using stale cache after error')
       setSessionCache(cachedSettings)
+      await publishRemotePolicyDecision({
+        settings: cachedSettings,
+        verified: false,
+        approved: false,
+      })
       return cachedSettings
     }
 
@@ -526,9 +579,17 @@ export async function loadRemoteManagedSettings(): Promise<void> {
   // after the fetch, as before. Saves the ~77ms fetch-wait on print-mode startup.
   // getRemoteManagedSettingsSyncFromCache has the eligibility guard and populates
   // the session cache internally — no need to call setSessionCache here.
-  if (getRemoteManagedSettingsSyncFromCache() && loadingCompleteResolve) {
-    loadingCompleteResolve()
-    loadingCompleteResolve = null
+  const cachedSettings = getRemoteManagedSettingsSyncFromCache()
+  if (cachedSettings) {
+    await publishRemotePolicyDecision({
+      settings: cachedSettings,
+      verified: false,
+      approved: false,
+    })
+    if (loadingCompleteResolve) {
+      loadingCompleteResolve()
+      loadingCompleteResolve = null
+    }
   }
 
   try {
