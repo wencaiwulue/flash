@@ -60,6 +60,15 @@ const POLLING_INTERVAL_MS = 60 * 60 * 1000 // 1 hour
 // Background polling state
 let pollingIntervalId: ReturnType<typeof setInterval> | null = null
 let remoteManagedSettingsGeneration = 0
+let remoteSettingsPersistenceQueue: Promise<void> = Promise.resolve()
+
+function enqueueRemoteSettingsPersistence(
+  operation: () => Promise<void>,
+): Promise<void> {
+  const result = remoteSettingsPersistenceQueue.then(operation)
+  remoteSettingsPersistenceQueue = result.catch(() => {})
+  return result
+}
 
 const remotePolicyDecisionListeners = new Set<RemotePolicyDecisionListener>()
 
@@ -75,7 +84,9 @@ export function subscribeRemotePolicyDecisions(
 async function publishRemotePolicyDecision(
   decision: RemotePolicyDecision,
 ): Promise<void> {
+  const generation = remoteManagedSettingsGeneration
   for (const listener of [...remotePolicyDecisionListeners]) {
+    if (generation !== remoteManagedSettingsGeneration) return
     await listener(decision)
   }
 }
@@ -389,24 +400,26 @@ async function fetchRemoteManagedSettings(
  * Stores raw settings JSON (checksum is computed on-demand when needed)
  */
 async function saveSettings(settings: SettingsJson): Promise<void> {
-  try {
-    const path = getSettingsPath()
-    const handle = await open(path, 'w', 0o600)
+  await enqueueRemoteSettingsPersistence(async () => {
     try {
-      await handle.writeFile(jsonStringify(settings, null, 2), {
-        encoding: 'utf-8',
-      })
-      await handle.datasync()
-    } finally {
-      await handle.close()
+      const path = getSettingsPath()
+      const handle = await open(path, 'w', 0o600)
+      try {
+        await handle.writeFile(jsonStringify(settings, null, 2), {
+          encoding: 'utf-8',
+        })
+        await handle.datasync()
+      } finally {
+        await handle.close()
+      }
+      logForDebugging(`Remote settings: Saved to ${path}`)
+    } catch (error) {
+      logForDebugging(
+        `Remote settings: Failed to save - ${error instanceof Error ? error.message : 'unknown error'}`,
+      )
+      // Ignore save errors - we'll refetch on next startup
     }
-    logForDebugging(`Remote settings: Saved to ${path}`)
-  } catch (error) {
-    logForDebugging(
-      `Remote settings: Failed to save - ${error instanceof Error ? error.message : 'unknown error'}`,
-    )
-    // Ignore save errors - we'll refetch on next startup
-  }
+  })
 }
 
 /**
@@ -426,12 +439,14 @@ export async function clearRemoteManagedSettingsCache(): Promise<void> {
   loadingCompletePromise = null
   loadingCompleteResolve = null
 
-  try {
-    const path = getSettingsPath()
-    await unlink(path)
-  } catch {
-    // Ignore errors when clearing file (ENOENT is expected)
-  }
+  await enqueueRemoteSettingsPersistence(async () => {
+    try {
+      const path = getSettingsPath()
+      await unlink(path)
+    } catch {
+      // Ignore errors when clearing file (ENOENT is expected)
+    }
+  })
 
   await publishRemotePolicyDecision({
     settings: {},
