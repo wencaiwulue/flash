@@ -224,6 +224,46 @@
         "file": "src/utils/settings/parentManagedSettingsFilter.ts",
         "purpose": "filters parent managed settings to restrictions before admin composition"
       }
+    ],
+    "policyHelper": [
+      {
+        "file": "src/utils/settings/policyHelperConfig.ts",
+        "purpose": "parseSingularPolicyHelper() validates the singular helper object and diagnoses unsupported plural-only fields"
+      },
+      {
+        "file": "src/utils/settings/policyHelperSelection.ts",
+        "purpose": "selectPolicyHelper() reads raw.policyHelper after plural/default selection and excludes remote, HKCU, and parent sources"
+      }
+    ],
+    "policyHelper.path": [
+      {
+        "file": "src/utils/settings/policyHelperConfig.ts",
+        "purpose": "parseSingularPolicyHelper() requires a normalized absolute platform-specific executable path"
+      },
+      {
+        "file": "src/utils/settings/policyHelperRunner.ts",
+        "purpose": "runAttempt() stats and executes config.path with no arguments, fixed cwd, and the pinned version environment"
+      }
+    ],
+    "policyHelper.timeoutMs": [
+      {
+        "file": "src/utils/settings/policyHelperConfig.ts",
+        "purpose": "singularSchema accepts an integer timeout of at least 1000 ms"
+      },
+      {
+        "file": "src/utils/settings/policyHelperRunner.ts",
+        "purpose": "runAttempt() defaults to 10000 ms and shares the remaining timeout budget between stat and process execution"
+      }
+    ],
+    "policyHelper.refreshIntervalMs": [
+      {
+        "file": "src/utils/settings/policyHelperConfig.ts",
+        "purpose": "singularSchema accepts only 0 or an integer refresh interval of at least 60000 ms"
+      },
+      {
+        "file": "src/utils/settings/policyHelperRuntime.ts",
+        "purpose": "startRefreshTimer() schedules selected helper refreshes from refreshIntervalMs; 0 or omission disables the timer"
+      }
     ]
   }
 }

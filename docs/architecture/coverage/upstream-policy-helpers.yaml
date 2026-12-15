@@ -2,6 +2,33 @@ schema_version: 1
 spec_id: upstream-policy-helpers
 spec: ../../superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
 status: draft
-# 新增 config/runner/runtime 与测试在实现任务产生并验收后登记；
-# 不在文件不存在时虚报覆盖，既有 settings/CLI/SDK 生产文件仍由原 spec 主责。
-groups: []
+# 既有 settings、remote sync、CLI/SDK 接入生产文件仍由原 spec 主责；
+# 这里只登记本功能新增的 helper 模块、启动入口与测试，避免重复拥有文件。
+groups:
+  - id: policy-helper-runtime
+    kind: source
+    section: 4
+    summary: 单数/复数配置、执行、来源选择、快照运行时、远程决策与启动入口
+    files:
+      - src/mainPolicyHelper.ts
+      - src/utils/settings/policyHelperConfig.ts
+      - src/utils/settings/policyHelperRunner.ts
+      - src/utils/settings/policyHelperSelection.ts
+      - src/utils/settings/policyHelperSources.ts
+      - src/utils/settings/policyHelperState.ts
+      - src/utils/settings/policyHelperRuntime.ts
+      - src/utils/settings/policyHelperRemote.ts
+  - id: policy-helper-behavior-tests
+    kind: test
+    section: 7
+    summary: 配置、执行、组合、生命周期、CLI/SDK/remote 与真实 dist 离线验收
+    files:
+      - tests/policyHelperConfig.test.ts
+      - tests/policyHelperRunner.test.ts
+      - tests/policyHelperCompose.test.ts
+      - tests/policyHelperRuntime.test.ts
+      - tests/policyHelperCli.test.ts
+      - tests/policyHelperSdk.test.ts
+      - tests/policyHelperRemote.test.ts
+      - tests/policyHelperRemoteFetch.test.ts
+      - tests/integration/config-acceptance/wp1-policy-helpers.test.ts
