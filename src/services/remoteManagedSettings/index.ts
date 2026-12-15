@@ -60,6 +60,8 @@ const POLLING_INTERVAL_MS = 60 * 60 * 1000 // 1 hour
 // Background polling state
 let pollingIntervalId: ReturnType<typeof setInterval> | null = null
 let remoteManagedSettingsGeneration = 0
+let remoteSettingsResponseSequence = 0
+let latestAppliedRemoteSettingsResponse = 0
 let remoteSettingsPersistenceQueue: Promise<void> = Promise.resolve()
 
 function enqueueRemoteSettingsPersistence(
@@ -474,6 +476,30 @@ function isRemoteManagedSettingsFetchCurrent(generation: number): boolean {
   )
 }
 
+function beginRemoteSettingsResponse(
+  generation: number,
+  responseSequence: number,
+): boolean {
+  if (
+    !isRemoteManagedSettingsFetchCurrent(generation) ||
+    responseSequence < latestAppliedRemoteSettingsResponse
+  ) {
+    return false
+  }
+  latestAppliedRemoteSettingsResponse = responseSequence
+  return true
+}
+
+function isRemoteSettingsResponseCurrent(
+  generation: number,
+  responseSequence: number,
+): boolean {
+  return (
+    isRemoteManagedSettingsFetchCurrent(generation) &&
+    responseSequence === latestAppliedRemoteSettingsResponse
+  )
+}
+
 /**
  * Fetch and load remote settings with file caching
  * Internal function that handles the full load/fetch logic
@@ -485,6 +511,7 @@ async function fetchAndLoadRemoteManagedSettings(
   if (!isRemoteManagedSettingsFetchCurrent(generation)) {
     return null
   }
+  const responseSequence = ++remoteSettingsResponseSequence
 
   // Load cached settings from file
   const cachedSettings = getRemoteManagedSettingsSyncFromCache()
@@ -532,12 +559,14 @@ async function fetchAndLoadRemoteManagedSettings(
     )
     if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
     if (!handleSecurityCheckResult(securityResult)) return cachedSettings
+    if (!beginRemoteSettingsResponse(generation, responseSequence)) return null
     setSessionCache(cachedSettings)
     await publishRemotePolicyDecision({
       settings: cachedSettings,
       verified: true,
       approved: true,
     })
+    if (!isRemoteSettingsResponseCurrent(generation, responseSequence)) return null
     return cachedSettings
   }
 
@@ -560,41 +589,48 @@ async function fetchAndLoadRemoteManagedSettings(
       return cachedSettings
     }
 
+    if (!beginRemoteSettingsResponse(generation, responseSequence)) return null
     setSessionCache(newSettings)
     await publishRemotePolicyDecision({
       settings: newSettings,
       verified: true,
       approved: true,
+    }).finally(async () => {
+      if (isRemoteSettingsResponseCurrent(generation, responseSequence)) {
+        await saveSettings(newSettings)
+      }
     })
-    if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
-    await saveSettings(newSettings)
+    if (!isRemoteSettingsResponseCurrent(generation, responseSequence)) return null
     logForDebugging('Remote settings: Applied new settings successfully')
     return newSettings
   }
 
   // Empty settings (404 response) - delete cached file if it exists
   // This ensures stale settings don't persist when a user's remote settings are removed
+  if (!beginRemoteSettingsResponse(generation, responseSequence)) return null
   setSessionCache(newSettings)
   await publishRemotePolicyDecision({
     settings: newSettings,
     verified: true,
     approved: true,
-  })
-  if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
-  await enqueueRemoteSettingsPersistence(async () => {
-    try {
-      const path = getSettingsPath()
-      await unlink(path)
-      logForDebugging('Remote settings: Deleted cached file (empty response)')
-    } catch (e) {
-      const code = getErrnoCode(e)
-      if (code !== 'ENOENT') {
-        logForDebugging(
-          `Remote settings: Failed to delete cached file - ${e instanceof Error ? e.message : 'unknown error'}`,
-        )
+  }).finally(async () => {
+    if (!isRemoteSettingsResponseCurrent(generation, responseSequence)) return
+    await enqueueRemoteSettingsPersistence(async () => {
+      try {
+        const path = getSettingsPath()
+        await unlink(path)
+        logForDebugging('Remote settings: Deleted cached file (empty response)')
+      } catch (e) {
+        const code = getErrnoCode(e)
+        if (code !== 'ENOENT') {
+          logForDebugging(
+            `Remote settings: Failed to delete cached file - ${e instanceof Error ? e.message : 'unknown error'}`,
+          )
+        }
       }
-    }
+    })
   })
+  if (!isRemoteSettingsResponseCurrent(generation, responseSequence)) return null
   return newSettings
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { getPlatform } from '../src/utils/platform.ts'
 import { getDefaultAppState } from '../src/state/AppStateStore.ts'
+import { boundPolicyHelperFailureDiagnostic } from '../src/utils/settings/policyHelperRunner.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 
 let remoteSettings: SettingsJson | null = null
@@ -28,7 +29,11 @@ const { buildSettingSourcesProperties } = await import('../src/utils/status.tsx'
 const { getSdkSettings } = await import('../src/utils/sdkControl.ts')
 
 const os = getPlatform()
-const longRefreshOutput = `refresh-output-${'x'.repeat(3000)}`
+const longRefreshOutput = `refresh-output-${'🔐'.repeat(1500)}`
+const boundedRefreshFailure = boundPolicyHelperFailureDiagnostic({
+  code: 'exit_nonzero',
+  message: longRefreshOutput,
+})
 
 beforeEach(() => {
   remoteSettings = null
@@ -69,7 +74,7 @@ describe('policy helper public diagnostics', () => {
       },
       platform: os,
       runner: async () => fail
-        ? { attempts: 1, error: { code: 'exit_nonzero', message: longRefreshOutput } }
+        ? { attempts: 1, error: boundedRefreshFailure }
         : { attempts: 1, output: { managedSettings: { cleanupPeriodDays: 7 } } },
       schedule: false,
     })
@@ -97,6 +102,12 @@ describe('policy helper public diagnostics', () => {
     })
     expect(statusText()).toContain('fallback')
     expect(statusText()).toContain('exit_nonzero')
+    expect(policySourceDiagnostics()?.failure).toEqual(boundedRefreshFailure)
+    expect(statusText()).toContain(boundedRefreshFailure.message)
+    expect(JSON.stringify(policySourceDiagnostics())).toContain(
+      boundedRefreshFailure.message,
+    )
+    expect(boundedRefreshFailure.message).not.toMatch(/[\uD800-\uDBFF]…/u)
     expect(statusText()).not.toContain(longRefreshOutput)
     expect(JSON.stringify(policySourceDiagnostics())).not.toContain(longRefreshOutput)
 

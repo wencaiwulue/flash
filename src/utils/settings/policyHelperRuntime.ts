@@ -2,6 +2,7 @@ import {
   extractDangerousSettings,
   hasDangerousSettings,
 } from '../../components/ManagedSettingsSecurityDialog/utils.js'
+import { logForDebugging } from '../debug.js'
 import type {
   HelperDiagnostic,
   HelperOutput,
@@ -62,6 +63,7 @@ export async function runPolicyHelperPass(
 ): Promise<void> {
   const state = getPolicyHelperState()
   const pendingRefusal = state.pendingRefusal
+  const replacesSnapshot = state.snapshot !== undefined
   resetRuntime(state)
   if (pendingRefusal) {
     state.pendingRefusal = undefined
@@ -126,7 +128,16 @@ export async function runPolicyHelperPass(
       resetSettingsCache()
       return
     }
-    publishSelection(state, generation, controller, options, selection, null, 'default')
+    publishSelection(
+      state,
+      generation,
+      controller,
+      options,
+      selection,
+      null,
+      'default',
+      replacesSnapshot,
+    )
     return
   }
 
@@ -171,6 +182,7 @@ export async function runPolicyHelperPass(
         selection,
         result.error,
         'default',
+        replacesSnapshot,
       )
       return
     }
@@ -187,6 +199,7 @@ export async function runPolicyHelperPass(
         selection,
         result.error,
         'base',
+        replacesSnapshot,
       )
       return
     }
@@ -208,6 +221,7 @@ export async function runPolicyHelperPass(
     selection,
     null,
     'helper',
+    replacesSnapshot,
     result.output,
   )
 }
@@ -255,7 +269,7 @@ export async function refreshPolicyHelper(): Promise<void> {
         : { ...snapshot, lastFailure: result.error },
     )
     resetSettingsCache()
-    state.onChange?.()
+    notifyPolicyHelperChange(state)
     return
   }
 
@@ -267,7 +281,7 @@ export async function refreshPolicyHelper(): Promise<void> {
     lastFailure: undefined,
   })
   resetSettingsCache()
-  state.onChange?.()
+  notifyPolicyHelperChange(state)
 }
 
 export function retirePolicyHelper(_reason: string): void {
@@ -351,6 +365,16 @@ export function getPolicyHelperStatusDiagnostics(): Omit<
   }
 }
 
+function notifyPolicyHelperChange(state: PolicyHelperState): void {
+  try {
+    state.onChange?.()
+  } catch (error) {
+    logForDebugging(
+      `Policy helper change notification failed: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
 function publishSelection(
   state: PolicyHelperState,
   generation: number,
@@ -359,6 +383,7 @@ function publishSelection(
   selected: Exclude<PolicyHelperSelection, { kind: 'invalid' }>,
   lastFailure: HelperFailure | null,
   serving: 'helper' | 'default' | 'base',
+  replacesSnapshot: boolean,
   output?: HelperOutput,
 ): void {
   assertCurrent(state, generation, controller)
@@ -407,6 +432,7 @@ function publishSelection(
   state.diagnosticEntry = diagnosticEntry(selected)
   resetSettingsCache()
   scheduleRefresh(state, generation, options, selected)
+  if (replacesSnapshot) notifyPolicyHelperChange(state)
 }
 
 function scheduleRefresh(
@@ -443,7 +469,7 @@ function scheduleRefresh(
         state.defaultFailure = failure
       }
       resetSettingsCache()
-      state.onChange?.()
+      notifyPolicyHelperChange(state)
     })
   }, interval)
   if (typeof timer === 'object' && 'unref' in timer) timer.unref()

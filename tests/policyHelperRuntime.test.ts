@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import type { PolicyHelperRunResult } from '../src/utils/settings/policyHelperRunner.ts'
 import {
   selectPolicyHelper,
@@ -7,6 +7,8 @@ import {
 } from '../src/utils/settings/policyHelperSelection.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 import { runWithParentSnapshot } from '../src/utils/sdkQueryScope.ts'
+import { settingsChangeDetector } from '../src/utils/settings/changeDetector.ts'
+import * as debug from '../src/utils/debug.ts'
 
 let remoteSettings: Record<string, unknown> | null = null
 let mdmReads = 0
@@ -1179,6 +1181,113 @@ describe('policy helper scheduling and cleanup', () => {
       })
     } finally {
       process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  test.each(
+    ['success', 'fallback', 'scheduled failure'].flatMap(mode =>
+      [0, 1].map(failingIndex => ({ mode, failingIndex })),
+    ),
+  )('separates $mode helper diagnostics from listener $failingIndex notification failures', async ({ mode, failingIndex }) => {
+    const tick = manualRefreshTick()
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    const debugSpy = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
+    process.on('unhandledRejection', onUnhandled)
+    const releases: Array<() => void> = []
+    try {
+      await withOwner({}, undefined, async () => {
+        let armed = false
+        let notifications = 0
+        const listenerCalls: number[] = []
+        for (let index = 0; index < 3; index++) {
+          releases.push(settingsChangeDetector.subscribe(source => {
+            if (!armed || source !== 'policySettings') return
+            listenerCalls.push(index)
+            if (index === failingIndex) {
+              throw new Error(`refresh-listener-${mode}-${failingIndex}`)
+            }
+          }))
+        }
+        let calls = 0
+        await runPolicyHelperPass({
+          document: document('file', {
+            policyHelpers: {
+              linux: {
+                path: '/opt/helper',
+                refreshIntervalMs: 60000,
+                defaultSettings: { cleanupPeriodDays: 30 },
+              },
+            },
+          } as SettingsJson),
+          platform: 'linux',
+          runner: fakeRunner(() => {
+            calls++
+            if (calls === 1) {
+              return {
+                attempts: 1,
+                output: { managedSettings: { cleanupPeriodDays: 7 } },
+              }
+            }
+            if (mode === 'success') {
+              return {
+                attempts: 1,
+                output: { managedSettings: { cleanupPeriodDays: 9 } },
+              }
+            }
+            if (mode === 'fallback') {
+              return {
+                attempts: 1,
+                error: { code: 'timed_out', message: 'helper unavailable' },
+              }
+            }
+            throw new Error('scheduled runner failure')
+          }),
+          onChange: () => {
+            notifications++
+            settingsChangeDetector.notifyChange('policySettings')
+          },
+        })
+
+        armed = true
+        tick()
+        await flushUnhandledRejections()
+
+        expect(unhandled).toEqual([])
+        expect(notifications).toBe(1)
+        expect(listenerCalls).toEqual(
+          Array.from({ length: failingIndex + 1 }, (_, index) => index),
+        )
+        if (mode === 'success') {
+          expect(getPolicyHelperSnapshot()).toMatchObject({
+            output: { managedSettings: { cleanupPeriodDays: 9 } },
+          })
+          expect(getPolicyHelperSnapshot()?.lastFailure).toBeUndefined()
+          expect(getPolicyHelperDiagnostics().state).toBe('ok')
+        } else if (mode === 'fallback') {
+          expect(getPolicyHelperSnapshot()).toMatchObject({
+            serving: 'default',
+            output: { managedSettings: { cleanupPeriodDays: 30 } },
+            lastFailure: { code: 'timed_out', message: 'helper unavailable' },
+          })
+        } else {
+          expect(getPolicyHelperSnapshot()).toMatchObject({
+            output: { managedSettings: { cleanupPeriodDays: 7 } },
+            lastFailure: {
+              code: 'exit_nonzero',
+              message: 'scheduled runner failure',
+            },
+          })
+        }
+        expect(debugSpy.mock.calls.some(call =>
+          String(call[0]).includes('Policy helper change notification failed') &&
+          String(call[0]).includes(`refresh-listener-${mode}-${failingIndex}`),
+        )).toBe(true)
+      })
+    } finally {
+      for (const release of releases) release()
+      process.off('unhandledRejection', onUnhandled)
+      debugSpy.mockRestore()
     }
   })
 

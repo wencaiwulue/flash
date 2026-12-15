@@ -899,7 +899,9 @@ async function runCliRemotePolicyChain(
     | 'lifecycle'
     | 'interactive-refusal'
     | 'noninteractive-refusal'
-    | 'gated-cleanup',
+    | 'gated-cleanup'
+    | 'host-304-env'
+    | 'sdk-304-env',
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-remote-'))
   const os = getPlatform()
@@ -921,18 +923,32 @@ const responses = mode === 'lifecycle'
   ? [firstSettings, secondSettings, null, secondSettings, firstSettings]
   : mode === 'gated-cleanup'
     ? [secondSettings, firstSettings]
-    : [refusalSettings, secondSettings]
-if (interactive) {
+    : mode === 'host-304-env' || mode === 'sdk-304-env'
+      ? ['not-modified', 'not-modified', 'not-modified', 'not-modified']
+      : [refusalSettings, secondSettings]
+if (mode === 'host-304-env' || mode === 'sdk-304-env') {
+  process.env.WP1C_304_ENV = 'launch-shared'
+  process.env.WP1C_304_REMOVED = 'launch-removed'
+}
+if (interactive || mode === 'host-304-env' || mode === 'sdk-304-env') {
   const { mkdir, writeFile } = await import('node:fs/promises')
   const configDir = process.env.CLAUDE_CONFIG_DIR
   await mkdir(configDir, { recursive: true })
-  await writeFile(configDir + '/remote-settings.json', JSON.stringify(refusalSettings))
+  await writeFile(
+    configDir + '/remote-settings.json',
+    JSON.stringify(interactive ? refusalSettings : firstSettings),
+  )
 }
+const actualAxios = (await import('axios')).default
 mock.module('axios', () => ({
   default: {
+    ...actualAxios,
+    defaults: actualAxios.defaults,
+    interceptors: actualAxios.interceptors,
     get: async () => {
       const settings = responses.shift()
       if (settings === undefined) throw new Error('unexpected offline fetch')
+      if (settings === 'not-modified') return { status: 304 }
       if (settings === null) return { status: 204 }
       return {
         status: 200,
@@ -967,6 +983,8 @@ mock.module(root + '/src/utils/settings/mdm/settings.js', () => ({
   getHkcuSettings: () => ({ settings: {}, errors: [] }),
 }))
 const runs = []
+let helperEnv = 'before'
+let helperRemovedEnv = 'helper-only'
 mock.module(root + '/src/utils/settings/policyHelperRunner.js', () => ({
   runPolicyHelper: async config => {
     runs.push(config.path)
@@ -976,9 +994,16 @@ mock.module(root + '/src/utils/settings/policyHelperRunner.js', () => ({
         error: { code: 'exit_nonzero', message: 'late remote refusal' },
       }
     }
+    const managedSettings = { permissions: { deny: [config.path] } }
+    if (mode === 'host-304-env' || mode === 'sdk-304-env') {
+      managedSettings.env = { WP1C_304_ENV: helperEnv }
+      if (helperRemovedEnv !== undefined) {
+        managedSettings.env.WP1C_304_REMOVED = helperRemovedEnv
+      }
+    }
     return {
       attempts: 1,
-      output: { managedSettings: { permissions: { deny: [config.path] } } },
+      output: { managedSettings },
     }
   },
 }))
@@ -1020,8 +1045,118 @@ const runtime = await import(root + '/src/utils/settings/policyHelperRuntime.ts'
 const state = await import(root + '/src/utils/settings/policyHelperState.ts')
 const remote = await import(root + '/src/services/remoteManagedSettings/index.ts')
 const { runCleanupFunctions } = await import(root + '/src/utils/cleanupRegistry.ts')
-await runStartupPolicyHelperPass()
-if (mode === 'lifecycle') {
+if (mode !== 'sdk-304-env') await runStartupPolicyHelperPass()
+if (mode === 'host-304-env') {
+  await remote.loadRemoteManagedSettings()
+  const managedEnv = await import(root + '/src/utils/managedEnv.ts')
+  managedEnv.applyConfigEnvironmentVariables()
+  assert.equal(process.env.WP1C_304_ENV, 'before')
+  assert.equal(process.env.WP1C_304_REMOVED, 'helper-only')
+  const waitForEnvSnapshot = async expected => {
+    const deadline = Date.now() + 5000
+    while (
+      state.getPolicyHelperSnapshot()?.output.managedSettings?.env?.WP1C_304_ENV !== expected &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(5)
+    }
+    assert.equal(
+      state.getPolicyHelperSnapshot()?.output.managedSettings?.env?.WP1C_304_ENV,
+      expected,
+    )
+  }
+
+  helperEnv = 'after'
+  helperRemovedEnv = undefined
+  poll()
+  await waitForEnvSnapshot('after')
+  assert.equal(process.env.WP1C_304_ENV, 'after')
+  assert.equal(process.env.WP1C_304_REMOVED, 'launch-removed')
+
+  helperEnv = 'recovered'
+  helperRemovedEnv = 'helper-restored'
+  poll()
+  await waitForEnvSnapshot('recovered')
+  assert.equal(process.env.WP1C_304_ENV, 'recovered')
+  assert.equal(process.env.WP1C_304_REMOVED, 'helper-restored')
+  await runCleanupFunctions()
+} else if (mode === 'sdk-304-env') {
+  let requestControlPoll
+  let controlActive = true
+  const releaseControl = () => {
+    controlActive = false
+    requestControlPoll?.()
+  }
+  let markControlStarted
+  const controlStarted = new Promise(resolve => { markControlStarted = resolve })
+  const { createSdkQuery } = await import(root + '/src/utils/sdkQuery.ts')
+  const query = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [] },
+    organizationUUID: 'offline-org',
+    remoteControlFactory: async () => {
+      markControlStarted()
+      while (controlActive) {
+        await new Promise(resolve => { requestControlPoll = resolve })
+        if (controlActive) poll()
+      }
+      return null
+    },
+  })
+  let enabling
+  let verifiedDecisions = 0
+  const unsubscribeObserver = remote.subscribeRemotePolicyDecisions(decision => {
+    if (decision.verified) verifiedDecisions++
+  })
+  const waitForDecision = async expected => {
+    const deadline = Date.now() + 5000
+    while (verifiedDecisions < expected && Date.now() < deadline) await Bun.sleep(5)
+    assert.equal(verifiedDecisions, expected)
+  }
+  try {
+    await query.getSettings()
+    await remote.loadRemoteManagedSettings()
+    await waitForDecision(1)
+    assert.equal(process.env.WP1C_304_ENV, 'launch-shared')
+    assert.equal(process.env.WP1C_304_REMOVED, 'launch-removed')
+
+    helperEnv = 'after'
+    helperRemovedEnv = undefined
+    enabling = query.enableRemoteControl(true)
+    await controlStarted
+    requestControlPoll()
+    await waitForDecision(2)
+    assert.equal(process.env.WP1C_304_ENV, 'after')
+    assert.equal(process.env.WP1C_304_REMOVED, 'launch-removed')
+
+    helperEnv = 'recovered'
+    helperRemovedEnv = 'helper-restored'
+    requestControlPoll()
+    await waitForDecision(3)
+    assert.equal(process.env.WP1C_304_ENV, 'recovered')
+    assert.equal(process.env.WP1C_304_REMOVED, 'helper-restored')
+
+    releaseControl()
+    await assert.rejects(enabling, /Remote control initialization failed/)
+    enabling = undefined
+    helperEnv = 'idle-final'
+    helperRemovedEnv = undefined
+    poll()
+    await waitForDecision(4)
+    assert.equal(process.env.WP1C_304_ENV, 'recovered')
+    assert.equal(process.env.WP1C_304_REMOVED, 'helper-restored')
+    assert.equal(
+      (await query.getSettings()).effective.env?.WP1C_304_ENV,
+      'idle-final',
+    )
+  } finally {
+    unsubscribeObserver()
+    releaseControl()
+    if (enabling) await enabling.catch(() => {})
+    await query.return(undefined).catch(() => {})
+    remote.stopBackgroundPolling()
+  }
+} else if (mode === 'lifecycle') {
   await runStartupPolicyHelperPass()
   await remote.loadRemoteManagedSettings()
   assert.equal(state.getPolicyHelperSnapshot()?.source, 'remote')
@@ -1151,6 +1286,7 @@ process.exit(0)
         HOME: root,
         CLAUDE_CONFIG_DIR: join(root, '.claude'),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        ANTHROPIC_API_KEY: 'offline-test-placeholder',
         NODE_ENV: 'test',
       },
       stdout: 'pipe',
@@ -1169,6 +1305,18 @@ process.exit(0)
 
 test('real CLI host arms, replaces, poll-retires, and cleans up remote helpers without a local helper', async () => {
   const result = await runCliRemotePolicyChain('lifecycle')
+  expect(result.stderr).toBe('')
+  expect(result.exitCode).toBe(0)
+})
+
+test('real host background 304 passes apply, remove, and restore changed helper env', async () => {
+  const result = await runCliRemotePolicyChain('host-304-env')
+  expect(result.stderr).toBe('')
+  expect(result.exitCode).toBe(0)
+})
+
+test('real SDK background 304 passes apply changed env only for the active owner', async () => {
+  const result = await runCliRemotePolicyChain('sdk-304-env')
   expect(result.stderr).toBe('')
   expect(result.exitCode).toBe(0)
 })

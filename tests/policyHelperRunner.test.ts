@@ -13,6 +13,7 @@ import { getEventListeners } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  boundPolicyHelperFailureDiagnostic,
   runPolicyHelper,
   sanitizeRemoteHelperEnvironment,
 } from '../src/utils/settings/policyHelperRunner.ts'
@@ -228,6 +229,17 @@ describe('policyHelper runner', () => {
     expect(result.error?.message).not.toContain(output)
     expect(result.error?.message).not.toMatch(/[\uD800-\uDBFF]…/u)
     expect(full.length).toBeGreaterThan(2048)
+  })
+
+  test('keeps bounded diagnostics idempotent without splitting graphemes', () => {
+    const raw = {
+      code: 'exit_nonzero' as const,
+      message: `exited with code 4: ${'🔐'.repeat(1500)}`,
+    }
+    const once = boundPolicyHelperFailureDiagnostic(raw)
+    expect(once.message).toContain('… (+')
+    expect(once.message).not.toMatch(/[\uD800-\uDBFF]…/u)
+    expect(boundPolicyHelperFailureDiagnostic(once)).toBe(once)
   })
 
   test('accepts stdout at exactly 1 MiB', async () => {

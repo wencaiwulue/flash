@@ -359,6 +359,73 @@ describe('remote managed settings persistence', () => {
     }
   })
 
+  test.each([204, 404, 200])('an older gated publication cannot overwrite a newer %i response', async status => {
+    const staleSettings = {
+      policyHelpers: { default: { cleanupPeriodDays: 30 } },
+    } as SettingsJson
+    const freshSettings = {
+      policyHelpers: { default: { cleanupPeriodDays: 90 } },
+    } as SettingsJson
+    const responses: AxiosResponse[] = [
+      {
+        status: 200,
+        data: { uuid: 'old-publication', checksum: 'old-publication', settings: staleSettings },
+      },
+      status === 200
+        ? {
+            status,
+            data: { uuid: 'new-save', checksum: 'new-save', settings: freshSettings },
+          }
+        : { status },
+    ]
+    axiosGet = async () => responses.shift()!
+    let releaseOldPublication!: () => void
+    const oldPublicationGate = new Promise<void>(resolve => {
+      releaseOldPublication = resolve
+    })
+    let markOldPublicationStarted!: () => void
+    const oldPublicationStarted = new Promise<void>(resolve => {
+      markOldPublicationStarted = resolve
+    })
+    const {
+      loadRemoteManagedSettings,
+      subscribeRemotePolicyDecisions,
+    } = await import('../src/services/remoteManagedSettings/index.ts')
+    const unsubscribe = subscribeRemotePolicyDecisions(async decision => {
+      if (
+        decision.verified &&
+        decision.settings?.policyHelpers?.default?.cleanupPeriodDays === 30
+      ) {
+        markOldPublicationStarted()
+        await oldPublicationGate
+      }
+    })
+    let staleLoad: Promise<void> | undefined
+    let newerLoad: Promise<void> | undefined
+    try {
+      staleLoad = loadRemoteManagedSettings()
+      await oldPublicationStarted
+      newerLoad = loadRemoteManagedSettings()
+      await newerLoad
+      releaseOldPublication()
+      await staleLoad
+
+      const expected = status === 200 ? freshSettings : {}
+      expect(getRemoteManagedSettingsSyncFromCache()).toEqual(expected)
+      if (status === 200) {
+        expect(JSON.parse(await readFile(getSettingsPath(), 'utf8'))).toEqual(expected)
+      } else {
+        await expect(readFile(getSettingsPath(), 'utf8')).rejects.toMatchObject({
+          code: 'ENOENT',
+        })
+      }
+    } finally {
+      releaseOldPublication()
+      unsubscribe()
+      await Promise.allSettled([staleLoad, newerLoad])
+    }
+  })
+
   test('a failed save does not block a following clear or save', async () => {
     axiosGet = async () => ({
       status: 200,
@@ -895,7 +962,11 @@ describe('remote managed settings decision publication', () => {
     }
   })
 
-  test.each([0, 1])('background poll delivers to every subscriber when listener %i throws, then logs and notifies consistently', async failingIndex => {
+  test.each(
+    [200, 204, 404].flatMap(status =>
+      [0, 1].map(failingIndex => ({ status, failingIndex })),
+    ),
+  )('background poll persists $status when listener $failingIndex throws, then logs and notifies consistently', async ({ status, failingIndex }) => {
     const intervals = spyOn(globalThis, 'setInterval')
     const notify = spyOn(settingsChangeDetector, 'notifyChange').mockImplementation(() => {})
     const debugSpy = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
@@ -923,18 +994,23 @@ describe('remote managed settings decision publication', () => {
       expect(poll).toBeDefined()
       const notifyBeforePoll = notify.mock.calls.length
 
-      axiosGet = async () => ({
-        status: 200,
-        data: {
-          uuid: 'background-change',
-          checksum: 'background-change',
-          settings: { cleanupPeriodDays: 60 },
-        },
-      })
+      axiosGet = async () => status === 200
+        ? {
+            status,
+            data: {
+              uuid: 'background-change',
+              checksum: 'background-change',
+              settings: { cleanupPeriodDays: 60 },
+            },
+          }
+        : { status }
       const calls: number[] = []
       for (let index = 0; index < 3; index++) {
         releases.push(subscribeRemotePolicyDecisions(decision => {
-          if (decision.settings.cleanupPeriodDays !== 60) return
+          const isPolledDecision = status === 200
+            ? decision.settings?.cleanupPeriodDays === 60
+            : decision.verified && Object.keys(decision.settings ?? {}).length === 0
+          if (!isPolledDecision) return
           calls.push(index)
           if (index === failingIndex) {
             throw new Error(`background-listener-${failingIndex}-failed`)
@@ -943,14 +1019,23 @@ describe('remote managed settings decision publication', () => {
       }
       poll!()
       const deadline = Date.now() + 1000
-      while (calls.length < (failingIndex === 0 ? 1 : 2) && Date.now() < deadline) {
+      while (
+        (calls.length < 3 || notify.mock.calls.length < notifyBeforePoll + 1) &&
+        Date.now() < deadline
+      ) {
         await new Promise(resolve => setImmediate(resolve))
       }
-      await new Promise(resolve => setImmediate(resolve))
-      await new Promise(resolve => setImmediate(resolve))
 
+      const expected = status === 200 ? { cleanupPeriodDays: 60 } : {}
       expect(calls).toEqual([0, 1, 2])
-      expect(getRemoteManagedSettingsSyncFromCache()).toEqual({ cleanupPeriodDays: 60 })
+      expect(getRemoteManagedSettingsSyncFromCache()).toEqual(expected)
+      if (status === 200) {
+        expect(JSON.parse(await readFile(getSettingsPath(), 'utf8'))).toEqual(expected)
+      } else {
+        await expect(readFile(getSettingsPath(), 'utf8')).rejects.toMatchObject({
+          code: 'ENOENT',
+        })
+      }
       expect(notify).toHaveBeenCalledTimes(notifyBeforePoll + 1)
       expect(unhandled).toEqual([])
       expect(debugSpy.mock.calls.some(call =>

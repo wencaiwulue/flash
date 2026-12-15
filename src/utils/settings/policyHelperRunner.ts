@@ -88,11 +88,19 @@ function defaultSleep(
   })
 }
 
+const BOUNDED_POLICY_HELPER_FAILURE_SUFFIX =
+  /… \(\+\d+ chars not shown; the full output is in the debug log\)$/
+
 export function boundPolicyHelperFailureDiagnostic(
   error: NonNullable<PolicyHelperRunResult['error']>,
 ): NonNullable<PolicyHelperRunResult['error']> {
   const limit = 2048
-  if (error.message.length <= limit) return error
+  if (
+    error.message.length <= limit ||
+    BOUNDED_POLICY_HELPER_FAILURE_SUFFIX.test(error.message)
+  ) {
+    return error
+  }
   const shown = truncateToWidthNoEllipsis(error.message, limit)
   return {
     ...error,
