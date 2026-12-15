@@ -15,6 +15,7 @@ type AxiosResponse = {
   data?: unknown
 }
 
+let apiProvider = 'firstParty'
 let axiosGet = async (): Promise<AxiosResponse> => ({
   status: 200,
   data: {
@@ -35,19 +36,56 @@ mock.module('../src/utils/auth.js', () => ({
   getClaudeAIOAuthTokens: () => null,
 }))
 mock.module('../src/utils/model/providers.js', () => ({
-  getAPIProvider: () => 'firstParty',
+  getAPIProvider: () => apiProvider,
   isFirstPartyAnthropicBaseUrl: () => true,
 }))
 mock.module('../src/bootstrap/state.js', () => ({ getIsInteractive: () => false }))
 
+const mdmSettingsActual = await import('../src/utils/settings/mdm/settings.ts?actual')
+mock.module('../src/utils/settings/mdm/settings.js', () => ({
+  ...mdmSettingsActual,
+  getMdmSettings: () => ({ settings: {}, errors: [] }),
+  getHkcuSettings: () => ({ settings: {}, errors: [] }),
+}))
+const managedEnvActual = await import('../src/utils/managedEnv.ts?actual')
+mock.module('../src/utils/managedEnv.js', () => ({
+  ...managedEnvActual,
+  applyPrePolicyConfigEnvironmentVariables: () => {},
+}))
+mock.module('../src/bridge/trustedDevice.js', () => ({
+  clearTrustedDeviceTokenCache: () => {},
+}))
+mock.module('../src/services/analytics/growthbook.js', () => ({
+  refreshGrowthBookAfterAuthChange: () => {},
+}))
+mock.module('../src/services/api/grove.js', () => ({
+  getGroveNoticeConfig: () => {},
+  getGroveSettings: () => {},
+}))
+mock.module('../src/services/policyLimits/index.js', () => ({
+  clearPolicyLimitsCache: async () => {},
+}))
+mock.module('../src/utils/betas.js', () => ({ clearBetasCaches: () => {} }))
+mock.module('../src/utils/toolSchemaCache.js', () => ({
+  clearToolSchemaCache: () => {},
+}))
+mock.module('../src/utils/user.js', () => ({ resetUserCache: () => {} }))
+
 const dirs: string[] = []
 const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+let releaseArmedRemoteHelper: (() => void) | undefined
 
 beforeEach(async () => {
+  apiProvider = 'firstParty'
+  releaseArmedRemoteHelper = undefined
   const dir = await mkdtemp(join(tmpdir(), 'wp1c-remote-'))
   dirs.push(dir)
   process.env.CLAUDE_CONFIG_DIR = join(dir, '.claude')
   await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true })
+  const { setFileManagedSettingsLoader } = await import(
+    '../src/utils/settings/managedSettingsRuntime.ts'
+  )
+  setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
   axiosGet = async () => ({
     status: 200,
     data: {
@@ -59,6 +97,12 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  releaseArmedRemoteHelper?.()
+  releaseArmedRemoteHelper = undefined
+  const { disposePolicyHelper } = await import(
+    '../src/utils/settings/policyHelperRuntime.ts'
+  )
+  await disposePolicyHelper()
   const {
     clearRemoteManagedSettingsCache,
     stopBackgroundPolling,
@@ -89,6 +133,69 @@ async function collectDecisions(
     onDecision?.(decision)
   })
   return { decisions, finish: unsubscribe }
+}
+
+async function armRemoteHelper(): Promise<RemotePolicyDecision[]> {
+  const { getPlatform } = await import('../src/utils/platform.ts')
+  const os = getPlatform()
+  axiosGet = async () => ({
+    status: 200,
+    data: {
+      uuid: 'offline-helper',
+      checksum: 'offline-helper',
+      settings: {
+        policyHelpers: {
+          [os]: { path: '/opt/remote', refreshIntervalMs: 60000 },
+        },
+      },
+    },
+  })
+  const decisions: RemotePolicyDecision[] = []
+  const { handleRemotePolicyDecision } = await import(
+    '../src/utils/settings/policyHelperRemote.ts'
+  )
+  const runner: typeof import('../src/utils/settings/policyHelperRunner.ts').runPolicyHelper =
+    async config => ({
+      attempts: 1,
+      output: {
+        managedSettings: { permissions: { deny: [config.path ?? 'script'] } },
+      },
+    })
+  releaseArmedRemoteHelper = (await import(
+    '../src/services/remoteManagedSettings/index.ts'
+  )).subscribeRemotePolicyDecisions(async decision => {
+    decisions.push(decision)
+    await handleRemotePolicyDecision(decision, { runner, schedule: true })
+  })
+  const { loadRemoteManagedSettings } = await import(
+    '../src/services/remoteManagedSettings/index.ts'
+  )
+  await loadRemoteManagedSettings()
+  const { getPolicyHelperSnapshot, getPolicyHelperState } = await import(
+    '../src/utils/settings/policyHelperState.ts'
+  )
+  expect(getPolicyHelperSnapshot()?.source).toBe('remote')
+  expect(getPolicyHelperState().refreshTimer).toBeDefined()
+  return decisions
+}
+
+async function expectRemoteHelperRevoked(
+  decisions: RemotePolicyDecision[],
+): Promise<void> {
+  const { getPolicyHelperSnapshot, getPolicyHelperState } = await import(
+    '../src/utils/settings/policyHelperState.ts'
+  )
+  const { composePolicySettings } = await import(
+    '../src/utils/settings/managedSettingsRuntime.ts'
+  )
+  expect(decisions.at(-1)).toEqual({
+    settings: {},
+    verified: true,
+    approved: true,
+  })
+  expect(getPolicyHelperSnapshot()).toBeUndefined()
+  expect(getPolicyHelperState().refreshTimer).toBeUndefined()
+  expect(composePolicySettings().settings?.permissions).toBeUndefined()
 }
 
 describe('remote managed settings decision publication', () => {
@@ -192,5 +299,144 @@ describe('remote managed settings decision publication', () => {
     } finally {
       finish()
     }
+  })
+
+  test.each([
+    { name: '200', status: 200, cached: false },
+    { name: '304', status: 304, cached: true },
+    { name: 'empty', status: 204, cached: true },
+  ])('propagates a verified $name listener exception without notifying success', async ({
+    name,
+    status,
+    cached,
+  }) => {
+    const cachedSettings = {
+      policyHelpers: { default: { cleanupPeriodDays: 30 } },
+    } as SettingsJson
+    if (cached) await writeCache(cachedSettings)
+    axiosGet = async () => status === 200
+      ? {
+          status: 200,
+          data: {
+            uuid: 'offline-settings',
+            checksum: 'offline-checksum',
+            settings: { policyHelpers: { default: { cleanupPeriodDays: 90 } } },
+          },
+        }
+      : { status }
+    const notify = spyOn(settingsChangeDetector, 'notifyChange').mockImplementation(
+      () => {},
+    )
+    const { loadRemoteManagedSettings } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    const { decisions, finish } = await collectDecisions(decision => {
+      if (decision.verified) throw new Error(`${name} listener failed`)
+    })
+    try {
+      await expect(loadRemoteManagedSettings()).rejects.toThrow(
+        `${name} listener failed`,
+      )
+      expect(decisions.at(-1)?.verified).toBe(true)
+      expect(notify).not.toHaveBeenCalled()
+    } finally {
+      finish()
+      notify.mockRestore()
+    }
+  })
+
+  test('keeps no-cache network failure fail-open without a decision', async () => {
+    axiosGet = async () => {
+      throw {
+        isAxiosError: true,
+        response: { status: 401 },
+        message: 'offline auth refusal',
+      }
+    }
+    const { loadRemoteManagedSettings } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    const { decisions, finish } = await collectDecisions()
+    try {
+      await expect(loadRemoteManagedSettings()).resolves.toBeUndefined()
+      expect(decisions).toEqual([])
+    } finally {
+      finish()
+    }
+  })
+
+  test('clear revokes an armed remote snapshot, timer, and composed policy', async () => {
+    const decisions = await armRemoteHelper()
+    const { clearRemoteManagedSettingsCache } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    await clearRemoteManagedSettingsCache()
+    await expectRemoteHelperRevoked(decisions)
+  })
+
+  test('logout cache clearing revokes an armed remote helper', async () => {
+    const decisions = await armRemoteHelper()
+    const { clearAuthRelatedCaches } = await import(
+      '../src/commands/logout/logout.tsx'
+    )
+    await clearAuthRelatedCaches()
+    await expectRemoteHelperRevoked(decisions)
+  })
+
+  test('refresh revokes an armed helper when eligibility is lost', async () => {
+    const decisions = await armRemoteHelper()
+    apiProvider = 'bedrock'
+    const { refreshRemoteManagedSettings } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    await refreshRemoteManagedSettings()
+    await expectRemoteHelperRevoked(decisions)
+  })
+
+  test('refresh does not retain an armed helper when the post-clear fetch fails', async () => {
+    const decisions = await armRemoteHelper()
+    axiosGet = async () => {
+      throw {
+        isAxiosError: true,
+        response: { status: 401 },
+        message: 'offline auth refusal',
+      }
+    }
+    const { refreshRemoteManagedSettings } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    await refreshRemoteManagedSettings()
+    await expectRemoteHelperRevoked(decisions)
+  })
+
+  test('clear unshadows a local helper through the real runtime and composer', async () => {
+    const decisions = await armRemoteHelper()
+    const { setFileManagedSettingsLoader, composePolicySettings } = await import(
+      '../src/utils/settings/managedSettingsRuntime.ts'
+    )
+    setFileManagedSettingsLoader(() => ({
+      settings: {
+        policyHelper: { path: '/opt/local', refreshIntervalMs: 60000 },
+      },
+      errors: [],
+    }))
+    const { clearRemoteManagedSettingsCache } = await import(
+      '../src/services/remoteManagedSettings/index.ts'
+    )
+    await clearRemoteManagedSettingsCache()
+    const { getPolicyHelperSnapshot, getPolicyHelperState } = await import(
+      '../src/utils/settings/policyHelperState.ts'
+    )
+    expect(decisions.at(-1)).toEqual({
+      settings: {},
+      verified: true,
+      approved: true,
+    })
+    expect(getPolicyHelperSnapshot()?.source).toBe('file')
+    expect(getPolicyHelperSnapshot()?.config?.path).toBe('/opt/local')
+    expect(getPolicyHelperState().refreshTimer).toBeDefined()
+    expect(composePolicySettings().settings).toEqual({
+      permissions: { deny: ['/opt/local'] },
+    })
   })
 })

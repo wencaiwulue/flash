@@ -836,6 +836,7 @@ export function createSdkQuery({
             if (cleanupRequested) return
             await handleRemotePolicyDecision(decision, {
               startsSession: true,
+              isActive: () => !cleanupRequested,
               onRefusal: error => abortController.abort(error),
             })
           })
@@ -847,7 +848,7 @@ export function createSdkQuery({
           return pending
         },
       )
-      await runStartupPolicyHelperPass(true)
+      await runStartupPolicyHelperPass(true, false)
 
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(
@@ -1305,7 +1306,11 @@ export function createSdkQuery({
         },
         async () => {
           await disposePolicyHelper()
-          await Promise.all([...pendingRemotePolicyDecisions])
+          try {
+            await Promise.all([...pendingRemotePolicyDecisions])
+          } finally {
+            await disposePolicyHelper()
+          }
         },
       )
       await attempt(

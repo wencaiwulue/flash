@@ -892,6 +892,220 @@ test.each([
   },
 )
 
+async function runCliRemotePolicyChain(
+  mode: 'lifecycle' | 'interactive-refusal' | 'noninteractive-refusal',
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-remote-'))
+  const os = getPlatform()
+  const remoteSettings = (path: string) => ({
+    policyHelpers: {
+      [os]: { path, onFailure: 'refuse', refreshIntervalMs: 60000 },
+    },
+  })
+  const script = `
+import assert from 'node:assert/strict'
+import { mock } from 'bun:test'
+const root = ${JSON.stringify(repoRoot)}
+const mode = ${JSON.stringify(mode)}
+let interactive = mode === 'interactive-refusal'
+const firstSettings = ${JSON.stringify(remoteSettings('/opt/first'))}
+const secondSettings = ${JSON.stringify(remoteSettings('/opt/second'))}
+const refusalSettings = ${JSON.stringify(remoteSettings('/opt/refuse'))}
+const responses = mode === 'lifecycle'
+  ? [firstSettings, secondSettings, null, secondSettings, firstSettings]
+  : [refusalSettings, secondSettings]
+if (interactive) {
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const configDir = process.env.CLAUDE_CONFIG_DIR
+  await mkdir(configDir, { recursive: true })
+  await writeFile(configDir + '/remote-settings.json', JSON.stringify(refusalSettings))
+}
+mock.module('axios', () => ({
+  default: {
+    get: async () => {
+      const settings = responses.shift()
+      if (settings === undefined) throw new Error('unexpected offline fetch')
+      if (settings === null) return { status: 204 }
+      return {
+        status: 200,
+        data: { uuid: 'offline', checksum: 'offline', settings },
+      }
+    },
+  },
+}))
+const actualAuth = await import(root + '/src/utils/auth.ts')
+mock.module(root + '/src/utils/auth.js', () => ({
+  ...actualAuth,
+  checkAndRefreshOAuthTokenIfNeeded: async () => {},
+  getAnthropicApiKeyWithSource: () => ({ key: 'offline-placeholder' }),
+  getClaudeAIOAuthTokens: () => null,
+}))
+const actualProviders = await import(root + '/src/utils/model/providers.ts')
+mock.module(root + '/src/utils/model/providers.js', () => ({
+  ...actualProviders,
+  getAPIProvider: () => 'firstParty',
+  isFirstPartyAnthropicBaseUrl: () => true,
+}))
+const actualBootstrap = await import(root + '/src/bootstrap/state.ts')
+mock.module(root + '/src/bootstrap/state.js', () => ({
+  ...actualBootstrap,
+  getIsInteractive: () => interactive,
+}))
+const actualMdm = await import(root + '/src/utils/settings/mdm/settings.ts')
+mock.module(root + '/src/utils/settings/mdm/settings.js', () => ({
+  ...actualMdm,
+  ensureMdmSettingsLoaded: async () => {},
+  getMdmSettings: () => ({ settings: {}, errors: [] }),
+  getHkcuSettings: () => ({ settings: {}, errors: [] }),
+}))
+const runs = []
+mock.module(root + '/src/utils/settings/policyHelperRunner.js', () => ({
+  runPolicyHelper: async config => {
+    runs.push(config.path)
+    if (config.path === '/opt/refuse') {
+      return {
+        attempts: 1,
+        error: { code: 'exit_nonzero', message: 'late remote refusal' },
+      }
+    }
+    return {
+      attempts: 1,
+      output: { managedSettings: { permissions: { deny: [config.path] } } },
+    }
+  },
+}))
+const nativeSetInterval = globalThis.setInterval
+let poll
+globalThis.setInterval = (callback, milliseconds, ...args) => {
+  const timer = nativeSetInterval(callback, milliseconds, ...args)
+  if (milliseconds === 3600000) poll = callback
+  return timer
+}
+const managed = await import(root + '/src/utils/settings/managedSettingsRuntime.ts')
+managed.setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
+const { runStartupPolicyHelperPass } = await import(root + '/src/mainPolicyHelper.ts')
+const runtime = await import(root + '/src/utils/settings/policyHelperRuntime.ts')
+const state = await import(root + '/src/utils/settings/policyHelperState.ts')
+const remote = await import(root + '/src/services/remoteManagedSettings/index.ts')
+const { runCleanupFunctions } = await import(root + '/src/utils/cleanupRegistry.ts')
+await runStartupPolicyHelperPass()
+if (mode === 'lifecycle') {
+  await runStartupPolicyHelperPass()
+  await remote.loadRemoteManagedSettings()
+  assert.equal(state.getPolicyHelperSnapshot()?.source, 'remote')
+  assert.equal(state.getPolicyHelperSnapshot()?.config?.path, '/opt/first')
+  assert.ok(state.getPolicyHelperState().refreshTimer)
+  assert.deepEqual(managed.composePolicySettings().settings, {
+    permissions: { deny: ['/opt/first'] },
+  })
+  assert.deepEqual(runs, ['/opt/first'])
+
+  await remote.loadRemoteManagedSettings()
+  assert.equal(state.getPolicyHelperSnapshot()?.config?.path, '/opt/second')
+  assert.deepEqual(runs, ['/opt/first', '/opt/second'])
+  assert.deepEqual(managed.composePolicySettings().settings, {
+    permissions: { deny: ['/opt/second'] },
+  })
+
+  assert.equal(typeof poll, 'function')
+  poll()
+  const deadline = Date.now() + 5000
+  while (state.getPolicyHelperSnapshot() && Date.now() < deadline) {
+    await Bun.sleep(5)
+  }
+  assert.equal(state.getPolicyHelperSnapshot(), undefined)
+  assert.equal(state.getPolicyHelperState().refreshTimer, undefined)
+  assert.equal(managed.composePolicySettings().settings?.permissions, undefined)
+
+  await remote.loadRemoteManagedSettings()
+  assert.equal(state.getPolicyHelperSnapshot()?.config?.path, '/opt/second')
+  await runCleanupFunctions()
+  assert.equal(state.getPolicyHelperSnapshot(), undefined)
+  assert.equal(state.getPolicyHelperState().refreshTimer, undefined)
+  await remote.loadRemoteManagedSettings()
+  assert.deepEqual(runs, ['/opt/first', '/opt/second', '/opt/second'])
+  assert.equal(state.getPolicyHelperSnapshot(), undefined)
+  await runCleanupFunctions()
+} else {
+  await remote.loadRemoteManagedSettings()
+  if (mode === 'interactive-refusal') {
+    let localRuns = 0
+    const pass = {
+      document: {
+        source: 'file',
+        settings: { policyHelper: { path: '/opt/local' } },
+        verified: true,
+        approved: true,
+      },
+      platform: ${JSON.stringify(os)},
+      runner: async () => {
+        localRuns++
+        return { attempts: 1, output: { managedSettings: { cleanupPeriodDays: 1 } } }
+      },
+      schedule: false,
+    }
+    await assert.rejects(runtime.runPolicyHelperPass(pass), /late remote refusal/)
+    assert.equal(localRuns, 0)
+    await runtime.runPolicyHelperPass(pass)
+    assert.equal(localRuns, 1)
+
+    responses.unshift(refusalSettings)
+    await remote.loadRemoteManagedSettings()
+    interactive = false
+    await remote.loadRemoteManagedSettings()
+    assert.equal(state.getPolicyHelperSnapshot()?.config?.path, '/opt/second')
+    await runtime.runPolicyHelperPass(pass)
+    assert.equal(localRuns, 2)
+    await runCleanupFunctions()
+  }
+}
+console.log('__CLI_REMOTE__' + JSON.stringify({ runs }))
+process.exit(0)
+`
+  try {
+    const child = Bun.spawn({
+      cmd: [process.execPath, '-e', script],
+      cwd: repoRoot,
+      timeout: 4000,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: root,
+        CLAUDE_CONFIG_DIR: join(root, '.claude'),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        NODE_ENV: 'test',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const exitCode = await child.exited
+    return {
+      stdout: await child.stdout.text(),
+      stderr: await child.stderr.text(),
+      exitCode,
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+test('real CLI host arms, replaces, poll-retires, and cleans up remote helpers without a local helper', async () => {
+  const result = await runCliRemotePolicyChain('lifecycle')
+  expect(result.stderr).toBe('')
+  expect(result.exitCode).toBe(0)
+})
+
+test('interactive CLI preserves one pending late refusal and lets a new remote decision supersede it', async () => {
+  const result = await runCliRemotePolicyChain('interactive-refusal')
+  expect(result.stderr).toBe('')
+  expect(result.exitCode).toBe(0)
+})
+
+test('noninteractive CLI uses the existing exit path for a late remote refusal', async () => {
+  const result = await runCliRemotePolicyChain('noninteractive-refusal')
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr).toContain('late remote refusal')
+})
+
 test('real file-source helper finishes and publishes policy before BG dispatch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-real-'))
   const marker = join(root, 'helper-ran')

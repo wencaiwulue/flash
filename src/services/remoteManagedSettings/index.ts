@@ -428,6 +428,12 @@ export async function clearRemoteManagedSettingsCache(): Promise<void> {
   } catch {
     // Ignore errors when clearing file (ENOENT is expected)
   }
+
+  await publishRemotePolicyDecision({
+    settings: {},
+    verified: true,
+    approved: true,
+  })
 }
 
 /**
@@ -448,99 +454,19 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     ? computeChecksumFromSettings(cachedSettings)
     : undefined
 
+  let result: RemoteManagedSettingsFetchResult
   try {
-    // Fetch settings from API with retry logic
-    const result = await fetchWithRetry(cachedChecksum)
-
-    if (!result.success) {
-      // On fetch failure, use stale file if available (graceful degradation)
-      if (cachedSettings) {
-        logForDebugging(
-          'Remote settings: Using stale cache after fetch failure',
-        )
-        setSessionCache(cachedSettings)
-        await publishRemotePolicyDecision({
-          settings: cachedSettings,
-          verified: false,
-          approved: false,
-        })
-        return cachedSettings
-      }
-      // No cache available - fail open, continue without remote settings
-      return null
-    }
-
-    // Handle 304 Not Modified - cached settings are still valid
-    if (result.settings === null && cachedSettings) {
-      logForDebugging('Remote settings: Cache still valid (304 Not Modified)')
-      const securityResult = await checkManagedSettingsSecurity(
-        cachedSettings,
-        cachedSettings,
-      )
-      if (!handleSecurityCheckResult(securityResult)) return cachedSettings
-      setSessionCache(cachedSettings)
-      await publishRemotePolicyDecision({
-        settings: cachedSettings,
-        verified: true,
-        approved: true,
-      })
-      return cachedSettings
-    }
-
-    // Save new settings to file (only if non-empty)
-    const newSettings = result.settings || {}
-    const hasContent = Object.keys(newSettings).length > 0
-
-    if (hasContent) {
-      // Check for dangerous settings changes before applying
-      const securityResult = await checkManagedSettingsSecurity(
-        cachedSettings,
-        newSettings,
-      )
-      if (!handleSecurityCheckResult(securityResult)) {
-        // User rejected - don't apply settings, return cached or null
-        logForDebugging(
-          'Remote settings: User rejected new settings, using cached settings',
-        )
-        return cachedSettings
-      }
-
-      setSessionCache(newSettings)
-      await publishRemotePolicyDecision({
-        settings: newSettings,
-        verified: true,
-        approved: true,
-      })
-      await saveSettings(newSettings)
-      logForDebugging('Remote settings: Applied new settings successfully')
-      return newSettings
-    }
-
-    // Empty settings (404 response) - delete cached file if it exists
-    // This ensures stale settings don't persist when a user's remote settings are removed
-    setSessionCache(newSettings)
-    await publishRemotePolicyDecision({
-      settings: newSettings,
-      verified: true,
-      approved: true,
-    })
-    try {
-      const path = getSettingsPath()
-      await unlink(path)
-      logForDebugging('Remote settings: Deleted cached file (404 response)')
-    } catch (e) {
-      const code = getErrnoCode(e)
-      if (code !== 'ENOENT') {
-        logForDebugging(
-          `Remote settings: Failed to delete cached file - ${e instanceof Error ? e.message : 'unknown error'}`,
-        )
-      }
-    }
-    return newSettings
+    result = await fetchWithRetry(cachedChecksum)
   } catch {
-    // On any error, use stale file if available (graceful degradation)
+    result = { success: false, error: 'Remote settings fetch failed' }
+  }
+
+  if (!result.success) {
+    // On fetch failure, use stale file if available (graceful degradation)
     if (cachedSettings) {
-      logForDebugging('Remote settings: Using stale cache after error')
+      logForDebugging(
+        'Remote settings: Using stale cache after fetch failure',
+      )
       setSessionCache(cachedSettings)
       await publishRemotePolicyDecision({
         settings: cachedSettings,
@@ -549,10 +475,77 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
       })
       return cachedSettings
     }
-
     // No cache available - fail open, continue without remote settings
     return null
   }
+
+  // Handle 304 Not Modified - cached settings are still valid
+  if (result.settings === null && cachedSettings) {
+    logForDebugging('Remote settings: Cache still valid (304 Not Modified)')
+    const securityResult = await checkManagedSettingsSecurity(
+      cachedSettings,
+      cachedSettings,
+    )
+    if (!handleSecurityCheckResult(securityResult)) return cachedSettings
+    setSessionCache(cachedSettings)
+    await publishRemotePolicyDecision({
+      settings: cachedSettings,
+      verified: true,
+      approved: true,
+    })
+    return cachedSettings
+  }
+
+  // Save new settings to file (only if non-empty)
+  const newSettings = result.settings || {}
+  const hasContent = Object.keys(newSettings).length > 0
+
+  if (hasContent) {
+    // Check for dangerous settings changes before applying
+    const securityResult = await checkManagedSettingsSecurity(
+      cachedSettings,
+      newSettings,
+    )
+    if (!handleSecurityCheckResult(securityResult)) {
+      // User rejected - don't apply settings, return cached or null
+      logForDebugging(
+        'Remote settings: User rejected new settings, using cached settings',
+      )
+      return cachedSettings
+    }
+
+    setSessionCache(newSettings)
+    await publishRemotePolicyDecision({
+      settings: newSettings,
+      verified: true,
+      approved: true,
+    })
+    await saveSettings(newSettings)
+    logForDebugging('Remote settings: Applied new settings successfully')
+    return newSettings
+  }
+
+  // Empty settings (404 response) - delete cached file if it exists
+  // This ensures stale settings don't persist when a user's remote settings are removed
+  setSessionCache(newSettings)
+  await publishRemotePolicyDecision({
+    settings: newSettings,
+    verified: true,
+    approved: true,
+  })
+  try {
+    const path = getSettingsPath()
+    await unlink(path)
+    logForDebugging('Remote settings: Deleted cached file (404 response)')
+  } catch (e) {
+    const code = getErrnoCode(e)
+    if (code !== 'ENOENT') {
+      logForDebugging(
+        `Remote settings: Failed to delete cached file - ${e instanceof Error ? e.message : 'unknown error'}`,
+      )
+    }
+  }
+  return newSettings
 }
 
 /**

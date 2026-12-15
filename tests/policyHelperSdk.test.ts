@@ -49,6 +49,49 @@ mock.module('../src/services/remoteManagedSettings/index.ts', () => ({
   },
 }))
 
+const policyHelperEvents: string[] = []
+let remoteSourceGate: Promise<void> | undefined
+let notifyRemoteSourceStarted: (() => void) | undefined
+const policyHelperSourcesActual = await import(
+  '../src/utils/settings/policyHelperSources.ts?actual'
+)
+mock.module('../src/utils/settings/policyHelperSources.ts', () => ({
+  ...policyHelperSourcesActual,
+  getStartupPolicyHelperDocument: async () => {
+    if (remoteSourceGate) {
+      policyHelperEvents.push('source')
+      notifyRemoteSourceStarted?.()
+      await remoteSourceGate
+    }
+    return policyHelperSourcesActual.getStartupPolicyHelperDocument()
+  },
+}))
+const policyHelperRuntimeActual = await import(
+  '../src/utils/settings/policyHelperRuntime.ts?actual'
+)
+mock.module('../src/utils/settings/policyHelperRuntime.ts', () => ({
+  ...policyHelperRuntimeActual,
+  disposePolicyHelper: async () => {
+    policyHelperEvents.push('dispose')
+    return policyHelperRuntimeActual.disposePolicyHelper()
+  },
+}))
+const policyHelperRunnerActual = await import(
+  '../src/utils/settings/policyHelperRunner.ts?actual'
+)
+mock.module('../src/utils/settings/policyHelperRunner.ts', () => ({
+  ...policyHelperRunnerActual,
+  runPolicyHelper: async (
+    config: Parameters<typeof policyHelperRunnerActual.runPolicyHelper>[0],
+  ) => {
+    policyHelperEvents.push(`runner:${config.path ?? 'script'}`)
+    return {
+      attempts: 1,
+      output: { managedSettings: { permissions: { deny: ['LateLocal'] } } },
+    }
+  },
+}))
+
 const {
   acquireManagedParentScope,
   createSdkQuery,
@@ -76,6 +119,9 @@ beforeEach(async () => {
   process.env.CLAUDE_CONFIG_DIR = join(dir, '.claude')
   process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
   remoteListeners.clear()
+  policyHelperEvents.length = 0
+  remoteSourceGate = undefined
+  notifyRemoteSourceStarted = undefined
   resetManagedParentScopesForTests()
   setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
 })
@@ -266,6 +312,49 @@ describe('SDK policy helper owner scope', () => {
       })
       expect(getPolicyHelperSnapshot()).toBeUndefined()
     } finally {
+      await query.return(undefined).catch(() => {})
+    }
+  })
+
+  test('waits for a gated remote continuation and disposes last without late local execution', async () => {
+    const query = createSdkQuery({
+      prompt: (async function* () {})(),
+      options: { tools: [] },
+    })
+    let releaseSource!: () => void
+    try {
+      await query.getSettings()
+      setFileManagedSettingsLoader(() => ({
+        settings: {
+          policyHelper: { path: '/opt/late-local', refreshIntervalMs: 60000 },
+        },
+        errors: [],
+      }))
+      remoteSourceGate = new Promise<void>(resolve => {
+        releaseSource = resolve
+      })
+      const sourceStarted = new Promise<void>(resolve => {
+        notifyRemoteSourceStarted = resolve
+      })
+      const listener = [...remoteListeners][0]!
+      const decision = listener({ settings: {}, verified: true, approved: true })
+      await sourceStarted
+      const cleanup = query.return(undefined)
+      const deadline = Date.now() + 2000
+      while (!policyHelperEvents.includes('dispose') && Date.now() < deadline) {
+        await Bun.sleep(1)
+      }
+      expect(policyHelperEvents).toEqual(['source', 'dispose'])
+      releaseSource()
+      await decision
+      await cleanup
+      expect(policyHelperEvents).toEqual(['source', 'dispose', 'dispose'])
+      expect(remoteListeners.size).toBe(0)
+      expect(getPolicyHelperSnapshot()).toBeUndefined()
+    } finally {
+      releaseSource()
+      remoteSourceGate = undefined
+      notifyRemoteSourceStarted = undefined
       await query.return(undefined).catch(() => {})
     }
   })

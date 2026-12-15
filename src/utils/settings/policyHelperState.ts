@@ -39,6 +39,7 @@ export type PolicyHelperState = {
   refreshTimer?: ReturnType<typeof setInterval>
   abortController?: AbortController
   defaultFailure?: { code: HelperRunErrorCode; message: string }
+  pendingRefusal?: Error
   runner?: typeof runPolicyHelper
   warnings: HelperDiagnostic[]
   diagnosticState?: 'refuse_pending' | 'unverified'

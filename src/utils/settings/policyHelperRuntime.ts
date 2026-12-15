@@ -45,12 +45,25 @@ export class PolicyHelperRefusalError extends Error {
 
 type HelperFailure = { code: HelperRunErrorCode; message: string }
 
+export function recordPendingPolicyHelperRefusal(error: Error): void {
+  getPolicyHelperState().pendingRefusal = error
+}
+
+export function clearPendingPolicyHelperRefusal(): void {
+  getPolicyHelperState().pendingRefusal = undefined
+}
+
 export async function runPolicyHelperPass(
   options: PolicyHelperPassOptions,
   _owner?: object,
 ): Promise<void> {
   const state = getPolicyHelperState()
+  const pendingRefusal = state.pendingRefusal
   resetRuntime(state)
+  if (pendingRefusal) {
+    state.pendingRefusal = undefined
+    throw pendingRefusal
+  }
   const generation = state.generation
   const controller = new AbortController()
   state.abortController = controller
@@ -249,6 +262,7 @@ export function retirePolicyHelper(_reason: string): void {
 export async function disposePolicyHelper(): Promise<void> {
   const state = getPolicyHelperState()
   resetRuntime(state)
+  state.pendingRefusal = undefined
   resetSettingsCache()
   // Detach rather than await the execution: abort-aware cleanup must also work
   // for runners whose test double settles only after dispose returns.

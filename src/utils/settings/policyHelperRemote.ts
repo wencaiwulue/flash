@@ -7,6 +7,7 @@ import type { SettingsJson } from './types.js'
 import type { PolicyHelperOsKey } from './policyHelperConfig.js'
 import { runPolicyHelper } from './policyHelperRunner.js'
 import {
+  clearPendingPolicyHelperRefusal,
   PolicyHelperRefusalError,
   retirePolicyHelper,
   runPolicyHelperPass,
@@ -31,6 +32,7 @@ export type PolicyHelperRemoteOptions = {
   runner?: typeof runPolicyHelper
   schedule?: boolean
   startsSession?: boolean
+  isActive?: () => boolean
   onRefusal?: (error: Error) => void
 }
 
@@ -38,6 +40,8 @@ export async function handleRemotePolicyDecision(
   decision: RemotePolicyDecision,
   options: PolicyHelperRemoteOptions = {},
 ): Promise<void> {
+  if (options.isActive && !options.isActive()) return
+  clearPendingPolicyHelperRefusal()
   const settings = decision.settings ?? {}
   const document: PolicyHelperBaseDocument = {
     source: 'remote',
@@ -68,6 +72,7 @@ export async function handleRemotePolicyDecision(
     retirePolicyHelper('remote helper configuration was removed')
     // An empty verified remote document can unshadow a local OS-admin helper.
     const local = await getStartupPolicyHelperDocument()
+    if (options.isActive && !options.isActive()) return
     if (local && local.source !== 'remote') {
       await runPolicyHelperPass({
         document: local,

@@ -1,10 +1,53 @@
+import { getIsInteractive } from './bootstrap/state.js'
 import { init } from './entrypoints/init.js'
+import { subscribeRemotePolicyDecisions } from './services/remoteManagedSettings/index.js'
+import { registerCleanup } from './utils/cleanupRegistry.js'
 import { enableConfigs } from './utils/config.js'
+import { logForDebugging } from './utils/debug.js'
 import { getPlatform } from './utils/platform.js'
+import { exitWithError } from './utils/process.js'
 import { ensureMdmSettingsLoaded } from './utils/settings/mdm/settings.js'
 import type { PolicyHelperOsKey } from './utils/settings/policyHelperConfig.js'
-import { runPolicyHelperPass } from './utils/settings/policyHelperRuntime.js'
+import { handleRemotePolicyDecision } from './utils/settings/policyHelperRemote.js'
+import {
+  disposePolicyHelper,
+  recordPendingPolicyHelperRefusal,
+  runPolicyHelperPass,
+} from './utils/settings/policyHelperRuntime.js'
 import { getStartupPolicyHelperDocument } from './utils/settings/policyHelperSources.js'
+
+let releaseHostRemoteSubscription: (() => void) | undefined
+let hostRemoteStartsSession = true
+
+function ensureHostRemotePolicyDecisionSubscription(): void {
+  if (releaseHostRemoteSubscription) return
+
+  const release = subscribeRemotePolicyDecisions(async decision => {
+    await handleRemotePolicyDecision(decision, {
+      startsSession: hostRemoteStartsSession,
+      onRefusal: error => {
+        if (!hostRemoteStartsSession) {
+          logForDebugging(`Remote policy helper refusal: ${error.message}`)
+          return
+        }
+        if (getIsInteractive()) {
+          recordPendingPolicyHelperRefusal(error)
+          return
+        }
+        exitWithError(error.message)
+      },
+    })
+  })
+  releaseHostRemoteSubscription = release
+  const unregister = registerCleanup(async () => {
+    release()
+    if (releaseHostRemoteSubscription === release) {
+      releaseHostRemoteSubscription = undefined
+    }
+    unregister()
+    await disposePolicyHelper()
+  })
+}
 
 export function shouldRunPolicyHelperForArgv(argv: string[]): boolean {
   if (argv.length === 1 && ['--version', '-v', '-V'].includes(argv[0]!)) {
@@ -23,7 +66,10 @@ export function shouldRunPolicyHelperForArgv(argv: string[]): boolean {
 
 export async function runStartupPolicyHelperPass(
   startsSession = true,
+  hostRemoteDecisions = true,
 ): Promise<void> {
+  hostRemoteStartsSession = startsSession
+  if (hostRemoteDecisions) ensureHostRemotePolicyDecisionSubscription()
   enableConfigs()
   await ensureMdmSettingsLoaded()
   const document = await getStartupPolicyHelperDocument()
