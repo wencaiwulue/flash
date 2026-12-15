@@ -5,6 +5,10 @@ const defaultDispatcher = { name: 'host-default' }
 let currentDispatcher: unknown = defaultDispatcher
 const assigned: unknown[] = []
 let mtlsAgent: { name: string } | undefined
+const getMTLSConfig = mock(() => undefined)
+const configureGlobalMTLS = mock(() => {
+  getMTLSConfig()
+})
 
 class FakeProxyAgent {
   constructor(readonly options: unknown) {}
@@ -20,7 +24,8 @@ mock.module('undici', () => ({
 }))
 mock.module('../src/utils/mtls.ts', () => ({
   getMTLSAgent: () => mtlsAgent,
-  getMTLSConfig: () => undefined,
+  getMTLSConfig,
+  configureGlobalMTLS,
   // Bun exposes tls options without an undici dispatcher in this branch.
   getTLSFetchOptions: () => ({}),
   getWebSocketTLSOptions: () => ({}),

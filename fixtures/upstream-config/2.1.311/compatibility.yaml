@@ -24046,6 +24046,9 @@ schemaExclusions:
   - path: organizationWarning.message
     reason: flash-only or legacy schema path; review ownership in B2-B5
     evidence: src/utils/settings/types.ts
+  - path: policyHelpers
+    reason: user-approved flash plural policy helper implementation; intentionally outside the 620-entry upstream inventory
+    evidence: docs/superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
   - path: remote
     reason: flash-only or legacy schema path; review ownership in B2-B5
     evidence: src/utils/settings/types.ts

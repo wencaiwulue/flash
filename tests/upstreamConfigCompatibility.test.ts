@@ -547,6 +547,13 @@ describe('compatibility CLI and real baseline', () => {
       hookEvents: HOOK_EVENTS,
     })
     expect(diagnostics).toEqual([])
+    expect(matrix.schemaExclusions.filter(
+      (entry: { path: string }) => entry.path === 'policyHelpers',
+    )).toEqual([{
+      path: 'policyHelpers',
+      reason: 'user-approved flash plural policy helper implementation; intentionally outside the 620-entry upstream inventory',
+      evidence: 'docs/superpowers/specs/2026-12-12-upstream-policy-helpers-design.md',
+    }])
     expect(realInventory.entries.filter((entry: { kind: string }) => entry.kind === 'hook')).toHaveLength(33)
     const expectedRequires: Record<string, string> = {
       'setting:permissions.blockWritesOutsideWorkingDirectories': 'Requires Claude Code v2.1.314 or later.',

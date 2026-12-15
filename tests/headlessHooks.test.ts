@@ -1,4 +1,5 @@
 import {
+  afterAll,
   afterEach,
   beforeAll,
   beforeEach,
@@ -7,9 +8,26 @@ import {
   mock,
   test,
 } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { StopHookInput } from '../src/entrypoints/agentSdkTypes.ts'
 import type { ToolUseContext } from '../src/Tool.ts'
 import type { AggregatedHookResult, HookResult } from '../src/utils/hooks.ts'
+
+const originalHome = process.env.HOME
+const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
+const isolatedHome = mkdtempSync(join(tmpdir(), 'headless-hooks-'))
+process.env.HOME = isolatedHome
+process.env.CLAUDE_CONFIG_DIR = join(isolatedHome, '.claude')
+
+afterAll(() => {
+  if (originalHome === undefined) delete process.env.HOME
+  else process.env.HOME = originalHome
+  if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+  else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
+  rmSync(isolatedHome, { recursive: true, force: true })
+})
 
 const execPromptHook = mock()
 const execAgentHook = mock()
