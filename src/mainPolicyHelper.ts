@@ -1,4 +1,5 @@
 import { init } from './entrypoints/init.js'
+import { enableConfigs } from './utils/config.js'
 import { getPlatform } from './utils/platform.js'
 import { ensureMdmSettingsLoaded } from './utils/settings/mdm/settings.js'
 import type { PolicyHelperOsKey } from './utils/settings/policyHelperConfig.js'
@@ -23,6 +24,7 @@ export function shouldRunPolicyHelperForArgv(argv: string[]): boolean {
 export async function runStartupPolicyHelperPass(
   startsSession = true,
 ): Promise<void> {
+  enableConfigs()
   await ensureMdmSettingsLoaded()
   const document = await getStartupPolicyHelperDocument()
   if (!document) return

@@ -15,6 +15,9 @@ const runPass = mock(
 const init = mock(async () => {
   events.push('init')
 })
+const enableConfigs = mock(() => {
+  events.push('config')
+})
 const actualMdm = await import('../src/utils/settings/mdm/settings.ts')
 const syncCacheState = await import(
   '../src/services/remoteManagedSettings/syncCacheState.ts'
@@ -32,6 +35,11 @@ mock.module('../src/utils/managedEnv.js', () => ({
   applyPrePolicyConfigEnvironmentVariables: () => {},
 }))
 mock.module('../src/entrypoints/init.js', () => ({ init }))
+const actualConfig = await import('../src/utils/config.ts')
+mock.module('../src/utils/config.js', () => ({
+  ...actualConfig,
+  enableConfigs,
+}))
 mock.module('../src/utils/settings/policyHelperRuntime.js', () => ({
   runPolicyHelperPass: runPass,
 }))
@@ -63,6 +71,7 @@ beforeEach(() => {
     events.push(`helper:${options.startsSession}`)
   })
   init.mockClear()
+  enableConfigs.mockClear()
   ensureMdmSettingsLoaded.mockClear()
   resetSyncCache()
   actualMdm.setMdmSettingsCache(EMPTY_MDM, EMPTY_MDM)
@@ -78,10 +87,10 @@ afterEach(() => {
 })
 
 describe('CLI policy helper startup', () => {
-  test('runs after MDM setup and before init', async () => {
+  test('enables configs before provider selection and the helper, then initializes', async () => {
     await runMainPreActionInitialization()
 
-    expect(events).toEqual(['mdm', 'helper:true', 'init'])
+    expect(events).toEqual(['config', 'mdm', 'helper:true', 'init'])
     expect(runPass.mock.calls[0]?.[0].document).toMatchObject({
       source: 'file',
       settings: { policyHelper: { path: '/opt/helper' } },
@@ -300,7 +309,10 @@ console.log('__POLICY_EVENTS__' + JSON.stringify(events))
 
 async function runColdRemoteSourceChain(
   settings: Record<string, unknown>,
-  options: { settingsEnv?: Record<string, string> } = {},
+  options: {
+    settingsEnv?: Record<string, string>
+    localHelper?: boolean
+  } = {},
 ): Promise<{
   selected: { source: string; verified: boolean; approved: boolean } | null
   serving: string | null
@@ -312,6 +324,12 @@ async function runColdRemoteSourceChain(
     eligibleAfterSelection: boolean
     eligibleAfterSafeEnv: boolean
     sourceAfterRepeatedSafeEnv: string | null
+  }
+  policyDiagnostics: {
+    launchValue: string | null
+    valueAfterPass: string | null
+    valueAfterFirstSafeEnv: string | null
+    valueAfterSecondSafeEnv: string | null
   }
 }> {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cold-remote-'))
@@ -344,46 +362,69 @@ const emptyMdm = { settings: {}, errors: [] }
 mdm.setMdmSettingsCache(emptyMdm, emptyMdm)
 const managed = await import(root + '/src/utils/settings/managedSettingsRuntime.ts')
 managed.setFileManagedSettingsLoader(() => ({
-  settings: { policyHelper: { path: '/opt/local-helper-must-not-run' } },
+  settings: ${options.localHelper === false ? 'null' : `{ policyHelper: { path: '/opt/local-helper-must-not-run' } }`},
   errors: [],
 }))
+const actualRuntime = await import(root + '/src/utils/settings/policyHelperRuntime.ts')
+const runActualPolicyHelperPass = actualRuntime.runPolicyHelperPass
+let document = null
+let runnerCalls = 0
+mock.module(root + '/src/utils/settings/policyHelperRuntime.js', () => ({
+  ...actualRuntime,
+  runPolicyHelperPass: async options => {
+    document = options.document
+    await runActualPolicyHelperPass({
+      ...options,
+      schedule: false,
+      runner: async () => {
+        runnerCalls++
+        return {
+          attempts: 1,
+          output: {
+            managedSettings: {
+              cleanupPeriodDays: 99,
+              env: { POLICY_HELPER_STARTUP_TEST: 'policy-only' },
+            },
+          },
+        }
+      },
+    })
+  },
+}))
+const { runStartupPolicyHelperPass } = await import(root + '/src/mainPolicyHelper.ts')
 const { getStartupPolicyHelperDocument } = await import(root + '/src/utils/settings/policyHelperSources.ts')
-const { runPolicyHelperPass, getPolicyHelperSnapshot } = await import(root + '/src/utils/settings/policyHelperRuntime.ts')
 const settingsEnv = ${JSON.stringify(options.settingsEnv ?? null)}
 const providerKey = settingsEnv ? Object.keys(settingsEnv)[0] : null
 const launchValue = providerKey ? process.env[providerKey] ?? null : null
-const document = await getStartupPolicyHelperDocument()
-let runnerCalls = 0
-if (document) {
-  await runPolicyHelperPass({
-    document,
-    platform: 'linux',
-    schedule: false,
-    runner: async () => {
-      runnerCalls++
-      return { attempts: 1, output: { managedSettings: { cleanupPeriodDays: 99 } } }
-    },
-  })
-}
+const policyLaunchValue = process.env.POLICY_HELPER_STARTUP_TEST ?? null
+await runStartupPolicyHelperPass()
+const policyValueAfterPass = process.env.POLICY_HELPER_STARTUP_TEST ?? null
 const chain = {
   selected: document ? {
     source: document.source,
     verified: document.verified,
     approved: document.approved,
   } : null,
-  serving: getPolicyHelperSnapshot()?.serving ?? null,
+  serving: actualRuntime.getPolicyHelperSnapshot()?.serving ?? null,
   runnerCalls,
   composed: managed.composePolicySettings().settings,
 }
+const { isRemoteManagedSettingsEligible } = await import(root + '/src/services/remoteManagedSettings/syncCache.ts')
+const valueAfterSelection = providerKey ? process.env[providerKey] ?? null : null
+const eligibleAfterSelection = isRemoteManagedSettingsEligible()
+const { applySafeConfigEnvironmentVariables } = await import(root + '/src/utils/managedEnv.ts')
+applySafeConfigEnvironmentVariables()
+const policyValueAfterFirstSafeEnv = process.env.POLICY_HELPER_STARTUP_TEST ?? null
+const eligibleAfterSafeEnv = isRemoteManagedSettingsEligible()
+applySafeConfigEnvironmentVariables()
+const repeatedDocument = await getStartupPolicyHelperDocument()
+chain.policyDiagnostics = {
+  launchValue: policyLaunchValue,
+  valueAfterPass: policyValueAfterPass,
+  valueAfterFirstSafeEnv: policyValueAfterFirstSafeEnv,
+  valueAfterSecondSafeEnv: process.env.POLICY_HELPER_STARTUP_TEST ?? null,
+}
 if (settingsEnv && providerKey) {
-  const { isRemoteManagedSettingsEligible } = await import(root + '/src/services/remoteManagedSettings/syncCache.ts')
-  const valueAfterSelection = process.env[providerKey] ?? null
-  const eligibleAfterSelection = isRemoteManagedSettingsEligible()
-  const { applySafeConfigEnvironmentVariables } = await import(root + '/src/utils/managedEnv.ts')
-  applySafeConfigEnvironmentVariables()
-  const eligibleAfterSafeEnv = isRemoteManagedSettingsEligible()
-  applySafeConfigEnvironmentVariables()
-  const repeatedDocument = await getStartupPolicyHelperDocument()
   chain.providerDiagnostics = {
     launchValue,
     valueAfterSelection,
@@ -403,7 +444,7 @@ console.log('__POLICY_CHAIN__' + JSON.stringify(chain))
         HOME: root,
         CLAUDE_CONFIG_DIR: configDir,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-        NODE_ENV: 'test',
+        NODE_ENV: 'production',
       },
       stdout: 'pipe',
       stderr: 'pipe',
@@ -470,7 +511,7 @@ describe('CLI session-creation fast paths', () => {
       setup: bgDouble,
       completionEvent: 'bg',
     })
-    expect(bg.events).toEqual(['mdm', 'helper:true', 'config', 'bg'])
+    expect(bg.events).toEqual(['config', 'mdm', 'helper:true', 'bg'])
 
     const ps = await runCliWithPolicyHelperDouble({
       feature: 'BG_SESSIONS',
@@ -496,9 +537,9 @@ mock.module(root + '/src/utils/worktree.js', () => ({
 `,
     })
     expect(result.events).toEqual([
+      'config',
       'mdm',
       'helper:true',
-      'config',
       'worktree',
     ])
   })
@@ -515,6 +556,7 @@ mock.module(root + '/src/daemon/workerRegistry.js', () => ({
 `,
     })
     expect(result.events).toEqual([
+      'config',
       'mdm',
       'helper:true',
       'worker:remote-control',
@@ -537,9 +579,9 @@ mock.module(root + '/src/daemon/main.js', () => ({
       setup,
     })
     expect(run.events).toEqual([
+      'config',
       'mdm',
       'helper:true',
-      'config',
       'sinks',
       'daemon:run,remote-control',
     ])
@@ -583,24 +625,24 @@ mock.module(root + '/src/utils/process.js', () => ({
 }))
 `,
     })
-    expect(result.events).toEqual(['mdm', 'helper:true', 'config', 'bridge'])
+    expect(result.events).toEqual(['config', 'mdm', 'helper:true', 'bridge'])
   })
 
   test.each([
     {
       args: ['template-job-supervisor', '/tmp/job'],
       completionEvent: 'template-supervisor',
-      expected: ['mdm', 'helper:true', 'template-supervisor'],
+      expected: ['config', 'mdm', 'helper:true', 'template-supervisor'],
     },
     {
       args: ['new', 'bug-fix', 'fix', 'it'],
       completionEvent: 'exit:0',
-      expected: ['mdm', 'helper:true', 'template:new', 'exit:0'],
+      expected: ['config', 'mdm', 'helper:true', 'template:new', 'exit:0'],
     },
     {
       args: ['reply', 'job-1', 'continue'],
       completionEvent: 'exit:0',
-      expected: ['mdm', 'helper:true', 'template:reply', 'exit:0'],
+      expected: ['config', 'mdm', 'helper:true', 'template:reply', 'exit:0'],
     },
     {
       args: ['list'],
@@ -624,7 +666,7 @@ mock.module(root + '/src/utils/process.js', () => ({
     {
       args: ['open-runner', 'run'],
       completionEvent: 'open-runner:run',
-      expected: ['mdm', 'helper:true', 'open-runner:run'],
+      expected: ['config', 'mdm', 'helper:true', 'open-runner:run'],
     },
     {
       args: ['open-runner', 'status', 'work-1'],
@@ -674,6 +716,7 @@ mock.module(root + '/src/${command}/main.js', () => ({
 `,
     })
     expect(result.events).toEqual([
+      'config',
       'mdm',
       'helper:true',
       `worker:${command}`,
@@ -694,6 +737,7 @@ mock.module(root + '/src/cli/handlers/util.js', () => ({
     expect(install.events).toEqual([
       'mdm',
       'keychain',
+      'config',
       'mdm',
       'helper:false',
       'init',
@@ -729,6 +773,20 @@ mock.module(root + '/src/cli/handlers/auth.js', () => ({
   })
 })
 
+test('production cold startup allows an empty first-party configuration', async () => {
+  const result = await runColdRemoteSourceChain({}, { localHelper: false })
+
+  expect(result.selected).toBeNull()
+  expect(result.serving).toBeNull()
+  expect(result.runnerCalls).toBe(0)
+  expect(result.policyDiagnostics).toEqual({
+    launchValue: null,
+    valueAfterPass: null,
+    valueAfterFirstSafeEnv: null,
+    valueAfterSecondSafeEnv: null,
+  })
+})
+
 test('cold remote cache establishes eligibility before source selection and never runs the local helper', async () => {
   const result = await runColdRemoteSourceChain({
     policyHelpers: { default: { cleanupPeriodDays: 7 } },
@@ -739,6 +797,12 @@ test('cold remote cache establishes eligibility before source selection and neve
     serving: 'default',
     runnerCalls: 0,
     composed: { cleanupPeriodDays: 7 },
+    policyDiagnostics: {
+      launchValue: null,
+      valueAfterPass: null,
+      valueAfterFirstSafeEnv: null,
+      valueAfterSecondSafeEnv: null,
+    },
   })
 })
 
@@ -754,7 +818,7 @@ test.each([
     expectedValue: 'https://settings-provider.invalid',
   },
 ])(
-  'settings.json $name excludes remote without poisoning later safe-env eligibility',
+  'production cold startup settings.json $name excludes remote and keeps later safe-env idempotent',
   async ({ settingsEnv, expectedValue }) => {
     const result = await runColdRemoteSourceChain(
       { policyHelpers: { default: { disableAllHooks: true } } },
@@ -775,6 +839,12 @@ test.each([
     })
     expect(result.serving).toBe('helper')
     expect(result.runnerCalls).toBe(1)
+    expect(result.policyDiagnostics).toEqual({
+      launchValue: null,
+      valueAfterPass: null,
+      valueAfterFirstSafeEnv: 'policy-only',
+      valueAfterSecondSafeEnv: 'policy-only',
+    })
   },
 )
 

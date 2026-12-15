@@ -44,6 +44,7 @@ WP1-B 完成后，矩阵中仍有四个真实功能缺口：
 | outputBehavior | 无复数公开说明 | `Aa()`：replace 默认；merge 深合并到交付来源自身 settings，helper 优先；`mc()` 普通数组按 helper→base 去重，`fc()`/`dc()` 对 `awsPairs` 保留 helper pairs，并只为 base 中未被 helper 使用的三个保留 AWS 变量名追加 `_PARENT_PAIR_SUPPRESSOR_<n>_` | 复用 WP1-B 合并分类，但按上游专用 customizer 修正普通数组与 `awsPairs`，不另写通用 merge |
 | static payload | 无复数公开说明 | `Pr()`/`Ar()`/`Ct()` 选择、校验和发布 defaultSettings；payload 禁止递归和 envelope 嵌套 | 静态 payload 也走严格 settings 校验 |
 | remote arm/retire | remote 启动时遮蔽本机 helper；后续移除时立即运行本机 helper | `remoteArmGeneration`、`osAdminRetireGeneration` 丢弃被撤销执行输出；verified/approved decision 控制 remote helper | 扩展 remote fetch 通知，缓存存在不等于本次已验证 |
+| 启动配置闸门与 provider 顺序 | helper 在首个 prompt 前执行，不要求提前运行完整会话初始化 | 沿用 `ar`/`er`/`Cr` 的启动 pass 边界；本仓库另有配置读闸门 | `config.ts` 的 `enableConfigs()` 先校验并开放读取；独立 `NODE_ENV=production` probe 证明此前 pre-policy 首次 `getGlobalConfig()` 抛出 `Config accessed before allowed.`；用户批准共享 pass 内 `enableConfigs → user/flag provider env + remote eligibility → helper → init/policy env/会话初始化`，快速路径不重复开启配置 |
 | SDK 隔离 | Agent SDK 同样受 managed policy 约束 | 上游进程级 runtime；本仓库已有 per-query owner/ALS 约束 | host 单例，SDK 快照/timer/subscription 按 owner 隔离 |
 
 证据锚点：冻结 `fixtures/upstream-config/2.1.311/inventory.json` 四个条目；官方 `settings-reference.md` §policyHelper、§Write the helper output、§Helper failures（抓取 SHA-256 `dfd163f676384019b15809ea95e34c0ba3e9e843781e425e6cdac97fd793aaa0`）；本机精确 2.1.311 二进制 `/tmp/wp1-upstream/package/claude`（SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）中的 `ar`、`er`、`Ss`、`bs`、`Mt`、`Pr`、`_s`、`Cr`、`XPi`、`YE`、`vr`、`fc`、`dc`、`mc`、`s7`、`GE` 与 generation 逻辑；本仓库 settings、MDM、remote sync、CLI、SDK 与 `sdkQueryScope` 实现。
@@ -71,7 +72,12 @@ WP1-B 完成后，矩阵中仍有四个真实功能缺口：
 ### 4.1 架构与资源边界图
 
 ```text
-remote cache/fetch ────────┐
+WP1-B eager parent validation（CLI 最前）
+→ enableConfigs()（共享启动 pass 内，校验并开放配置读取）
+→ global/user/flag pre-policy env（首次不读取 policySettings）
+→ remote eligibility
+                                             │
+remote cache/fetch ────────┐                  ▼
 MDM plist/HKLM ────────────┼─> 原始 managed 文档与来源决策
 managed file + drop-ins ───┘                 │
 HKCU / SDK parent                            │（不提供 helper 配置）
@@ -101,7 +107,8 @@ HKCU / SDK parent                            │（不提供 helper 配置）
 | `policyHelperRunner.ts` | regular-file 检查、无参数执行、环境、cwd、timeout、输出上限、retry/backoff | 不选择来源，不修改 settings cache |
 | `policyHelperRuntime.ts` | 来源与 entry 选择、静态 fallback、快照发布、刷新、arm/retire、诊断 | 不在同步 getter 中 await/spawn |
 | `managedSettingsRuntime.ts` | 同步读取快照并调用既有 composer | 不管理进程或 timer |
-| CLI/SDK 接入层 | 在首个 prompt 和副作用前等待启动 pass；绑定清理 | 不在 version/status 等无会话快速路径执行 helper |
+| `mainPolicyHelper.ts` / CLI 接入层 | 共享 pass 首步开启配置，再应用 pre-policy provider env、计算 eligibility 并等待 helper；绑定清理 | 不在各会话快速路径重复 `enableConfigs()`，不在 version/status 等无会话路径执行 helper |
+| SDK 接入层 | 在 owner 生命周期内完成 pass 并绑定清理 | 不跨 query 共享快照、timer 或订阅 |
 
 CLI host 使用单一 runtime；SDK 使用 owner-scoped runtime。helper 输出、refresh timer、远程订阅和诊断不得跨 query 泄漏。进程/query 清理后，late output 只能丢弃。
 
@@ -110,17 +117,23 @@ CLI host 使用单一 runtime；SDK 使用 owner-scoped runtime。helper 输出�
 **启动 pass**
 
 ```text
-MDM/keychain、SDK environment/config-home 就绪
+WP1-B eager parent validation（CLI 最前）
+→ MDM/keychain、SDK environment/config-home 就绪
+→ 共享 runStartupPolicyHelperPass() 内 enableConfigs()，校验并开放配置读取
+→ applyPrePolicyConfigEnvironmentVariables() 应用 global/user/flag provider env
+   （首次不读取或应用 policySettings；后续仅保留上次 full/safe 已确认的 policy env）
+→ 计算并缓存 remote eligibility
 → 读取原始 managed 文档并选择 remote / plist / hklm / file
 → 校验 policyHelpers 与 static payload
 → 当前 OS helper entry → defaultSettings → 单数 policyHelper
 → single-flight 执行，retries 仅覆盖执行类失败
 → 校验 envelope 和 managedSettings，剥离递归 helper 配置
 → apply 发布不可变快照、失效所属 settings cache、启动 refresh
-→ 后续 enableConfigs、权限、MCP、plugin 和 prompt 初始化
+→ init()/initSinks、applySafeConfigEnvironmentVariables() 应用 policy env
+→ 权限、MCP、plugin、prompt 及其他会话初始化
 ```
 
-CLI `preAction` 在 `init()` 前执行；SDK 在 environment/config-home pin 后、`enableConfigs()` 前执行；新建 BG/tmux/worktree/SSH 会话在 WorktreeCreate hooks 或其他会话副作用前执行。`--version` 和不创建会话的状态查询不执行；`install`/`update` 的 remote refusal 只诊断。
+CLI `preAction` 在 `init()` 前执行共享 pass；remote-control、daemon、BG、tmux 等快速路径复用同一 pass 开启配置，删除 helper 后的重复 `enableConfigs()`，daemon `initSinks()` 仍在 helper 后。无会话的 daemon/BG 查询保留原有 config/sinks 初始化但不执行 helper。新建 worktree/SSH 会话仍在 WorktreeCreate hooks 或其他会话副作用前完成 pass。`--version` 和不创建会话的状态查询不执行；`install`/`update` 的 remote refusal 只诊断。重复 pre-policy/source selection 与 safe-env 不得清除已发布 policy env，也不得重算或污染首次 eligibility 缓存。
 
 **同步 policy 读取**
 
@@ -204,7 +217,7 @@ remote 缓存启动读取不自动等于 verified。fetch 成功并完成 securi
 5. 复数 OS entry、defaultSettings、default、单数 fallback 顺序正确，inline script 不写盘。
 6. 启动失败拒绝、continue、static fallback、后台刷新保留最后成功 policy 均可观察。
 7. remote verified/approved、启动遮蔽、后续 arm/retire 和执行中 generation 撤销正确。
-8. CLI 在权限/MCP/plugin/prompt 前完成 pass；SDK 不跨 query 共享快照/timer，cleanup 后无 late publish。
+8. CLI 按 `enableConfigs → provider/eligibility → helper → init/policy env/会话初始化` 完成 pass，并以 `NODE_ENV=production` 冷启动覆盖空配置 first-party、settings 注入 Bedrock/custom base URL、policy env 后应用及重复 safe-env 幂等；SDK 不跨 query 共享快照/timer，cleanup 后无 late publish。
 9. 真实 dist 使用隔离 HOME、离线 remote cache、临时 helper 和本地 mock；全量 test/build/typecheck/integration/design/final/roadmap 均 exit 0，无新增无原因 skip。
 10. 独立 whole-branch review 0 Critical/Important，用户批准 spec 后才更新矩阵和 approved 状态。
 
@@ -218,7 +231,7 @@ remote 缓存启动读取不自动等于 verified。fetch 成功并完成 securi
 | `tests/policyHelperRunner.test.ts` | 临时可执行 double、cwd/env、timeout、输出上限、retry/backoff、错误诊断 |
 | `tests/policyHelperCompose.test.ts` | replace/merge、value-whole、restriction allowlist、no-parent、无输出回退 |
 | `tests/policyHelperRuntime.test.ts` | entry/fallback、single-flight、刷新、static fallback、generation、cleanup |
-| `tests/policyHelperCli.test.ts` | preAction 顺序、启动拒绝、快速路径和无会话命令 |
+| `tests/policyHelperCli.test.ts` | preAction 顺序、生产冷启动配置闸门、provider/eligibility、policy env 幂等、启动拒绝、快速路径和无会话命令 |
 | `tests/policyHelperSdk.test.ts` | SDK owner、query cleanup、远程通知与侧通道隔离 |
 | `tests/integration/config-acceptance/wp1-policy-helpers.test.ts` | 真实 dist CLI/SDK、离线 remote cache、临时 helper、本地 mock |
 

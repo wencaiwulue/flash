@@ -126,6 +126,7 @@ const settingsEnvBaseline = new Map<string, string | undefined>()
 const settingsEnvLastApplied = new Map<string, string>()
 const settingsEnvLaunchProtected = new Set<string>()
 let preSettingsLaunchEnv: Readonly<Record<string, string | undefined>> | undefined
+let lastPolicyEnvironment: Record<string, string> = {}
 
 export function protectLaunchEnvironmentKeys(keys: Iterable<string>): void {
   for (const key of keys) settingsEnvLaunchProtected.add(settingsEnvKey(key))
@@ -179,6 +180,7 @@ export function releaseSettingsEnvironment(
   settingsEnvLastApplied.clear()
   settingsEnvLaunchProtected.clear()
   preSettingsLaunchEnv = undefined
+  lastPolicyEnvironment = {}
   try {
     rebuildEnvironmentNetworkClients()
   } finally {
@@ -215,7 +217,6 @@ function hasLaunchEnvironmentKey(key: string): boolean {
 
 function collectEffectiveSettingsEnvironment(
   trusted: boolean,
-  includePolicy: boolean,
 ): Record<string, string> {
   const values: Record<string, string> = {}
   const read = (source: SettingSource): Record<string, string> =>
@@ -232,14 +233,21 @@ function collectEffectiveSettingsEnvironment(
     }
   }
   Object.assign(values, read('flagSettings'))
-  if (includePolicy) Object.assign(values, read('policySettings'))
   return values
+}
+
+function collectPolicySettingsEnvironment(): Record<string, string> {
+  return isSettingSourceEnabled('policySettings')
+    ? filterSettingsEnv(getSettingsForSource('policySettings')?.env, 'policySettings')
+    : {}
 }
 
 /**
  * Apply global and pre-trust settings without reading policySettings. Startup
  * policy source selection shares this phase so provider configuration is visible
- * before remote-managed eligibility is evaluated. Project/local sources
+ * before remote-managed eligibility is evaluated. Once a full/safe application
+ * has established policy env, reapply that snapshot without reading policySettings
+ * so repeated source selection cannot transiently remove it. Project/local sources
  * contribute only the documented telemetry-off exceptions.
  */
 export function applyPrePolicyConfigEnvironmentVariables(): void {
@@ -255,7 +263,8 @@ export function applyPrePolicyConfigEnvironmentVariables(): void {
 
   applyEffectiveSettingsEnvironment({
     ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
-    ...collectEffectiveSettingsEnvironment(false, false),
+    ...collectEffectiveSettingsEnvironment(false),
+    ...lastPolicyEnvironment,
   })
 }
 
@@ -267,9 +276,11 @@ export function applyPrePolicyConfigEnvironmentVariables(): void {
 export function applySafeConfigEnvironmentVariables(): void {
   applyPrePolicyConfigEnvironmentVariables()
   isRemoteManagedSettingsEligible()
+  lastPolicyEnvironment = collectPolicySettingsEnvironment()
   applyEffectiveSettingsEnvironment({
     ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
-    ...collectEffectiveSettingsEnvironment(false, true),
+    ...collectEffectiveSettingsEnvironment(false),
+    ...lastPolicyEnvironment,
   })
 }
 
@@ -283,9 +294,11 @@ export function applyConfigEnvironmentVariables(): void {
   )
   if (warning) logForDebugging(warning, { level: 'warn' })
 
+  lastPolicyEnvironment = collectPolicySettingsEnvironment()
   applyEffectiveSettingsEnvironment({
     ...filterSettingsEnv(getGlobalConfig().env, 'globalConfig'),
-    ...collectEffectiveSettingsEnvironment(true, true),
+    ...collectEffectiveSettingsEnvironment(true),
+    ...lastPolicyEnvironment,
   })
 
   rebuildEnvironmentNetworkClients()

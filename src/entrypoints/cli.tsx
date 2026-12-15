@@ -128,9 +128,9 @@ async function main(): Promise<void> {
 
   // Fast-path for `--daemon-worker=<kind>` (internal — supervisor spawns this).
   // Must come before the daemon subcommand check: spawned per-worker, so
-  // perf-sensitive. No enableConfigs(), no analytics sinks at this layer —
-  // workers are lean. If a worker kind needs configs/auth (assistant will),
-  // it calls them inside its run() fn.
+  // perf-sensitive. The shared helper pass opens configs; no analytics sinks at
+  // this layer — workers are lean. If a worker kind needs auth (assistant will),
+  // it initializes that inside its run() fn.
   if (feature('DAEMON') && args[0] === '--daemon-worker') {
     const { runStartupPolicyHelperPass } = await import(
       '../mainPolicyHelper.js'
@@ -158,8 +158,6 @@ async function main(): Promise<void> {
       '../mainPolicyHelper.js'
     )
     await runStartupPolicyHelperPass(true)
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
 
     const { getBridgeDisabledReason, checkBridgeMinVersion } = await import(
       '../bridge/bridgeEnabled.js'
@@ -209,9 +207,10 @@ async function main(): Promise<void> {
     } = await import('../mainPolicyHelper.js')
     if (shouldRunPolicyHelperForArgv(args)) {
       await runStartupPolicyHelperPass(true)
+    } else {
+      const { enableConfigs } = await import('../utils/config.js')
+      enableConfigs()
     }
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
     const { initSinks } = await import('../utils/sinks.js')
     initSinks()
     const { daemonMain } = await import('../daemon/main.js')
@@ -236,9 +235,10 @@ async function main(): Promise<void> {
         '../mainPolicyHelper.js'
       )
       await runStartupPolicyHelperPass(true)
+    } else {
+      const { enableConfigs } = await import('../utils/config.js')
+      enableConfigs()
     }
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
     const bg = await import('../cli/bg.js')
     switch (args[0]) {
       case 'ps':
@@ -356,8 +356,6 @@ async function main(): Promise<void> {
       '../mainPolicyHelper.js'
     )
     await runStartupPolicyHelperPass(true)
-    const { enableConfigs } = await import('../utils/config.js')
-    enableConfigs()
     const { isWorktreeModeEnabled } = await import(
       '../utils/worktreeModeEnabled.js'
     )
