@@ -20,7 +20,11 @@ import {
 export type PolicyHelperRunResult = {
   output?: HelperOutput
   attempts: number
-  error?: { code: HelperRunErrorCode; message: string }
+  error?: {
+    code: HelperRunErrorCode
+    message: string
+    diagnosticBounded?: true
+  }
 }
 export type PolicyHelperRunnerOptions = {
   fromPerOs: boolean
@@ -88,23 +92,18 @@ function defaultSleep(
   })
 }
 
-const BOUNDED_POLICY_HELPER_FAILURE_SUFFIX =
-  /… \(\+\d+ chars not shown; the full output is in the debug log\)$/
-
 export function boundPolicyHelperFailureDiagnostic(
   error: NonNullable<PolicyHelperRunResult['error']>,
 ): NonNullable<PolicyHelperRunResult['error']> {
   const limit = 2048
-  if (
-    error.message.length <= limit ||
-    BOUNDED_POLICY_HELPER_FAILURE_SUFFIX.test(error.message)
-  ) {
+  if (error.message.length <= limit || error.diagnosticBounded === true) {
     return error
   }
   const shown = truncateToWidthNoEllipsis(error.message, limit)
   return {
     ...error,
     message: `${shown}… (+${error.message.length - shown.length} chars not shown; the full output is in the debug log)`,
+    diagnosticBounded: true,
   }
 }
 

@@ -1,8 +1,17 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from 'bun:test'
 import { getPlatform } from '../src/utils/platform.ts'
 import { getDefaultAppState } from '../src/state/AppStateStore.ts'
 import { boundPolicyHelperFailureDiagnostic } from '../src/utils/settings/policyHelperRunner.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
+import * as debug from '../src/utils/debug.ts'
 
 let remoteSettings: SettingsJson | null = null
 const remoteActual = await import('../src/services/remoteManagedSettings/syncCacheState.ts?actual')
@@ -142,5 +151,55 @@ describe('policy helper public diagnostics', () => {
     })
     expect(JSON.stringify(policySourceDiagnostics())).toContain('policyHelper.path')
     expect(statusText()).toContain('policyHelper.path')
+  })
+
+  test('bounds suffix-like raw stderr before exposing it through /status and SDK sources', async () => {
+    const rawStderr = `${'x'.repeat(3000)}… (+1 chars not shown; the full output is in the debug log)`
+    const full = `exited with code 7: ${rawStderr}`
+    const shown = full.slice(0, 2048)
+    const expected = `${shown}… (+${full.length - shown.length} chars not shown; the full output is in the debug log)`
+    const debugSpy = spyOn(debug, 'logForDebugging')
+    try {
+      await runPolicyHelperPass({
+        document: {
+          source: 'file',
+          settings: {
+            policyHelpers: {
+              [os]: {
+                script: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`process.stderr.write(${JSON.stringify(rawStderr)});process.exit(7)`)}`,
+                interpreter: 'sh',
+                defaultSettings: { cleanupPeriodDays: 30 },
+              },
+            },
+          } as SettingsJson,
+          verified: true,
+          approved: true,
+        },
+        platform: os,
+        schedule: false,
+      })
+
+      const firstFailure = policySourceDiagnostics()?.failure as
+        | { code: string; message: string }
+        | undefined
+      const firstStatus = statusText()
+      const firstSources = JSON.stringify(policySourceDiagnostics())
+      expect(firstFailure?.message).toBe(expected)
+      expect(firstFailure?.message).not.toBe(full)
+      expect(firstStatus).toContain(expected)
+      expect(firstStatus).not.toContain(full)
+      expect(firstSources).toContain(expected)
+      expect(firstSources).not.toContain(full)
+
+      const secondFailure = policySourceDiagnostics()?.failure as
+        | { code: string; message: string }
+        | undefined
+      expect(secondFailure?.message).toBe(firstFailure?.message)
+      expect(statusText()).toBe(firstStatus)
+      expect(JSON.stringify(policySourceDiagnostics())).toBe(firstSources)
+      expect(debugSpy.mock.calls.some(call => String(call[0]).includes(rawStderr))).toBe(true)
+    } finally {
+      debugSpy.mockRestore()
+    }
   })
 })
