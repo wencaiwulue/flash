@@ -41,7 +41,7 @@
 | `upstream-config-b2-local-core-ui` | 2 | draft | [B2：本地核心与界面对齐设计](../superpowers/specs/2026-11-19-upstream-config-b2-local-core-ui-design.md) | [coverage](coverage/upstream-config-b2-local-core-ui.yaml) |
 | `upstream-settings-local-runtime` | 2 | approved | [WP1-A：Settings、配置路径与持久化环境运行时](../superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md) | [coverage](coverage/upstream-settings-local-runtime.yaml) |
 | `upstream-settings-managed-parents` | 2 | approved | [WP1-B：Managed 来源组合与宿主父设置运行时](../superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md) | [coverage](coverage/upstream-settings-managed-parents.yaml) |
-| `upstream-policy-helpers` | 2 | draft | [WP1-C：Policy Helper 配置、执行与策略运行时](../superpowers/specs/2026-12-12-upstream-policy-helpers-design.md) | [coverage](coverage/upstream-policy-helpers.yaml) |
+| `upstream-policy-helpers` | 2 | approved | [WP1-C：Policy Helper 配置、执行与策略运行时](../superpowers/specs/2026-12-12-upstream-policy-helpers-design.md) | [coverage](coverage/upstream-policy-helpers.yaml) |
 | `upstream-config-b3-security-filesystem` | 3 | draft | [B3：安全与文件系统对齐设计](../superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md) | [coverage](coverage/upstream-config-b3-security-filesystem.yaml) |
 | `upstream-config-b4-integration-managed` | 4 | draft | [B4：集成与托管对齐设计](../superpowers/specs/2026-11-16-upstream-config-b4-integration-managed-design.md) | [coverage](coverage/upstream-config-b4-integration-managed.yaml) |
 | `upstream-config-b5-independent-features` | 5 | draft | [B5：独立功能子项目对齐设计](../superpowers/specs/2026-11-16-upstream-config-b5-independent-features-design.md) | [coverage](coverage/upstream-config-b5-independent-features.yaml) |

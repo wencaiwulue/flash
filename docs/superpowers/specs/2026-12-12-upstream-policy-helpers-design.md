@@ -3,7 +3,7 @@ id: upstream-policy-helpers
 batch: 2
 title: WP1-C：Policy Helper 配置、执行与策略运行时
 date: 2026-12-12
-status: draft
+status: approved
 ---
 
 # WP1-C：Policy Helper 配置、执行与策略运行时

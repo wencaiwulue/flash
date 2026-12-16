@@ -1,7 +1,7 @@
 schema_version: 1
 spec_id: upstream-policy-helpers
 spec: ../../superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
-status: draft
+status: approved
 # 既有 settings、remote sync、CLI/SDK 接入生产文件仍由原 spec 主责；
 # 这里只登记本功能新增的 helper 模块、启动入口与测试，避免重复拥有文件。
 groups:

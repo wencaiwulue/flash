@@ -4968,132 +4968,185 @@ entries:
     ownerBatch: 4
 
   - id: setting:policyHelper
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-16
+      baseline: 2.1.311
+    spec: upstream-policy-helpers
+    implementation:
+      - src/utils/settings/types.ts
+      - src/utils/settings/policyHelperConfig.ts
+      - src/utils/settings/policyHelperSelection.ts
+      - src/utils/settings/policyHelperSources.ts
+      - src/utils/settings/policyHelperRunner.ts
+      - src/utils/settings/policyHelperRuntime.ts
+      - src/utils/settings/managedSettingsRuntime.ts
+      - src/mainPolicyHelper.ts
+    tests:
+      - tests/policyHelperConfig.test.ts
+      - tests/policyHelperRunner.test.ts
+      - tests/policyHelperCompose.test.ts
+      - tests/policyHelperRuntime.test.ts
+      - tests/policyHelperCli.test.ts
+      - tests/policyHelperSdk.test.ts
+      - tests/policyHelperRemote.test.ts
+      - tests/integration/config-acceptance/wp1-policy-helpers.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SettingsSchema 接收顶层 policyHelper；独立 selector 从原始 managed 文档解析，composer 发布前剥离递归 helper 键"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "单数 schema 要求 object.path，并只接受可选 timeoutMs/refreshIntervalMs；复数字段忽略并诊断，非法值丢弃 entry"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "缺省不选择或执行 helper，不发布 helper 快照，其余 managed 来源保持原组合行为"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "单数只从 plist/HKLM/file 选择；remote、HKCU 与 SDK/CLI parent helper 配置不执行"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "复数 helper/static/default 优先，单数作为最终 fallback；其 managedSettings replace 为唯一 managed tier 且不合并 parent"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "CLI/SDK 启动异步执行并发布同步快照；失败拒绝、刷新、清理及 unverified remote 不执行均有离线临时 helper、本地 mock 与真实 dist 回归"
+    notes: "独立终审 0 findings，用户批准；live MDM/remote/Windows/SSH/tmux 未执行"
+    exclusion: null
     ownerBatch: final
   - id: setting:policyHelper.path
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-16
+      baseline: 2.1.311
+    spec: upstream-policy-helpers
+    implementation:
+      - src/utils/settings/policyHelperConfig.ts
+      - src/utils/settings/policyHelperSelection.ts
+      - src/utils/settings/policyHelperRunner.ts
+      - src/utils/settings/policyHelperRuntime.ts
+    tests:
+      - tests/policyHelperConfig.test.ts
+      - tests/policyHelperRunner.test.ts
+      - tests/policyHelperRuntime.test.ts
+      - tests/policyHelperDiagnostics.test.ts
+      - tests/integration/config-acceptance/wp1-policy-helpers.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "parseSingularPolicyHelper 校验 policyHelper.path，selector 将合法路径交给 runner；不支持 inline script"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "要求规范化绝对路径且最长 1024、无控制/不可见字符；POSIX 排除 automount/kernel magic roots，Windows 单数仅接受 .exe"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "单数配置存在时 path 必填；缺失或非法 path 产生 dropped-entry 诊断并保留其余 settings，不执行空路径"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "path 仅继承 plist/HKLM/file 的单数选择边界；remote/HKCU/parent 提供的单数路径不进入本机执行"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "只有复数 entry/static/default 均未选中时才使用单数 path；runner 不附加参数，输出仍按单数 replace 发布"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "regular-file 检查后以 cwd=/、无参数和 CLAUDE_CODE_VERSION=2.1.311 执行；stdout/stderr 各限 1 MiB，临时可执行 double 验证可观察行为"
+    notes: "Windows path 仅做离线字符串/schema 验证；未执行 live Windows、MDM、remote、SSH/tmux"
+    exclusion: null
     ownerBatch: final
   - id: setting:policyHelper.refreshIntervalMs
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-16
+      baseline: 2.1.311
+    spec: upstream-policy-helpers
+    implementation:
+      - src/utils/settings/policyHelperConfig.ts
+      - src/utils/settings/policyHelperRunner.ts
+      - src/utils/settings/policyHelperRuntime.ts
+      - src/utils/settings/policyHelperState.ts
+      - src/mainPolicyHelper.ts
+    tests:
+      - tests/policyHelperConfig.test.ts
+      - tests/policyHelperRuntime.test.ts
+      - tests/policyHelperCli.test.ts
+      - tests/policyHelperSdk.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "单数/复数 schema 解析 refreshIntervalMs，发布的 helper 快照保留该配置并交给 scheduleRefresh"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "只接受整数 0 或至少 60000；负数、小数及 1–59999 均产生配置诊断"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "缺省等价 0，不创建 refresh timer；static default 没有 helper 执行配置，也不启动刷新"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "刷新只使用已选中的授权 helper 快照与所属 runtime；不能由 parent/HKCU 单数配置创建 timer"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "每个 owner 至多一个 refresh timer 和 single-flight execution；新 pass/retire 先清理旧 timer，late output 由 generation 丢弃"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "成功刷新整体替换快照并触发所属 onChange；失败保留最后成功 policy 或 static fallback，dispose/retire 清理 timer 与执行"
+    notes: "离线 scheduler/runner/CLI/SDK owner 回归通过；live MDM/remote/Windows/SSH/tmux 未执行"
+    exclusion: null
     ownerBatch: final
   - id: setting:policyHelper.timeoutMs
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-16
+      baseline: 2.1.311
+    spec: upstream-policy-helpers
+    implementation:
+      - src/utils/settings/policyHelperConfig.ts
+      - src/utils/settings/policyHelperRunner.ts
+      - src/utils/settings/policyHelperRuntime.ts
+    tests:
+      - tests/policyHelperConfig.test.ts
+      - tests/policyHelperRunner.test.ts
+      - tests/policyHelperRuntime.test.ts
+      - tests/policyHelperDiagnostics.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-12-upstream-policy-helpers-design.md
     dimensions:
       path:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "policyHelper.timeoutMs 由 singular/entry schema 解析，并随 HelperConfig 传入 runPolicyHelper 的每次 attempt"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "只接受至少 1000 的整数；非法类型、小数或低于下限均作为配置诊断而非执行 timeout"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "POLICY_HELPER_DEFAULT_TIMEOUT_MS=10000；未配置时 runner 使用该默认值"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "timeout 只来自已授权的选中 helper entry；parent/HKCU 单数及 unverified remote 配置不能启动计时执行"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "同一 timeout 覆盖 regular-file stat 与 spawn 执行，每次 retry attempt 使用独立完整预算，abort/cleanup 优先使旧 generation 失效"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "上游配置条目功能缺口：flash 教学/研究快照未实现该子系统，超出本轮对齐范围"
-      evidence: docs/superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "超时返回 timed_out 并回收子进程；启动按 onFailure 拒绝/继续，后台刷新保留最后成功快照或 fallback，普通诊断不泄露完整输出"
+    notes: "离线临时 helper 的 timeout/retry/refresh 行为通过；live MDM/remote/Windows/SSH/tmux 未执行"
+    exclusion: null
     ownerBatch: final
   - id: setting:prStatusFooterEnabled
     status: ignored-by-design

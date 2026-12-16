@@ -259,7 +259,17 @@ export const SettingsSchema = lazySchema(() =>
         .literal(CLAUDE_CODE_SETTINGS_SCHEMA_URL)
         .optional()
         .describe('JSON Schema reference for flash settings'),
-      policyHelper: z.unknown().optional(),
+      policyHelper: z
+        .unknown()
+        .optional()
+        .meta({
+          // Keep raw managed-only values for policyHelperConfig while exposing consumed paths.
+          properties: {
+            path: true,
+            timeoutMs: true,
+            refreshIntervalMs: true,
+          },
+        }),
       policyHelpers: z.unknown().optional(),
       apiKeyHelper: z
         .string()
