@@ -1,0 +1,7 @@
+schema_version: 1
+spec_id: upstream-query-hooks-core
+spec: ../../superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
+status: draft
+# 新增执行/owner 辅助模块和测试在实现并验收后登记；
+# 既有 hooks、QueryEngine、sdkQuery、permissions 仍由原 spec 主责。
+groups: []
