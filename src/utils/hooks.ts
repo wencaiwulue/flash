@@ -141,6 +141,7 @@ import { logError } from './log.js'
 import { createCombinedAbortSignal } from './combinedAbortSignal.js'
 import type { PermissionResult } from './permissions/PermissionResult.js'
 import { registerPendingAsyncHook } from './hooks/AsyncHookRegistry.js'
+import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { enqueuePendingNotification } from './messageQueueManager.js'
 import {
   extractTextContent,
@@ -323,22 +324,29 @@ export function createBaseHookInput(
   agent_type?: string
   prompt_id?: string
 } {
-  const resolvedSessionId = sessionId ?? getSessionId()
+  const owner = getHookOwnerContext()
+  const resolvedSessionId = sessionId ?? owner?.sessionId ?? getSessionId()
+  const ownerMatchesSession = owner && resolvedSessionId === owner.sessionId
   // agent_type: subagent's type (from toolUseContext) takes precedence over
   // the session's --agent flag. Hooks use agent_id presence to distinguish
   // subagent calls from main-thread calls in a --agent session.
   const resolvedAgentType = agentInfo?.agentType ?? getMainThreadAgentType()
+  // An SDK owner is an isolation boundary even before its first prompt. Only
+  // the host (which has no owner) reads the process-global prompt id.
+  const resolvedPromptId = owner ? owner.promptId : getPromptId() ?? undefined
   return {
     session_id: resolvedSessionId,
-    transcript_path: getTranscriptPathForSession(resolvedSessionId),
-    cwd: getCwd(),
+    transcript_path: ownerMatchesSession
+      ? owner.transcriptPath
+      : getTranscriptPathForSession(resolvedSessionId),
+    cwd: owner?.cwd ?? getCwd(),
     permission_mode: permissionMode,
     agent_id: agentInfo?.agentId,
     agent_type: resolvedAgentType,
     // prompt_id: per-turn UUID set at the prompt boundary (processTextPrompt /
     // processSlashCommand). Non-prompt hooks carry the most recent turn's id,
     // matching upstream payloads.
-    prompt_id: getPromptId() ?? undefined,
+    ...(resolvedPromptId === undefined ? {} : { prompt_id: resolvedPromptId }),
   }
 }
 

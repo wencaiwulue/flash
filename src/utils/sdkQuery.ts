@@ -12,6 +12,7 @@ import {
   setOriginalCwd,
   setSessionSource,
   switchSession,
+  getSessionId,
   isSessionPersistenceDisabled,
   setSessionPersistenceDisabled,
   setInlinePlugins,
@@ -74,11 +75,14 @@ import { assembleToolPool } from '../tools.js'
 import { parseAgentsFromJson } from '../tools/AgentTool/loadAgentsDir.js'
 import { createFileStateCacheWithSizeLimit } from '../utils/fileStateCache.js'
 import { runCleanupFunctions, runWithCleanupScope } from './cleanupRegistry.js'
+import { finalizePendingAsyncHooks } from './hooks/AsyncHookRegistry.js'
+import { setHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { asSessionId } from '../types/ids.js'
 import type { Message } from '../types/message.js'
 import {
   clearSessionMetadata,
   flushSessionStorage,
+  getTranscriptPathForSession,
   resetSessionFilePointer,
 } from './sessionStorage.js'
 import { canonicalizePath } from './sessionStoragePortable.js'
@@ -886,6 +890,14 @@ export function createSdkQuery({
         await resetSessionFilePointer()
       }
 
+      const ownerSessionId = resolvedSession?.id ?? getSessionId()
+      setHookOwnerContext({
+        sessionId: ownerSessionId,
+        promptId: undefined,
+        transcriptPath: getTranscriptPathForSession(ownerSessionId),
+        cwd,
+      })
+
       debug('init:start')
       enableConfigs()
       applySafeConfigEnvironmentVariables()
@@ -1212,6 +1224,7 @@ export function createSdkQuery({
   let mcpCleanupDone = false
   let sessionFlushDone = false
   let abortCleanupDone = false
+  let asyncHooksCleanupDone = false
   let hooksReleaseDone = false
   let remotePolicySubscriptionCleanupDone = false
   let policyHelperDisposeDone = false
@@ -1299,6 +1312,13 @@ export function createSdkQuery({
             closeChannelOnExternalAbort,
           )
         },
+      )
+      await attempt(
+        () => asyncHooksCleanupDone,
+        () => {
+          asyncHooksCleanupDone = true
+        },
+        () => finalizePendingAsyncHooks(),
       )
       await attempt(
         () => hooksReleaseDone,

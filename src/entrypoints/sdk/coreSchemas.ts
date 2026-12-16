@@ -402,6 +402,7 @@ export const BaseHookInputSchema = lazySchema(() =>
     session_id: z.string(),
     transcript_path: z.string(),
     cwd: z.string(),
+    prompt_id: z.string().optional(),
     permission_mode: z.string().optional(),
     agent_id: z
       .string()

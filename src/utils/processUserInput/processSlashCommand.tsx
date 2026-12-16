@@ -57,6 +57,7 @@ import {
 import { getFsImplementation } from '../fsOperations.js'
 import { isFullscreenEnvEnabled } from '../fullscreen.js'
 import { toArray } from '../generators.js'
+import { setHookOwnerPromptId } from '../hooks/hookOwnerContext.js'
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js'
 import { executeUserPromptExpansionHooks } from '../hooks.js'
 import { logError } from '../log.js'
@@ -472,6 +473,7 @@ export async function processSlashCommand(
 
     const promptId = randomUUID()
     setPromptId(promptId)
+    setHookOwnerPromptId(promptId)
     logEvent('tengu_input_prompt', {})
     // Log user prompt event for OTLP
     void logOTelEvent('user_prompt', {

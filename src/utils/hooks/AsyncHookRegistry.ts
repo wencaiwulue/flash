@@ -4,6 +4,7 @@ import type {
   SyncHookJSONOutput,
 } from 'src/entrypoints/agentSdkTypes.js'
 import { logForDebugging } from '../debug.js'
+import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import type { ShellCommand } from '../ShellCommand.js'
 import { invalidateSessionEnvCache } from '../sessionEnvironment.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
@@ -24,8 +25,23 @@ export type PendingAsyncHook = {
   stopProgressInterval: () => void
 }
 
-// Global registry state
-const pendingHooks = new Map<string, PendingAsyncHook>()
+const pendingHooks = new Map<number, Map<string, PendingAsyncHook>>()
+
+function hooksForOwner(
+  ownerId: number,
+  create = true,
+): Map<string, PendingAsyncHook> {
+  let hooks = pendingHooks.get(ownerId)
+  if (!hooks && create) {
+    hooks = new Map<string, PendingAsyncHook>()
+    pendingHooks.set(ownerId, hooks)
+  }
+  return hooks ?? new Map<string, PendingAsyncHook>()
+}
+
+function currentOwnerHooks(): Map<string, PendingAsyncHook> {
+  return hooksForOwner(getQueryScopeCacheKey())
+}
 
 export function registerPendingAsyncHook({
   processId,
@@ -48,6 +64,8 @@ export function registerPendingAsyncHook({
   toolName?: string
   pluginId?: string
 }): void {
+  const ownerId = getQueryScopeCacheKey()
+  const ownerHooks = hooksForOwner(ownerId)
   const timeout = asyncResponse.asyncTimeout || 15000 // Default 15s
   logForDebugging(
     `Hooks: Registering async hook ${processId} (${hookName}) with timeout ${timeout}ms`,
@@ -57,7 +75,7 @@ export function registerPendingAsyncHook({
     hookName,
     hookEvent,
     getOutput: async () => {
-      const taskOutput = pendingHooks.get(processId)?.shellCommand?.taskOutput
+      const taskOutput = ownerHooks.get(processId)?.shellCommand?.taskOutput
       if (!taskOutput) {
         return { stdout: '', stderr: '', output: '' }
       }
@@ -66,7 +84,7 @@ export function registerPendingAsyncHook({
       return { stdout, stderr, output: stdout + stderr }
     },
   })
-  pendingHooks.set(processId, {
+  ownerHooks.set(processId, {
     processId,
     hookId,
     hookName,
@@ -82,8 +100,10 @@ export function registerPendingAsyncHook({
   })
 }
 
-export function getPendingAsyncHooks(): PendingAsyncHook[] {
-  return Array.from(pendingHooks.values()).filter(
+export function getPendingAsyncHooks(
+  ownerId = getQueryScopeCacheKey(),
+): PendingAsyncHook[] {
+  return Array.from(hooksForOwner(ownerId, false).values()).filter(
     hook => !hook.responseAttachmentSent,
   )
 }
@@ -135,11 +155,12 @@ export async function checkForAsyncHookResponses(): Promise<
     exitCode?: number
   }[] = []
 
-  const pendingCount = pendingHooks.size
+  const ownerHooks = currentOwnerHooks()
+  const pendingCount = ownerHooks.size
   logForDebugging(`Hooks: Found ${pendingCount} total hooks in registry`)
 
   // Snapshot hooks before processing — we'll mutate the map after.
-  const hooks = Array.from(pendingHooks.values())
+  const hooks = Array.from(ownerHooks.values())
 
   const settled = await Promise.allSettled(
     hooks.map(async hook => {
@@ -165,6 +186,12 @@ export async function checkForAsyncHookResponses(): Promise<
         )
         hook.stopProgressInterval()
         hook.shellCommand.cleanup()
+        return { type: 'remove' as const, processId: hook.processId }
+      }
+
+      if (Date.now() - hook.startTime >= hook.timeout) {
+        hook.shellCommand.kill()
+        await finalizeHook(hook, 1, 'cancelled')
         return { type: 'remove' as const, processId: hook.processId }
       }
 
@@ -246,10 +273,10 @@ export async function checkForAsyncHookResponses(): Promise<
     }
     const r = s.value
     if (r.type === 'remove') {
-      pendingHooks.delete(r.processId)
+      ownerHooks.delete(r.processId)
     } else if (r.type === 'response') {
       responses.push(r.payload)
-      pendingHooks.delete(r.processId)
+      ownerHooks.delete(r.processId)
       if (r.isSessionStart) sessionStartCompleted = true
     }
   }
@@ -268,19 +295,22 @@ export async function checkForAsyncHookResponses(): Promise<
 }
 
 export function removeDeliveredAsyncHooks(processIds: string[]): void {
+  const ownerHooks = currentOwnerHooks()
   for (const processId of processIds) {
-    const hook = pendingHooks.get(processId)
-    if (hook && hook.responseAttachmentSent) {
+    const hook = ownerHooks.get(processId)
+    if (hook?.responseAttachmentSent) {
       logForDebugging(`Hooks: Removing delivered hook ${processId}`)
       hook.stopProgressInterval()
-      pendingHooks.delete(processId)
+      ownerHooks.delete(processId)
     }
   }
 }
 
 export async function finalizePendingAsyncHooks(): Promise<void> {
-  const hooks = Array.from(pendingHooks.values())
-  await Promise.all(
+  const ownerId = getQueryScopeCacheKey()
+  const ownerHooks = currentOwnerHooks()
+  const hooks = Array.from(ownerHooks.values())
+  const settled = await Promise.allSettled(
     hooks.map(async hook => {
       if (hook.shellCommand?.status === 'completed') {
         const result = await hook.shellCommand.result
@@ -295,15 +325,30 @@ export async function finalizePendingAsyncHooks(): Promise<void> {
         }
         await finalizeHook(hook, 1, 'cancelled')
       }
+      if (ownerHooks.get(hook.processId) === hook) {
+        ownerHooks.delete(hook.processId)
+      }
     }),
   )
-  pendingHooks.clear()
+  if (ownerHooks.size === 0) pendingHooks.delete(ownerId)
+  const errors = settled.flatMap(result =>
+    result.status === 'rejected' ? [result.reason] : [],
+  )
+  if (errors.length > 0) {
+    throw new AggregateError(errors, 'Failed to finalize async hooks')
+  }
 }
 
 // Test utility function to clear all hooks
 export function clearAllAsyncHooks(): void {
-  for (const hook of pendingHooks.values()) {
-    hook.stopProgressInterval()
+  for (const ownerHooks of pendingHooks.values()) {
+    for (const hook of ownerHooks.values()) {
+      hook.stopProgressInterval()
+      if (hook.shellCommand && hook.shellCommand.status !== 'killed') {
+        hook.shellCommand.kill()
+      }
+      hook.shellCommand?.cleanup()
+    }
   }
   pendingHooks.clear()
 }
