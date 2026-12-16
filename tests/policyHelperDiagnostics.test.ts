@@ -14,6 +14,7 @@ import type { SettingsJson } from '../src/utils/settings/types.ts'
 import * as debug from '../src/utils/debug.ts'
 
 let remoteSettings: SettingsJson | null = null
+const originalApiKey = process.env.ANTHROPIC_API_KEY
 const remoteActual = await import('../src/services/remoteManagedSettings/syncCacheState.ts?actual')
 mock.module('../src/services/remoteManagedSettings/syncCacheState.ts', () => ({
   ...remoteActual,
@@ -45,11 +46,14 @@ const boundedRefreshFailure = boundPolicyHelperFailureDiagnostic({
 })
 
 beforeEach(() => {
+  process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
   remoteSettings = null
   setFileManagedSettingsLoader(() => ({ settings: null, errors: [] }))
 })
 afterEach(async () => {
   await disposePolicyHelper()
+  if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+  else process.env.ANTHROPIC_API_KEY = originalApiKey
 })
 
 function policySourceDiagnostics() {

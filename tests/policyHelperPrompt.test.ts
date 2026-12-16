@@ -5,6 +5,7 @@ import type { QueryDeps } from '../src/query/deps.ts'
 import { getDefaultAppState } from '../src/state/AppStateStore.ts'
 import type { ToolUseContext } from '../src/Tool.ts'
 import { createAbortController } from '../src/utils/abortController.ts'
+import { enableConfigs } from '../src/utils/config.ts'
 import { createFileStateCacheWithSizeLimit } from '../src/utils/fileStateCache.ts'
 import {
   createAssistantMessage,
@@ -31,6 +32,7 @@ async function captureModelRequest(): Promise<{
   systemPrompt: string[]
   messageText: string
 }> {
+  enableConfigs()
   const appState = getDefaultAppState()
   const toolUseContext = {
     options: {
