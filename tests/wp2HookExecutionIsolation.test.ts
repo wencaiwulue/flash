@@ -36,6 +36,7 @@ let registerHookCallbacks: typeof import('../src/bootstrap/state.ts').registerHo
 let clearRegisteredHooks: typeof import('../src/bootstrap/state.ts').clearRegisteredHooks
 let setIsInteractive: typeof import('../src/bootstrap/state.ts').setIsInteractive
 let getDefaultAppState: typeof import('../src/state/AppStateStore.ts').getDefaultAppState
+let getInMemoryErrors: typeof import('../src/utils/log.ts').getInMemoryErrors
 let release: (() => void) | undefined
 let hookEvents: HookExecutionEvent[] = []
 
@@ -56,6 +57,7 @@ beforeAll(async () => {
   ;({ addFunctionHook } = await import('../src/utils/hooks/sessionHooks.ts'))
   ;({ registerHookCallbacks, clearRegisteredHooks, setIsInteractive } = await import('../src/bootstrap/state.ts'))
   ;({ getDefaultAppState } = await import('../src/state/AppStateStore.ts'))
+  ;({ getInMemoryErrors } = await import('../src/utils/log.ts'))
   setIsInteractive(false)
 })
 
@@ -214,15 +216,23 @@ describe('WP2-A execution isolation', () => {
         rejectNext = reject
       })
     }
-    const iterator = all([source()])
+    async function* sibling(): AsyncGenerator<string, void> {
+      yield 'two'
+      yield 'sibling-must-not-complete'
+    }
+    const iterator = all([source(), sibling()])
     try {
       expect((await iterator.next()).value).toBe('one')
-      void iterator.return(undefined)
+      expect((await iterator.next()).value).toBe('two')
+      expect(rejectNext).toBeDefined()
+      const closeOutcome = await settleWithin(iterator.return(undefined))
+      expect(closeOutcome.status).toBe('resolved')
       rejectNext?.(new Error('late-prefetch'))
       await Bun.sleep(25)
       expect(unhandled).toEqual([])
     } finally {
       rejectNext?.(new Error('late-prefetch-cleanup'))
+      await iterator.return(undefined)
       await Bun.sleep(0)
       process.off('unhandledRejection', onUnhandled)
     }
@@ -481,28 +491,96 @@ describe('WP2-A execution isolation', () => {
     }
   })
 
-  test('function throw diagnostics are fixed, bounded, and secret-free', async () => {
-    const sessionId = 'wp2-function-throw'
-    const toolUseContext = Object.assign(context(), {
+  test('function discards a rejection when aborted after callback rejection', async () => {
+    const parent = new AbortController()
+    const sessionId = 'wp2-function-post-await-rejection'
+    const toolUseContext = Object.assign(context(parent), {
       agentId: sessionId as ToolUseContext['agentId'],
     })
+    let rejectCallback: ((error: Error) => void) | undefined
+    let started = false
     addFunctionHook(
       toolUseContext.setAppState,
       sessionId,
       'Stop',
       '',
-      async () => {
-        throw new Error('FUNCTION_SECRET_' + 'x'.repeat(2_000))
+      () => {
+        started = true
+        return new Promise<boolean>((_resolve, reject) => {
+          rejectCallback = reject
+        })
       },
-      'safe function validation error',
+      'LATE_FUNCTION_REJECTION',
     )
-    const results = await toArray(executeStopHooks(
-      'default', undefined, 1_000, false, undefined, toolUseContext, [],
-    ))
-    const serialized = JSON.stringify(results)
-    expect(serialized).toContain('Function failed for Stop')
-    expect(serialized).not.toContain('FUNCTION_SECRET')
-    expect(serialized.length).toBeLessThan(1_500)
+    const iterator = executeStopHooks(
+      'default', parent.signal, 1_000, false, undefined, toolUseContext, [],
+    )
+    try {
+      const progress = await iterator.next()
+      expect(progress.value.message?.type).toBe('progress')
+      const pending = iterator.next()
+      await waitForCondition(() => started)
+      rejectCallback?.(new Error('LATE_FUNCTION_REJECTION_SECRET'))
+      // Land after the callback chain's rejection handler, but before await resumes.
+      queueMicrotask(() => queueMicrotask(() => parent.abort()))
+      const outcome = await settleWithin(pending)
+      expect(outcome.status).toBe('resolved')
+      if (outcome.status === 'resolved') {
+        expect(outcome.value.done).toBe(true)
+        expect(JSON.stringify(outcome.value)).not.toContain('non_blocking_error')
+        expect(JSON.stringify(outcome.value)).not.toContain('LATE_FUNCTION_REJECTION')
+      }
+    } finally {
+      parent.abort()
+      await iterator.return(undefined)
+    }
+  })
+
+  test('function throw diagnostics are fixed, bounded, and secret-free', async () => {
+    const errorReportingKeys = [
+      'CLAUDE_CODE_USE_BEDROCK',
+      'CLAUDE_CODE_USE_VERTEX',
+      'CLAUDE_CODE_USE_FOUNDRY',
+      'DISABLE_ERROR_REPORTING',
+      'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+    ] as const
+    const previousErrorReporting = errorReportingKeys.map(key => [key, process.env[key]] as const)
+    for (const key of errorReportingKeys) delete process.env[key]
+    const previousErrorCount = getInMemoryErrors().length
+    try {
+      const sessionId = 'wp2-function-throw'
+      const toolUseContext = Object.assign(context(), {
+        agentId: sessionId as ToolUseContext['agentId'],
+      })
+      addFunctionHook(
+        toolUseContext.setAppState,
+        sessionId,
+        'Stop',
+        '',
+        async () => {
+          throw new Error('FUNCTION_SECRET_' + 'x'.repeat(2_000))
+        },
+        'safe function validation error',
+      )
+      const results = await toArray(executeStopHooks(
+        'default', undefined, 1_000, false, undefined, toolUseContext, [],
+      ))
+      const serialized = JSON.stringify(results)
+      expect(serialized).toContain('Function failed for Stop')
+      expect(serialized).not.toContain('FUNCTION_SECRET')
+      expect(serialized.length).toBeLessThan(1_500)
+
+      const diagnostics = getInMemoryErrors().slice(previousErrorCount)
+      const serializedDiagnostics = JSON.stringify(diagnostics)
+      expect(serializedDiagnostics).not.toContain('FUNCTION_SECRET')
+      expect(diagnostics[0]?.error.split('\n')[0]).toBe('Error: Function failed for Stop')
+      expect(serializedDiagnostics.length).toBeLessThan(1_500)
+    } finally {
+      for (const [key, value] of previousErrorReporting) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
   })
 
   test('a bad callback cannot reject the batch and parent abort reaps a real command', async () => {

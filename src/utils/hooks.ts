@@ -5475,6 +5475,14 @@ async function executeFunctionHook({
   } catch (error) {
     cleanup()
 
+    // A callback rejection may have reached its internal catch before abort.
+    if (abortSignal.aborted) {
+      return {
+        outcome: 'cancelled',
+        hook,
+      }
+    }
+
     // Handle cancellation
     if (
       error instanceof Error &&
@@ -5487,8 +5495,8 @@ async function executeFunctionHook({
       }
     }
 
-    // Log for monitoring
-    logError(error)
+    // Log for monitoring without retaining callback secrets in diagnostics.
+    logError(new Error(`Function failed for ${hookEvent}`))
     return callbackFailure(hook, hookEvent, toolUseID, error)
   }
 }
