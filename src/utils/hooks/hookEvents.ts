@@ -131,23 +131,35 @@ export function startHookProgressInterval(params: {
   if (!shouldEmit(params.hookEvent)) return () => {}
 
   let lastEmittedOutput = ''
+  let stopped = false
   const interval = setInterval(() => {
-    void params.getOutput().then(({ stdout, stderr, output }) => {
-      if (output === lastEmittedOutput) return
-      lastEmittedOutput = output
-      emitHookProgress({
-        hookId: params.hookId,
-        hookName: params.hookName,
-        hookEvent: params.hookEvent,
-        stdout,
-        stderr,
-        output,
+    void params
+      .getOutput()
+      .then(({ stdout, stderr, output }) => {
+        if (stopped || output === lastEmittedOutput) return
+        lastEmittedOutput = output
+        emitHookProgress({
+          hookId: params.hookId,
+          hookName: params.hookName,
+          hookEvent: params.hookEvent,
+          stdout,
+          stderr,
+          output,
+        })
       })
-    })
+      .catch(() => {
+        if (!stopped) {
+          logForDebugging(`Hook progress read failed for ${params.hookEvent}`)
+        }
+      })
   }, params.intervalMs ?? 1000)
   interval.unref()
 
-  return () => clearInterval(interval)
+  return () => {
+    // Detach event delivery; an arbitrary getOutput promise cannot be cancelled.
+    stopped = true
+    clearInterval(interval)
+  }
 }
 
 export function emitHookResponse(data: {

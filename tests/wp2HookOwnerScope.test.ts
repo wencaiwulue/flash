@@ -11,6 +11,13 @@ import {
   registerPendingAsyncHook,
 } from '../src/utils/hooks/AsyncHookRegistry.ts'
 import {
+  clearHookEventState,
+  registerHookEventHandler,
+  setAllHookEventsEnabled,
+  startHookProgressInterval,
+  type HookExecutionEvent,
+} from '../src/utils/hooks/hookEvents.ts'
+import {
   getHookOwnerContext,
   setHookOwnerContext,
   setHookOwnerPromptId,
@@ -19,6 +26,7 @@ import { createBaseHookInput } from '../src/utils/hooks.ts'
 import { getPromptId, setPromptId } from '../src/bootstrap/state.ts'
 import {
   finalizeQueryScope,
+  getQueryScopeCacheKey,
   runWithParentSnapshot,
 } from '../src/utils/sdkQueryScope.ts'
 import { HookInputSchema } from '../src/entrypoints/sdk/coreSchemas.ts'
@@ -29,6 +37,7 @@ const owners = new Set<object>()
 
 afterEach(() => {
   clearAllAsyncHooks()
+  clearHookEventState()
   for (const owner of owners) finalizeQueryScope(owner)
   owners.clear()
 })
@@ -90,10 +99,15 @@ function shellCounts(shell: ShellCommand): { kills: number; cleanups: number } {
   return { kills: counts.kills, cleanups: counts.cleanups }
 }
 
-function register(shell: ShellCommand, processId: string, timeout?: number): void {
+function register(
+  shell: ShellCommand,
+  processId: string,
+  timeout?: number,
+  hookId = `hook-${processId}`,
+): void {
   registerPendingAsyncHook({
     processId,
-    hookId: `hook-${processId}`,
+    hookId,
     asyncResponse: { async: true, ...(timeout === undefined ? {} : { asyncTimeout: timeout }) },
     hookName: 'UserPromptSubmit:Callback',
     hookEvent: 'UserPromptSubmit',
@@ -102,24 +116,132 @@ function register(shell: ShellCommand, processId: string, timeout?: number): voi
   })
 }
 
+function controlledShell(finalStdout: string) {
+  let status: 'running' | 'completed' | 'killed' = 'running'
+  let stdout = finalStdout
+  let kills = 0
+  let cleanups = 0
+  let reads = 0
+  let markProgressStarted!: () => void
+  const progressStarted = new Promise<void>(resolve => {
+    markProgressStarted = resolve
+  })
+  let releaseProgress!: (stdout: string) => void
+  const firstRead = new Promise<string>(resolve => {
+    releaseProgress = resolve
+  })
+  const shell = {
+    get status() {
+      return status
+    },
+    result: Promise.resolve({ code: 0, stdout: '', stderr: '' }),
+    taskOutput: {
+      async getStdout() {
+        reads++
+        if (reads === 1) {
+          markProgressStarted()
+          return firstRead
+        }
+        return stdout
+      },
+      getStderr() {
+        return ''
+      },
+    },
+    kill() {
+      kills++
+      status = 'killed'
+    },
+    cleanup() {
+      cleanups++
+    },
+    get kills() {
+      return kills
+    },
+    get cleanups() {
+      return cleanups
+    },
+  } as unknown as ShellCommand
+  return {
+    shell,
+    progressStarted,
+    releaseProgress,
+    get reads() {
+      return reads
+    },
+    complete(output: string) {
+      stdout = output
+      status = 'completed'
+    },
+  }
+}
+
+function trackHookProgressIntervals() {
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const active = new Set<ReturnType<typeof setInterval>>()
+  let created = 0
+  globalThis.setInterval = ((callback: () => void, ms: number, ...args: unknown[]) => {
+    const isHookProgress = new Error().stack?.includes('startHookProgressInterval')
+    const interval = originalSetInterval(callback, ms, ...args)
+    if (isHookProgress) {
+      created++
+      active.add(interval)
+    }
+    return interval
+  }) as typeof setInterval
+  globalThis.clearInterval = ((interval: ReturnType<typeof setInterval>) => {
+    active.delete(interval)
+    return originalClearInterval(interval)
+  }) as typeof clearInterval
+  return {
+    active,
+    get created() {
+      return created
+    },
+    restore() {
+      globalThis.setInterval = originalSetInterval
+      globalThis.clearInterval = originalClearInterval
+    },
+  }
+}
+
 function pendingMessages(
   shell: ShellCommand,
   processId: string,
   onRegistered?: () => void,
+  hookId?: string,
 ): never {
   return {
     then(onFulfilled: (messages: never[]) => unknown) {
-      register(shell, processId)
+      register(shell, processId, undefined, hookId)
       onRegistered?.()
       return onFulfilled([])
     },
   } as never
 }
 
-function failingPendingMessages(shell: ShellCommand, error: Error): never {
+function failingPendingMessages(
+  shell: ShellCommand,
+  error: Error,
+  options: {
+    processId?: string
+    hookId?: string
+    beforeFailure?: Promise<void>
+    onRegistered?: () => void
+  } = {},
+): never {
   return {
-    then() {
-      register(shell, 'setup-failure')
+    then(
+      _onFulfilled: (messages: never[]) => unknown,
+      onRejected: (error: Error) => unknown,
+    ) {
+      register(shell, options.processId ?? 'setup-failure', undefined, options.hookId)
+      options.onRegistered?.()
+      if (options.beforeFailure) {
+        void options.beforeFailure.then(() => onRejected(error))
+        return
+      }
       throw error
     },
   } as never
@@ -138,7 +260,132 @@ function sdkOptions() {
   } as const
 }
 
+async function waitForCondition(predicate: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2_000
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
+    await Bun.sleep(5)
+  }
+}
+
 describe('WP2-A hook owner scope', () => {
+  test('progress read rejection is contained while another owner keeps emitting', async () => {
+    const events: HookExecutionEvent[] = []
+    const unhandled: unknown[] = []
+    const onUnhandled = (error: unknown) => unhandled.push(error)
+    process.on('unhandledRejection', onUnhandled)
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    let failedReads = 0
+    const stopFailed = startHookProgressInterval({
+      hookId: 'hook-a',
+      hookName: 'owner-a',
+      hookEvent: 'UserPromptSubmit',
+      intervalMs: 2,
+      getOutput: async () => {
+        failedReads++
+        throw new Error('owner-a-progress-read')
+      },
+    })
+    const stopHealthy = startHookProgressInterval({
+      hookId: 'hook-b',
+      hookName: 'owner-b',
+      hookEvent: 'UserPromptSubmit',
+      intervalMs: 2,
+      getOutput: async () => ({
+        stdout: 'owner-b-progress',
+        stderr: '',
+        output: 'owner-b-progress',
+      }),
+    })
+    try {
+      await waitForCondition(
+        () =>
+          failedReads >= 3 &&
+          events.some(
+            event => event.type === 'progress' && event.hookId === 'hook-b',
+          ),
+      )
+      await Bun.sleep(20)
+      expect(unhandled).toEqual([])
+      expect(
+        events.some(
+          event => event.type === 'progress' && event.hookId === 'hook-b',
+        ),
+      ).toBe(true)
+    } finally {
+      stopFailed()
+      stopHealthy()
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  test('stop detaches an in-flight progress read before its late resolution', async () => {
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    let markReadStarted!: () => void
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve
+    })
+    let resolveRead!: (output: {
+      stdout: string
+      stderr: string
+      output: string
+    }) => void
+    let reads = 0
+    const stop = startHookProgressInterval({
+      hookId: 'hook-a',
+      hookName: 'owner-a',
+      hookEvent: 'UserPromptSubmit',
+      intervalMs: 2,
+      getOutput: () => {
+        reads++
+        markReadStarted()
+        return new Promise(resolve => {
+          resolveRead = resolve
+        })
+      },
+    })
+    await readStarted
+    stop()
+    resolveRead({
+      stdout: 'owner-a-late',
+      stderr: '',
+      output: 'owner-a-late',
+    })
+    await Bun.sleep(20)
+    expect(reads).toBe(1)
+    expect(events).toEqual([])
+  })
+
+  test('stop returns with a never-settling read detached from delivery', async () => {
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    let markReadStarted!: () => void
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve
+    })
+    let reads = 0
+    const stop = startHookProgressInterval({
+      hookId: 'hook-a',
+      hookName: 'owner-a',
+      hookEvent: 'UserPromptSubmit',
+      intervalMs: 2,
+      getOutput: () => {
+        reads++
+        markReadStarted()
+        return new Promise(() => {})
+      },
+    })
+    await readStarted
+    stop()
+    await Bun.sleep(20)
+    expect(reads).toBe(1)
+    expect(events).toEqual([])
+  })
+
   test('SDK ALS values never fall back to another owner and host has no SDK override', async () => {
     const a = owner()
     const b = owner()
@@ -487,75 +734,177 @@ describe('WP2-A hook owner scope', () => {
     }
   })
 
-  test('real SDK initialization failure finalizes its current owner', async () => {
-    const shell = fakeShell()
-    const setupError = new Error('wp2 setup failure')
-    const query = createSdkQuery({
-      prompt: (async function* () {})(),
-      options: sdkOptions(),
-      session: { id: 'wp2-sdk-init-failure' },
-      initialMessages: failingPendingMessages(shell, setupError),
-    })
-    try {
-      await expect(query.next()).rejects.toBe(setupError)
-      expect(shellCounts(shell)).toEqual({ kills: 1, cleanups: 1 })
-    } finally {
-      await query.return(undefined).catch(() => {})
-    }
-  })
+  test.each(['initialization failure', 'return', 'close', 'abort'] as const)(
+    'real SDK A/B %s keeps pending progress and responses owner-local',
+    async terminal => {
+      const processId = `shared-${terminal.replaceAll(' ', '-')}`
+      const sessionA = `wp2-sdk-a-${terminal.replaceAll(' ', '-')}`
+      const sessionB = `wp2-sdk-b-${terminal.replaceAll(' ', '-')}`
+      const hookIdA = `hook-a-${terminal.replaceAll(' ', '-')}`
+      const hookIdB = `hook-b-${terminal.replaceAll(' ', '-')}`
+      const markerA = `FINAL_A_${terminal}`
+      const markerB = `FINAL_B_${terminal}`
+      const shellA = controlledShell(markerA)
+      const shellB = controlledShell('')
+      const events: HookExecutionEvent[] = []
+      const unhandled: unknown[] = []
+      const onUnhandled = (error: unknown) => unhandled.push(error)
+      const unhandledListenersBefore = process.listenerCount('unhandledRejection')
+      process.on('unhandledRejection', onUnhandled)
+      setAllHookEventsEnabled(true)
+      registerHookEventHandler(event => events.push(event))
+      const intervals = trackHookProgressIntervals()
+      const abortController = new AbortController()
+      const setupError = new Error(`wp2 setup failure: ${terminal}`)
+      let inputA: ReturnType<typeof createBaseHookInput> | undefined
+      let inputB: ReturnType<typeof createBaseHookInput> | undefined
+      let ownerIdA = 0
+      let ownerIdB = 0
+      let registeredA: ReturnType<typeof getPendingAsyncHooks>[number] | undefined
+      let registeredB: ReturnType<typeof getPendingAsyncHooks>[number] | undefined
+      let startBPoll!: () => void
+      const bPoll = new Promise<void>(resolve => {
+        startBPoll = resolve
+      })
+      let responsesB!: ReturnType<typeof checkForAsyncHookResponses>
+      const initialMessagesA =
+        terminal === 'initialization failure'
+          ? failingPendingMessages(shellA.shell, setupError, {
+              processId,
+              hookId: hookIdA,
+              beforeFailure: shellA.progressStarted,
+              onRegistered: () => {
+                inputA = createBaseHookInput()
+                ownerIdA = getQueryScopeCacheKey()
+                registeredA = getPendingAsyncHooks()[0]
+              },
+            })
+          : pendingMessages(
+              shellA.shell,
+              processId,
+              () => {
+                inputA = createBaseHookInput()
+                ownerIdA = getQueryScopeCacheKey()
+                registeredA = getPendingAsyncHooks()[0]
+              },
+              hookIdA,
+            )
+      const queryA = createSdkQuery({
+        prompt: (async function* () {})(),
+        options:
+          terminal === 'abort'
+            ? { ...sdkOptions(), abortController }
+            : sdkOptions(),
+        session: { id: sessionA },
+        initialMessages: initialMessagesA,
+      })
+      const queryB = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: sdkOptions(),
+        session: { id: sessionB },
+        initialMessages: pendingMessages(
+          shellB.shell,
+          processId,
+          () => {
+            inputB = createBaseHookInput()
+            ownerIdB = getQueryScopeCacheKey()
+            registeredB = getPendingAsyncHooks()[0]
+            responsesB = bPoll.then(() => checkForAsyncHookResponses())
+          },
+          hookIdB,
+        ),
+      })
+      try {
+        await queryB.getSettings()
+        if (terminal === 'initialization failure') {
+          const nextA = queryA.next()
+          await shellA.progressStarted
+          await expect(nextA).rejects.toBe(setupError)
+        } else {
+          await queryA.getSettings()
+        }
+        await Promise.all([shellA.progressStarted, shellB.progressStarted])
+        expect(intervals.created).toBe(2)
+        expect(intervals.active.size).toBe(
+          terminal === 'initialization failure' ? 1 : 2,
+        )
+        expect(inputA).toMatchObject({ session_id: sessionA, cwd: sdkHome })
+        expect(inputB).toMatchObject({ session_id: sessionB, cwd: sdkHome })
+        expect(registeredA).toMatchObject({
+          processId,
+          hookId: hookIdA,
+          shellCommand: shellA.shell,
+        })
+        expect(registeredB).toMatchObject({
+          processId,
+          hookId: hookIdB,
+          shellCommand: shellB.shell,
+        })
 
-  test('real SDK return finalizes its current owner', async () => {
-    const shell = fakeShell()
-    const query = createSdkQuery({
-      prompt: (async function* () {})(),
-      options: sdkOptions(),
-      session: { id: 'wp2-sdk-return' },
-      initialMessages: pendingMessages(shell, 'return'),
-    })
-    try {
-      await query.getSettings()
-      await query.return(undefined)
-      expect(shellCounts(shell)).toEqual({ kills: 1, cleanups: 1 })
-    } finally {
-      await query.return(undefined).catch(() => {})
-    }
-  })
+        const readsBBeforeTerminal = shellB.reads
+        if (terminal === 'return') await queryA.return(undefined)
+        if (terminal === 'close') await queryA.close('wp2 test close')
+        if (terminal === 'abort') {
+          abortController.abort('wp2 test abort')
+          expect((await queryA.next()).done).toBe(true)
+        }
 
-  test('real SDK close finalizes its current owner', async () => {
-    const shell = fakeShell()
-    const query = createSdkQuery({
-      prompt: (async function* () {})(),
-      options: sdkOptions(),
-      session: { id: 'wp2-sdk-close' },
-      initialMessages: pendingMessages(shell, 'close'),
-    })
-    try {
-      await query.getSettings()
-      await query.close('wp2 test close')
-      expect(shellCounts(shell)).toEqual({ kills: 1, cleanups: 1 })
-    } finally {
-      await query.return(undefined).catch(() => {})
-    }
-  })
+        expect(getPendingAsyncHooks(ownerIdA)).toEqual([])
+        expect(getPendingAsyncHooks(ownerIdB)).toHaveLength(1)
+        expect(shellCounts(shellA.shell)).toEqual({ kills: 1, cleanups: 1 })
+        expect(shellCounts(shellB.shell)).toEqual({ kills: 0, cleanups: 0 })
+        expect(shellB.reads).toBe(readsBBeforeTerminal)
+        expect(intervals.active.size).toBe(1)
+        expect(events.filter(event => event.type === 'response')).toEqual([
+          expect.objectContaining({
+            hookId: hookIdA,
+            output: markerA,
+            outcome: 'cancelled',
+          }),
+        ])
 
-  test('real SDK abort finalizes its current owner', async () => {
-    const shell = fakeShell()
-    const abortController = new AbortController()
-    const query = createSdkQuery({
-      prompt: (async function* () {})(),
-      options: { ...sdkOptions(), abortController },
-      session: { id: 'wp2-sdk-abort' },
-      initialMessages: pendingMessages(shell, 'abort'),
-    })
-    try {
-      await query.getSettings()
-      abortController.abort('wp2 test abort')
-      expect((await query.next()).done).toBe(true)
-      expect(shellCounts(shell)).toEqual({ kills: 1, cleanups: 1 })
-    } finally {
-      await query.return(undefined).catch(() => {})
-    }
-  })
+        shellA.releaseProgress(`LATE_PROGRESS_A_${terminal}`)
+        await Bun.sleep(10)
+        expect(
+          events.some(
+            event => event.type === 'progress' && event.hookId === hookIdA,
+          ),
+        ).toBe(false)
+
+        shellB.complete(`{"systemMessage":"${markerB}"}\n`)
+        startBPoll()
+        const responses = await responsesB
+        expect(responses).toHaveLength(1)
+        expect(responses[0]).toMatchObject({
+          processId,
+          response: { systemMessage: markerB },
+          stdout: `{"systemMessage":"${markerB}"}\n`,
+        })
+        expect(getPendingAsyncHooks(ownerIdB)).toEqual([])
+        expect(shellCounts(shellB.shell)).toEqual({ kills: 0, cleanups: 1 })
+        expect(intervals.active.size).toBe(0)
+
+        shellB.releaseProgress(`LATE_PROGRESS_B_${terminal}`)
+        await Bun.sleep(10)
+        expect(events.filter(event => event.type === 'progress')).toEqual([])
+        expect(events.filter(event => event.type === 'response')).toEqual([
+          expect.objectContaining({ hookId: hookIdA, output: markerA }),
+          expect.objectContaining({ hookId: hookIdB, output: responses[0]!.stdout }),
+        ])
+        expect(unhandled).toEqual([])
+      } finally {
+        shellA.releaseProgress(`CLEANUP_A_${terminal}`)
+        shellB.releaseProgress(`CLEANUP_B_${terminal}`)
+        await queryB.return(undefined).catch(() => {})
+        await queryA.return(undefined).catch(() => {})
+        intervals.restore()
+        process.off('unhandledRejection', onUnhandled)
+      }
+      expect(process.listenerCount('unhandledRejection')).toBe(
+        unhandledListenersBefore,
+      )
+    },
+  )
 
   test('real SDK cleanup retries only the failed async hook stage', async () => {
     const shell = fakeShell({ status: 'completed', failFirstRead: true })
