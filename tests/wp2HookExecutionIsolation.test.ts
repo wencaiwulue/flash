@@ -28,6 +28,9 @@ process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
 
 let executeUserPromptSubmitHooks: typeof import('../src/utils/hooks.ts').executeUserPromptSubmitHooks
 let executeHooksOutsideREPL: typeof import('../src/utils/hooks.ts').executeHooksOutsideREPL
+let executeStopHooks: typeof import('../src/utils/hooks.ts').executeStopHooks
+let executeMessageDisplayHooks: typeof import('../src/utils/hooks.ts').executeMessageDisplayHooks
+let addFunctionHook: typeof import('../src/utils/hooks/sessionHooks.ts').addFunctionHook
 let getMatchingHooks: typeof import('../src/utils/hooks.ts').getMatchingHooks
 let registerHookCallbacks: typeof import('../src/bootstrap/state.ts').registerHookCallbacks
 let clearRegisteredHooks: typeof import('../src/bootstrap/state.ts').clearRegisteredHooks
@@ -46,8 +49,11 @@ beforeAll(async () => {
   ;({
     executeUserPromptSubmitHooks,
     executeHooksOutsideREPL,
+    executeStopHooks,
+    executeMessageDisplayHooks,
     getMatchingHooks,
   } = await import('../src/utils/hooks.ts'))
+  ;({ addFunctionHook } = await import('../src/utils/hooks/sessionHooks.ts'))
   ;({ registerHookCallbacks, clearRegisteredHooks, setIsInteractive } = await import('../src/bootstrap/state.ts'))
   ;({ getDefaultAppState } = await import('../src/state/AppStateStore.ts'))
   setIsInteractive(false)
@@ -99,6 +105,40 @@ async function waitForCondition(predicate: () => boolean): Promise<void> {
   }
 }
 
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
+  }
+}
+
+async function settleWithin<T>(
+  promise: Promise<T>,
+  timeoutMs = 250,
+): Promise<
+  | { status: 'resolved'; value: T }
+  | { status: 'rejected'; error: unknown }
+  | { status: 'timeout' }
+> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.then(
+        value => ({ status: 'resolved' as const, value }),
+        error => ({ status: 'rejected' as const, error }),
+      ),
+      new Promise<{ status: 'timeout' }>(resolve => {
+        timer = setTimeout(() => resolve({ status: 'timeout' }), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 describe('WP2-A execution isolation', () => {
   test('all closes every iterator and aborts the batch after rejection', async () => {
     const batch = new AbortController()
@@ -120,6 +160,72 @@ describe('WP2-A execution isolation', () => {
     await expect(toArray(iterator)).rejects.toThrow('scheduler failure')
     expect(batch.signal.aborted).toBe(true)
     expect(siblingClosed).toBe(true)
+  })
+
+  test('all rejection does not wait behind a never-settling sibling next', async () => {
+    const batch = new AbortController()
+    let cooperativeClosed = false
+    let stuckReturnRequested = false
+    async function* failing(): AsyncGenerator<string, void> {
+      yield 'first'
+      throw new Error('pending-next scheduler failure')
+    }
+    async function* cooperative(): AsyncGenerator<string, void> {
+      try {
+        yield 'cooperative'
+        await new Promise<void>(resolve => {
+          batch.signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      } finally {
+        cooperativeClosed = true
+      }
+    }
+    async function* stuck(): AsyncGenerator<string, void> {
+      yield 'stuck'
+      await new Promise<void>(() => {})
+    }
+    const stuckGenerator = stuck()
+    const originalReturn = stuckGenerator.return.bind(stuckGenerator)
+    stuckGenerator.return = value => {
+      stuckReturnRequested = true
+      return originalReturn(value)
+    }
+
+    const iterator = all([failing(), cooperative(), stuckGenerator], Infinity, batch)
+    expect(await iterator.next()).toEqual({ done: false, value: 'first' })
+    const outcome = await settleWithin(toArray(iterator))
+    expect(outcome.status).toBe('rejected')
+    if (outcome.status === 'rejected') {
+      expect(outcome.error).toEqual(new Error('pending-next scheduler failure'))
+    }
+    expect(batch.signal.aborted).toBe(true)
+    expect(stuckReturnRequested).toBe(true)
+    await waitForCondition(() => cooperativeClosed)
+  })
+
+  test('all handles a prefetched rejection that arrives after early return', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (error: unknown) => unhandled.push(error)
+    process.on('unhandledRejection', onUnhandled)
+    let rejectNext: ((error: Error) => void) | undefined
+    async function* source(): AsyncGenerator<string, void> {
+      yield 'one'
+      await new Promise<void>((_resolve, reject) => {
+        rejectNext = reject
+      })
+    }
+    const iterator = all([source()])
+    try {
+      expect((await iterator.next()).value).toBe('one')
+      void iterator.return(undefined)
+      rejectNext?.(new Error('late-prefetch'))
+      await Bun.sleep(25)
+      expect(unhandled).toEqual([])
+    } finally {
+      rejectNext?.(new Error('late-prefetch-cleanup'))
+      await Bun.sleep(0)
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   test('all closes a yielded sibling on early return', async () => {
@@ -285,6 +391,120 @@ describe('WP2-A execution isolation', () => {
     },
   )
 
+  test('downstream close aborts a pending function hook through the batch signal', async () => {
+    const parent = new AbortController()
+    const sessionId = 'wp2-function-batch'
+    const toolUseContext = Object.assign(context(parent), {
+      agentId: sessionId as ToolUseContext['agentId'],
+    })
+    let functionSignal: AbortSignal | undefined
+    addFunctionHook(
+      toolUseContext.setAppState,
+      sessionId,
+      'Stop',
+      '',
+      async (_messages, signal) => {
+        functionSignal = signal
+        await new Promise<void>(resolve => {
+          if (!signal) {
+            resolve()
+            return
+          }
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return true
+      },
+      'FUNCTION_BATCH_CANCEL',
+    )
+    release = registerHookCallbacks({
+      Stop: [{ hooks: [{ type: 'callback', callback: async () => ({}) }] }],
+    })
+    const iterator = executeStopHooks(
+      'default', parent.signal, 1_000, false, undefined, toolUseContext, [],
+    )
+    try {
+      let next = await iterator.next()
+      while (!next.done && next.value.message?.type === 'progress') {
+        next = await iterator.next()
+      }
+      expect(next.done).toBe(false)
+      await waitForCondition(() => functionSignal !== undefined)
+      const closeOutcome = await settleWithin(iterator.return(undefined))
+      expect(closeOutcome.status).toBe('resolved')
+      expect(functionSignal?.aborted).toBe(true)
+    } finally {
+      parent.abort()
+      await iterator.return(undefined)
+    }
+  })
+
+  test('function discards a blocking result when aborted after callback resolution', async () => {
+    const parent = new AbortController()
+    const sessionId = 'wp2-function-post-await'
+    const toolUseContext = Object.assign(context(parent), {
+      agentId: sessionId as ToolUseContext['agentId'],
+    })
+    let resolveCallback: ((passed: boolean) => void) | undefined
+    let started = false
+    addFunctionHook(
+      toolUseContext.setAppState,
+      sessionId,
+      'Stop',
+      '',
+      () => {
+        started = true
+        return new Promise<boolean>(resolve => {
+          resolveCallback = resolve
+        })
+      },
+      'LATE_FUNCTION_BLOCKING',
+    )
+    const iterator = executeStopHooks(
+      'default', parent.signal, 1_000, false, undefined, toolUseContext, [],
+    )
+    try {
+      const progress = await iterator.next()
+      expect(progress.value.message?.type).toBe('progress')
+      const pending = iterator.next()
+      await waitForCondition(() => started)
+      resolveCallback?.(false)
+      queueMicrotask(() => parent.abort())
+      const outcome = await settleWithin(pending)
+      expect(outcome.status).toBe('resolved')
+      if (outcome.status === 'resolved') {
+        expect(outcome.value.done).toBe(true)
+        expect(JSON.stringify(outcome.value)).not.toContain('LATE_FUNCTION_BLOCKING')
+      }
+    } finally {
+      parent.abort()
+      await iterator.return(undefined)
+    }
+  })
+
+  test('function throw diagnostics are fixed, bounded, and secret-free', async () => {
+    const sessionId = 'wp2-function-throw'
+    const toolUseContext = Object.assign(context(), {
+      agentId: sessionId as ToolUseContext['agentId'],
+    })
+    addFunctionHook(
+      toolUseContext.setAppState,
+      sessionId,
+      'Stop',
+      '',
+      async () => {
+        throw new Error('FUNCTION_SECRET_' + 'x'.repeat(2_000))
+      },
+      'safe function validation error',
+    )
+    const results = await toArray(executeStopHooks(
+      'default', undefined, 1_000, false, undefined, toolUseContext, [],
+    ))
+    const serialized = JSON.stringify(results)
+    expect(serialized).toContain('Function failed for Stop')
+    expect(serialized).not.toContain('FUNCTION_SECRET')
+    expect(serialized.length).toBeLessThan(1_500)
+  })
+
   test('a bad callback cannot reject the batch and parent abort reaps a real command', async () => {
     const abortController = new AbortController()
     const toolUseContext = context(abortController)
@@ -330,10 +550,64 @@ describe('WP2-A execution isolation', () => {
     }
   })
 
+  test('command abort SIGKILLs a TERM-ignoring descendant and settles execution', async () => {
+    if (process.platform === 'win32') return
+    const abortController = new AbortController()
+    const toolUseContext = context(abortController)
+    const started = join(home, 'fallback-command-started')
+    const stopped = join(home, 'fallback-command-stopped')
+    const descendantPidPath = join(home, 'fallback-descendant-pid')
+    const command = `trap "printf stopped > '${stopped}'; exit 0" TERM INT; sh -c 'trap "" TERM; printf "%s" "$$" > "${descendantPidPath}"; exec sleep 30' & child=$!; printf started > '${started}'; wait $child`
+    release = registerHookCallbacks({
+      UserPromptSubmit: [{
+        pluginRoot,
+        pluginName: 'wp2-isolation',
+        pluginId: 'wp2-isolation@local',
+        hooks: [{ type: 'command', command }],
+      }],
+    })
+    const iterator = executeUserPromptSubmitHooks('prompt', 'default', toolUseContext)
+    let descendantPid: number | undefined
+    try {
+      const progress = await iterator.next()
+      expect(progress.value.message?.type).toBe('progress')
+      const pending = iterator.next()
+      await waitForFile(started)
+      await waitForFile(descendantPidPath)
+      descendantPid = Number(readFileSync(descendantPidPath, 'utf8'))
+      expect(Number.isInteger(descendantPid)).toBe(true)
+      abortController.abort()
+      const outcome = await settleWithin(pending, 1_500)
+      expect(outcome.status).toBe('resolved')
+      await waitForFile(stopped)
+      expect(readFileSync(stopped, 'utf8')).toBe('stopped')
+      await waitForCondition(() => !isProcessAlive(descendantPid!))
+    } finally {
+      abortController.abort()
+      if (descendantPid && isProcessAlive(descendantPid)) {
+        process.kill(descendantPid, 'SIGKILL')
+      }
+      await iterator.return(undefined)
+    }
+  })
+
+  test('generator unknown-event diagnostics are fixed, bounded, and secret-free', async () => {
+    const unknownEvent = 'UNKNOWN_SECRET_' + 'x'.repeat(2_000)
+    const results = await toArray(executeMessageDisplayHooks({
+      hook_event_name: unknownEvent,
+    } as unknown as Parameters<typeof executeMessageDisplayHooks>[0]))
+    const serialized = JSON.stringify(results)
+    expect(results).toHaveLength(1)
+    expect(serialized).toContain('Unsupported hook event')
+    expect(serialized).not.toContain('UNKNOWN_SECRET')
+    expect(serialized.length).toBeLessThan(600)
+  })
+
   test('unknown events do not execute and matching errors are not silent no-ops', async () => {
+    const unknownEvent = 'UNKNOWN_SECRET_' + 'x'.repeat(2_000)
     const secretInput = {
       session_id: 's', transcript_path: '/tmp/t', cwd: '/tmp',
-      hook_event_name: 'UnknownHook', secret: 'DO_NOT_LEAK',
+      hook_event_name: unknownEvent, secret: 'DO_NOT_LEAK',
     } as unknown as HookInput
     const results = await executeHooksOutsideREPL({
       hookInput: secretInput,
@@ -341,12 +615,14 @@ describe('WP2-A execution isolation', () => {
       toolUseContext: context(),
     })
     expect(results).toEqual([{
-      command: 'UnknownHook',
+      command: 'unknown',
       succeeded: false,
-      output: 'Unsupported hook event: UnknownHook',
+      output: 'Unsupported hook event',
       blocked: false,
     }])
+    expect(JSON.stringify(results)).not.toContain('UNKNOWN_SECRET')
     expect(JSON.stringify(results)).not.toContain('DO_NOT_LEAK')
+    expect(JSON.stringify(results).length).toBeLessThan(200)
     await expect(getMatchingHooks(
       undefined, 's', 'PreToolUse', null as unknown as HookInput,
     )).rejects.toThrow('Failed to match hooks for PreToolUse')

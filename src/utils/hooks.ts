@@ -795,6 +795,49 @@ export function processHookJSONOutput({
   }
 }
 
+function snapshotProcessTree(rootPid: number): Promise<number[]> {
+  return new Promise(resolve => {
+    const ps = spawn('ps', ['-A', '-o', 'pid=,ppid='])
+    let output = ''
+    ps.stdout.setEncoding('utf8')
+    ps.stdout.on('data', data => {
+      output += data
+    })
+    ps.once('error', () => resolve([rootPid]))
+    ps.once('close', () => {
+      const children = new Map<number, number[]>()
+      for (const line of output.split('\n')) {
+        const match = line.trim().match(/^(\d+)\s+(\d+)$/)
+        if (!match) continue
+        const pid = Number(match[1])
+        const parentPid = Number(match[2])
+        const siblings = children.get(parentPid) ?? []
+        siblings.push(pid)
+        children.set(parentPid, siblings)
+      }
+      const pids = [rootPid]
+      for (let index = 0; index < pids.length; index++) {
+        pids.push(...(children.get(pids[index]!) ?? []))
+      }
+      resolve(pids)
+    })
+  })
+}
+
+function signalProcessTree(pids: number[], signal: NodeJS.Signals): void {
+  for (const pid of [...pids].reverse()) {
+    try {
+      process.kill(pid, signal)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+        logForDebugging(
+          `Failed to signal hook process ${pid}: ${errorMessage(error)}`,
+        )
+      }
+    }
+  }
+}
+
 /**
  * Execute a command-based hook using bash or PowerShell.
  *
@@ -1046,15 +1089,30 @@ async function execCommandHook(
   // the first response line to detect async hooks ({"async": true}).
   const hookTaskOutput = new TaskOutput(`hook_${child.pid}`, null)
   const shellCommand = wrapSpawn(child, signal, hookTimeoutMs, hookTaskOutput)
-  const forceKill = shellCommand.kill.bind(shellCommand)
   let forceKillTimer: ReturnType<typeof setTimeout> | undefined
+  let killStarted = false
   shellCommand.kill = () => {
-    if (forceKillTimer) return
-    if (child.pid) treeKill(child.pid, 'SIGTERM')
-    forceKillTimer = setTimeout(forceKill, 100)
-    forceKillTimer.unref()
+    if (killStarted) return
+    killStarted = true
+    const rootPid = child.pid
+    if (!rootPid) return
+    if (getPlatform() === 'windows') {
+      treeKill(rootPid, 'SIGTERM')
+      forceKillTimer = setTimeout(() => treeKill(rootPid, 'SIGKILL'), 100)
+      forceKillTimer.unref()
+      return
+    }
+    void snapshotProcessTree(rootPid).then(pids => {
+      signalProcessTree(pids, 'SIGTERM')
+      // The shell may exit before its descendants. Keep their PIDs from the
+      // pre-TERM snapshot so the fallback can still reach reparented children.
+      forceKillTimer = setTimeout(() => {
+        forceKillTimer = undefined
+        signalProcessTree(pids, 'SIGKILL')
+      }, 100)
+      forceKillTimer.unref()
+    })
   }
-  child.once('exit', () => clearTimeout(forceKillTimer))
   // Track whether shellCommand ownership was transferred (e.g., to async hook registry)
   let shellCommandTransferred = false
   // Track whether stdin has already been written (to avoid "write after end" errors)
@@ -2077,10 +2135,10 @@ async function* executeHooks({
     yield {
       message: createAttachmentMessage({
         type: 'hook_error_during_execution',
-        hookName: hookEvent,
+        hookName: 'Unknown',
         toolUseID,
-        hookEvent,
-        content: `Unsupported hook event: ${hookEvent}`,
+        hookEvent: 'Unknown' as HookEvent,
+        content: 'Unsupported hook event',
       }),
       outcome: 'non_blocking_error',
       hook: { type: 'callback', callback: async () => ({}) },
@@ -2322,6 +2380,7 @@ async function* executeHooks({
         hookEvent,
         timeoutMs,
         signal,
+        batchSignal: hookBatchAbortController.signal,
       })
       return
     }
@@ -3138,28 +3197,29 @@ function isKnownHookEvent(value: string): value is HookEvent {
   return (HOOK_EVENTS as readonly string[]).includes(value)
 }
 
-function unsupportedHookResult(hookEvent: string): HookOutsideReplResult {
+function unsupportedHookResult(): HookOutsideReplResult {
   return {
-    command: hookEvent,
+    command: 'unknown',
     succeeded: false,
-    output: `Unsupported hook event: ${hookEvent}`,
+    output: 'Unsupported hook event',
     blocked: false,
   }
 }
 
 function callbackFailure(
-  hook: HookCallback,
+  hook: HookCallback | FunctionHook,
   hookEvent: HookEvent,
   toolUseID: string,
   _error: unknown,
 ): HookResult {
+  const label = hook.type === 'function' ? 'Function' : 'Callback'
   return {
     message: createAttachmentMessage({
       type: 'hook_error_during_execution',
-      hookName: `${hookEvent}:Callback`,
+      hookName: `${hookEvent}:${label}`,
       toolUseID,
       hookEvent,
-      content: `Callback failed for ${hookEvent}`,
+      content: `${label} failed for ${hookEvent}`,
     }),
     outcome: 'non_blocking_error',
     hook,
@@ -3257,7 +3317,7 @@ export async function executeHooksOutsideREPL({
 
   const hookEvent = hookInput.hook_event_name
   if (!isKnownHookEvent(hookEvent)) {
-    return [unsupportedHookResult(hookEvent)]
+    return [unsupportedHookResult()]
   }
   const hookName = matchQuery ? `${hookEvent}:${matchQuery}` : hookEvent
   if (shouldDisableAllHooksIncludingManaged()) {
@@ -5343,6 +5403,7 @@ async function executeFunctionHook({
   hookEvent,
   timeoutMs,
   signal,
+  batchSignal,
 }: {
   hook: FunctionHook
   messages: Message[]
@@ -5351,9 +5412,11 @@ async function executeFunctionHook({
   hookEvent: HookEvent
   timeoutMs: number
   signal?: AbortSignal
+  batchSignal?: AbortSignal
 }): Promise<HookResult> {
   const callbackTimeoutMs = hook.timeout ?? timeoutMs
   const { signal: abortSignal, cleanup } = createCombinedAbortSignal(signal, {
+    signalB: batchSignal,
     timeoutMs: callbackTimeoutMs,
   })
 
@@ -5384,6 +5447,14 @@ async function executeFunctionHook({
           reject(error)
         })
     })
+
+    if (abortSignal.aborted) {
+      cleanup()
+      return {
+        outcome: 'cancelled',
+        hook,
+      }
+    }
 
     cleanup()
 
@@ -5418,20 +5489,7 @@ async function executeFunctionHook({
 
     // Log for monitoring
     logError(error)
-    return {
-      message: createAttachmentMessage({
-        type: 'hook_error_during_execution',
-        hookName,
-        toolUseID,
-        hookEvent,
-        content:
-          error instanceof Error
-            ? error.message
-            : 'Function hook execution error',
-      }),
-      outcome: 'non_blocking_error',
-      hook,
-    }
+    return callbackFailure(hook, hookEvent, toolUseID, error)
   }
 }
 
