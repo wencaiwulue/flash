@@ -20,6 +20,7 @@ import {
 } from '../src/utils/hooks/hookEvents.ts'
 
 const home = mkdtempSync(join(tmpdir(), 'wp2-hook-isolation-'))
+const pluginRoot = mkdtempSync(join(tmpdir(), 'wp2-plugin-root-'))
 const originalHome = process.env.HOME
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
 process.env.HOME = home
@@ -70,6 +71,7 @@ afterAll(() => {
   if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
   rmSync(home, { recursive: true, force: true })
+  rmSync(pluginRoot, { recursive: true, force: true })
 })
 
 function context(abortController = new AbortController()): ToolUseContext {
@@ -291,7 +293,7 @@ describe('WP2-A execution isolation', () => {
     const command = `printf started > '${started}'; trap "printf stopped > '${stopped}'; exit 0" TERM INT; sleep 30 & wait $!`
     release = registerHookCallbacks({
       UserPromptSubmit: [{
-        pluginRoot: '/tmp/wp2-isolation',
+        pluginRoot,
         pluginName: 'wp2-isolation',
         pluginId: 'wp2-isolation@local',
         hooks: [
