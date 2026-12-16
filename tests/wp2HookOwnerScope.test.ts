@@ -695,43 +695,159 @@ describe('WP2-A hook owner scope', () => {
     )
   })
 
-  test('real SDK A/B pending-next keeps identical process ids owner-local', async () => {
-    const shellA = fakeShell()
-    const shellB = fakeShell()
+  test('real SDK A/B normal exhaustion keeps pending progress and responses owner-local', async () => {
+    const processId = 'shared-normal-exhaustion'
+    const sessionA = 'wp2-sdk-a-normal-exhaustion'
+    const sessionB = 'wp2-sdk-b-normal-exhaustion'
+    const hookIdA = 'hook-a-normal-exhaustion'
+    const hookIdB = 'hook-b-normal-exhaustion'
+    const markerA = 'FINAL_A_NORMAL_EXHAUSTION'
+    const markerB = 'FINAL_B_NORMAL_EXHAUSTION'
+    const shellA = controlledShell(markerA)
+    const shellB = controlledShell('')
+    const events: HookExecutionEvent[] = []
+    const unhandled: unknown[] = []
+    const onUnhandled = (error: unknown) => unhandled.push(error)
+    const unhandledListenersBefore = process.listenerCount('unhandledRejection')
+    process.on('unhandledRejection', onUnhandled)
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    const intervals = trackHookProgressIntervals()
     let inputA: ReturnType<typeof createBaseHookInput> | undefined
     let inputB: ReturnType<typeof createBaseHookInput> | undefined
+    let responseInputB: ReturnType<typeof createBaseHookInput> | undefined
+    let ownerIdA = 0
+    let ownerIdB = 0
+    let responseOwnerIdB = 0
+    let registeredA: ReturnType<typeof getPendingAsyncHooks>[number] | undefined
+    let registeredB: ReturnType<typeof getPendingAsyncHooks>[number] | undefined
+    let startBPoll!: () => void
+    const bPoll = new Promise<void>(resolve => {
+      startBPoll = resolve
+    })
+    let responsesB!: ReturnType<typeof checkForAsyncHookResponses>
     const queryA = createSdkQuery({
       prompt: (async function* () {})(),
       options: sdkOptions(),
-      session: { id: 'wp2-sdk-a' },
-      initialMessages: pendingMessages(shellA, 'shared-real', () => {
-        inputA = createBaseHookInput()
-      }),
+      session: { id: sessionA },
+      initialMessages: pendingMessages(
+        shellA.shell,
+        processId,
+        () => {
+          inputA = createBaseHookInput()
+          ownerIdA = getQueryScopeCacheKey()
+          registeredA = getPendingAsyncHooks()[0]
+        },
+        hookIdA,
+      ),
     })
     const queryB = createSdkQuery({
       prompt: (async function* () {})(),
       options: sdkOptions(),
-      session: { id: 'wp2-sdk-b' },
-      initialMessages: pendingMessages(shellB, 'shared-real', () => {
-        inputB = createBaseHookInput()
-      }),
+      session: { id: sessionB },
+      initialMessages: pendingMessages(
+        shellB.shell,
+        processId,
+        () => {
+          inputB = createBaseHookInput()
+          ownerIdB = getQueryScopeCacheKey()
+          registeredB = getPendingAsyncHooks()[0]
+          responsesB = bPoll.then(() => {
+            responseInputB = createBaseHookInput()
+            responseOwnerIdB = getQueryScopeCacheKey()
+            return checkForAsyncHookResponses()
+          })
+        },
+        hookIdB,
+      ),
     })
     try {
       await queryA.getSettings()
       await queryB.getSettings()
-      expect(inputA).toMatchObject({ session_id: 'wp2-sdk-a', cwd: sdkHome })
-      expect(inputB).toMatchObject({ session_id: 'wp2-sdk-b', cwd: sdkHome })
+      await Promise.all([shellA.progressStarted, shellB.progressStarted])
+      expect(intervals.created).toBe(2)
+      expect(intervals.active.size).toBe(2)
+      expect(inputA).toMatchObject({ session_id: sessionA, cwd: sdkHome })
+      expect(inputB).toMatchObject({ session_id: sessionB, cwd: sdkHome })
+      expect(registeredA).toMatchObject({
+        processId,
+        hookId: hookIdA,
+        shellCommand: shellA.shell,
+      })
+      expect(registeredB).toMatchObject({
+        processId,
+        hookId: hookIdB,
+        shellCommand: shellB.shell,
+      })
 
+      const readsBBeforeExhaustion = shellB.reads
       expect((await queryA.next()).done).toBe(true)
-      expect(shellCounts(shellA)).toEqual({ kills: 1, cleanups: 1 })
-      expect(shellCounts(shellB)).toEqual({ kills: 0, cleanups: 0 })
+      expect(getPendingAsyncHooks(ownerIdA)).toEqual([])
+      expect(getPendingAsyncHooks(ownerIdB)).toHaveLength(1)
+      expect(shellCounts(shellA.shell)).toEqual({ kills: 1, cleanups: 1 })
+      expect(shellCounts(shellB.shell)).toEqual({ kills: 0, cleanups: 0 })
+      expect(shellB.reads).toBe(readsBBeforeExhaustion)
+      expect(intervals.active.size).toBe(1)
+      expect(events.filter(event => event.type === 'response')).toEqual([
+        expect.objectContaining({
+          hookId: hookIdA,
+          output: markerA,
+          outcome: 'cancelled',
+        }),
+      ])
 
-      expect((await queryB.next()).done).toBe(true)
-      expect(shellCounts(shellB)).toEqual({ kills: 1, cleanups: 1 })
+      shellA.releaseProgress('LATE_PROGRESS_A_NORMAL_EXHAUSTION')
+      await Bun.sleep(10)
+      expect(
+        events.some(
+          event => event.type === 'progress' && event.hookId === hookIdA,
+        ),
+      ).toBe(false)
+
+      shellB.complete(`{"systemMessage":"${markerB}"}\n`)
+      startBPoll()
+      const responses = await responsesB
+      expect(responseOwnerIdB).toBe(ownerIdB)
+      expect(responseInputB).toMatchObject({ session_id: sessionB, cwd: sdkHome })
+      expect(responses).toHaveLength(1)
+      expect(responses[0]).toMatchObject({
+        processId,
+        hookName: 'UserPromptSubmit:Callback',
+        hookEvent: 'UserPromptSubmit',
+        response: { systemMessage: markerB },
+        stdout: `{"systemMessage":"${markerB}"}\n`,
+      })
+      expect(getPendingAsyncHooks(ownerIdB)).toEqual([])
+      expect(shellCounts(shellB.shell)).toEqual({ kills: 0, cleanups: 1 })
+      expect(intervals.active.size).toBe(0)
+
+      shellB.releaseProgress('LATE_PROGRESS_B_NORMAL_EXHAUSTION')
+      await Bun.sleep(10)
+      expect(events.filter(event => event.type === 'progress')).toEqual([])
+      expect(events.filter(event => event.type === 'response')).toEqual([
+        expect.objectContaining({
+          hookId: hookIdA,
+          output: markerA,
+          outcome: 'cancelled',
+        }),
+        expect.objectContaining({
+          hookId: hookIdB,
+          output: responses[0]!.stdout,
+          outcome: 'success',
+        }),
+      ])
+      expect(unhandled).toEqual([])
     } finally {
+      shellA.releaseProgress('CLEANUP_A_NORMAL_EXHAUSTION')
+      shellB.releaseProgress('CLEANUP_B_NORMAL_EXHAUSTION')
       await queryB.return(undefined).catch(() => {})
       await queryA.return(undefined).catch(() => {})
+      intervals.restore()
+      process.off('unhandledRejection', onUnhandled)
     }
+    expect(process.listenerCount('unhandledRejection')).toBe(
+      unhandledListenersBefore,
+    )
   })
 
   test.each(['initialization failure', 'return', 'close', 'abort'] as const)(
