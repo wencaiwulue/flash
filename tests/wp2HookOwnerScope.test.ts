@@ -177,6 +177,78 @@ function controlledShell(finalStdout: string) {
   }
 }
 
+function gatedFinalReadShell(stdout: string) {
+  let status: 'running' | 'completed' | 'killed' = 'completed'
+  let kills = 0
+  let cleanups = 0
+  let reads = 0
+  let markFinalReadStarted!: () => void
+  const finalReadStarted = new Promise<void>(resolve => {
+    markFinalReadStarted = resolve
+  })
+  let finalReadPending = false
+  let markTerminalStarted!: () => void
+  const terminalStarted = new Promise<void>(resolve => {
+    markTerminalStarted = resolve
+  })
+  let resolveFinalRead!: (value: string) => void
+  let rejectFinalRead!: (error: Error) => void
+  const finalRead = new Promise<string>((resolve, reject) => {
+    resolveFinalRead = resolve
+    rejectFinalRead = reject
+  })
+  const shell = {
+    get status() {
+      return status
+    },
+    get result() {
+      if (finalReadPending) markTerminalStarted()
+      return Promise.resolve({ code: 0, stdout: '', stderr: '' })
+    },
+    taskOutput: {
+      getStdout() {
+        reads++
+        if (reads === 3) {
+          finalReadPending = true
+          markFinalReadStarted()
+          return finalRead
+        }
+        return Promise.resolve(stdout)
+      },
+      getStderr() {
+        return ''
+      },
+    },
+    kill() {
+      kills++
+      status = 'killed'
+    },
+    cleanup() {
+      cleanups++
+    },
+    get kills() {
+      return kills
+    },
+    get cleanups() {
+      return cleanups
+    },
+  } as unknown as ShellCommand
+  return {
+    shell,
+    finalReadStarted,
+    terminalStarted,
+    succeedFinalRead() {
+      resolveFinalRead(stdout)
+    },
+    failFinalRead() {
+      rejectFinalRead(new Error('transient finalization stdout failure'))
+    },
+    get reads() {
+      return reads
+    },
+  }
+}
+
 function trackHookProgressIntervals() {
   const originalSetInterval = globalThis.setInterval
   const originalClearInterval = globalThis.clearInterval
@@ -777,6 +849,191 @@ describe('WP2-A hook owner scope', () => {
     expect(shellCounts(shell).cleanups).toBe(1)
     expect(events.filter(event => event.type === 'response')).toHaveLength(1)
   })
+
+  test('completed poll retries a transient finalization read failure with normal JSON', async () => {
+    const controlled = gatedFinalReadShell(
+      '{"systemMessage":"RETRY_NORMAL_JSON"}\n',
+    )
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(controlled.shell, 'poll-retry-normal-json')
+
+    const firstPoll = checkForAsyncHookResponses()
+    await controlled.finalReadStarted
+    controlled.failFinalRead()
+    await expect(firstPoll).resolves.toEqual([])
+    expect(controlled.reads).toBe(3)
+    expect(getPendingAsyncHooks()).toHaveLength(1)
+    expect(getPendingAsyncHooks()[0]?.responseAttachmentSent).toBe(false)
+    expect(shellCounts(controlled.shell)).toEqual({ kills: 0, cleanups: 0 })
+    expect(events.filter(event => event.type === 'response')).toEqual([])
+
+    const responses = await checkForAsyncHookResponses()
+    expect(responses).toHaveLength(1)
+    expect(responses[0]?.response.systemMessage).toBe('RETRY_NORMAL_JSON')
+    expect(shellCounts(controlled.shell)).toEqual({ kills: 0, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+  })
+
+  test('overlapping polls claim one completed payload without early removal', async () => {
+    const controlled = gatedFinalReadShell(
+      '{"systemMessage":"ONE_POLL_DELIVERY"}\n',
+    )
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(controlled.shell, 'overlapping-polls')
+
+    const firstPoll = checkForAsyncHookResponses()
+    await controlled.finalReadStarted
+    let secondSettled = false
+    const secondPoll = checkForAsyncHookResponses().then(responses => {
+      secondSettled = true
+      return responses
+    })
+    await Bun.sleep(10)
+    const secondSettledBeforeRelease = secondSettled
+    const pendingBeforeRelease = getPendingAsyncHooks().length
+    controlled.succeedFinalRead()
+
+    const [firstResponses, secondResponses] = await Promise.all([
+      firstPoll,
+      secondPoll,
+    ])
+    expect(secondSettledBeforeRelease).toBe(true)
+    expect(pendingBeforeRelease).toBe(1)
+    expect(firstResponses).toHaveLength(1)
+    expect(firstResponses[0]?.response.systemMessage).toBe('ONE_POLL_DELIVERY')
+    expect(secondResponses).toEqual([])
+    expect(shellCounts(controlled.shell)).toEqual({ kills: 0, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+  })
+
+  test('poll retries a failed finalization shared with finalize', async () => {
+    const controlled = gatedFinalReadShell(
+      '{"systemMessage":"FINALIZE_RETRY_JSON"}\n',
+    )
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(controlled.shell, 'poll-finalize-retry')
+
+    const firstPoll = checkForAsyncHookResponses()
+    await controlled.finalReadStarted
+    const terminal = finalizePendingAsyncHooks()
+    await controlled.terminalStarted
+    controlled.failFinalRead()
+    const terminalExpectation = expect(terminal).rejects.toThrow(
+      'Failed to finalize async hooks',
+    )
+    await expect(firstPoll).resolves.toEqual([])
+    await terminalExpectation
+    expect(getPendingAsyncHooks()).toHaveLength(1)
+    expect(getPendingAsyncHooks()[0]?.responseAttachmentSent).toBe(false)
+    expect(shellCounts(controlled.shell)).toEqual({ kills: 0, cleanups: 0 })
+    expect(events.filter(event => event.type === 'response')).toEqual([])
+
+    const responses = await checkForAsyncHookResponses()
+    expect(responses).toHaveLength(1)
+    expect(responses[0]?.response.systemMessage).toBe('FINALIZE_RETRY_JSON')
+    expect(shellCounts(controlled.shell)).toEqual({ kills: 0, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+  })
+
+  test.each(['return', 'close', 'abort'] as const)(
+    'poll retries a failed finalization shared with SDK %s',
+    async terminal => {
+      const controlled = gatedFinalReadShell(
+        `{"systemMessage":"${terminal.toUpperCase()}_RETRY_JSON"}\n`,
+      )
+      const events: HookExecutionEvent[] = []
+      const abortController = new AbortController()
+      let ownerId = 0
+      let startPoll!: () => void
+      let startRetry!: () => void
+      const pollTrigger = new Promise<void>(resolve => {
+        startPoll = resolve
+      })
+      const retryTrigger = new Promise<void>(resolve => {
+        startRetry = resolve
+      })
+      let poll!: ReturnType<typeof checkForAsyncHookResponses>
+      let retry!: ReturnType<typeof checkForAsyncHookResponses>
+      setAllHookEventsEnabled(true)
+      registerHookEventHandler(event => events.push(event))
+      const query = createSdkQuery({
+        prompt: (async function* () {})(),
+        options: { ...sdkOptions(), abortController },
+        session: { id: `wp2-sdk-poll-retry-${terminal}` },
+        initialMessages: pendingMessages(
+          controlled.shell,
+          `poll-${terminal}-retry`,
+          () => {
+            ownerId = getQueryScopeCacheKey()
+            registerHookEventHandler(event => events.push(event))
+            poll = pollTrigger.then(() => checkForAsyncHookResponses())
+            retry = retryTrigger.then(() => {
+              // Terminal cleanup disables owner events; observe the retry explicitly.
+              setAllHookEventsEnabled(true)
+              registerHookEventHandler(event => events.push(event))
+              return checkForAsyncHookResponses()
+            })
+          },
+        ),
+      })
+      try {
+        await query.getSettings()
+        startPoll()
+        await controlled.finalReadStarted
+        let terminalResult: Promise<unknown>
+        if (terminal === 'return') {
+          terminalResult = query.return(undefined)
+        } else if (terminal === 'close') {
+          terminalResult = query.close('wp2 poll retry close')
+        } else {
+          terminalResult = drainQuery(query, events, () => {
+            abortController.abort('wp2 poll retry abort')
+          })
+        }
+        await controlled.terminalStarted
+        controlled.failFinalRead()
+        const terminalExpectation = expect(terminalResult).rejects.toThrow(
+          'Failed to finalize async hooks',
+        )
+        await expect(poll).resolves.toEqual([])
+        await terminalExpectation
+        expect(getPendingAsyncHooks(ownerId)).toHaveLength(1)
+        expect(getPendingAsyncHooks(ownerId)[0]?.responseAttachmentSent).toBe(
+          false,
+        )
+        expect(shellCounts(controlled.shell)).toEqual({
+          kills: 0,
+          cleanups: 0,
+        })
+        expect(events.filter(event => event.type === 'response')).toEqual([])
+
+        startRetry()
+        const responses = await retry
+        expect(responses).toHaveLength(1)
+        expect(responses[0]?.response.systemMessage).toBe(
+          `${terminal.toUpperCase()}_RETRY_JSON`,
+        )
+        expect(shellCounts(controlled.shell)).toEqual({
+          kills: 0,
+          cleanups: 1,
+        })
+        expect(getPendingAsyncHooks(ownerId)).toEqual([])
+        expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+      } finally {
+        controlled.succeedFinalRead()
+        await query.return(undefined).catch(() => {})
+      }
+    },
+  )
 
   test('polling a completed hook with a pending result still finalizes once', async () => {
     const shell = fakeShell({ status: 'completed', stdout: 'terminal output' })

@@ -22,6 +22,7 @@ export type PendingAsyncHook = {
   timeout: number
   command: string
   responseAttachmentSent: boolean
+  pollInFlight?: boolean
   finalization?: Promise<void>
   shellCommand?: ShellCommand
   stopProgressInterval: () => void
@@ -223,107 +224,119 @@ export async function checkForAsyncHookResponses(): Promise<
 
   const settled = await Promise.allSettled(
     hooks.map(async hook => {
-      const stdout = hook.shellCommand
-        ? await readFinalizeStdout(hook.shellCommand.taskOutput)
-        : ''
-      const stderr = hook.shellCommand?.taskOutput.getStderr() ?? ''
-      logForDebugging(
-        `Hooks: Checking hook ${hook.processId} (${hook.hookName}) - attachmentSent: ${hook.responseAttachmentSent}, stdout length: ${stdout.length}`,
-      )
-
-      if (!hook.shellCommand) {
+      if (hook.pollInFlight) return { type: 'skip' as const }
+      hook.pollInFlight = true
+      try {
+        const stdout = hook.shellCommand
+          ? await readFinalizeStdout(hook.shellCommand.taskOutput)
+          : ''
+        const stderr = hook.shellCommand?.taskOutput.getStderr() ?? ''
         logForDebugging(
-          `Hooks: Hook ${hook.processId} has no shell command, removing from registry`,
+          `Hooks: Checking hook ${hook.processId} (${hook.hookName}) - attachmentSent: ${hook.responseAttachmentSent}, stdout length: ${stdout.length}`,
         )
-        hook.stopProgressInterval()
-        return { type: 'remove' as const, processId: hook.processId }
-      }
 
-      logForDebugging(`Hooks: Hook shell status ${hook.shellCommand.status}`)
-
-      if (hook.shellCommand.status === 'killed') {
-        logForDebugging(
-          `Hooks: Hook ${hook.processId} is ${hook.shellCommand.status}, finalizing as cancelled`,
-        )
-        await finalizeHook(hook, 1, 'cancelled')
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      if (Date.now() - hook.startTime >= hook.timeout) {
-        hook.shellCommand.kill()
-        await finalizeHook(hook, 1, 'cancelled')
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      if (hook.shellCommand.status !== 'completed') {
-        return { type: 'skip' as const }
-      }
-
-      const controlStdout = await readControlStdout(hook.shellCommand)
-      if (hook.responseAttachmentSent) {
-        logForDebugging(
-          `Hooks: Skipping hook ${hook.processId} - response already delivered`,
-        )
-        hook.stopProgressInterval()
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      const execResult = await withFinalizeIoGrace(hook.shellCommand.result)
-      const exitCode = execResult === FINALIZE_IO_TIMEOUT ? 1 : execResult.code
-      if (!controlStdout.trim()) {
-        logForDebugging(
-          `Hooks: Finalizing hook ${hook.processId} with empty stdout`,
-        )
-        await finalizeHook(hook, exitCode, exitCode === 0 ? 'success' : 'error')
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      const lines = controlStdout.split('\n')
-      logForDebugging(
-        `Hooks: Processing ${lines.length} lines of stdout for ${hook.processId}`,
-      )
-
-      let response: SyncHookJSONOutput = {}
-      for (const line of lines) {
-        if (line.trim().startsWith('{')) {
+        if (!hook.shellCommand) {
           logForDebugging(
-            `Hooks: Found JSON line: ${line.trim().substring(0, 100)}...`,
+            `Hooks: Hook ${hook.processId} has no shell command, removing from registry`,
           )
-          try {
-            const parsed = jsonParse(line.trim())
-            if (!('async' in parsed)) {
-              logForDebugging(
-                `Hooks: Found sync response from ${hook.processId}: ${jsonStringify(parsed)}`,
-              )
-              response = parsed
-              break
-            }
-          } catch {
+          hook.stopProgressInterval()
+          return { type: 'remove' as const, processId: hook.processId }
+        }
+
+        logForDebugging(`Hooks: Hook shell status ${hook.shellCommand.status}`)
+
+        if (hook.shellCommand.status === 'killed') {
+          logForDebugging(
+            `Hooks: Hook ${hook.processId} is ${hook.shellCommand.status}, finalizing as cancelled`,
+          )
+          await finalizeHook(hook, 1, 'cancelled')
+          return { type: 'remove' as const, processId: hook.processId }
+        }
+
+        if (Date.now() - hook.startTime >= hook.timeout) {
+          hook.shellCommand.kill()
+          await finalizeHook(hook, 1, 'cancelled')
+          return { type: 'remove' as const, processId: hook.processId }
+        }
+
+        if (hook.shellCommand.status !== 'completed') {
+          hook.pollInFlight = false
+          return { type: 'skip' as const }
+        }
+
+        const controlStdout = await readControlStdout(hook.shellCommand)
+        if (hook.responseAttachmentSent) {
+          logForDebugging(
+            `Hooks: Skipping hook ${hook.processId} - response already delivered`,
+          )
+          hook.stopProgressInterval()
+          return { type: 'remove' as const, processId: hook.processId }
+        }
+
+        const execResult = await withFinalizeIoGrace(hook.shellCommand.result)
+        const exitCode = execResult === FINALIZE_IO_TIMEOUT ? 1 : execResult.code
+        if (!controlStdout.trim()) {
+          logForDebugging(
+            `Hooks: Finalizing hook ${hook.processId} with empty stdout`,
+          )
+          await finalizeHook(
+            hook,
+            exitCode,
+            exitCode === 0 ? 'success' : 'error',
+          )
+          return { type: 'remove' as const, processId: hook.processId }
+        }
+
+        const lines = controlStdout.split('\n')
+        logForDebugging(
+          `Hooks: Processing ${lines.length} lines of stdout for ${hook.processId}`,
+        )
+
+        let response: SyncHookJSONOutput = {}
+        for (const line of lines) {
+          if (line.trim().startsWith('{')) {
             logForDebugging(
-              `Hooks: Failed to parse JSON from ${hook.processId}: ${line.trim()}`,
+              `Hooks: Found JSON line: ${line.trim().substring(0, 100)}...`,
             )
+            try {
+              const parsed = jsonParse(line.trim())
+              if (!('async' in parsed)) {
+                logForDebugging(
+                  `Hooks: Found sync response from ${hook.processId}: ${jsonStringify(parsed)}`,
+                )
+                response = parsed
+                break
+              }
+            } catch {
+              logForDebugging(
+                `Hooks: Failed to parse JSON from ${hook.processId}: ${line.trim()}`,
+              )
+            }
           }
         }
-      }
 
-      hook.responseAttachmentSent = true
-      await finalizeHook(hook, exitCode, exitCode === 0 ? 'success' : 'error')
+        await finalizeHook(hook, exitCode, exitCode === 0 ? 'success' : 'error')
+        hook.responseAttachmentSent = true
 
-      return {
-        type: 'response' as const,
-        processId: hook.processId,
-        isSessionStart: hook.hookEvent === 'SessionStart',
-        payload: {
+        return {
+          type: 'response' as const,
           processId: hook.processId,
-          response,
-          hookName: hook.hookName,
-          hookEvent: hook.hookEvent,
-          toolName: hook.toolName,
-          pluginId: hook.pluginId,
-          stdout,
-          stderr,
-          exitCode,
-        },
+          isSessionStart: hook.hookEvent === 'SessionStart',
+          payload: {
+            processId: hook.processId,
+            response,
+            hookName: hook.hookName,
+            hookEvent: hook.hookEvent,
+            toolName: hook.toolName,
+            pluginId: hook.pluginId,
+            stdout,
+            stderr,
+            exitCode,
+          },
+        }
+      } catch (error) {
+        hook.pollInFlight = false
+        throw error
       }
     }),
   )
@@ -381,13 +394,18 @@ export async function finalizePendingAsyncHooks(): Promise<void> {
   const settled = await Promise.allSettled(
     hooks.map(async hook => {
       if (hook.shellCommand?.status === 'completed') {
+        const finalization = hook.finalization
         const result = await withFinalizeIoGrace(hook.shellCommand.result)
         const exitCode = result === FINALIZE_IO_TIMEOUT ? 1 : result.code
-        await finalizeHook(
-          hook,
-          exitCode,
-          exitCode === 0 ? 'success' : 'error',
-        )
+        if (finalization) {
+          await finalization
+        } else {
+          await finalizeHook(
+            hook,
+            exitCode,
+            exitCode === 0 ? 'success' : 'error',
+          )
+        }
       } else {
         if (hook.shellCommand && hook.shellCommand.status !== 'killed') {
           hook.shellCommand.kill()
