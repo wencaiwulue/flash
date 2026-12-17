@@ -11,7 +11,12 @@ export interface PrintResult { out: string; err: string; code: number }
 
 export interface Launcher {
   form: Form
-  runPrint(args: string[], sandbox: Sandbox, mockUrl: string): Promise<PrintResult>
+  runPrint(
+    args: string[],
+    sandbox: Sandbox,
+    mockUrl: string,
+    onStdout?: (chunk: string) => void | Promise<void>,
+  ): Promise<PrintResult>
   spawnRepl(opts: { sandbox: Sandbox; mockUrl: string; cols?: number; rows?: number }): Promise<PtySession>
   managedEnv(sandbox: Sandbox): Record<string, string> | null
 }
@@ -42,7 +47,7 @@ function baseChildEnv(sandbox: Sandbox, mockUrl: string, form: Form): Record<str
 export function createFormLauncher(form: Form): Launcher {
   return {
     form,
-    async runPrint(args, sandbox, mockUrl) {
+    async runPrint(args, sandbox, mockUrl, onStdout) {
       const entry = form === 'dist' ? await distMainPath() : await sourceCliPath()
       const proc = Bun.spawn([process.execPath, entry, ...args], {
         cwd: sandbox.project,
@@ -50,9 +55,22 @@ export function createFormLauncher(form: Form): Launcher {
         stdout: 'pipe',
         stderr: 'pipe',
       })
-      const out = await new Response(proc.stdout).text()
-      const err = await new Response(proc.stderr).text()
-      const code = await proc.exited
+      const stdout = (async () => {
+        let out = ''
+        const decoder = new TextDecoder()
+        const reader = proc.stdout.getReader()
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const chunk = decoder.decode(value, { stream: true })
+          out += chunk
+          await onStdout?.(chunk)
+        }
+        return out + decoder.decode()
+      })()
+      const [out, err, code] = await Promise.all([
+        stdout, new Response(proc.stderr).text(), proc.exited,
+      ])
       return { out: stripAnsi(out), err: stripAnsi(err), code }
     },
     async spawnRepl(opts) {

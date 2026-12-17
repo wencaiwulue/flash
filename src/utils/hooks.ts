@@ -8,6 +8,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import treeKill from 'tree-kill'
 import { canonicalizeModelForMatch } from './model/model.js'
 import { pathExists } from './file.js'
+import { readFileRange } from './fsOperations.js'
+import { getMaxOutputLength } from './shell/outputLimits.js'
 import { wrapSpawn } from './ShellCommand.js'
 import { TaskOutput } from './task/TaskOutput.js'
 import { getCwd } from './cwd.js'
@@ -259,6 +261,29 @@ function executeInBackground({
   // TaskOutput on the ShellCommand accumulates data — no stream listeners needed
   if (!shellCommand.background(processId)) {
     return false
+  }
+
+  // Pipe-mode backgrounding spills output to disk. The bounded recent-line
+  // reader can omit later single-line chunks, so read the flushed file for
+  // live progress and the eventual terminal JSON instead.
+  const readSpilledStdout = shellCommand.taskOutput.getStdout.bind(
+    shellCommand.taskOutput,
+  )
+  shellCommand.taskOutput.getStdout = async () => {
+    try {
+      await shellCommand.taskOutput.flush()
+      const result = await readFileRange(
+        shellCommand.taskOutput.path,
+        0,
+        getMaxOutputLength(),
+      )
+      if (process.env.SDK_DEBUG) {
+        console.error('WP2_SPILLED_STDOUT', JSON.stringify(result?.content))
+      }
+      return result?.content ?? readSpilledStdout()
+    } catch {
+      return readSpilledStdout()
+    }
   }
 
   registerPendingAsyncHook({
@@ -1179,6 +1204,7 @@ async function execCommandHook(
         stderr: string
         output: string
         status: number
+        backgrounded?: boolean
       }) => void)
     | null = null
   const childIsAsyncPromise = new Promise<{
@@ -1187,6 +1213,7 @@ async function execCommandHook(
     output: string
     status: number
     aborted?: boolean
+    backgrounded?: boolean
   }>(resolve => {
     asyncResolve = resolve
   })
@@ -1281,6 +1308,7 @@ async function execCommandHook(
               stderr,
               output,
               status: 0,
+              backgrounded: true,
             })
           }
         } else if (isAsyncHookJSONOutput(parsed) && forceSyncExecution) {
@@ -2338,13 +2366,15 @@ async function* executeHooks({
   ): AsyncGenerator<HookResult> {
     if (hook.type === 'callback') {
       const callbackTimeoutMs = hook.timeout ? hook.timeout * 1000 : timeoutMs
-      const batchSignal = hookBatchAbortController.signal
+      const callbackHookId = randomUUID()
+      const callbackHookName = `${hookEvent}:Callback`
       const { signal: abortSignal, cleanup } = createCombinedAbortSignal(signal, {
-        signalB: batchSignal,
+        signalB: hookBatchAbortController.signal,
         timeoutMs: callbackTimeoutMs,
       })
+      emitHookStarted(callbackHookId, callbackHookName, hookEvent)
       try {
-        yield await executeHookCallback({
+        const result = await executeHookCallback({
           toolUseID,
           hook,
           hookEvent,
@@ -2353,10 +2383,38 @@ async function* executeHooks({
           hookIndex,
           toolUseContext,
         })
+        emitHookResponse({
+          hookId: callbackHookId,
+          hookName: callbackHookName,
+          hookEvent,
+          output: result.systemMessage ?? result.additionalContext ?? '',
+          stdout: '',
+          stderr: '',
+          outcome:
+            result.outcome === 'cancelled'
+              ? 'cancelled'
+              : result.outcome === 'success'
+                ? 'success'
+                : 'error',
+        })
+        yield result
       } catch (error) {
-        yield abortSignal.aborted
-          ? { outcome: 'cancelled', hook }
+        const failure = abortSignal.aborted
+          ? { outcome: 'cancelled' as const, hook }
           : callbackFailure(hook, hookEvent, toolUseID, error)
+        emitHookResponse({
+          hookId: callbackHookId,
+          hookName: callbackHookName,
+          hookEvent,
+          output:
+            failure.outcome === 'cancelled'
+              ? ''
+              : `Callback failed for ${hookEvent}`,
+          stdout: '',
+          stderr: '',
+          outcome: failure.outcome === 'cancelled' ? 'cancelled' : 'error',
+        })
+        yield failure
       } finally {
         cleanup()
       }
@@ -3660,6 +3718,8 @@ export async function executeHooksOutsideREPL({
         signal,
         { timeoutMs: commandTimeoutMs },
       )
+      const commandHookId = randomUUID()
+      emitHookStarted(commandHookId, hookName, hookEvent)
       try {
         const result = await execCommandHook(
           hook,
@@ -3667,7 +3727,7 @@ export async function executeHooksOutsideREPL({
           hookName,
           jsonInput,
           abortSignal,
-          randomUUID(),
+          commandHookId,
           hookIndex,
           pluginRoot,
           pluginId,
@@ -3677,6 +3737,16 @@ export async function executeHooksOutsideREPL({
         cleanup?.()
 
         if (result.aborted) {
+          emitHookResponse({
+            hookId: commandHookId,
+            hookName,
+            hookEvent,
+            output: result.output,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.status,
+            outcome: 'cancelled',
+          })
           logForDebugging(`${hookName} [${hook.command}] cancelled`)
           return {
             command: hook.command,
@@ -3726,6 +3796,16 @@ export async function executeHooksOutsideREPL({
         const systemMessage =
           json && isSyncHookJSONOutput(json) ? json.systemMessage : undefined
 
+        emitHookResponse({
+          hookId: commandHookId,
+          hookName,
+          hookEvent,
+          output: result.output,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          exitCode: result.status,
+          outcome: result.status === 0 ? 'success' : 'error',
+        })
         return {
           command: hook.command,
           succeeded: result.status === 0,
@@ -3740,6 +3820,15 @@ export async function executeHooksOutsideREPL({
 
         const errorMessage =
           error instanceof Error ? error.message : String(error)
+        emitHookResponse({
+          hookId: commandHookId,
+          hookName,
+          hookEvent,
+          output: errorMessage,
+          stdout: '',
+          stderr: errorMessage,
+          outcome: 'error',
+        })
         logForDebugging(
           `${hookName} [${hook.command}] failed to run: ${errorMessage}`,
           { level: 'error' },

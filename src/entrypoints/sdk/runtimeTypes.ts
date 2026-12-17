@@ -378,6 +378,8 @@ export type Options = {
      * When true, `SDKPartialAssistantMessage` events will be emitted during streaming.
      */
     includePartialMessages?: boolean;
+    /** Emit hook_started, hook_progress and hook_response messages for this query. */
+    includeHookEvents?: boolean;
     /**
      * Maximum number of tokens the model can use for its thinking/reasoning process.
      * Helps control cost and latency for complex tasks.

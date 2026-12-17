@@ -1,22 +1,12 @@
 /**
- * Hook event system for broadcasting hook execution events.
- *
- * This module provides a generic event system that is separate from the
- * main message stream. Handlers can register to receive events and decide
- * what to do with them (e.g., convert to SDK messages, log, etc.).
+ * Hook execution observations. Print uses the host handler; classic SDK uses
+ * the current SdkQueryScope store so overlapping owners never share handlers.
  */
-
 import { HOOK_EVENTS } from 'src/entrypoints/sdk/coreTypes.js'
-
 import { logForDebugging } from '../debug.js'
+import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
 
-/**
- * Hook events that are always emitted regardless of the includeHookEvents
- * option. These are low-noise lifecycle events that were in the original
- * allowlist and are backwards-compatible.
- */
 const ALWAYS_EMITTED_HOOK_EVENTS = ['SessionStart', 'Setup'] as const
-
 const MAX_PENDING_EVENTS = 100
 
 export type HookStartedEvent = {
@@ -54,40 +44,69 @@ export type HookExecutionEvent =
   | HookResponseEvent
 export type HookEventHandler = (event: HookExecutionEvent) => void
 
+type ScopedEvents = {
+  handler: HookEventHandler | null
+  enabled: boolean
+  pending: HookExecutionEvent[]
+}
+
+const scopedKey = Symbol('wp2-scoped-hook-events')
 const pendingEvents: HookExecutionEvent[] = []
 let eventHandler: HookEventHandler | null = null
 let allHookEventsEnabled = false
 
+function scoped(create = true): ScopedEvents | undefined {
+  if (getQueryScope().id === 0) return undefined
+  if (!create) return undefined
+  return getScopedStore(scopedKey, (): ScopedEvents => ({
+    handler: null,
+    enabled: false,
+    pending: [],
+  }))
+}
+
+function appendPending(
+  events: HookExecutionEvent[],
+  event: HookExecutionEvent,
+): void {
+  events.push(event)
+  if (events.length > MAX_PENDING_EVENTS) events.shift()
+}
+
 export function registerHookEventHandler(
   handler: HookEventHandler | null,
 ): void {
+  const owner = scoped()
+  if (owner) {
+    owner.handler = handler
+    if (handler && owner.pending.length > 0) {
+      for (const event of owner.pending.splice(0)) handler(event)
+    }
+    return
+  }
   eventHandler = handler
   if (handler && pendingEvents.length > 0) {
-    for (const event of pendingEvents.splice(0)) {
-      handler(event)
-    }
+    for (const event of pendingEvents.splice(0)) handler(event)
   }
 }
 
 function emit(event: HookExecutionEvent): void {
-  if (eventHandler) {
-    eventHandler(event)
-  } else {
-    pendingEvents.push(event)
-    if (pendingEvents.length > MAX_PENDING_EVENTS) {
-      pendingEvents.shift()
-    }
+  const owner = scoped()
+  if (owner) {
+    if (owner.handler) owner.handler(event)
+    else appendPending(owner.pending, event)
+    return
   }
+  if (eventHandler) eventHandler(event)
+  else appendPending(pendingEvents, event)
 }
 
 function shouldEmit(hookEvent: string): boolean {
   if ((ALWAYS_EMITTED_HOOK_EVENTS as readonly string[]).includes(hookEvent)) {
     return true
   }
-  return (
-    allHookEventsEnabled &&
-    (HOOK_EVENTS as readonly string[]).includes(hookEvent)
-  )
+  const enabled = scoped()?.enabled ?? allHookEventsEnabled
+  return enabled && (HOOK_EVENTS as readonly string[]).includes(hookEvent)
 }
 
 export function emitHookStarted(
@@ -95,14 +114,9 @@ export function emitHookStarted(
   hookName: string,
   hookEvent: string,
 ): void {
-  if (!shouldEmit(hookEvent)) return
-
-  emit({
-    type: 'started',
-    hookId,
-    hookName,
-    hookEvent,
-  })
+  if (shouldEmit(hookEvent)) {
+    emit({ type: 'started', hookId, hookName, hookEvent })
+  }
 }
 
 export function emitHookProgress(data: {
@@ -113,12 +127,7 @@ export function emitHookProgress(data: {
   stderr: string
   output: string
 }): void {
-  if (!shouldEmit(data.hookEvent)) return
-
-  emit({
-    type: 'progress',
-    ...data,
-  })
+  if (shouldEmit(data.hookEvent)) emit({ type: 'progress', ...data })
 }
 
 export function startHookProgressInterval(params: {
@@ -172,29 +181,19 @@ export function emitHookResponse(data: {
   exitCode?: number
   outcome: 'success' | 'error' | 'cancelled'
 }): void {
-  // Always log full hook output to debug log for verbose mode debugging
   const outputToLog = data.stdout || data.stderr || data.output
   if (outputToLog) {
     logForDebugging(
       `Hook ${data.hookName} (${data.hookEvent}) ${data.outcome}:\n${outputToLog}`,
     )
   }
-
-  if (!shouldEmit(data.hookEvent)) return
-
-  emit({
-    type: 'response',
-    ...data,
-  })
+  if (shouldEmit(data.hookEvent)) emit({ type: 'response', ...data })
 }
 
-/**
- * Enable emission of all hook event types (beyond SessionStart and Setup).
- * Called when the SDK `includeHookEvents` option is set or when running
- * in CLAUDE_CODE_REMOTE mode.
- */
 export function setAllHookEventsEnabled(enabled: boolean): void {
-  allHookEventsEnabled = enabled
+  const owner = scoped()
+  if (owner) owner.enabled = enabled
+  else allHookEventsEnabled = enabled
 }
 
 export function clearHookEventState(): void {

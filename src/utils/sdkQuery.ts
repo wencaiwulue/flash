@@ -76,7 +76,20 @@ import { parseAgentsFromJson } from '../tools/AgentTool/loadAgentsDir.js'
 import { createFileStateCacheWithSizeLimit } from '../utils/fileStateCache.js'
 import { runCleanupFunctions, runWithCleanupScope } from './cleanupRegistry.js'
 import { finalizePendingAsyncHooks } from './hooks/AsyncHookRegistry.js'
-import { setHookOwnerContext } from './hooks/hookOwnerContext.js'
+import {
+  getHookOwnerContext,
+  setHookOwnerContext,
+} from './hooks/hookOwnerContext.js'
+import { captureHooksConfigSnapshot } from './hooks/hooksConfigSnapshot.js'
+import {
+  registerHookEventHandler,
+  setAllHookEventsEnabled,
+  type HookExecutionEvent,
+} from './hooks/hookEvents.js'
+import {
+  SdkHookMessageChannel,
+  mergeSdkAskWithHooks,
+} from './sdkHookMessageChannel.js'
 import { asSessionId } from '../types/ids.js'
 import type { Message } from '../types/message.js'
 import {
@@ -708,6 +721,40 @@ function toMcpStatus(clients: MCPServerConnection[]): McpServerStatus[] {
   }))
 }
 
+function sdkHookMessage(event: HookExecutionEvent, sessionId: string): SDKMessage {
+  const base = {
+    hook_id: event.hookId,
+    hook_name: event.hookName,
+    hook_event: event.hookEvent,
+    uuid: randomUUID(),
+    session_id: sessionId,
+  }
+  switch (event.type) {
+    case 'started':
+      return { type: 'system', subtype: 'hook_started', ...base }
+    case 'progress':
+      return {
+        type: 'system',
+        subtype: 'hook_progress',
+        ...base,
+        stdout: event.stdout,
+        stderr: event.stderr,
+        output: event.output,
+      }
+    case 'response':
+      return {
+        type: 'system',
+        subtype: 'hook_response',
+        ...base,
+        output: event.output,
+        stdout: event.stdout,
+        stderr: event.stderr,
+        ...(event.exitCode === undefined ? {} : { exit_code: event.exitCode }),
+        outcome: event.outcome,
+      }
+  }
+}
+
 export function createSdkQuery({
   prompt,
   options = {},
@@ -726,6 +773,7 @@ export function createSdkQuery({
   const abortController = options.abortController ?? new AbortController()
   const queryCleanupScope = Symbol('sdk-query-cleanup')
   const channel = new UserMessageChannel()
+  const hookMessages = new SdkHookMessageChannel()
   let currentTurnAbortController: AbortController | undefined
   let remoteController: SdkRemoteController | undefined
   let setupPromise: Promise<{
@@ -751,6 +799,7 @@ export function createSdkQuery({
   let runRequested = false
   let generatorRunning = false
   let setupAppState: AppState | undefined
+  let sdkSessionId: string | undefined
   let activeControls = 0
   let cleanupRequested = false
   let controlsDrained = true
@@ -869,6 +918,11 @@ export function createSdkQuery({
       )
       await runStartupPolicyHelperPass(true, false, onPolicyHelperChange)
 
+      setAllHookEventsEnabled(options.includeHookEvents === true)
+      registerHookEventHandler(event => {
+        const sessionId = getHookOwnerContext()?.sessionId ?? getSessionId()
+        hookMessages.push(sdkHookMessage(event, sessionId))
+      })
       releaseHooks = registerSdkHooks(options.hooks)
       releasePersistence = acquireSessionPersistence(
         options.persistSession !== false,
@@ -891,6 +945,7 @@ export function createSdkQuery({
       }
 
       const ownerSessionId = resolvedSession?.id ?? getSessionId()
+      sdkSessionId = ownerSessionId
       setHookOwnerContext({
         sessionId: ownerSessionId,
         promptId: undefined,
@@ -902,6 +957,7 @@ export function createSdkQuery({
       enableConfigs()
       applySafeConfigEnvironmentVariables()
       applyConfigEnvironmentVariables()
+      captureHooksConfigSnapshot()
       if (options.plugins) {
         setInlinePlugins(options.plugins.map(plugin => plugin.path))
       }
@@ -1001,6 +1057,17 @@ export function createSdkQuery({
     return setupPromise
   }
 
+  const ownMessage = (message: SDKMessage): SDKMessage => {
+    if (
+      !sdkSessionId ||
+      !('session_id' in message) ||
+      message.session_id === sdkSessionId
+    ) {
+      return message
+    }
+    return { ...message, session_id: sdkSessionId }
+  }
+
   const run = async function* (): AsyncGenerator<SDKMessage, void> {
     const setup = await initialize()
     const {
@@ -1063,6 +1130,7 @@ export function createSdkQuery({
     }
 
     let terminalErrorResult: SDKResultMessage | undefined
+    let deferredResult: SDKMessage | undefined
     const throwTerminalError = (result: SDKResultMessage): never => {
       const diagnostic =
         result.subtype === 'success'
@@ -1099,7 +1167,7 @@ export function createSdkQuery({
             await setup.fileCheckpointing.makeSnapshot(message.uuid as UUID)
           }
           debug('ask:start')
-          for await (const output of ask({
+          const askIterator = ask({
             commands: setup.commands,
             prompt: promptContent,
             promptUuid: message.uuid,
@@ -1140,17 +1208,32 @@ export function createSdkQuery({
             replayUserMessages: options.replayUserMessages,
             includePartialMessages: options.includePartialMessages,
             agents: parseAgentsFromJson(options.agents ?? {}),
-          })) {
-            debug(`message:${output.type}`)
-            if (
-              output.type === 'result' &&
-              (output.subtype !== 'success' || output.is_error)
-            ) {
-              terminalErrorResult = output
+          })
+          const firstAskOutput = await askIterator.next()
+          if (!firstAskOutput.done) yield ownMessage(firstAskOutput.value)
+          for await (const output of mergeSdkAskWithHooks(
+            askIterator,
+            hookMessages,
+            () => turnAbortController.abort('return'),
+          )) {
+            const ownedOutput = ownMessage(output)
+            debug(`message:${ownedOutput.type}`)
+            if (ownedOutput.type === 'result') {
+              if (ownedOutput.subtype !== 'success' || ownedOutput.is_error) {
+                terminalErrorResult = ownedOutput
+              }
+              deferredResult = ownedOutput
+              continue
             }
-            yield output
+            yield ownedOutput
           }
           debug('ask:done')
+          await finalizePendingAsyncHooks()
+          for (const message of hookMessages.drain()) yield ownMessage(message)
+          if (deferredResult) {
+            yield deferredResult
+            deferredResult = undefined
+          }
         } finally {
           abortController.signal.removeEventListener(
             'abort',
@@ -1175,13 +1258,18 @@ export function createSdkQuery({
       debug(`error:${error instanceof Error ? error.stack : String(error)}`)
       throw error
     } finally {
+      let cleanupError: unknown
       try {
         await cleanup()
       } catch (error) {
         // Cleanup remains retryable through query.return(), but a secondary
         // cleanup failure must not replace the business error from run().
-        if (primaryError === undefined) throw error
+        if (primaryError === undefined) cleanupError = error
       }
+      for (const message of hookMessages.drain()) yield message
+      hookMessages.close()
+      if (deferredResult) yield deferredResult
+      if (cleanupError !== undefined) throw cleanupError
     }
   }
 
@@ -1198,6 +1286,7 @@ export function createSdkQuery({
       } catch {
         // Preserve the original initialize() error object.
       }
+      hookMessages.close()
       throw error
     }
     const owner = environmentOwner!
@@ -1222,6 +1311,7 @@ export function createSdkQuery({
       }
       // markRunning can reject before run() installs its own finally cleanup.
       if (!runStarted) await cleanup()
+      if (finalizeCleanupAfterRun) parentScope?.finalizeCleanup?.()
     }
   }
 
@@ -1232,12 +1322,14 @@ export function createSdkQuery({
   let sessionFlushDone = false
   let abortCleanupDone = false
   let asyncHooksCleanupDone = false
+  let hookEventsCleanupDone = false
   let hooksReleaseDone = false
   let remotePolicySubscriptionCleanupDone = false
   let policyHelperDisposeDone = false
   let parentReleaseDone = false
   let environmentReleaseDone = false
   let persistenceReleaseDone = false
+  let finalizeCleanupAfterRun = false
   let cleanupPromise: Promise<void> | undefined
   const cleanupOwnedSnapshot = async () => {
     cleanupRequested = true
@@ -1328,6 +1420,16 @@ export function createSdkQuery({
         () => finalizePendingAsyncHooks(),
       )
       await attempt(
+        () => hookEventsCleanupDone,
+        () => {
+          hookEventsCleanupDone = true
+        },
+        () => {
+          registerHookEventHandler(null)
+          setAllHookEventsEnabled(false)
+        },
+      )
+      await attempt(
         () => hooksReleaseDone,
         () => {
           hooksReleaseDone = true
@@ -1384,14 +1486,18 @@ export function createSdkQuery({
     })()
     try {
       await pending
-      // Owner identity remains immutable through every retry. Only final
-      // success evicts memoize entries and releases the scope itself.
-      parentScope?.finalizeCleanup?.()
+      // Owner identity remains immutable through every retry. If run() still
+      // has post-cleanup messages to deliver, evict only after that drain ends.
+      if (generatorRunning) finalizeCleanupAfterRun = true
+      else parentScope?.finalizeCleanup?.()
     } catch (error) {
       if (cleanupFailed && cleanupPromise === pending) cleanupPromise = undefined
       // A permanent setup error is not a cleanup-stage failure: all resources
       // are already released, so final eviction must still complete.
-      if (!cleanupFailed) parentScope?.finalizeCleanup?.()
+      if (!cleanupFailed) {
+        if (generatorRunning) finalizeCleanupAfterRun = true
+        else parentScope?.finalizeCleanup?.()
+      }
       throw error
     }
   }
@@ -1409,7 +1515,9 @@ export function createSdkQuery({
     let primaryError: unknown
     try {
       while (true) {
-        const next = await scope.withParent(() => iterator.next())
+        const next = cleanupRequested
+          ? await scope.withParentForCleanup(() => iterator.next())
+          : await scope.withParent(() => iterator.next())
         if (next.done) {
           completed = true
           return

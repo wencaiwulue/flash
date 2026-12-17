@@ -1310,11 +1310,28 @@ async function* queryLoop(
         if (nextStopHookBlockCount > STOP_HOOK_BLOCK_CAP) {
           return { reason: 'stop_hook_cap' }
         }
+        const stopHookAttachments: Message[] = []
+        for await (const attachment of getAttachmentMessages(
+          null,
+          toolUseContext,
+          null,
+          [],
+          [
+            ...messagesForQuery,
+            ...assistantMessages,
+            ...stopHookResult.blockingErrors,
+          ],
+          querySource,
+        )) {
+          yield attachment
+          stopHookAttachments.push(attachment)
+        }
         const next: State = {
           messages: [
             ...messagesForQuery,
             ...assistantMessages,
             ...stopHookResult.blockingErrors,
+            ...stopHookAttachments,
           ],
           toolUseContext,
           autoCompactTracking: tracking,

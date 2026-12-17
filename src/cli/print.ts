@@ -2248,6 +2248,8 @@ function runHeadlessStreaming(
               forwardMessagesToBridge()
 
               if (message.type === 'result') {
+                // Finalize async hook responses before the terminal result barrier.
+                await finalizePendingAsyncHooks()
                 // Flush pending SDK events so they appear before result on the stream.
                 for (const event of drainSdkEvents()) {
                   output.enqueue(event)
