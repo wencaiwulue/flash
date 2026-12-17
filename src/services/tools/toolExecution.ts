@@ -114,6 +114,7 @@ import {
 import {
   McpAuthError,
   McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+  processMCPResult,
 } from '../mcp/client.js'
 import { mcpInfoFromString } from '../mcp/mcpStringUtils.js'
 import { normalizeNameForMCP } from '../mcp/normalization.js'
@@ -1454,11 +1455,13 @@ async function checkPermissionsAndCallTool(
     let toolOutput = result.data
     const hookResults = []
     const toolContextModifier = result.contextModifier
-    const mcpMeta = result.mcpMeta
+    let mcpMeta = result.mcpMeta
+    let updatedMCPToolOutputIsError = false
 
     async function addToolResult(
       toolUseResult: unknown,
       preMappedBlock?: ToolResultBlockParam,
+      isError = false,
     ) {
       // Use the pre-mapped block when available (non-MCP tools where hooks
       // don't modify the output), otherwise map from scratch.
@@ -1469,6 +1472,9 @@ async function checkPermissionsAndCallTool(
             tool.maxResultSizeChars,
           )
         : await processToolResultBlock(tool, toolUseResult, toolUseID)
+      if (isError) {
+        toolResultBlock.is_error = true
+      }
 
       // Build content blocks - tool result first, then optional feedback
       const contentBlocks: ContentBlockParam[] = [toolResultBlock]
@@ -1550,14 +1556,42 @@ async function checkPermissionsAndCallTool(
       if ('updatedMCPToolOutput' in hookResult) {
         if (isMcpTool(tool)) {
           const updatedOutput = hookResult.updatedMCPToolOutput
-          // Hooks return an MCP CallToolResult, while tool execution stores
-          // its normalized content directly.
-          toolOutput =
+          // A replacement owns the whole result; never retain original metadata.
+          updatedMCPToolOutputIsError = false
+          if (
             updatedOutput &&
             typeof updatedOutput === 'object' &&
-            'content' in updatedOutput
-              ? (updatedOutput.content as typeof toolOutput)
-              : updatedOutput
+            ('content' in updatedOutput || 'structuredContent' in updatedOutput)
+          ) {
+            const replacement = updatedOutput as {
+              _meta?: Record<string, unknown>
+              structuredContent?: Record<string, unknown>
+              isError?: boolean
+            }
+            const mcpInfo = mcpInfoFromString(tool.name)
+            const serverName = findMcpServerConnection(
+              tool.name,
+              toolUseContext.options.mcpClients,
+            )?.name
+            toolOutput = (await processMCPResult(
+              replacement,
+              mcpInfo?.toolName ?? tool.name,
+              serverName ?? mcpInfo?.serverName ?? 'mcp',
+            )) as typeof toolOutput
+            mcpMeta =
+              replacement._meta || replacement.structuredContent
+                ? {
+                    ...(replacement._meta && { _meta: replacement._meta }),
+                    ...(replacement.structuredContent && {
+                      structuredContent: replacement.structuredContent,
+                    }),
+                  }
+                : undefined
+            updatedMCPToolOutputIsError = replacement.isError === true
+          } else {
+            toolOutput = updatedOutput
+            mcpMeta = undefined
+          }
         }
       } else if (isMcpTool(tool)) {
         hookResults.push(hookResult)
@@ -1602,7 +1636,7 @@ async function checkPermissionsAndCallTool(
     }
 
     if (isMcpTool(tool)) {
-      await addToolResult(toolOutput)
+      await addToolResult(toolOutput, undefined, updatedMCPToolOutputIsError)
     }
 
     // Show PostToolUse hook timing inline below tool result when > 500ms.

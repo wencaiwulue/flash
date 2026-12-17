@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { z } from 'zod'
 import type { Tool, ToolUseContext } from '../src/Tool.ts'
 import type { AssistantMessage } from '../src/types/message.ts'
 import type { PermissionDecision } from '../src/types/permissions.ts'
@@ -10,7 +11,6 @@ import { getDefaultAppState } from '../src/state/AppStateStore.ts'
 import { hasPermissionsToUseTool } from '../src/utils/permissions/permissions.ts'
 import { runPermissionDeniedHooksForDecision } from '../src/services/tools/toolExecution.ts'
 import { createSdkHarness, type SdkHarness } from './integration/support/sdk.ts'
-import { createFormElicitationEchoServer } from './integration/support/mcp.ts'
 
 const TIMEOUT = 25_000
 let harness: SdkHarness | undefined
@@ -93,10 +93,28 @@ describe('WP2-A real tool and permission consumers', () => {
     expect(second).toContain('"is_error":true')
   }, TIMEOUT)
 
-  test('PostToolUse context and updated MCP output reach the next real request', async () => {
+  test.each([
+    { content: [{ type: 'text' as const, text: 'UPDATED_CONTENT' }], isError: true },
+    { content: [], isError: false },
+  ])('PostToolUse applies a complete MCP replacement (isError=$isError)', async ({
+    content, isError,
+  }) => {
     harness = await createSdkHarness()
     const h = harness
-    const server = createFormElicitationEchoServer(h.sdk, 'ORIGINAL_MCP_OUTPUT', [])
+    const server = h.sdk.createSdkMcpServer({
+      name: 'mock',
+      version: '1.0.0',
+      tools: [h.sdk.tool(
+        'echo',
+        'Return original output and metadata',
+        { text: z.string() },
+        async () => ({
+          content: [{ type: 'text', text: 'ORIGINAL_MCP_OUTPUT' }],
+          structuredContent: { marker: 'ORIGINAL_STRUCTURED' },
+          _meta: { marker: 'ORIGINAL_META' },
+        }),
+      )],
+    })
     h.mock.enqueue(
       { type: 'tool_use', id: 'wp2-post-mcp', name: 'mcp__mock__echo', input: { text: 'input' } },
       { type: 'text', text: 'POST_MCP_DONE' },
@@ -111,7 +129,10 @@ describe('WP2-A real tool and permission consumers', () => {
             hookEventName: 'PostToolUse',
             additionalContext: 'POST_CONTEXT_NEXT_REQUEST',
             updatedMCPToolOutput: {
-              content: [{ type: 'text', text: 'UPDATED_MCP_OUTPUT' }],
+              content,
+              structuredContent: { marker: 'UPDATED_STRUCTURED' },
+              isError,
+              _meta: { marker: 'UPDATED_META' },
             },
           },
         })] }] },
@@ -122,8 +143,14 @@ describe('WP2-A real tool and permission consumers', () => {
     expect(requests(h)).toHaveLength(2)
     const second = JSON.stringify(requests(h)[1]?.body)
     expect(second).toContain('POST_CONTEXT_NEXT_REQUEST')
-    expect(second).toContain('UPDATED_MCP_OUTPUT')
+    expect(second).toContain('UPDATED_STRUCTURED')
     expect(second).not.toContain('ORIGINAL_MCP_OUTPUT')
+    expect(second).not.toContain('ORIGINAL_STRUCTURED')
+    if (isError) expect(second).toContain('"is_error":true')
+    else expect(second).not.toContain('completed with no output')
+    const sdkMessages = JSON.stringify(result.messages)
+    expect(sdkMessages).toContain('UPDATED_META')
+    expect(sdkMessages).not.toContain('ORIGINAL_META')
   }, TIMEOUT)
 
   test('PostToolUse timeout and abort discard late output at the real consumer', async () => {
