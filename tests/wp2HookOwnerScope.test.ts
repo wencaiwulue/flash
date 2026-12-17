@@ -31,6 +31,7 @@ import {
 } from '../src/utils/sdkQueryScope.ts'
 import { HookInputSchema } from '../src/entrypoints/sdk/coreSchemas.ts'
 import { createSdkQuery } from '../src/utils/sdkQuery.ts'
+import { withTimeout } from '../src/utils/sleep.ts'
 
 const sdkHome = mkdtempSync(join(tmpdir(), 'wp2-sdk-owner-'))
 const owners = new Set<object>()
@@ -252,8 +253,8 @@ function sdkOptions() {
     tools: [],
     cwd: sdkHome,
     persistSession: false,
-    settingSources: [],
-    env: {
+    includeHookEvents: true,
+    settingSources: [],    env: {
       ANTHROPIC_API_KEY: 'offline-test-placeholder',
       CLAUDE_CONFIG_DIR: join(sdkHome, '.claude'),
     },
@@ -266,6 +267,35 @@ async function waitForCondition(predicate: () => boolean): Promise<void> {
     if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
     await Bun.sleep(5)
   }
+}
+
+async function drainQuery(
+  query: ReturnType<typeof createSdkQuery>,
+  events: HookExecutionEvent[],
+  terminate?: () => void | Promise<void>,
+): Promise<void> {
+  let next = query.next()
+  await terminate?.()
+  for (let reads = 0; reads < 8; reads++) {
+    const result = await next
+    if (result.done) return
+    const message = result.value
+    if (message.type === 'system' && message.subtype === 'hook_response') {
+      events.push({
+        type: 'response',
+        hookId: message.hook_id,
+        hookName: message.hook_name,
+        hookEvent: message.hook_event,
+        output: message.output,
+        stdout: message.stdout,
+        stderr: message.stderr,
+        ...(message.exit_code === undefined ? {} : { exitCode: message.exit_code }),
+        outcome: message.outcome,
+      })
+    }
+    next = query.next()
+  }
+  throw new Error('Query did not finish within 8 reads')
 }
 
 describe('WP2-A hook owner scope', () => {
@@ -666,6 +696,44 @@ describe('WP2-A hook owner scope', () => {
     )
   })
 
+  test('finalize bounds a never-settling stdout read and still emits cancelled', async () => {
+    const shell = fakeShell()
+    shell.taskOutput.getStdout = () => new Promise<string>(() => {})
+    const events: HookExecutionEvent[] = []
+    const unhandled: unknown[] = []
+    const onUnhandled = (error: unknown) => unhandled.push(error)
+    const intervals = trackHookProgressIntervals()
+    process.on('unhandledRejection', onUnhandled)
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    try {
+      register(shell, 'never-settling-stdout')
+      await expect(
+        withTimeout(
+          finalizePendingAsyncHooks(),
+          250,
+          'finalize waited for never-settling stdout',
+        ),
+      ).resolves.toBeUndefined()
+      expect(shellCounts(shell)).toEqual({ kills: 1, cleanups: 1 })
+      expect(getPendingAsyncHooks()).toEqual([])
+      expect(intervals.active.size).toBe(0)
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: 'response',
+          hookId: 'hook-never-settling-stdout',
+          outcome: 'cancelled',
+          stdout: '',
+        }),
+      ])
+      await Bun.sleep(20)
+      expect(unhandled).toEqual([])
+    } finally {
+      intervals.restore()
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
   test('failed finalize remains retryable and successful peer cleanup is not repeated', async () => {
     const a = owner()
     const flaky = fakeShell({
@@ -781,7 +849,7 @@ describe('WP2-A hook owner scope', () => {
       })
 
       const readsBBeforeExhaustion = shellB.reads
-      expect((await queryA.next()).done).toBe(true)
+      await drainQuery(queryA, events)
       expect(getPendingAsyncHooks(ownerIdA)).toEqual([])
       expect(getPendingAsyncHooks(ownerIdB)).toHaveLength(1)
       expect(shellCounts(shellA.shell)).toEqual({ kills: 1, cleanups: 1 })
@@ -820,6 +888,7 @@ describe('WP2-A hook owner scope', () => {
       expect(getPendingAsyncHooks(ownerIdB)).toEqual([])
       expect(shellCounts(shellB.shell)).toEqual({ kills: 0, cleanups: 1 })
       expect(intervals.active.size).toBe(0)
+      await drainQuery(queryB, events)
 
       shellB.releaseProgress('LATE_PROGRESS_B_NORMAL_EXHAUSTION')
       await Bun.sleep(10)
@@ -893,6 +962,7 @@ describe('WP2-A hook owner scope', () => {
                 inputA = createBaseHookInput()
                 ownerIdA = getQueryScopeCacheKey()
                 registeredA = getPendingAsyncHooks()[0]
+                registerHookEventHandler(event => events.push(event))
               },
             })
           : pendingMessages(
@@ -958,12 +1028,11 @@ describe('WP2-A hook owner scope', () => {
         })
 
         const readsBBeforeTerminal = shellB.reads
-        if (terminal === 'return') await queryA.return(undefined)
-        if (terminal === 'close') await queryA.close('wp2 test close')
-        if (terminal === 'abort') {
-          abortController.abort('wp2 test abort')
-          expect((await queryA.next()).done).toBe(true)
-        }
+        await drainQuery(queryA, events, async () => {
+          if (terminal === 'return') await queryA.return(undefined)
+          if (terminal === 'close') await queryA.close('wp2 test close')
+          if (terminal === 'abort') abortController.abort('wp2 test abort')
+        })
 
         expect(getPendingAsyncHooks(ownerIdA)).toEqual([])
         expect(getPendingAsyncHooks(ownerIdB)).toHaveLength(1)
@@ -999,6 +1068,7 @@ describe('WP2-A hook owner scope', () => {
         expect(getPendingAsyncHooks(ownerIdB)).toEqual([])
         expect(shellCounts(shellB.shell)).toEqual({ kills: 0, cleanups: 1 })
         expect(intervals.active.size).toBe(0)
+        await drainQuery(queryB, events)
 
         shellB.releaseProgress(`LATE_PROGRESS_B_${terminal}`)
         await Bun.sleep(10)
