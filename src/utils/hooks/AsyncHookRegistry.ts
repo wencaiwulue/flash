@@ -45,12 +45,17 @@ function currentOwnerHooks(): Map<string, PendingAsyncHook> {
 }
 
 async function readControlStdout(shellCommand: ShellCommand): Promise<string> {
-  try {
-    await shellCommand.taskOutput.flush()
-    return await readFile(shellCommand.taskOutput.path, 'utf8')
-  } catch {
-    return shellCommand.taskOutput.getStdout()
-  }
+  const stdout = await withFinalizeIoGrace(
+    (async () => {
+      try {
+        await shellCommand.taskOutput.flush()
+        return await readFile(shellCommand.taskOutput.path, 'utf8')
+      } catch {
+        return shellCommand.taskOutput.getStdout()
+      }
+    })(),
+  )
+  return stdout === FINALIZE_IO_TIMEOUT ? '' : stdout
 }
 
 export function registerPendingAsyncHook({
@@ -118,30 +123,36 @@ export function getPendingAsyncHooks(
   )
 }
 
-const FINALIZE_STDOUT_GRACE_MS = 100
-const FINALIZE_STDOUT_TIMEOUT = Symbol('finalize-stdout-timeout')
+const FINALIZE_IO_GRACE_MS = 100
+const FINALIZE_IO_TIMEOUT = Symbol('finalize-io-timeout')
+
+async function withFinalizeIoGrace<T>(
+  operation: Promise<T>,
+): Promise<T | typeof FINALIZE_IO_TIMEOUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<typeof FINALIZE_IO_TIMEOUT>(resolve => {
+        timer = setTimeout(
+          resolve,
+          FINALIZE_IO_GRACE_MS,
+          FINALIZE_IO_TIMEOUT,
+        )
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 async function readFinalizeStdout(
   taskOutput: ShellCommand['taskOutput'],
 ): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    // Killed tasks can leave stdout pending forever. Allow one short final read
-    // so completed output is delivered without letting shutdown hang on it.
-    const stdout = await Promise.race([
-      taskOutput.getStdout(),
-      new Promise<typeof FINALIZE_STDOUT_TIMEOUT>(resolve => {
-        timer = setTimeout(
-          resolve,
-          FINALIZE_STDOUT_GRACE_MS,
-          FINALIZE_STDOUT_TIMEOUT,
-        )
-      }),
-    ])
-    return stdout === FINALIZE_STDOUT_TIMEOUT ? '' : stdout
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
+  // Terminal tasks can leave stdout pending forever. Allow one short final read
+  // so completed output is delivered without letting shutdown hang on it.
+  const stdout = await withFinalizeIoGrace(taskOutput.getStdout())
+  return stdout === FINALIZE_IO_TIMEOUT ? '' : stdout
 }
 
 async function finalizeHook(
@@ -200,7 +211,9 @@ export async function checkForAsyncHookResponses(): Promise<
 
   const settled = await Promise.allSettled(
     hooks.map(async hook => {
-      const stdout = (await hook.shellCommand?.taskOutput.getStdout()) ?? ''
+      const stdout = hook.shellCommand
+        ? await readFinalizeStdout(hook.shellCommand.taskOutput)
+        : ''
       const stderr = hook.shellCommand?.taskOutput.getStderr() ?? ''
       logForDebugging(
         `Hooks: Checking hook ${hook.processId} (${hook.hookName}) - attachmentSent: ${hook.responseAttachmentSent}, stdout length: ${stdout.length}`,
@@ -218,10 +231,9 @@ export async function checkForAsyncHookResponses(): Promise<
 
       if (hook.shellCommand.status === 'killed') {
         logForDebugging(
-          `Hooks: Hook ${hook.processId} is ${hook.shellCommand.status}, removing from registry`,
+          `Hooks: Hook ${hook.processId} is ${hook.shellCommand.status}, finalizing as cancelled`,
         )
-        hook.stopProgressInterval()
-        hook.shellCommand.cleanup()
+        await finalizeHook(hook, 1, 'cancelled')
         return { type: 'remove' as const, processId: hook.processId }
       }
 
@@ -236,11 +248,21 @@ export async function checkForAsyncHookResponses(): Promise<
       }
 
       const controlStdout = await readControlStdout(hook.shellCommand)
-      if (hook.responseAttachmentSent || !controlStdout.trim()) {
+      if (hook.responseAttachmentSent) {
         logForDebugging(
-          `Hooks: Skipping hook ${hook.processId} - already delivered/sent or no stdout`,
+          `Hooks: Skipping hook ${hook.processId} - response already delivered`,
         )
         hook.stopProgressInterval()
+        return { type: 'remove' as const, processId: hook.processId }
+      }
+
+      const execResult = await withFinalizeIoGrace(hook.shellCommand.result)
+      const exitCode = execResult === FINALIZE_IO_TIMEOUT ? 1 : execResult.code
+      if (!controlStdout.trim()) {
+        logForDebugging(
+          `Hooks: Finalizing hook ${hook.processId} with empty stdout`,
+        )
+        await finalizeHook(hook, exitCode, exitCode === 0 ? 'success' : 'error')
         return { type: 'remove' as const, processId: hook.processId }
       }
 
@@ -248,9 +270,6 @@ export async function checkForAsyncHookResponses(): Promise<
       logForDebugging(
         `Hooks: Processing ${lines.length} lines of stdout for ${hook.processId}`,
       )
-
-      const execResult = await hook.shellCommand.result
-      const exitCode = execResult.code
 
       let response: SyncHookJSONOutput = {}
       for (const line of lines) {
@@ -350,11 +369,12 @@ export async function finalizePendingAsyncHooks(): Promise<void> {
   const settled = await Promise.allSettled(
     hooks.map(async hook => {
       if (hook.shellCommand?.status === 'completed') {
-        const result = await hook.shellCommand.result
+        const result = await withFinalizeIoGrace(hook.shellCommand.result)
+        const exitCode = result === FINALIZE_IO_TIMEOUT ? 1 : result.code
         await finalizeHook(
           hook,
-          result.code,
-          result.code === 0 ? 'success' : 'error',
+          exitCode,
+          exitCode === 0 ? 'success' : 'error',
         )
       } else {
         if (hook.shellCommand && hook.shellCommand.status !== 'killed') {

@@ -696,6 +696,142 @@ describe('WP2-A hook owner scope', () => {
     )
   })
 
+  test.each([
+    { name: 'killed', status: 'killed' as const, stdout: '', outcome: 'cancelled', kills: 0 },
+    { name: 'empty completed', status: 'completed' as const, stdout: '', outcome: 'success', kills: 0 },
+    { name: 'timeout', status: 'running' as const, stdout: 'partial', outcome: 'cancelled', kills: 1 },
+    { name: 'normal completed', status: 'completed' as const, stdout: '{"systemMessage":"ASYNC_DONE"}\n', outcome: 'success', kills: 0 },
+  ])('polling $name cleans up once and emits exactly one terminal response', async scenario => {
+    const shell = fakeShell({ status: scenario.status, stdout: scenario.stdout })
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(shell, scenario.name, scenario.name === 'timeout' ? 1 : undefined)
+    if (scenario.name === 'timeout') {
+      getPendingAsyncHooks()[0]!.startTime = Date.now() - 10
+    }
+
+    const responses = await withTimeout(
+      checkForAsyncHookResponses(),
+      500,
+      `${scenario.name} polling did not terminate`,
+    )
+    if (scenario.name === 'normal completed') {
+      expect(responses).toHaveLength(1)
+      expect(responses[0]?.response.systemMessage).toBe('ASYNC_DONE')
+    }
+    expect(shellCounts(shell)).toEqual({ kills: scenario.kills, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toEqual([
+      expect.objectContaining({
+        hookId: `hook-${scenario.name}`,
+        outcome: scenario.outcome,
+      }),
+    ])
+
+    expect(await checkForAsyncHookResponses()).toEqual([])
+    expect(shellCounts(shell).cleanups).toBe(1)
+    expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+  })
+
+  test('polling a completed hook with a pending result still finalizes once', async () => {
+    const shell = fakeShell({ status: 'completed', stdout: 'terminal output' })
+    shell.result = new Promise(() => {})
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(shell, 'poll-completed-pending-result')
+
+    await expect(
+      withTimeout(
+        checkForAsyncHookResponses(),
+        500,
+        'polling waited for a completed result forever',
+      ),
+    ).resolves.toHaveLength(1)
+    expect(shellCounts(shell)).toEqual({ kills: 0, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toEqual([
+      expect.objectContaining({
+        hookId: 'hook-poll-completed-pending-result',
+        outcome: 'error',
+        exitCode: 1,
+      }),
+    ])
+
+    expect(await checkForAsyncHookResponses()).toEqual([])
+    expect(shellCounts(shell).cleanups).toBe(1)
+    expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+  })
+
+  test('completed result and stdout waits are bounded without repeating peer cleanup or responses', async () => {
+    const stuck = fakeShell({ status: 'completed', stdout: 'stuck' })
+    stuck.result = new Promise(() => {})
+    const healthy = fakeShell({ status: 'completed', stdout: 'healthy' })
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(stuck, 'completed-pending-result')
+    register(healthy, 'completed-healthy-peer')
+
+    await expect(
+      withTimeout(
+        finalizePendingAsyncHooks(),
+        500,
+        'completed result wait was not bounded',
+      ),
+    ).resolves.toBeUndefined()
+    expect(shellCounts(stuck)).toEqual({ kills: 0, cleanups: 1 })
+    expect(shellCounts(healthy)).toEqual({ kills: 0, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toHaveLength(2)
+    expect(events.filter(event => event.type === 'response')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          hookId: 'hook-completed-pending-result',
+          outcome: 'error',
+          exitCode: 1,
+        }),
+        expect.objectContaining({
+          hookId: 'hook-completed-healthy-peer',
+          outcome: 'success',
+          exitCode: 0,
+        }),
+      ]),
+    )
+
+    await finalizePendingAsyncHooks()
+    expect(shellCounts(stuck).cleanups).toBe(1)
+    expect(shellCounts(healthy).cleanups).toBe(1)
+    expect(events.filter(event => event.type === 'response')).toHaveLength(2)
+  })
+
+  test('completed result success still bounds a never-settling stdout read', async () => {
+    const shell = fakeShell({ status: 'completed' })
+    shell.taskOutput.getStdout = () => new Promise<string>(() => {})
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(shell, 'completed-pending-stdout')
+
+    await expect(
+      withTimeout(
+        finalizePendingAsyncHooks(),
+        250,
+        'completed stdout wait was not bounded',
+      ),
+    ).resolves.toBeUndefined()
+    expect(shellCounts(shell)).toEqual({ kills: 0, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toEqual([
+      expect.objectContaining({
+        hookId: 'hook-completed-pending-stdout',
+        outcome: 'success',
+        stdout: '',
+      }),
+    ])
+  })
+
   test('finalize bounds a never-settling stdout read and still emits cancelled', async () => {
     const shell = fakeShell()
     shell.taskOutput.getStdout = () => new Promise<string>(() => {})

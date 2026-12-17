@@ -669,6 +669,73 @@ describe('WP2-A execution isolation', () => {
     }
   })
 
+  for (const hookType of ['command', 'http'] as const) {
+    for (const mode of ['schema', 'malformed'] as const) {
+      test(`generator ${hookType} ${mode} diagnostics are fixed, bounded, and secret-free`, async () => {
+        const secret = `GENERATOR_${hookType}_${mode}_SECRET_` + 'x'.repeat(2_000)
+        const previousSecret = process.env.WP2_GENERATOR_SECRET
+        process.env.WP2_GENERATOR_SECRET = secret
+        const server = hookType === 'http'
+          ? Bun.serve({
+              port: 0,
+              fetch: () => new Response(
+                mode === 'schema'
+                  ? JSON.stringify({ continue: 1, secret })
+                  : `{"systemMessage":"${secret}"`,
+                { headers: { 'content-type': 'application/json' } },
+              ),
+            })
+          : undefined
+        const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+        try {
+          release = registerHookCallbacks({
+            UserPromptSubmit: [{ hooks: [hookType === 'command'
+              ? {
+                  type: 'command',
+                  command: mode === 'schema'
+                    ? `cat >/dev/null; printf '{"continue":1,"secret":"%s"}\\n' "$WP2_GENERATOR_SECRET"`
+                    : `cat >/dev/null; printf '{"systemMessage":"%s"\\n' "$WP2_GENERATOR_SECRET"`,
+                }
+              : { type: 'http', url: `http://127.0.0.1:${server!.port}` },
+            ] }],
+          })
+          const results = await toArray(executeUserPromptSubmitHooks(
+            'invalid generator output', 'default', context(),
+          ))
+          const errorResult = results.find(result =>
+            JSON.stringify(result).includes('hook_non_blocking_error'),
+          )
+          expect(errorResult).toBeDefined()
+          const response = hookEvents.find(event => event.type === 'response')
+          expect(response).toMatchObject({
+            outcome: 'error',
+            output: expectedDiagnostic,
+            stdout: '',
+            stderr: expectedDiagnostic,
+          })
+          expect(JSON.stringify(response).length).toBeLessThan(500)
+          expect(errorResult?.message).toMatchObject({
+            attachment: {
+              type: 'hook_non_blocking_error',
+              stdout: '',
+              stderr: expectedDiagnostic,
+            },
+          })
+          const exposed = JSON.stringify({ results, response })
+          expect(exposed).not.toContain(secret)
+          expect(exposed).not.toContain('Hook JSON output validation failed')
+          expect(exposed).not.toContain('Expected schema')
+          expect(exposed).not.toContain('parsing failed')
+        } finally {
+          release?.()
+          server?.stop(true)
+          if (previousSecret === undefined) delete process.env.WP2_GENERATOR_SECRET
+          else process.env.WP2_GENERATOR_SECRET = previousSecret
+        }
+      })
+    }
+  }
+
   test('generator unknown-event diagnostics are fixed, bounded, and secret-free', async () => {
     const unknownEvent = 'UNKNOWN_SECRET_' + 'x'.repeat(2_000)
     const results = await toArray(executeMessageDisplayHooks({

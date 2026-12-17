@@ -660,6 +660,56 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     expect(diagnostics).not.toContain(secret)
   }, TIMEOUT)
 
+  test('generator command diagnostics keep valid output and bound schema or malformed JSON secrets', async () => {
+    const schemaSecret = 'SDK_GENERATOR_SCHEMA_SECRET_' + 's'.repeat(2_000)
+    const malformedSecret = 'SDK_GENERATOR_MALFORMED_SECRET_' + 'm'.repeat(2_000)
+    const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+    harness = await createSdkHarness({
+      projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
+        type: 'command',
+        command: `input=$(cat); if [[ "$input" == *VALID_GENERATOR_CASE* ]]; then printf '%s\\n' '{"systemMessage":"VALID_GENERATOR_OUTPUT"}'; elif [[ "$input" == *SCHEMA_GENERATOR_CASE* ]]; then printf '{"continue":1,"secret":"%s"}\\n' "$WP2_SDK_GENERATOR_SCHEMA_SECRET"; else printf '{"systemMessage":"%s"\\n' "$WP2_SDK_GENERATOR_MALFORMED_SECRET"; fi`,
+      }] }] } },
+    })
+    const h = harness
+    for (const prompt of ['VALID_GENERATOR_CASE', 'SCHEMA_GENERATOR_CASE', 'MALFORMED_GENERATOR_CASE']) {
+      h.mock.enqueue({ type: 'text', text: `MODEL_${prompt}_DONE` })
+      const query = h.track(h.sdk.query({
+        prompt,
+        options: {
+          ...base(h),
+          env: {
+            ...base(h).env,
+            WP2_SDK_GENERATOR_SCHEMA_SECRET: schemaSecret,
+            WP2_SDK_GENERATOR_MALFORMED_SECRET: malformedSecret,
+          },
+        },
+      }))
+      const result = await h.collect(query)
+      expect(result.error).toBeUndefined()
+      const response = result.messages.find(message =>
+        JSON.stringify(message).includes('hook_response') &&
+        JSON.stringify(message).includes('UserPromptSubmit'),
+      )
+      expect(response).toBeDefined()
+      if (prompt === 'VALID_GENERATOR_CASE') {
+        expect(response).toMatchObject({ outcome: 'success' })
+        expect(JSON.stringify(response)).toContain('VALID_GENERATOR_OUTPUT')
+        continue
+      }
+      const secret = prompt === 'SCHEMA_GENERATOR_CASE' ? schemaSecret : malformedSecret
+      expect(response).toMatchObject({
+        outcome: 'error',
+        output: expectedDiagnostic,
+        stdout: '',
+        stderr: expectedDiagnostic,
+      })
+      expect(JSON.stringify(response).length).toBeLessThan(500)
+      expect(JSON.stringify(result.messages)).not.toContain(secret)
+      expect(JSON.stringify(result.messages)).not.toContain('Hook JSON output validation failed')
+      expect(JSON.stringify(result.messages)).not.toContain('Expected schema')
+    }
+  }, TIMEOUT)
+
   test('OutsideREPL command diagnostics keep valid output and bound invalid JSON secrets', async () => {
     const schemaSecret = 'SDK_SCHEMA_SECRET_' + 's'.repeat(2_000)
     const malformedSecret = 'SDK_MALFORMED_SECRET_' + 'm'.repeat(2_000)

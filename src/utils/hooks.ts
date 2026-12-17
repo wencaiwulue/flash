@@ -2629,9 +2629,9 @@ async function* executeHooks({
             hookId,
             hookName,
             hookEvent,
-            output: httpResult.body,
-            stdout: httpResult.body,
-            stderr: `JSON validation failed: ${httpValidationError}`,
+            output: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+            stdout: '',
+            stderr: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
             exitCode: httpResult.statusCode,
             outcome: 'error',
           })
@@ -2641,8 +2641,8 @@ async function* executeHooks({
               hookName,
               toolUseID,
               hookEvent,
-              stderr: `JSON validation failed: ${httpValidationError}`,
-              stdout: httpResult.body,
+              stderr: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+              stdout: '',
               exitCode: httpResult.statusCode ?? 0,
             }),
             outcome: 'non_blocking_error' as const,
@@ -2761,14 +2761,14 @@ async function* executeHooks({
         result.stdout,
       )
 
-      if (validationError) {
+      if (validationError || (!json && result.stdout.trim().startsWith('{'))) {
         emitHookResponse({
           hookId,
           hookName,
           hookEvent,
-          output: result.output,
-          stdout: result.stdout,
-          stderr: `JSON validation failed: ${validationError}`,
+          output: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+          stdout: '',
+          stderr: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
           exitCode: 1,
           outcome: 'error',
         })
@@ -2778,8 +2778,8 @@ async function* executeHooks({
             hookName,
             toolUseID,
             hookEvent,
-            stderr: `JSON validation failed: ${validationError}`,
-            stdout: result.stdout,
+            stderr: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+            stdout: '',
             exitCode: 1,
             command: hookCommand,
             durationMs,

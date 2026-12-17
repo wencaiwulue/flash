@@ -124,6 +124,53 @@ describe('WP2-A dist CLI and print evidence', () => {
     expect(messages[response]?.session_id).toBe((messages[resultIndex] as { session_id?: string }).session_id)
   }, 30_000)
 
+  test('stream-json bounds generator schema and malformed output without exposing secrets', async () => {
+    const schemaSecret = 'PRINT_GENERATOR_SCHEMA_SECRET_' + 's'.repeat(2_000)
+    const malformedSecret = 'PRINT_GENERATOR_MALFORMED_SECRET_' + 'm'.repeat(2_000)
+    const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+    await setup({ hooks: {
+      UserPromptSubmit: [{ hooks: [{
+        type: 'command',
+        command: `input=$(cat); if [[ "$input" == *VALID_PRINT_GENERATOR* ]]; then printf '%s\\n' '{"systemMessage":"VALID_PRINT_GENERATOR_OUTPUT"}'; elif [[ "$input" == *SCHEMA_PRINT_GENERATOR* ]]; then printf '{"continue":1,"secret":"%s"}\\n' "$WP2_PRINT_GENERATOR_SCHEMA_SECRET"; else printf '{"systemMessage":"%s"\\n' "$WP2_PRINT_GENERATOR_MALFORMED_SECRET"; fi`,
+      }] }],
+    } })
+    const h = sandbox!
+    const m = mock!
+    h.env.WP2_PRINT_GENERATOR_SCHEMA_SECRET = schemaSecret
+    h.env.WP2_PRINT_GENERATOR_MALFORMED_SECRET = malformedSecret
+    for (const prompt of ['VALID_PRINT_GENERATOR', 'SCHEMA_PRINT_GENERATOR', 'MALFORMED_PRINT_GENERATOR']) {
+      m.enqueue({ type: 'text', text: `MODEL_${prompt}_DONE` })
+      const result = await createFormLauncher('dist').runPrint([
+        '-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-hook-events',
+      ], h, m.url)
+      expect(result.code).toBe(0)
+      const messages = result.out.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
+        type: string; subtype?: string; hook_event?: string; output?: string
+        stdout?: string; stderr?: string; outcome?: string
+      })
+      const response = messages.find(message =>
+        message.subtype === 'hook_response' && message.hook_event === 'UserPromptSubmit',
+      )
+      expect(response).toBeDefined()
+      if (prompt === 'VALID_PRINT_GENERATOR') {
+        expect(response).toMatchObject({ outcome: 'success' })
+        expect(JSON.stringify(response)).toContain('VALID_PRINT_GENERATOR_OUTPUT')
+        continue
+      }
+      const secret = prompt === 'SCHEMA_PRINT_GENERATOR' ? schemaSecret : malformedSecret
+      expect(response).toMatchObject({
+        outcome: 'error',
+        output: expectedDiagnostic,
+        stdout: '',
+        stderr: expectedDiagnostic,
+      })
+      expect(JSON.stringify(response).length).toBeLessThan(500)
+      expect(result.out).not.toContain(secret)
+      expect(result.out).not.toContain('Hook JSON output validation failed')
+      expect(result.out).not.toContain('Expected schema')
+    }
+  }, 30_000)
+
   test('StopFailure response precedes error result without rewriting API error', async () => {
     await setup({ hooks: {
       StopFailure: [{ matcher: '*', hooks: [{ type: 'command', command: 'cat >/dev/null' }] }],
