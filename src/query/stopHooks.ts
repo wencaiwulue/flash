@@ -57,6 +57,8 @@ import {
   saveCacheSafeParams,
 } from '../utils/forkedAgent.js'
 
+export const STOP_HOOK_BLOCK_CAP = 8
+
 type StopHookResult = {
   blockingErrors: Message[]
   preventContinuation: boolean

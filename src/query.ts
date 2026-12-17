@@ -98,7 +98,7 @@ import { queryCheckpoint } from './utils/queryProfiler.js'
 import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
-import { handleStopHooks } from './query/stopHooks.js'
+import { handleStopHooks, STOP_HOOK_BLOCK_CAP } from './query/stopHooks.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
@@ -211,6 +211,7 @@ type State = {
   maxOutputTokensOverride: number | undefined
   pendingToolUseSummary: Promise<ToolUseSummaryMessage | null> | undefined
   stopHookActive: boolean | undefined
+  stopHookBlockCount: number
   turnCount: number
   // Why the previous iteration continued. Undefined on first iteration.
   // Lets tests assert recovery paths fired without inspecting message contents.
@@ -272,6 +273,7 @@ async function* queryLoop(
     maxOutputTokensOverride: params.maxOutputTokensOverride,
     autoCompactTracking: undefined,
     stopHookActive: undefined,
+    stopHookBlockCount: 0,
     maxOutputTokensRecoveryCount: 0,
     hasAttemptedReactiveCompact: false,
     turnCount: 1,
@@ -318,6 +320,7 @@ async function* queryLoop(
       maxOutputTokensOverride,
       pendingToolUseSummary,
       stopHookActive,
+      stopHookBlockCount,
       turnCount,
     } = state
 
@@ -1121,6 +1124,7 @@ async function* queryLoop(
               maxOutputTokensOverride: undefined,
               pendingToolUseSummary: undefined,
               stopHookActive: undefined,
+              stopHookBlockCount,
               turnCount,
               transition: {
                 reason: 'collapse_drain_retry',
@@ -1173,7 +1177,8 @@ async function* queryLoop(
             hasAttemptedReactiveCompact: true,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
-            stopHookActive: undefined,
+            stopHookActive,
+            stopHookBlockCount,
             turnCount,
             transition: { reason: 'reactive_compact_retry' },
           }
@@ -1190,14 +1195,14 @@ async function* queryLoop(
           throw new Error('Withheld API error is missing its assistant message')
         }
         yield lastMessage
-        void executeStopFailureHooks(lastMessage, toolUseContext)
+        await executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: isWithheldMedia ? 'image_error' : 'prompt_too_long' }
       } else if (feature('CONTEXT_COLLAPSE') && isWithheld413) {
         // reactiveCompact compiled out but contextCollapse withheld and
         // couldn't recover (staged queue empty/stale). Surface. Same
         // early-return rationale — don't fall through to stop hooks.
         yield lastMessage
-        void executeStopFailureHooks(lastMessage, toolUseContext)
+        await executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'prompt_too_long' }
       }
 
@@ -1232,6 +1237,7 @@ async function* queryLoop(
             maxOutputTokensOverride: ESCALATED_MAX_TOKENS,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
+            stopHookBlockCount,
             turnCount,
             transition: { reason: 'max_output_tokens_escalate' },
           }
@@ -1259,7 +1265,8 @@ async function* queryLoop(
             hasAttemptedReactiveCompact,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
-            stopHookActive: undefined,
+            stopHookActive,
+            stopHookBlockCount,
             turnCount,
             transition: {
               reason: 'max_output_tokens_recovery',
@@ -1279,7 +1286,7 @@ async function* queryLoop(
       // real response — hooks evaluating it create a death spiral:
       // error → hook blocking → retry → error → …
       if (lastMessage?.isApiErrorMessage) {
-        void executeStopFailureHooks(lastMessage, toolUseContext)
+        await executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'completed' }
       }
 
@@ -1299,6 +1306,10 @@ async function* queryLoop(
       }
 
       if (stopHookResult.blockingErrors.length > 0) {
+        const nextStopHookBlockCount = stopHookBlockCount + 1
+        if (nextStopHookBlockCount > STOP_HOOK_BLOCK_CAP) {
+          return { reason: 'stop_hook_cap' }
+        }
         const next: State = {
           messages: [
             ...messagesForQuery,
@@ -1317,6 +1328,7 @@ async function* queryLoop(
           maxOutputTokensOverride: undefined,
           pendingToolUseSummary: undefined,
           stopHookActive: true,
+          stopHookBlockCount: nextStopHookBlockCount,
           turnCount,
           transition: { reason: 'stop_hook_blocking' },
         }
@@ -1353,6 +1365,7 @@ async function* queryLoop(
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
+            stopHookBlockCount,
             turnCount,
             transition: { reason: 'token_budget_continuation' },
           }
@@ -1835,6 +1848,7 @@ async function* queryLoop(
       pendingToolUseSummary: nextPendingToolUseSummary,
       maxOutputTokensOverride: undefined,
       stopHookActive,
+      stopHookBlockCount: 0,
       transition: { reason: 'next_turn' },
     }
     state = next

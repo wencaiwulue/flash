@@ -4153,20 +4153,13 @@ export async function executeStopFailureHooks(
   lastMessage: AssistantMessage,
   toolUseContext?: ToolUseContext,
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
-): Promise<void> {
+): Promise<HookOutsideReplResult[]> {
   const appState = toolUseContext?.getAppState()
-  // executeHooksOutsideREPL hardcodes main sessionId (:2738). Agent frontmatter
-  // hooks (registerFrontmatterHooks) key by agentId; gating with agentId here
-  // would pass the gate but fail execution. Align gate with execution.
   const sessionId = getSessionId()
-  if (!hasHookForEvent('StopFailure', appState, sessionId)) return
+  if (!hasHookForEvent('StopFailure', appState, sessionId)) return []
 
   const lastAssistantText =
     extractTextContent(lastMessage.message.content, '\n').trim() || undefined
-
-  // Some createAssistantAPIErrorMessage call sites omit `error` (e.g.
-  // image-size at errors.ts:431). Default to 'unknown' so matcher filtering
-  // at getMatchingHooks:1525 always applies.
   const error = lastMessage.error ?? 'unknown'
   const hookInput: StopFailureHookInput = {
     ...createBaseHookInput(undefined, undefined, toolUseContext),
@@ -4175,12 +4168,12 @@ export async function executeStopFailureHooks(
     error_details: lastMessage.errorDetails,
     last_assistant_message: lastAssistantText,
   }
-
-  await executeHooksOutsideREPL({
+  return executeHooksOutsideREPL({
     getAppState: toolUseContext?.getAppState,
     hookInput,
     timeoutMs,
     matchQuery: error,
+    signal: toolUseContext?.abortController.signal,
   })
 }
 

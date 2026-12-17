@@ -22,8 +22,13 @@ export function createResponseGate(): ResponseGate {
 type Gated = { gate?: ResponseGate }
 
 export type ScriptedResponse =
-  | ({ type: 'text'; text: string } & Gated)
+  | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens' } & Gated)
   | ({ type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } & Gated)
+  | ({ type: 'tool_batch'; calls: Array<{
+      id: string
+      name: string
+      input: Record<string, unknown>
+    }> } & Gated)
   | ({ type: 'error'; status: number; body: Record<string, unknown> } & Gated)
 
 export interface RecordedRequest {
@@ -118,13 +123,23 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
     const id = `msg_mock_${++idCounter}`
     const content: ContentBlock[] = scripted.type === 'tool_use'
       ? [{ type: 'tool_use', id: scripted.id, name: scripted.name, input: scripted.input }]
-      : [{ type: 'text', text: scripted.text }]
+      : scripted.type === 'tool_batch'
+        ? scripted.calls.map(call => ({
+            type: 'tool_use' as const,
+            id: call.id,
+            name: call.name,
+            input: call.input,
+          }))
+        : [{ type: 'text', text: scripted.text }]
     const usage = { input_tokens: 10, output_tokens: 10 }
 
     if (!request?.stream) {
       return Response.json({
         id, type: 'message', role: 'assistant', model, content,
-        stop_reason: 'end_turn', stop_sequence: null, usage,
+        stop_reason: scripted.type === 'text'
+          ? scripted.stopReason ?? 'end_turn'
+          : 'end_turn',
+        stop_sequence: null, usage,
       })
     }
 
@@ -143,7 +158,12 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
     })
     chunks.push(sse('message_delta', {
       type: 'message_delta',
-      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      delta: {
+        stop_reason: scripted.type === 'text'
+          ? scripted.stopReason ?? 'end_turn'
+          : 'end_turn',
+        stop_sequence: null,
+      },
       usage: { output_tokens: usage.output_tokens },
     }))
     chunks.push(sse('message_stop', { type: 'message_stop' }))

@@ -1192,9 +1192,14 @@ async function getMessagesForPromptSlashCommand(
     context.abortController.signal,
   )) {
     if (r.blockingError) expansionBlocking = r.blockingError.blockingError
+    if (r.preventContinuation) {
+      expansionBlocking = r.stopReason || 'UserPromptExpansion hook stopped continuation'
+    }
     if (r.additionalContexts) expansionContexts.push(...r.additionalContexts)
-    if (r.suppressOriginalPrompt !== undefined)
+    if (r.plainTextOutput) expansionContexts.push(r.plainTextOutput)
+    if (r.suppressOriginalPrompt !== undefined) {
       suppressOriginalPrompt = r.suppressOriginalPrompt
+    }
   }
   if (expansionBlocking) {
     return {
@@ -1214,6 +1219,19 @@ async function getMessagesForPromptSlashCommand(
   const expandedResult: ContentBlockParam[] = suppressOriginalPrompt
     ? expansionContext
     : [...result, ...expansionContext]
+  const hasExpandedContent = expandedResult.some(block =>
+    block.type !== 'text' || block.text.trim().length > 0,
+  )
+  if (!hasExpandedContent) {
+    return {
+      messages: [createUserMessage({
+        content: 'UserPromptExpansion produced no prompt content',
+        isMeta: true,
+      })],
+      shouldQuery: false,
+      command,
+    }
+  }
 
   // Register skill hooks if defined. Under ["hooks"]-only (skills not locked),
   // user skills still load and reach this point — block hook REGISTRATION here
