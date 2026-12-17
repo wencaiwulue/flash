@@ -669,6 +669,58 @@ describe('WP2-A execution isolation', () => {
     }
   })
 
+  for (const mode of ['schema', 'malformed'] as const) {
+    test(`OutsideREPL HTTP ${mode} diagnostics are fixed, bounded, and secret-free`, async () => {
+      const secret = `OUTSIDE_HTTP_${mode}_SECRET_` + 'x'.repeat(2_000)
+      const server = Bun.serve({
+        port: 0,
+        fetch: () => new Response(
+          mode === 'schema'
+            ? JSON.stringify({ continue: 1, secret })
+            : `{"systemMessage":"${secret}"`,
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      })
+      const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+      try {
+        release = registerHookCallbacks({
+          UserPromptSubmit: [{ hooks: [{
+            type: 'http', url: `http://127.0.0.1:${server.port}`,
+          }] }],
+        })
+        const results = await executeHooksOutsideREPL({
+          hookInput: {
+            session_id: 's', transcript_path: '/tmp/s.jsonl', cwd: '/tmp',
+            hook_event_name: 'UserPromptSubmit', prompt: 'p',
+          },
+          timeoutMs: 1_000,
+          toolUseContext: context(),
+        })
+        expect(results).toEqual([{
+          command: `http://127.0.0.1:${server.port}`,
+          succeeded: false,
+          output: expectedDiagnostic,
+          blocked: false,
+        }])
+        const response = hookEvents.find(event => event.type === 'response')
+        expect(response).toMatchObject({
+          outcome: 'error',
+          output: expectedDiagnostic,
+          stdout: '',
+          stderr: expectedDiagnostic,
+        })
+        const exposed = JSON.stringify({ results, response })
+        expect(exposed.length).toBeLessThan(1_000)
+        expect(exposed).not.toContain(secret)
+        expect(exposed).not.toContain('Hook JSON output validation failed')
+        expect(exposed).not.toContain('Expected schema')
+        expect(exposed).not.toContain('parsing failed')
+      } finally {
+        server.stop(true)
+      }
+    })
+  }
+
   for (const hookType of ['command', 'http'] as const) {
     for (const mode of ['schema', 'malformed'] as const) {
       test(`generator ${hookType} ${mode} diagnostics are fixed, bounded, and secret-free`, async () => {

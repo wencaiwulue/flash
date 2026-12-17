@@ -734,6 +734,50 @@ describe('WP2-A hook owner scope', () => {
     expect(events.filter(event => event.type === 'response')).toHaveLength(1)
   })
 
+  test.each([
+    { name: 'killed', status: 'killed' as const, stdout: '', outcome: 'cancelled', kills: 0 },
+    { name: 'empty', status: 'completed' as const, stdout: '', outcome: 'success', kills: 0 },
+    { name: 'timeout', status: 'running' as const, stdout: 'partial', outcome: 'cancelled', kills: 1 },
+    { name: 'completed', status: 'completed' as const, stdout: '{"systemMessage":"CONCURRENT_ASYNC_DONE"}\n', outcome: 'success', kills: 0 },
+  ])('overlapping poll and finalize share the $name terminal cleanup and response', async scenario => {
+    const shell = fakeShell({ status: scenario.status, stdout: scenario.stdout })
+    const events: HookExecutionEvent[] = []
+    setAllHookEventsEnabled(true)
+    registerHookEventHandler(event => events.push(event))
+    register(shell, `concurrent-${scenario.name}`, scenario.name === 'timeout' ? 1 : undefined)
+    if (scenario.name === 'timeout') {
+      getPendingAsyncHooks()[0]!.startTime = Date.now() - 10
+    }
+
+    const [responses] = await withTimeout(
+      Promise.all([
+        checkForAsyncHookResponses(),
+        finalizePendingAsyncHooks(),
+      ]),
+      500,
+      `${scenario.name} overlapping finalization did not terminate`,
+    )
+    if (scenario.name === 'completed') {
+      expect(responses).toHaveLength(1)
+      expect(responses[0]?.response.systemMessage).toBe('CONCURRENT_ASYNC_DONE')
+    } else {
+      expect(responses).toEqual([])
+    }
+    expect(shellCounts(shell)).toEqual({ kills: scenario.kills, cleanups: 1 })
+    expect(getPendingAsyncHooks()).toEqual([])
+    expect(events.filter(event => event.type === 'response')).toEqual([
+      expect.objectContaining({
+        hookId: `hook-concurrent-${scenario.name}`,
+        outcome: scenario.outcome,
+      }),
+    ])
+
+    await finalizePendingAsyncHooks()
+    expect(await checkForAsyncHookResponses()).toEqual([])
+    expect(shellCounts(shell).cleanups).toBe(1)
+    expect(events.filter(event => event.type === 'response')).toHaveLength(1)
+  })
+
   test('polling a completed hook with a pending result still finalizes once', async () => {
     const shell = fakeShell({ status: 'completed', stdout: 'terminal output' })
     shell.result = new Promise(() => {})

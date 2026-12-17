@@ -171,6 +171,65 @@ describe('WP2-A dist CLI and print evidence', () => {
     }
   }, 30_000)
 
+  test('stream-json bounds OutsideREPL HTTP schema and malformed output secrets', async () => {
+    const schemaSecret = 'PRINT_HTTP_SCHEMA_SECRET_' + 's'.repeat(2_000)
+    const malformedSecret = 'PRINT_HTTP_MALFORMED_SECRET_' + 'm'.repeat(2_000)
+    const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+    const server = Bun.serve({
+      port: 0,
+      fetch: async request => {
+        const input = await request.text()
+        return new Response(
+          input.includes('SCHEMA_PRINT_HTTP')
+            ? JSON.stringify({ continue: 1, secret: schemaSecret })
+            : `{"systemMessage":"${malformedSecret}"`,
+          { headers: { 'content-type': 'application/json' } },
+        )
+      },
+    })
+    try {
+      await setup({ hooks: {
+        StopFailure: [{ hooks: [{
+          type: 'http', url: `http://127.0.0.1:${server.port}`,
+        }] }],
+      } })
+      const h = sandbox!
+      const m = mock!
+      for (const prompt of ['SCHEMA_PRINT_HTTP', 'MALFORMED_PRINT_HTTP']) {
+        m.enqueue({
+          type: 'error', status: 400,
+          body: { type: 'error', error: { type: 'invalid_request_error', message: `ORIGINAL_${prompt}` } },
+        })
+        const result = await createFormLauncher('dist').runPrint([
+          '-p', prompt, '--output-format', 'stream-json', '--verbose', '--include-hook-events',
+        ], h, m.url)
+        expect(result.code).not.toBe(0)
+        const messages = result.out.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
+          type: string; subtype?: string; hook_event?: string; output?: string
+          stdout?: string; stderr?: string; outcome?: string
+        })
+        const response = messages.find(message =>
+          message.subtype === 'hook_response' && message.hook_event === 'StopFailure',
+        )
+        expect(response).toMatchObject({
+          outcome: 'error',
+          output: expectedDiagnostic,
+          stdout: '',
+          stderr: expectedDiagnostic,
+        })
+        expect(JSON.stringify(response).length).toBeLessThan(500)
+        expect(result.out).not.toContain(
+          prompt === 'SCHEMA_PRINT_HTTP' ? schemaSecret : malformedSecret,
+        )
+        expect(result.out).not.toContain('Hook JSON output validation failed')
+        expect(result.out).not.toContain('Expected schema')
+        expect(JSON.stringify(messages.at(-1))).toContain(`ORIGINAL_${prompt}`)
+      }
+    } finally {
+      server.stop(true)
+    }
+  }, 30_000)
+
   test('StopFailure response precedes error result without rewriting API error', async () => {
     await setup({ hooks: {
       StopFailure: [{ matcher: '*', hooks: [{ type: 'command', command: 'cat >/dev/null' }] }],

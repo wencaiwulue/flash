@@ -3624,6 +3624,8 @@ export async function executeHooksOutsideREPL({
       // execHttpHook handles its own timeout internally via hook.timeout or
       // DEFAULT_HTTP_HOOK_TIMEOUT_MS, so we pass signal directly.
       if (hook.type === 'http') {
+        const httpHookId = randomUUID()
+        emitHookStarted(httpHookId, hookName, hookEvent)
         try {
           const httpResult = await execHttpHook(
             hook,
@@ -3634,6 +3636,11 @@ export async function executeHooksOutsideREPL({
 
           if (httpResult.aborted) {
             logForDebugging(`${hookName} [${hook.url}] cancelled`)
+            emitHookResponse({
+              hookId: httpHookId, hookName, hookEvent,
+              output: 'Hook cancelled', stdout: '', stderr: '',
+              outcome: 'cancelled',
+            })
             return {
               command: hook.url,
               succeeded: false,
@@ -3649,6 +3656,12 @@ export async function executeHooksOutsideREPL({
             logForDebugging(`${hookName} [${hook.url}] failed: ${errMsg}`, {
               level: 'error',
             })
+            emitHookResponse({
+              hookId: httpHookId, hookName, hookEvent,
+              output: errMsg, stdout: '', stderr: errMsg,
+              exitCode: httpResult.statusCode,
+              outcome: 'error',
+            })
             return {
               command: hook.url,
               succeeded: false,
@@ -3661,7 +3674,23 @@ export async function executeHooksOutsideREPL({
           const { json: httpJson, validationError: httpValidationError } =
             parseHttpHookOutput(httpResult.body)
           if (httpValidationError) {
-            throw new Error(httpValidationError)
+            logForDebugging(
+              `${hookName} [${hook.url}] invalid output: ${httpValidationError}`,
+              { level: 'error' },
+            )
+            emitHookResponse({
+              hookId: httpHookId, hookName, hookEvent,
+              output: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+              stdout: '', stderr: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+              exitCode: httpResult.statusCode,
+              outcome: 'error',
+            })
+            return {
+              command: hook.url,
+              succeeded: false,
+              output: INVALID_HOOK_OUTPUT_DIAGNOSTIC,
+              blocked: false,
+            }
           }
           if (httpJson && !isAsyncHookJSONOutput(httpJson)) {
             logForDebugging(
@@ -3689,6 +3718,12 @@ export async function executeHooksOutsideREPL({
                 : ''
               : httpResult.body
 
+          emitHookResponse({
+            hookId: httpHookId, hookName, hookEvent,
+            output, stdout: httpResult.body, stderr: '',
+            exitCode: httpResult.statusCode,
+            outcome: 'success',
+          })
           return {
             command: hook.url,
             succeeded: true,
@@ -3702,6 +3737,11 @@ export async function executeHooksOutsideREPL({
             `${hookName} [${hook.url}] failed to run: ${errorMessage}`,
             { level: 'error' },
           )
+          emitHookResponse({
+            hookId: httpHookId, hookName, hookEvent,
+            output: errorMessage, stdout: '', stderr: errorMessage,
+            outcome: 'error',
+          })
           return {
             command: hook.url,
             succeeded: false,

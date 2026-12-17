@@ -755,6 +755,60 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     }
   }, TIMEOUT)
 
+  test('OutsideREPL HTTP diagnostics bound schema and malformed JSON secrets', async () => {
+    const schemaSecret = 'SDK_HTTP_SCHEMA_SECRET_' + 's'.repeat(2_000)
+    const malformedSecret = 'SDK_HTTP_MALFORMED_SECRET_' + 'm'.repeat(2_000)
+    const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+    const server = Bun.serve({
+      port: 0,
+      fetch: async request => {
+        const input = await request.text()
+        return new Response(
+          input.includes('SCHEMA_HTTP_OUTSIDE')
+            ? JSON.stringify({ continue: 1, secret: schemaSecret })
+            : `{"systemMessage":"${malformedSecret}"`,
+          { headers: { 'content-type': 'application/json' } },
+        )
+      },
+    })
+    try {
+      harness = await createSdkHarness({
+        projectSettings: { hooks: { StopFailure: [{ hooks: [{
+          type: 'http', url: `http://127.0.0.1:${server.port}`,
+        }] }] } },
+      })
+      const h = harness
+      for (const prompt of ['SCHEMA_HTTP_OUTSIDE', 'MALFORMED_HTTP_OUTSIDE']) {
+        h.mock.enqueue({
+          type: 'error', status: 400,
+          body: { type: 'error', error: { type: 'invalid_request_error', message: `ORIGINAL_${prompt}` } },
+        })
+        const query = h.track(h.sdk.query({ prompt, options: base(h) }))
+        const result = await h.collect(query)
+        expect(result.error).toBeInstanceOf(Error)
+        expect((result.error as Error).message).toContain(`ORIGINAL_${prompt}`)
+        const response = result.messages.find(message =>
+          JSON.stringify(message).includes('hook_response') &&
+          JSON.stringify(message).includes('StopFailure'),
+        )
+        expect(response).toMatchObject({
+          outcome: 'error',
+          output: expectedDiagnostic,
+          stdout: '',
+          stderr: expectedDiagnostic,
+        })
+        expect(JSON.stringify(response).length).toBeLessThan(500)
+        expect(JSON.stringify(result.messages)).not.toContain(
+          prompt === 'SCHEMA_HTTP_OUTSIDE' ? schemaSecret : malformedSecret,
+        )
+        expect(JSON.stringify(result.messages)).not.toContain('Hook JSON output validation failed')
+        expect(JSON.stringify(result.messages)).not.toContain('Expected schema')
+      }
+    } finally {
+      server.stop(true)
+    }
+  }, TIMEOUT)
+
   test('async StopFailure emits one registry terminal response before the error result', async () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { StopFailure: [{ hooks: [{

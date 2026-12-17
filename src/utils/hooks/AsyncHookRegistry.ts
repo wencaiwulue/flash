@@ -22,6 +22,7 @@ export type PendingAsyncHook = {
   timeout: number
   command: string
   responseAttachmentSent: boolean
+  finalization?: Promise<void>
   shellCommand?: ShellCommand
   stopProgressInterval: () => void
 }
@@ -155,26 +156,37 @@ async function readFinalizeStdout(
   return stdout === FINALIZE_IO_TIMEOUT ? '' : stdout
 }
 
-async function finalizeHook(
+function finalizeHook(
   hook: PendingAsyncHook,
   exitCode: number,
   outcome: 'success' | 'error' | 'cancelled',
 ): Promise<void> {
-  hook.stopProgressInterval()
-  const taskOutput = hook.shellCommand?.taskOutput
-  const stdout = taskOutput ? await readFinalizeStdout(taskOutput) : ''
-  const stderr = taskOutput?.getStderr() ?? ''
-  hook.shellCommand?.cleanup()
-  emitHookResponse({
-    hookId: hook.hookId,
-    hookName: hook.hookName,
-    hookEvent: hook.hookEvent,
-    output: stdout + stderr,
-    stdout,
-    stderr,
-    exitCode,
-    outcome,
+  if (hook.finalization) return hook.finalization
+
+  const finalization = (async () => {
+    hook.stopProgressInterval()
+    const taskOutput = hook.shellCommand?.taskOutput
+    const stdout = taskOutput ? await readFinalizeStdout(taskOutput) : ''
+    const stderr = taskOutput?.getStderr() ?? ''
+    hook.shellCommand?.cleanup()
+    emitHookResponse({
+      hookId: hook.hookId,
+      hookName: hook.hookName,
+      hookEvent: hook.hookEvent,
+      output: stdout + stderr,
+      stdout,
+      stderr,
+      exitCode,
+      outcome,
+    })
+  })()
+  hook.finalization = finalization
+  void finalization.catch(() => {
+    if (hook.finalization === finalization) {
+      hook.finalization = undefined
+    }
   })
+  return finalization
 }
 
 export async function checkForAsyncHookResponses(): Promise<
