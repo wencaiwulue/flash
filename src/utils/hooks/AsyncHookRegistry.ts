@@ -118,6 +118,32 @@ export function getPendingAsyncHooks(
   )
 }
 
+const FINALIZE_STDOUT_GRACE_MS = 100
+const FINALIZE_STDOUT_TIMEOUT = Symbol('finalize-stdout-timeout')
+
+async function readFinalizeStdout(
+  taskOutput: ShellCommand['taskOutput'],
+): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    // Killed tasks can leave stdout pending forever. Allow one short final read
+    // so completed output is delivered without letting shutdown hang on it.
+    const stdout = await Promise.race([
+      taskOutput.getStdout(),
+      new Promise<typeof FINALIZE_STDOUT_TIMEOUT>(resolve => {
+        timer = setTimeout(
+          resolve,
+          FINALIZE_STDOUT_GRACE_MS,
+          FINALIZE_STDOUT_TIMEOUT,
+        )
+      }),
+    ])
+    return stdout === FINALIZE_STDOUT_TIMEOUT ? '' : stdout
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 async function finalizeHook(
   hook: PendingAsyncHook,
   exitCode: number,
@@ -125,7 +151,7 @@ async function finalizeHook(
 ): Promise<void> {
   hook.stopProgressInterval()
   const taskOutput = hook.shellCommand?.taskOutput
-  const stdout = taskOutput ? await taskOutput.getStdout() : ''
+  const stdout = taskOutput ? await readFinalizeStdout(taskOutput) : ''
   const stderr = taskOutput?.getStderr() ?? ''
   hook.shellCommand?.cleanup()
   emitHookResponse({
