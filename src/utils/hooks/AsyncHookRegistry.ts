@@ -1,3 +1,4 @@
+import { readFile } from 'fs/promises'
 import type {
   AsyncHookJSONOutput,
   HookEvent,
@@ -41,6 +42,15 @@ function hooksForOwner(
 
 function currentOwnerHooks(): Map<string, PendingAsyncHook> {
   return hooksForOwner(getQueryScopeCacheKey())
+}
+
+async function readControlStdout(shellCommand: ShellCommand): Promise<string> {
+  try {
+    await shellCommand.taskOutput.flush()
+    return await readFile(shellCommand.taskOutput.path, 'utf8')
+  } catch {
+    return shellCommand.taskOutput.getStdout()
+  }
 }
 
 export function registerPendingAsyncHook({
@@ -199,7 +209,8 @@ export async function checkForAsyncHookResponses(): Promise<
         return { type: 'skip' as const }
       }
 
-      if (hook.responseAttachmentSent || !stdout.trim()) {
+      const controlStdout = await readControlStdout(hook.shellCommand)
+      if (hook.responseAttachmentSent || !controlStdout.trim()) {
         logForDebugging(
           `Hooks: Skipping hook ${hook.processId} - already delivered/sent or no stdout`,
         )
@@ -207,7 +218,7 @@ export async function checkForAsyncHookResponses(): Promise<
         return { type: 'remove' as const, processId: hook.processId }
       }
 
-      const lines = stdout.split('\n')
+      const lines = controlStdout.split('\n')
       logForDebugging(
         `Hooks: Processing ${lines.length} lines of stdout for ${hook.processId}`,
       )

@@ -8,7 +8,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import treeKill from 'tree-kill'
 import { canonicalizeModelForMatch } from './model/model.js'
 import { pathExists } from './file.js'
-import { readFileRange } from './fsOperations.js'
+import { tailFile } from './fsOperations.js'
 import { getMaxOutputLength } from './shell/outputLimits.js'
 import { wrapSpawn } from './ShellCommand.js'
 import { TaskOutput } from './task/TaskOutput.js'
@@ -272,14 +272,10 @@ function executeInBackground({
   shellCommand.taskOutput.getStdout = async () => {
     try {
       await shellCommand.taskOutput.flush()
-      const result = await readFileRange(
+      const result = await tailFile(
         shellCommand.taskOutput.path,
-        0,
         getMaxOutputLength(),
       )
-      if (process.env.SDK_DEBUG) {
-        console.error('WP2_SPILLED_STDOUT', JSON.stringify(result?.content))
-      }
       return result?.content ?? readSpilledStdout()
     } catch {
       return readSpilledStdout()
@@ -449,6 +445,9 @@ function validateHookJson(
     validationError: `Hook JSON output validation failed:\n${errors}\n\nThe hook's output was: ${jsonStringify(parsed, null, 2)}`,
   }
 }
+
+const INVALID_HOOK_OUTPUT_DIAGNOSTIC =
+  'Invalid hook output: expected JSON matching the hook output schema'
 
 function parseHookOutput(stdout: string): {
   json?: HookJSONOutput
@@ -3736,6 +3735,15 @@ export async function executeHooksOutsideREPL({
         // Clear timeout if hook completes
         cleanup?.()
 
+        if (result.backgrounded) {
+          return {
+            command: hook.command,
+            succeeded: true,
+            output: result.output,
+            blocked: false,
+          }
+        }
+
         if (result.aborted) {
           emitHookResponse({
             hookId: commandHookId,
@@ -3763,8 +3771,12 @@ export async function executeHooksOutsideREPL({
         // Parse JSON for any messages to print out.
         const { json, validationError } = parseHookOutput(result.stdout)
         if (validationError) {
-          // Validation error is logged via logForDebugging and returned in output
-          throw new Error(validationError)
+          // The detailed validation error remains in the debug log; hook events
+          // expose only a fixed diagnostic so arbitrary output cannot leak secrets.
+          throw new Error(INVALID_HOOK_OUTPUT_DIAGNOSTIC)
+        }
+        if (!json && result.stdout.trim().startsWith('{')) {
+          throw new Error(INVALID_HOOK_OUTPUT_DIAGNOSTIC)
         }
         if (json && !isAsyncHookJSONOutput(json)) {
           logForDebugging(

@@ -189,6 +189,49 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     expect(messages.at(-1)?.type).toBe('result')
   }, TIMEOUT)
 
+  test('spilled stdout preserves terminal JSON beyond the display boundary', async () => {
+    harness = await createSdkHarness({
+      projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
+        type: 'command',
+        command: `cat >/dev/null; printf '{"async":true,"asyncTimeout":15000}\\n'; printf 'LARGE_PROGRESS_%040000d\\n' 0; printf '{"systemMessage":"LARGE_PROGRESS_ASYNC_DONE"}\\n'; printf done > large-progress-done`,
+      }] }] } },
+    })
+    const h = harness
+    h.mock.enqueue(
+      { type: 'text', text: 'LARGE_PROGRESS_FIRST_MODEL' },
+      { type: 'text', text: 'LARGE_PROGRESS_FINAL_MODEL' },
+    )
+    let stopCalls = 0
+    const query = h.track(h.sdk.query({
+      prompt: 'large async progress',
+      options: {
+        ...base(h),
+        hooks: { Stop: [{ hooks: [async () => {
+          stopCalls++
+          if (stopCalls === 1) {
+            await waitFile(join(h.sandbox.project, 'large-progress-done'))
+            await Bun.sleep(50)
+            return { decision: 'block', reason: 'DELIVER_LARGE_PROGRESS_ASYNC' }
+          }
+          return {}
+        }] }] },
+      },
+    }))
+    const result = await h.collect(query)
+    expect(result.error).toBeUndefined()
+    expect(stopCalls).toBe(2)
+    const terminalResponse = result.messages.find(message =>
+      JSON.stringify(message).includes('hook_response') &&
+      JSON.stringify(message).includes('LARGE_PROGRESS_ASYNC_DONE'),
+    )
+    expect(terminalResponse).toBeDefined()
+    expect((terminalResponse as { stdout: string }).stdout.length).toBeLessThanOrEqual(30_000)
+    const requests = h.mock.requests.filter(request => request.path === '/v1/messages')
+    expect(requests).toHaveLength(2)
+    expect(JSON.stringify(requests[1]?.body)).toContain('LARGE_PROGRESS_ASYNC_DONE')
+    expect(JSON.stringify(result.messages.at(-1))).toContain('result')
+  }, TIMEOUT)
+
   test('two active owners do not exchange payloads or hook messages', async () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
@@ -578,6 +621,140 @@ describe('WP2-A dist SDK observations and terminal states', () => {
       await a.close('wp2-final-A').catch(() => {})
       await b.close('wp2-final-B').catch(() => {})
     }
+  }, TIMEOUT)
+
+  test('SDK_DEBUG does not write spilled async secrets to host stderr without hook events', async () => {
+    const secret = 'SDK_HOST_STDERR_SECRET_' + 't'.repeat(2_000)
+    harness = await createSdkHarness({
+      projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
+        type: 'command',
+        command: `cat >/dev/null; printf '{"async":true,"asyncTimeout":15000}\\n'; printf '%s\\n' "$WP2_TEST_SECRET"; printf '{"systemMessage":"HOST_STDERR_ASYNC_DONE"}\\n'`,
+      }] }] } },
+    })
+    const h = harness
+    h.mock.enqueue({ type: 'text', text: 'HOST_STDERR_MODEL_DONE' })
+    const hostStderr: string[] = []
+    const originalConsoleError = console.error
+    console.error = (...args: unknown[]) => {
+      hostStderr.push(args.map(value => String(value)).join(' '))
+    }
+    try {
+      const query = h.track(h.sdk.query({
+        prompt: 'debug stderr privacy',
+        options: {
+          ...base(h),
+          includeHookEvents: false,
+          env: { ...base(h).env, SDK_DEBUG: '1', WP2_TEST_SECRET: secret },
+        },
+      }))
+      const result = await h.collect(query)
+      expect(result.error).toBeUndefined()
+      expect(result.messages.some(message => JSON.stringify(message).includes('hook_'))).toBe(false)
+      await h.cleanup()
+      harness = undefined
+    } finally {
+      console.error = originalConsoleError
+    }
+    const diagnostics = hostStderr.join('\n')
+    expect(diagnostics).not.toContain('WP2_SPILLED_STDOUT')
+    expect(diagnostics).not.toContain(secret)
+  }, TIMEOUT)
+
+  test('OutsideREPL command diagnostics keep valid output and bound invalid JSON secrets', async () => {
+    const schemaSecret = 'SDK_SCHEMA_SECRET_' + 's'.repeat(2_000)
+    const malformedSecret = 'SDK_MALFORMED_SECRET_' + 'm'.repeat(2_000)
+    const expectedDiagnostic = 'Invalid hook output: expected JSON matching the hook output schema'
+    harness = await createSdkHarness({
+      projectSettings: { hooks: { StopFailure: [{ hooks: [{
+        type: 'command',
+        command: `input=$(cat); if [[ "$input" == *VALID_OUTPUT_CASE* ]]; then printf '%s\\n' '{"systemMessage":"VALID_COMMAND_OUTPUT"}'; elif [[ "$input" == *SCHEMA_OUTPUT_CASE* ]]; then printf '%s\\n' '{"continue":"not-a-boolean","secret":"${schemaSecret}"}'; else printf '%s\\n' '{"systemMessage":"UNCLOSED","secret":"${malformedSecret}"'; fi`,
+      }] }] } },
+    })
+    const h = harness
+    for (const prompt of ['VALID_OUTPUT_CASE', 'SCHEMA_OUTPUT_CASE', 'MALFORMED_OUTPUT_CASE']) {
+      h.mock.enqueue({
+        type: 'error', status: 400,
+        body: { type: 'error', error: { type: 'invalid_request_error', message: `ORIGINAL_${prompt}` } },
+      })
+      const query = h.track(h.sdk.query({ prompt, options: base(h) }))
+      const result = await h.collect(query)
+      expect(result.error).toBeInstanceOf(Error)
+      expect((result.error as Error).message).toContain(`ORIGINAL_${prompt}`)
+      const response = result.messages.find(message =>
+        JSON.stringify(message).includes('hook_response') &&
+        JSON.stringify(message).includes('StopFailure'),
+      )
+      expect(response).toBeDefined()
+      if (prompt === 'VALID_OUTPUT_CASE') {
+        expect(response).toMatchObject({ outcome: 'success' })
+        expect(JSON.stringify(response)).toContain('VALID_COMMAND_OUTPUT')
+        expect(JSON.stringify(response)).not.toContain(expectedDiagnostic)
+        continue
+      }
+      const secret = prompt === 'SCHEMA_OUTPUT_CASE' ? schemaSecret : malformedSecret
+      expect(response).toMatchObject({
+        outcome: 'error',
+        output: expectedDiagnostic,
+        stdout: '',
+        stderr: expectedDiagnostic,
+      })
+      expect(JSON.stringify(response)).not.toContain(secret)
+      expect(JSON.stringify(response)).not.toContain('not-a-boolean')
+      expect(JSON.stringify(response)).not.toContain('UNCLOSED')
+      expect(JSON.stringify(response).length).toBeLessThan(500)
+    }
+  }, TIMEOUT)
+
+  test('async StopFailure emits one registry terminal response before the error result', async () => {
+    harness = await createSdkHarness({
+      projectSettings: { hooks: { StopFailure: [{ hooks: [{
+        type: 'command',
+        command: `cat >/dev/null; printf '{"async":true,"asyncTimeout":15000}\\n'; printf 'STOP_FAILURE_ASYNC_PROGRESS\\n'; sleep 0.2; printf '{"systemMessage":"STOP_FAILURE_ASYNC_DONE"}\\n'; printf done > stop-failure-async-done`,
+      }] }] } },
+    })
+    const h = harness
+    h.mock.enqueue({
+      type: 'error', status: 400,
+      body: { type: 'error', error: { type: 'invalid_request_error', message: 'STOP_FAILURE_ASYNC_ORIGINAL' } },
+    })
+    const query = h.track(h.sdk.query({
+      prompt: 'async failure ordering',
+      options: {
+        ...base(h),
+        hooks: { StopFailure: [{ hooks: [async () => {
+          await waitFile(join(h.sandbox.project, 'stop-failure-async-done'))
+          await Bun.sleep(50)
+          return {}
+        }] }] },
+      },
+    }))
+    const result = await h.collect(query)
+    expect(result.error).toBeInstanceOf(Error)
+    expect((result.error as Error).message).toContain('STOP_FAILURE_ASYNC_ORIGINAL')
+    const terminalResponse = result.messages.find(message =>
+      JSON.stringify(message).includes('hook_response') &&
+      JSON.stringify(message).includes('STOP_FAILURE_ASYNC_DONE'),
+    )
+    expect(terminalResponse).toBeDefined()
+    const hookId = JSON.stringify(terminalResponse).match(/"hook_id":"([^"]+)"/)?.[1]
+    expect(hookId).toBeTruthy()
+    const commandMessages = result.messages.filter(message =>
+      JSON.stringify(message).includes(`"hook_id":"${hookId}"`),
+    )
+    const responses = commandMessages.filter(message =>
+      JSON.stringify(message).includes('hook_response'),
+    )
+    expect(responses).toHaveLength(1)
+    expect(responses[0]).toMatchObject({ outcome: 'success', exit_code: 0 })
+    const serializedOrder = result.messages.map(message => JSON.stringify(message))
+    const startedIndex = serializedOrder.findIndex(message =>
+      message.includes('hook_started') && message.includes(`"hook_id":"${hookId}"`),
+    )
+    const responseIndex = result.messages.findIndex(message => message === responses[0])
+    const resultIndex = result.messages.findIndex(message => message.type === 'result')
+    expect(startedIndex).toBeGreaterThanOrEqual(0)
+    expect(responseIndex).toBeGreaterThan(startedIndex)
+    expect(resultIndex).toBeGreaterThan(responseIndex)
   }, TIMEOUT)
 
   test('StopFailure hook response precedes the preserved terminal error result', async () => {
