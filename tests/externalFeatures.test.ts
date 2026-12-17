@@ -40,6 +40,7 @@ test('production and verification builds share one exact external feature list',
     'CHICAGO_MCP',
     'COMMIT_ATTRIBUTION',
     'BASH_CLASSIFIER',
+    'TRANSCRIPT_CLASSIFIER',
     'WEB_BROWSER_TOOL',
   ])
 })

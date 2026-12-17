@@ -906,6 +906,7 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
             type: 'classifier',
             classifier: 'auto-mode',
             reason: classifierResult.reason,
+            verdict: 'deny',
           },
           message: buildYoloRejectionMessage(classifierResult.reason),
         }

@@ -306,6 +306,7 @@ export type PermissionDecisionReason =
       type: 'classifier'
       classifier: string
       reason: string
+      verdict?: 'deny'
     }
   | {
       type: 'workingDir'
