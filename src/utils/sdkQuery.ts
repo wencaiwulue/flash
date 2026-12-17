@@ -931,7 +931,14 @@ export function createSdkQuery({
           options.allowDangerouslySkipPermissions ?? false,
         addDirs: options.additionalDirectories ?? [],
       })
-      Object.assign(appState, { toolPermissionContext })
+      Object.assign(appState, {
+        toolPermissionContext: {
+          ...toolPermissionContext,
+          // The in-process SDK has no local permission UI. Let
+          // PermissionRequest hooks decide before the headless fallback deny.
+          shouldAvoidPermissionPrompts: true,
+        },
+      })
       debug('permissions:done')
 
       const scopedConfigs = toScopedConfigs(options.mcpServers)

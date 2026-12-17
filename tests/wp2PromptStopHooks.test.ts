@@ -2,7 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UserPromptExpansionHookInput } from '../src/entrypoints/agentSdkTypes.ts'
-import { createSdkHarness, type SdkHarness } from './integration/support/sdk.ts'
+import {
+  createSdkHarness as createSharedSdkHarness,
+  type SdkHarness,
+  withDeadline,
+} from './integration/support/sdk.ts'
+import type { SDKMessage } from '../src/entrypoints/sdk/coreTypes.ts'
 import { createResponseGate } from './integration/support/mock-anthropic.ts'
 
 const TIMEOUT = 25_000
@@ -13,40 +18,14 @@ afterEach(async () => {
   harness = undefined
 })
 
-function requests(h: SdkHarness) {
-  return h.mock.requests.filter(request => request.path === '/v1/messages')
+async function createSdkHarness(
+  sandboxOptions: Parameters<typeof createSharedSdkHarness>[0] = {},
+): Promise<SdkHarness> {
+  return createSharedSdkHarness(sandboxOptions, { isolateDist: true })
 }
 
-async function consumePromptHookOutput(
-  output: Awaited<ReturnType<import('../src/entrypoints/agentSdkTypes.ts').HookCallback>>,
-) {
-  const { processUserInput } = await import('../src/utils/processUserInput/processUserInput.ts')
-  const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
-  const { registerHookCallbacks, clearRegisteredHooks, setIsInteractive } = await import('../src/bootstrap/state.ts')
-  clearRegisteredHooks()
-  setIsInteractive(false)
-  const appState = getDefaultAppState()
-  const context = {
-    abortController: new AbortController(),
-    getAppState: () => appState,
-    setAppState: (updater: (state: typeof appState) => typeof appState) => {
-      Object.assign(appState, updater(appState))
-    },
-    options: { commands: [], tools: [] },
-  } as unknown as import('../src/utils/processUserInput/processUserInput.ts').ProcessUserInputContext
-  const release = registerHookCallbacks({
-    UserPromptSubmit: [{ hooks: [{ type: 'callback', callback: async () => output }] }],
-  })
-  try {
-    // Local-stop SDK results intentionally omit these internal messages; assert
-    // the real processUserInput consumer rather than an unsupported replay.
-    return await processUserInput({
-      input: 'prompt hook consumer', mode: 'prompt', setToolJSX: () => {},
-      context, messages: [], querySource: 'sdk', skipAttachments: true,
-    })
-  } finally {
-    release()
-  }
+function requests(h: SdkHarness) {
+  return h.mock.requests.filter(request => request.path === '/v1/messages')
 }
 
 async function commandFile(h: SdkHarness, name: string, text: string): Promise<void> {
@@ -56,8 +35,7 @@ async function commandFile(h: SdkHarness, name: string, text: string): Promise<v
 }
 
 describe('WP2-A prompt, stop and aligned guards', () => {
-  // Hooks settings are snapshotted once per dist process. Initialize them with
-  // these command hooks before any other test creates an empty-settings harness.
+  // Each harness loads an independent dist copy and isolated settings snapshot.
   test('UserPromptExpansion stdout, stop, empty, timeout and abort reach the consumer', async () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { UserPromptExpansion: [
@@ -73,7 +51,7 @@ describe('WP2-A prompt, stop and aligned guards', () => {
         { matcher: 'slow', hooks: [{
           type: 'command', command: "sleep 5; printf 'LATE_EXPANSION_CONTEXT'", timeout: 0.02,
         }] },
-        { matcher: 'abort', hooks: [{ type: 'command', command: 'sleep 30' }] },
+        { matcher: 'abort', hooks: [{ type: 'command', command: "printf '%s' \"$$\" > expansion-abort-started.pid; sleep 30" }] },
       ] } },
     })
     const h = harness
@@ -116,10 +94,23 @@ describe('WP2-A prompt, stop and aligned guards', () => {
       prompt: '/abort', options: { ...options, abortController: abort },
     }))
     const pending = h.collect(aborted)
-    setTimeout(() => abort.abort('expansion-abort'), 50)
+    const startedMarker = join(h.sandbox.project, 'expansion-abort-started.pid')
+    await h.waitFor(() => Bun.file(startedMarker).exists())
+    const childPid = Number(await Bun.file(startedMarker).text())
+    expect(Number.isInteger(childPid)).toBe(true)
+    abort.abort('expansion-abort')
     await pending
     expect(abort.signal.aborted).toBe(true)
     expect(requests(h)).toHaveLength(2)
+    await h.waitFor(() => {
+      try {
+        process.kill(childPid, 0)
+        return false
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+        throw error
+      }
+    })
   }, TIMEOUT)
 
 
@@ -140,11 +131,10 @@ describe('WP2-A prompt, stop and aligned guards', () => {
     const blockedResult = await h.collect(blocked)
     expect(blockedResult.error).toBeUndefined()
     expect(blockedCalls).toBe(1)
-    const consumed = await consumePromptHookOutput({
-      decision: 'block', reason: 'PROMPT_BLOCK_REASON',
-    })
-    expect(consumed.shouldQuery).toBe(false)
-    expect(JSON.stringify(consumed.messages)).toContain('PROMPT_BLOCK_REASON')
+    const warning = blockedResult.messages.find(message =>
+      message.type === 'system' && 'level' in message && message.level === 'warning',
+    )
+    expect(JSON.stringify(warning)).toContain('PROMPT_BLOCK_REASON')
     expect(requests(h)).toHaveLength(0)
 
     h.mock.enqueue({ type: 'text', text: 'PROMPT_CONTEXT_DONE' })
@@ -177,11 +167,10 @@ describe('WP2-A prompt, stop and aligned guards', () => {
     }))
     const result = await h.collect(query)
     expect(result.error).toBeUndefined()
-    const consumed = await consumePromptHookOutput({
-      continue: false, stopReason: 'PROMPT_CONTINUE_FALSE',
-    })
-    expect(consumed.shouldQuery).toBe(false)
-    expect(JSON.stringify(consumed.messages)).toContain('PROMPT_CONTINUE_FALSE')
+    const stop = result.messages.find(message =>
+      message.type === 'user' && JSON.stringify(message.message.content).includes('Operation stopped by hook'),
+    )
+    expect(JSON.stringify(stop)).toContain('PROMPT_CONTINUE_FALSE')
     expect(requests(h)).toHaveLength(0)
   }, TIMEOUT)
 
@@ -190,19 +179,23 @@ describe('WP2-A prompt, stop and aligned guards', () => {
     const h = harness
     h.mock.enqueue({ type: 'text', text: 'STOP_CONTINUE_FALSE' })
     let stopCalls = 0
+    let stopInput: unknown
     const stopped = h.track(h.sdk.query({
       prompt: 'stop normally',
       options: {
         ...h.baseOptions, tools: [], persistSession: false,
         hooks: { Stop: [{ hooks: [async input => {
           stopCalls++
-          expect(input).toMatchObject({ stop_hook_active: false, last_assistant_message: 'STOP_CONTINUE_FALSE' })
+          stopInput = input
           return { continue: false, stopReason: 'STOP_CONTINUE_FALSE_REASON' }
         } ] } ] },
       },
     }))
     expect((await h.collect(stopped)).error).toBeUndefined()
     expect(stopCalls).toBe(1)
+    expect(stopInput).toMatchObject({
+      stop_hook_active: false, last_assistant_message: 'STOP_CONTINUE_FALSE',
+    })
     expect(requests(h)).toHaveLength(1)
 
     h.mock.enqueue(...Array.from({ length: 9 }, (_, index) => ({
@@ -308,9 +301,14 @@ describe('WP2-A prompt, stop and aligned guards', () => {
     const h = harness
     const trace: string[] = []
     let signal: AbortSignal | undefined
-    h.mock.enqueue({
-      type: 'error', status: 400,
-      body: { type: 'error', error: { type: 'invalid_request_error', message: 'STOP_FAILURE_ORIGINAL' } },
+    h.mock.setRouter(request => {
+      if (!JSON.stringify(request.body).includes('trigger API failure')) {
+        throw new Error(`Unexpected StopFailure request: ${request.method} ${request.path}`)
+      }
+      return {
+        type: 'error', status: 400,
+        body: { type: 'error', error: { type: 'invalid_request_error', message: 'STOP_FAILURE_ORIGINAL' } },
+      }
     })
     const query = h.track(h.sdk.query({
       prompt: 'trigger API failure',
@@ -329,12 +327,33 @@ describe('WP2-A prompt, stop and aligned guards', () => {
         } ] } ] },
       },
     }))
-    const result = await h.collect(query)
-    expect(result.error).toBeInstanceOf(Error)
-    expect((result.error as Error).message).toContain('STOP_FAILURE_ORIGINAL')
-    expect(trace).toEqual(['stop-failure-start', 'stop-failure-end'])
+    const messages: SDKMessage[] = []
+    let resultError: unknown
+    const deadline = Date.now() + TIMEOUT
+    try {
+      while (true) {
+        const next = await withDeadline(
+          query.next(), 'StopFailure result ordering', Math.max(1, deadline - Date.now()),
+        )
+        if (next.done) break
+        messages.push(next.value)
+        if (next.value.type === 'result') {
+          trace.push('result-arrival')
+          expect(trace).toEqual([
+            'stop-failure-start', 'stop-failure-end', 'result-arrival',
+          ])
+        }
+      }
+    } catch (error) {
+      resultError = error
+    }
+    expect(resultError).toBeInstanceOf(Error)
+    expect((resultError as Error).message).toContain('STOP_FAILURE_ORIGINAL')
+    expect(trace).toEqual(['stop-failure-start', 'stop-failure-end', 'result-arrival'])
     expect(signal).toBeInstanceOf(AbortSignal)
-    expect(result.messages.map(message => message.type).at(-1)).toBe('result')
+    expect(messages.map(message => message.type).at(-1)).toBe('result')
+    expect(requests(h)).toHaveLength(1)
+    expect(JSON.stringify(requests(h)[0]?.body)).toContain('trigger API failure')
   }, TIMEOUT)
 
   test('StopFailure error matcher has matching and non-matching branches', async () => {
@@ -343,11 +362,16 @@ describe('WP2-A prompt, stop and aligned guards', () => {
     let matchingCalls = 0
     let nonMatchingCalls = 0
     let observedError: string | undefined
-    h.mock.enqueue({
-      type: 'error', status: 401,
-      body: { type: 'error', error: {
-        type: 'authentication_error', message: 'STOP_FAILURE_MATCHER_ORIGINAL',
-      } },
+    h.mock.setRouter(request => {
+      if (!JSON.stringify(request.body).includes('stop failure matcher')) {
+        throw new Error(`Unexpected StopFailure matcher request: ${request.method} ${request.path}`)
+      }
+      return {
+        type: 'error', status: 401,
+        body: { type: 'error', error: {
+          type: 'authentication_error', message: 'STOP_FAILURE_MATCHER_ORIGINAL',
+        } },
+      }
     })
     const query = h.track(h.sdk.query({
       prompt: 'stop failure matcher',
@@ -374,6 +398,8 @@ describe('WP2-A prompt, stop and aligned guards', () => {
     expect(nonMatchingCalls).toBe(0)
     expect(observedError).toBe('authentication_failed')
     expect((result.error as Error).message).toContain('STOP_FAILURE_MATCHER_ORIGINAL')
+    expect(requests(h)).toHaveLength(1)
+    expect(JSON.stringify(requests(h)[0]?.body)).toContain('stop failure matcher')
   }, TIMEOUT)
 
   test('PostToolBatch serializes success/failure and timeout cannot inject context', async () => {
@@ -528,10 +554,6 @@ describe('WP2-A prompt, stop and aligned guards', () => {
       prompt: 'complete turn trace',
       options: {
         ...h.baseOptions, tools: ['Bash'], persistSession: false,
-        canUseTool: async (_name, input, { toolUseID }) => {
-          trace.push(`permission:${toolUseID}`)
-          return { behavior: 'allow', updatedInput: input }
-        },
         hooks: {
           UserPromptSubmit: [{ hooks: [async () => { trace.push('prompt'); return {} }] }],
           PreToolUse: [{ matcher: 'Bash', hooks: [async input => {
@@ -539,6 +561,16 @@ describe('WP2-A prompt, stop and aligned guards', () => {
             return { hookSpecificOutput: {
               hookEventName: 'PreToolUse', permissionDecision: 'ask',
             } }
+          } ] } ],
+          PermissionRequest: [{ matcher: 'Bash', hooks: [async (input, toolUseID) => {
+            if (input.hook_event_name === 'PermissionRequest') {
+              trace.push(`permission:${toolUseID}`)
+              return { hookSpecificOutput: {
+                hookEventName: 'PermissionRequest',
+                decision: { behavior: 'allow', updatedInput: input.tool_input },
+              } }
+            }
+            return {}
           } ] } ],
           PostToolUse: [{ matcher: 'Bash', hooks: [async input => {
             if (input.hook_event_name === 'PostToolUse') trace.push(`post:${input.tool_use_id}`)

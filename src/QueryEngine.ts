@@ -563,6 +563,7 @@ export class QueryEngine {
           typeof msg.message.content === 'string' &&
           (msg.message.content.includes(`<${LOCAL_COMMAND_STDOUT_TAG}>`) ||
             msg.message.content.includes(`<${LOCAL_COMMAND_STDERR_TAG}>`) ||
+            msg.message.content.startsWith('Operation stopped by hook') ||
             msg.isCompactSummary)
         ) {
           yield {
@@ -592,6 +593,16 @@ export class QueryEngine {
             msg.content.includes(`<${LOCAL_COMMAND_STDERR_TAG}>`))
         ) {
           yield localCommandOutputToSDKAssistantMessage(msg.content, msg.uuid)
+        }
+
+        if (
+          msg.type === 'system' &&
+          msg.subtype === 'informational' &&
+          msg.level === 'warning'
+        ) {
+          // Preserve the reason produced by UserPromptSubmit blocking hooks.
+          // Generic warning messages predate the typed SDK system subtypes.
+          yield msg as unknown as SDKMessage
         }
 
         if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
