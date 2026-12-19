@@ -19,7 +19,7 @@ async function displayDelta(turnId: string, messageId: string, batch: Batch): Pr
 }
 
 export class InteractiveMessageDisplay {
-  private readonly messageId = randomUUID()
+  private readonly id = randomUUID()
   private raw = ''
   private index = 0
   private sawText = false
@@ -77,6 +77,10 @@ export class InteractiveMessageDisplay {
     return this.abandoned
   }
 
+  get messageId(): string {
+    return this.id
+  }
+
   abandon(): void {
     this.abandoned = true
     this.finished = true
@@ -98,7 +102,7 @@ export class InteractiveMessageDisplay {
       !(this.queue[0]!.final && this.inFlight.size > 0)
     ) {
       const batch = this.queue.shift()!
-      const operation = displayDelta(this.options.turnId, this.messageId, batch)
+      const operation = displayDelta(this.options.turnId, this.id, batch)
       const appended = this.appendChain.then(async () => {
         const value = await operation
         if (!this.abandoned) this.options.onDelta(value)

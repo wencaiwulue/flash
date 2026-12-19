@@ -46,6 +46,7 @@ describe('WP2-B MessageDisplay', () => {
     expect(inputs.map(input => input.index)).toEqual([0, 1, 2, 3])
     expect(inputs.map(input => input.final)).toEqual([false, false, false, true])
     expect(new Set(inputs.map(input => input.turn_id))).toEqual(new Set(['turn-1']))
+    expect(state.messageId).toBe(inputs[0]!.message_id)
     expect(inputs[0]!.message_id).toBe(inputs[3]!.message_id)
     expect(inputs[0]!.message_id).not.toBe('msg_api_id_must_not_be_hook_message_id')
   })

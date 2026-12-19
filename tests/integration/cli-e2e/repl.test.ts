@@ -38,6 +38,7 @@ async function startRepl(options: { gateFinalDisplay?: boolean } = {}) {
   routeHaikuAux(mock)
   const sandbox = await createSandbox({ globalConfig: approvedKeyConfig() })
   const trace = join(sandbox.home, 'message-display-trace.jsonl')
+  const debugFile = join(sandbox.home, 'repl-debug.txt')
   const releaseFinal = join(sandbox.home, 'release-message-display-final')
   if (options.gateFinalDisplay !== undefined) {
     const script = join(sandbox.home, 'message-display-hook.ts')
@@ -46,6 +47,7 @@ async function startRepl(options: { gateFinalDisplay?: boolean } = {}) {
       const input = await Bun.stdin.json()
       const trace = process.argv[2]!
       const release = process.argv[3]
+      process.on('SIGTERM', () => {})
       await appendFile(trace, JSON.stringify(input) + '\\n')
       if (input.final && release) {
         for (;;) {
@@ -72,7 +74,11 @@ async function startRepl(options: { gateFinalDisplay?: boolean } = {}) {
     }))
   }
   const session = await spawnPty({
-    cmd: [process.execPath, await distMainPath()],
+    cmd: [
+      process.execPath,
+      await distMainPath(),
+      ...(options.gateFinalDisplay ? ['--debug-file', debugFile] : []),
+    ],
     cwd: sandbox.project,
     // Interactive PTY behavior should not inherit the outer CI mode.
     env: { ...sandbox.env, CI: '', CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1', ANTHROPIC_API_KEY: MOCK_API_KEY, ANTHROPIC_BASE_URL: mock.url },
@@ -82,7 +88,7 @@ async function startRepl(options: { gateFinalDisplay?: boolean } = {}) {
   // Ready 信号：状态栏 '/effort' 只在活跃 REPL 渲染（对话框/启动屏没有它）。
   await session.waitFor('/effort', 30_000)
 
-  return { session, sandbox, mock, trace, releaseFinal }
+  return { session, sandbox, mock, trace, debugFile, releaseFinal }
 }
 
 type DisplayTrace = { type?: string; final?: boolean; delta?: string; message_id?: string }
@@ -101,12 +107,32 @@ async function waitForDisplayTrace(
   }
 }
 
+async function waitForMessageStopConsumed(path: string, messageId: string, timeoutMs = 15_000): Promise<void> {
+  const marker = `REPL message_stop consumed: message_id=${messageId}`
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const debug = await readFile(path, 'utf8').catch(() => '')
+    if (debug.includes(marker)) return
+    if (Date.now() > deadline) throw new Error(`message_stop consumption timeout: message_id=${messageId}`)
+    await Bun.sleep(25)
+  }
+}
+
 async function readTranscript(home: string): Promise<string> {
   const realHome = await realpath(home)
   const files = new Bun.Glob('.claude/projects/**/*.jsonl').scan({ cwd: realHome, onlyFiles: true, dot: true })
   let transcript = ''
   for await (const path of files) transcript += await readFile(join(realHome, path), 'utf8')
   return transcript
+}
+
+async function waitForTranscriptText(home: string, text: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if ((await readTranscript(home)).includes(text)) return
+    if (Date.now() > deadline) throw new Error(`transcript timeout for cancellation barrier: ${text}`)
+    await Bun.sleep(25)
+  }
 }
 
 describe('REPL interaction', () => {
@@ -231,7 +257,7 @@ describe('REPL MessageDisplay', () => {
 
   test('released old final cannot clear the new adapter or swallow its next delta', { timeout: 90_000 }, async () => {
     const newChunk = createResponseGate()
-    const { session, mock, trace, releaseFinal } = await startRepl({ gateFinalDisplay: true })
+    const { session, sandbox, mock, trace, debugFile, releaseFinal } = await startRepl({ gateFinalDisplay: true })
     try {
       mock.enqueue(
         { type: 'text', text: 'old_raw_line\n', textChunks: ['old_raw_line\n'] },
@@ -248,7 +274,7 @@ describe('REPL MessageDisplay', () => {
       const oldMessageId = oldEvents.find(event => event.final)!.message_id
 
       session.write('\x1b')
-      await session.waitFor('Interrupted', 15_000)
+      await waitForTranscriptText(sandbox.home, 'old_raw_line')
       session.write('new overlapping turn\r')
       const newEvents = await waitForDisplayTrace(trace, events =>
         events.some(event => !event.final && event.delta === 'new_raw_before\n' && event.message_id !== oldMessageId),
@@ -258,12 +284,13 @@ describe('REPL MessageDisplay', () => {
       )!.message_id
 
       await writeFile(releaseFinal, 'release')
+      await waitForDisplayTrace(trace, events =>
+        events.some(event => event.type === 'final_return' && event.message_id === oldMessageId),
+      )
+      await waitForMessageStopConsumed(debugFile, oldMessageId!)
       newChunk.release()
       await session.waitFor('NEW_RAW_BEFORE', 30_000)
       await session.waitFor('NEW_RAW_AFTER', 15_000)
-      await waitForDisplayTrace(trace, events =>
-        events.some(event => event.type === 'final_return' && event.message_id === newMessageId),
-      )
       session.write('/exit\r')
       await session.exited()
 

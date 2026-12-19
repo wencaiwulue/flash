@@ -3462,6 +3462,10 @@ export function REPL({
       event: Parameters<typeof handleMessageFromStream>[0],
       displayContext: MessageDisplayContext,
     ) => {
+      const messageStopId =
+        event.type === 'stream_event' && event.event.type === 'message_stop'
+          ? displayContext.adapter?.messageId
+          : undefined
       if (event.type === 'user' && !event.isMeta && !displayContext.abandoned) {
         messageDisplayTurnRef.current = randomUUID()
         displayContext.adapter?.abandon()
@@ -3473,7 +3477,9 @@ export function REPL({
         }
       }
       if (event.type === 'stream_event') {
-        if (displayContext.abandoned) return
+        // Drain the terminal stream event even after abandonment; the adapter
+        // and shared refs below remain guarded against stale-owner cleanup.
+        if (displayContext.abandoned && event.event.type !== 'message_stop') return
         if (event.event.type === 'message_start') {
           displayContext.adapter?.abandon()
           rawStreamingTextRef.current = ''
@@ -3634,6 +3640,9 @@ export function REPL({
         },
         onStreamingText,
       )
+      if (messageStopId !== undefined) {
+        logForDebugging(`REPL message_stop consumed: message_id=${messageStopId}`)
+      }
     },
     [
       setMessages,
