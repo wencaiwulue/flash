@@ -5,6 +5,7 @@
 import { HOOK_EVENTS } from 'src/entrypoints/sdk/coreTypes.js'
 import { logForDebugging } from '../debug.js'
 import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
+import { redactTerminalSequenceTextForDiagnostics } from './terminalSequence.js'
 
 const ALWAYS_EMITTED_HOOK_EVENTS = ['SessionStart', 'Setup'] as const
 const MAX_PENDING_EVENTS = 100
@@ -181,7 +182,9 @@ export function emitHookResponse(data: {
   exitCode?: number
   outcome: 'success' | 'error' | 'cancelled'
 }): void {
-  const outputToLog = data.stdout || data.stderr || data.output
+  const outputToLog = redactTerminalSequenceTextForDiagnostics(
+    data.stdout || data.stderr || data.output,
+  )
   if (outputToLog) {
     logForDebugging(
       `Hook ${data.hookName} (${data.hookEvent}) ${data.outcome}:\n${outputToLog}`,

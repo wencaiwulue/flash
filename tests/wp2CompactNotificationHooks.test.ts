@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { mkdtemp, readFile, rm } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import type { ToolUseContext } from '../src/Tool.ts'
 import type { CacheSafeParams } from '../src/utils/forkedAgent.ts'
 Object.assign(globalThis, { MACRO: {
@@ -41,6 +44,42 @@ async function waitFor(condition: () => boolean, timeoutMs = 1_000): Promise<voi
     if (Date.now() >= deadline) throw new Error('Timed out waiting for Notification hook')
     await Bun.sleep(10)
   }
+}
+
+async function captureDebugLogs(run: () => Promise<void>): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'wp2-terminal-diagnostics-'))
+  const logPath = join(directory, 'debug.log')
+  const previousNodeEnv = process.env.NODE_ENV
+  const previousLogPath = process.env.CLAUDE_CODE_DEBUG_LOGS_DIR
+  const previousLogLevel = process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL
+  const debug = await import('../src/utils/debug.ts')
+  process.env.NODE_ENV = 'development'
+  process.env.CLAUDE_CODE_DEBUG_LOGS_DIR = logPath
+  process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+  debug.enableDebugLogging()
+  debug.getMinDebugLogLevel.cache.clear?.()
+  try {
+    await run()
+    await debug.flushDebugLogs()
+    return await readFile(logPath, 'utf8')
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = previousNodeEnv
+    if (previousLogPath === undefined) delete process.env.CLAUDE_CODE_DEBUG_LOGS_DIR
+    else process.env.CLAUDE_CODE_DEBUG_LOGS_DIR = previousLogPath
+    if (previousLogLevel === undefined) delete process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL
+    else process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = previousLogLevel
+    debug.getMinDebugLogLevel.cache.clear?.()
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+function expectNoTerminalSequenceLeak(logs: string, sequences: string[], secrets: string[]): void {
+  for (const sequence of sequences) {
+    expect(logs).not.toContain(sequence)
+    expect(logs).not.toContain(JSON.stringify(sequence))
+  }
+  for (const secret of secrets) expect(logs).not.toContain(secret)
 }
 
 beforeEach(() => clearRegisteredHooks())
@@ -294,6 +333,28 @@ describe('WP2-B Notification terminalSequence', () => {
     restore()
   })
 
+  test('C1 controls and nested OSC never reach the real writer', () => {
+    const legal = '\x1b]0;SAFE\x07'
+    const illegal = [
+      ...Array.from({ length: 0x20 }, (_, index) =>
+        `\x1b]0;C1${String.fromCharCode(0x80 + index)}\x07`),
+      `${legal}\x9d8;;TRAILING_C1_OSC\x07`,
+      '\x1b]0;TITLE\x9b31m\x07',
+      '\x1b]0;TITLE\x9c\x07',
+      '\x1b]0;SAFE\x9d8;;https://example.invalid\x07',
+    ]
+    const writes: string[] = []
+    const restore = setTerminalSequenceWriter({ write: value => writes.push(value) })
+    try {
+      emitTerminalSequence(legal)
+      for (const sequence of illegal) {
+        expect(sanitizeTerminalSequence(sequence)).toBeUndefined()
+        emitTerminalSequence(sequence)
+      }
+      expect(writes).toEqual([legal])
+    } finally { restore() }
+  })
+
   test('generator and OutsideREPL callback/command/HTTP all use the same writer', async () => {
     const writes: string[] = []
     const restore = setTerminalSequenceWriter({ write: value => writes.push(value) })
@@ -367,6 +428,94 @@ describe('WP2-B Notification terminalSequence', () => {
     await waitFor(() => types.length === 1)
     expect(result).toEqual({ action: 'accept' })
     expect(types).toEqual(['elicitation_response'])
+  })
+
+  test('command debug logs redact invalid and schema-invalid terminalSequence values', async () => {
+    const sequence = '\x1b]8;;COMMAND_SEQUENCE_SECRET\x07'
+    const schemaSequence = '\x1b]8;;COMMAND_SCHEMA_SECRET\x07'
+    const commandFor = (label: string, invalidSchema = false) =>
+      `bun -e 'process.stdout.write(JSON.stringify({${invalidSchema ? 'continue:"invalid",' : ''}terminalSequence:"\\x1b]8;;"+"${label}_"+"SECRET"+"\\x07"}))'`
+    const logs = await captureDebugLogs(async () => {
+      registerHookCallbacks({ Notification: [{ hooks: [{
+        type: 'command', command: commandFor('COMMAND_SEQUENCE'),
+      }] }] })
+      await executeNotificationHooks({ message: 'm', notificationType: 'idle_prompt' })
+      clearRegisteredHooks()
+      registerHookCallbacks({ Notification: [{ hooks: [{
+        type: 'command', command: commandFor('COMMAND_SCHEMA', true),
+      }] }] })
+      await executeNotificationHooks({ message: 'm', notificationType: 'idle_prompt' })
+    })
+    expect(logs).toContain('Parsed JSON output from hook:')
+    expect(logs).toContain('Hook JSON output validation failed:')
+    expect(logs).toContain('Invalid hook output: expected JSON matching the hook output schema')
+    expect(logs.match(/Rejected invalid terminalSequence from hook output/g)).toHaveLength(1)
+    expectNoTerminalSequenceLeak(
+      logs,
+      [sequence, schemaSequence],
+      ['COMMAND_SEQUENCE_SECRET', 'COMMAND_SCHEMA_SECRET'],
+    )
+  })
+
+  test('HTTP debug logs redact invalid and schema-invalid terminalSequence values', async () => {
+    const sequence = '\x1b]8;;HTTP_SEQUENCE_SECRET\x07'
+    const schemaSequence = '\x1b]8;;HTTP_SCHEMA_SECRET\x07'
+    const server = Bun.serve({ port: 0, fetch: request => {
+      const schema = new URL(request.url).pathname === '/schema'
+      return new Response(JSON.stringify({
+        ...(schema ? { continue: 'invalid' } : {}),
+        terminalSequence: schema ? schemaSequence : sequence,
+      }))
+    } })
+    try {
+      const logs = await captureDebugLogs(async () => {
+        for (const path of ['sequence', 'schema']) {
+          clearRegisteredHooks()
+          registerHookCallbacks({ Notification: [{ hooks: [{
+            type: 'http', url: `http://127.0.0.1:${server.port}/${path}`,
+          }] }] })
+          await executeNotificationHooks({ message: 'm', notificationType: 'idle_prompt' })
+        }
+      })
+      expect(logs).toContain('Parsed JSON output from HTTP hook:')
+      expect(logs).toContain('Hook JSON output validation failed:')
+      expect(logs).toContain('Invalid hook output: expected JSON matching the hook output schema')
+      expect(logs.match(/Rejected invalid terminalSequence from hook output/g)).toHaveLength(1)
+      expectNoTerminalSequenceLeak(
+        logs,
+        [sequence, schemaSequence],
+        ['HTTP_SEQUENCE_SECRET', 'HTTP_SCHEMA_SECRET'],
+      )
+    } finally { server.stop(true) }
+  })
+
+  test('generator debug logs redact invalid terminalSequence and event-name errors', async () => {
+    const sequence = '\x1b]8;;GENERATOR_SEQUENCE_SECRET\x07'
+    const eventSequence = '\x1b]8;;GENERATOR_EVENT_SECRET\x07'
+    const commandFor = (label: string, eventName: string) =>
+      `bun -e 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"${eventName}"},terminalSequence:"\\x1b]8;;"+"${label}_"+"SECRET"+"\\x07"}))'`
+    const logs = await captureDebugLogs(async () => {
+      for (const [label, eventName] of [
+        ['GENERATOR_SEQUENCE', 'MessageDisplay'],
+        ['GENERATOR_EVENT', 'Notification'],
+      ]) {
+        clearRegisteredHooks()
+        registerHookCallbacks({ MessageDisplay: [{ hooks: [{
+          type: 'command', command: commandFor(label, eventName),
+        }] }] })
+        for await (const _ of executeMessageDisplayHooks({
+          turn_id: 't', message_id: 'm', index: 0, final: true, delta: 'raw',
+        })) void _
+      }
+    })
+    expect(logs).toContain('Hooks: Parsed initial response:')
+    expect(logs).toContain('Hook returned incorrect event name:')
+    expect(logs.match(/Rejected invalid terminalSequence from hook output/g)).toHaveLength(2)
+    expectNoTerminalSequenceLeak(
+      logs,
+      [sequence, eventSequence],
+      ['GENERATOR_SEQUENCE_SECRET', 'GENERATOR_EVENT_SECRET'],
+    )
   })
 
   test('writer failure does not change notification or query result', async () => {

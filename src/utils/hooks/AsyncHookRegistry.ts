@@ -10,6 +10,10 @@ import type { ShellCommand } from '../ShellCommand.js'
 import { invalidateSessionEnvCache } from '../sessionEnvironment.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
 import { emitHookResponse, startHookProgressInterval } from './hookEvents.js'
+import {
+  redactTerminalSequenceForDiagnostics,
+  redactTerminalSequenceTextForDiagnostics,
+} from './terminalSequence.js'
 
 export type PendingAsyncHook = {
   processId: string
@@ -299,21 +303,22 @@ export async function checkForAsyncHookResponses(
         let response: SyncHookJSONOutput = {}
         for (const line of lines) {
           if (line.trim().startsWith('{')) {
+            const diagnosticLine = redactTerminalSequenceTextForDiagnostics(line.trim())
             logForDebugging(
-              `Hooks: Found JSON line: ${line.trim().substring(0, 100)}...`,
+              `Hooks: Found JSON line: ${diagnosticLine.substring(0, 100)}...`,
             )
             try {
               const parsed = jsonParse(line.trim())
               if (!('async' in parsed)) {
                 logForDebugging(
-                  `Hooks: Found sync response from ${hook.processId}: ${jsonStringify(parsed)}`,
+                  `Hooks: Found sync response from ${hook.processId}: ${jsonStringify(redactTerminalSequenceForDiagnostics(parsed))}`,
                 )
                 response = parsed
                 break
               }
             } catch {
               logForDebugging(
-                `Hooks: Failed to parse JSON from ${hook.processId}: ${line.trim()}`,
+                `Hooks: Failed to parse JSON from ${hook.processId}: ${diagnosticLine}`,
               )
             }
           }

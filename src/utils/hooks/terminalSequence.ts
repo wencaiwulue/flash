@@ -34,7 +34,7 @@ function osc(value: string, start: number): { sequence: string; end: number } | 
     if (code === 27 && value[index + 1] === '\\') {
       return finish(command, body, value.slice(start, index + 2), index + 2)
     }
-    if (code < 0x20 || code === 0x7f) return undefined
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return undefined
     body += value[index]
     index++
   }
@@ -58,6 +58,27 @@ export function sanitizeTerminalSequence(value: unknown): string | undefined {
   }
   return value
 }
+
+export function redactTerminalSequenceForDiagnostics(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactTerminalSequenceForDiagnostics)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => key !== 'terminalSequence')
+      .map(([key, item]) => [key, redactTerminalSequenceForDiagnostics(item)]))
+  }
+  return value
+}
+
+export function redactTerminalSequenceTextForDiagnostics(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return value
+  try {
+    return JSON.stringify(redactTerminalSequenceForDiagnostics(JSON.parse(trimmed)))
+  } catch {
+    return '[redacted unparseable hook JSON output]'
+  }
+}
+
 export function emitTerminalSequence(value: unknown): void {
   const sequence = sanitizeTerminalSequence(value)
   if (sequence === undefined) {

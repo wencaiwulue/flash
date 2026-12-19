@@ -47,7 +47,11 @@ import {
   shouldAllowManagedHooksOnly,
   shouldDisableAllHooksIncludingManaged,
 } from './hooks/hooksConfigSnapshot.js'
-import { emitTerminalSequence } from './hooks/terminalSequence.js'
+import {
+  emitTerminalSequence,
+  redactTerminalSequenceForDiagnostics,
+  redactTerminalSequenceTextForDiagnostics,
+} from './hooks/terminalSequence.js'
 import {
   getTranscriptPathForSession,
   getAgentTranscriptPath,
@@ -459,7 +463,7 @@ function validateHookJson(
     .map(err => `  - ${err.path.join('.')}: ${err.message}`)
     .join('\n')
   return {
-    validationError: `Hook JSON output validation failed:\n${errors}\n\nThe hook's output was: ${jsonStringify(parsed, null, 2)}`,
+    validationError: `Hook JSON output validation failed:\n${errors}\n\nThe hook's output was: ${jsonStringify(redactTerminalSequenceForDiagnostics(parsed), null, 2)}`,
   }
 }
 
@@ -656,7 +660,7 @@ export function processHookJSONOutput({
       json.hookSpecificOutput.hookEventName !== expectedHookEvent
     ) {
       throw new Error(
-        `Hook returned incorrect event name: expected '${expectedHookEvent}' but got '${json.hookSpecificOutput.hookEventName}'. Full stdout: ${jsonStringify(json, null, 2)}`,
+        `Hook returned incorrect event name: expected '${expectedHookEvent}' but got '${json.hookSpecificOutput.hookEventName}'. Full stdout: ${jsonStringify(redactTerminalSequenceForDiagnostics(json), null, 2)}`,
       )
     }
 
@@ -1299,11 +1303,11 @@ async function execCommandHook(
       const firstLine = firstLineOf(stdout).trim()
       if (!firstLine.includes('}')) return
       initialResponseChecked = true
-      logForDebugging(`Hooks: Checking first line for async: ${firstLine}`)
+      logForDebugging(`Hooks: Checking first line for async: ${redactTerminalSequenceTextForDiagnostics(firstLine)}`)
       try {
         const parsed = jsonParse(firstLine)
         logForDebugging(
-          `Hooks: Parsed initial response: ${jsonStringify(parsed)}`,
+          `Hooks: Parsed initial response: ${jsonStringify(redactTerminalSequenceForDiagnostics(parsed))}`,
         )
         if (isAsyncHookJSONOutput(parsed) && !forceSyncExecution) {
           const processId = `async_hook_${child.pid}`
@@ -3726,7 +3730,7 @@ export async function executeHooksOutsideREPL({
           if (httpJson && !isAsyncHookJSONOutput(httpJson)) {
             emitTerminalSequence(httpJson.terminalSequence)
             logForDebugging(
-              `Parsed JSON output from HTTP hook: ${jsonStringify(httpJson)}`,
+              `Parsed JSON output from HTTP hook: ${jsonStringify(redactTerminalSequenceForDiagnostics(httpJson))}`,
               { level: 'verbose' },
             )
           }
@@ -3857,7 +3861,7 @@ export async function executeHooksOutsideREPL({
         if (json && !isAsyncHookJSONOutput(json)) {
           emitTerminalSequence(json.terminalSequence)
           logForDebugging(
-            `Parsed JSON output from hook: ${jsonStringify(json)}`,
+            `Parsed JSON output from hook: ${jsonStringify(redactTerminalSequenceForDiagnostics(json))}`,
             { level: 'verbose' },
           )
         }
