@@ -4372,6 +4372,7 @@ async function run(): Promise<CommanderCommand> {
           const result = await loadConversationForResume(
             undefined /* sessionId */,
             undefined /* sourceFile */,
+            { forkSession: !!options.forkSession },
           )
           if (!result) {
             logEvent('tengu_continue', {
@@ -5028,6 +5029,7 @@ async function run(): Promise<CommanderCommand> {
                 const result = await loadConversationForResume(
                   logOption,
                   undefined,
+                  { forkSession: true },
                 )
                 if (result) {
                   processedResume = await processResumedConversation(
@@ -5085,6 +5087,7 @@ async function run(): Promise<CommanderCommand> {
                   const result = await loadConversationForResume(
                     logOption,
                     undefined /* sourceFile */,
+                    { forkSession: !!options.forkSession },
                   )
                   if (result) {
                     processedResume = await processResumedConversation(
@@ -5143,6 +5146,7 @@ async function run(): Promise<CommanderCommand> {
             const result = await loadConversationForResume(
               matchedLog ?? sessionId,
               undefined,
+              { forkSession: !!options.forkSession },
             )
 
             if (!result) {

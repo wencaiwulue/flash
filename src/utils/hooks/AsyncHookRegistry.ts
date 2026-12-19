@@ -191,7 +191,7 @@ function finalizeHook(
 }
 
 export async function checkForAsyncHookResponses(
-  filter: { hookEvent?: 'SessionStart' } = {},
+  filter: { hookEvent?: 'SessionStart'; excludeHookEvent?: 'SessionStart' } = {},
 ): Promise<Array<{
   processId: string
   response: SyncHookJSONOutput
@@ -221,7 +221,9 @@ export async function checkForAsyncHookResponses(
 
   // Snapshot hooks before processing — we'll mutate the map after.
   const hooks = Array.from(ownerHooks.values()).filter(
-    hook => filter.hookEvent === undefined || hook.hookEvent === filter.hookEvent,
+    hook =>
+      (filter.hookEvent === undefined || hook.hookEvent === filter.hookEvent) &&
+      hook.hookEvent !== filter.excludeHookEvent,
   )
 
   const settled = await Promise.allSettled(
@@ -389,10 +391,18 @@ export function removeDeliveredAsyncHooks(processIds: string[]): void {
   }
 }
 
-export async function finalizePendingAsyncHooks(): Promise<void> {
+export function hasPendingSessionStartHooks(): boolean {
+  return getPendingAsyncHooks().some(hook => hook.hookEvent === 'SessionStart')
+}
+
+export async function finalizePendingAsyncHooks(
+  filter: { excludeHookEvent?: 'SessionStart' } = {},
+): Promise<void> {
   const ownerId = getQueryScopeCacheKey()
   const ownerHooks = currentOwnerHooks()
-  const hooks = Array.from(ownerHooks.values())
+  const hooks = Array.from(ownerHooks.values()).filter(
+    hook => hook.hookEvent !== filter.excludeHookEvent,
+  )
   const settled = await Promise.allSettled(
     hooks.map(async hook => {
       if (hook.shellCommand?.status === 'completed') {

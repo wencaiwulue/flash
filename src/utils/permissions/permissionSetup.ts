@@ -1454,7 +1454,7 @@ export async function checkAndDisableBypassPermissions(
     { level: 'warn' },
   )
 
-  void gracefulShutdown(1, 'bypass_permissions_disabled')
+  void gracefulShutdown(1, 'other')
 }
 
 export function shouldSetAutoModeFlagCli({

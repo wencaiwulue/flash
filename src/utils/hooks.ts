@@ -186,12 +186,22 @@ const TOOL_HOOK_EXECUTION_TIMEOUT_MS = 10 * 60 * 1000
  * teardown scripts need more time.
  */
 const SESSION_END_HOOK_TIMEOUT_MS_DEFAULT = 1500
-export function getSessionEndHookTimeoutMs(): number {
+const SESSION_END_HOOK_TIMEOUT_MS_MAX = 60_000
+export function getSessionEndHookTimeoutMs(
+  extraHookTimeoutsSeconds: readonly (number | undefined)[] = [],
+): number {
+  const configured = (getHooksConfigFromSnapshot()?.SessionEnd ?? [])
+    .flatMap(matcher => matcher.hooks.map(hook => hook.timeout))
+  const raised = Math.max(
+    SESSION_END_HOOK_TIMEOUT_MS_DEFAULT,
+    ...[...configured, ...extraHookTimeoutsSeconds]
+      .filter((value): value is number => typeof value === 'number' && value > 0)
+      .map(seconds => seconds * 1000),
+  )
   const raw = process.env.CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
-  const parsed = raw ? parseInt(raw, 10) : NaN
-  return Number.isFinite(parsed) && parsed > 0
-    ? parsed
-    : SESSION_END_HOOK_TIMEOUT_MS_DEFAULT
+  const override = raw ? Number.parseInt(raw, 10) : NaN
+  return Math.min(SESSION_END_HOOK_TIMEOUT_MS_MAX,
+    Number.isFinite(override) && override > 0 ? override : raised)
 }
 
 function executeInBackground({

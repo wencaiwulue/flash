@@ -855,7 +855,6 @@ export const EXIT_REASONS = [
   'logout',
   'prompt_input_exit',
   'other',
-  'bypass_permissions_disabled',
 ] as const
 
 export const ExitReasonSchema = lazySchema(() => z.enum(EXIT_REASONS))

@@ -75,7 +75,8 @@ import { assembleToolPool } from '../tools.js'
 import { parseAgentsFromJson } from '../tools/AgentTool/loadAgentsDir.js'
 import { createFileStateCacheWithSizeLimit } from '../utils/fileStateCache.js'
 import { runCleanupFunctions, runWithCleanupScope } from './cleanupRegistry.js'
-import { finalizePendingAsyncHooks } from './hooks/AsyncHookRegistry.js'
+import { finalizePendingAsyncHooks, hasPendingSessionStartHooks } from './hooks/AsyncHookRegistry.js'
+import { initializeFileChangedWatcher } from './hooks/fileChangedWatcher.js'
 import {
   getHookOwnerContext,
   setHookOwnerContext,
@@ -95,9 +96,17 @@ import type { Message } from '../types/message.js'
 import {
   clearSessionMetadata,
   flushSessionStorage,
+  getCurrentSessionTitle,
   getTranscriptPathForSession,
   resetSessionFilePointer,
 } from './sessionStorage.js'
+import {
+  pollLateSessionStartResponses,
+  processSessionStartHooks,
+  reloadSkillsAfterSessionStart,
+  runSessionEndHooksOnce,
+  takeInitialUserMessage,
+} from './sessionStart.js'
 import { canonicalizePath } from './sessionStoragePortable.js'
 import {
   resolveSdkQuerySession,
@@ -476,55 +485,49 @@ function activateQueryEnvironment(owner: QueryEnvironmentOwner): () => void {
 export class UserMessageChannel {
   private queue: SDKUserMessage[] = []
   private closed = false
+  private started = false
+  private internalOpen = false
   private error: unknown
-  private waiters: Array<{
-    resolve: () => void
-    reject: (error: unknown) => void
-  }> = []
+  private waiters: Array<{ resolve(): void; reject(error: unknown): void }> = []
 
   push(message: SDKUserMessage): void {
     if (this.closed) throw new Error('Cannot stream input after the query closes')
     this.queue.push(message)
     this.notify()
   }
-
-  close(): void {
-    this.closed = true
+  prependInternal(message: SDKUserMessage): void {
+    if (this.started) this.queue.push(message)
+    else this.queue.unshift(message)
     this.notify()
   }
-
-  fail(error: unknown): void {
-    this.error = error
-    this.closed = true
+  pushInternal(message: SDKUserMessage): void {
+    this.queue.push(message)
     this.notify()
   }
-
-  isClosedAndDrained(): boolean {
-    return this.closed && this.queue.length === 0
-  }
-
+  retainInternal(): void { this.internalOpen = true }
+  sealInternal(): void { this.internalOpen = false; this.notify() }
+  close(): void { this.closed = true; this.notify() }
+  fail(error: unknown): void { this.error = error; this.closed = true; this.sealInternal() }
+  isClosedAndDrained(): boolean { return this.closed && !this.internalOpen && this.queue.length === 0 }
   private notify(): void {
-    const waiters = this.waiters.splice(0)
-    for (const waiter of waiters) {
+    for (const waiter of this.waiters.splice(0)) {
       if (this.error !== undefined) waiter.reject(this.error)
       else waiter.resolve()
     }
   }
-
   async *iterate(): AsyncGenerator<SDKUserMessage, void> {
     while (true) {
       const message = this.queue.shift()
       if (message) {
+        this.started = true
         yield message
         continue
       }
-      if (this.closed) {
+      if (this.closed && !this.internalOpen) {
         if (this.error !== undefined) throw this.error
         return
       }
-      await new Promise<void>((resolve, reject) => {
-        this.waiters.push({ resolve, reject })
-      })
+      await new Promise<void>((resolve, reject) => this.waiters.push({ resolve, reject }))
     }
   }
 }
@@ -787,6 +790,8 @@ export function createSdkQuery({
     fileCheckpointing: FileCheckpointing
     releasePersistence: () => void
   }> | undefined
+  let deliveredSetupError: unknown
+  let setupErrorWasDelivered = false
 
   let releasePersistence: (() => void) | undefined
   let releaseHooks: (() => void) | undefined
@@ -997,6 +1002,28 @@ export function createSdkQuery({
       })
       debug('permissions:done')
 
+      const resumedMessages = (await resolvedInitialMessages) ?? []
+      const sessionStartSource = options.continue || options.resume
+        ? (options.forkSession ? 'fork' : 'resume')
+        : 'startup'
+      initializeFileChangedWatcher(cwd)
+      const sessionStartMessages = await processSessionStartHooks(sessionStartSource, {
+        sessionId: ownerSessionId,
+        agentType: options.agent,
+        model: options.model ?? getMainLoopModel(),
+        sessionTitle: getCurrentSessionTitle(ownerSessionId),
+        resumedMessages,
+      })
+      const initial = takeInitialUserMessage()
+      if (initial) {
+        channel.prependInternal({
+          type: 'user', message: { role: 'user', content: initial },
+          parent_tool_use_id: null, session_id: ownerSessionId, uuid: randomUUID(),
+        })
+      }
+      const reloadedCommands = await reloadSkillsAfterSessionStart(cwd)
+      const mutableMessages = [...resumedMessages, ...sessionStartMessages]
+
       const scopedConfigs = toScopedConfigs(options.mcpServers)
       debug(`mcp:config:${Object.keys(options.mcpServers ?? {}).join(',')};scoped:${Object.keys(scopedConfigs).join(',')}`)
       await connectMcpConfigs({
@@ -1015,7 +1042,7 @@ export function createSdkQuery({
       })
       debug(`mcp:done:${appState.mcp.clients.map(client => `${client.name}:${client.type}${client.type === 'failed' ? `:${client.error}` : ''}`).join(',')}`)
       const commands = [
-        ...(await getCommands(cwd)),
+        ...(reloadedCommands ?? await getCommands(cwd)),
         ...appState.mcp.commands,
       ]
       debug('commands:done')
@@ -1038,7 +1065,7 @@ export function createSdkQuery({
         thinkingConfig,
         userSpecifiedModel: options.model,
         readFileCache: createFileStateCacheWithSizeLimit(100),
-        mutableMessages: (await resolvedInitialMessages) ?? [],
+        mutableMessages,
         fileCheckpointing,
         releasePersistence: releasePersistence!,
       }
@@ -1075,6 +1102,24 @@ export function createSdkQuery({
       readFileCache,
       mutableMessages,
     } = setup
+    channel.retainInternal()
+    let latePollInFlight: Promise<void> | undefined
+    const pollLate = () => {
+      if (latePollInFlight || cleanupRequested) return
+      latePollInFlight = parentScope!.withParentForCleanup(async () => {
+        const late = await pollLateSessionStartResponses()
+        setup.mutableMessages?.push(...late.messages)
+        if (late.initialUserMessage) {
+          channel.pushInternal({
+            type: 'user', message: { role: 'user', content: late.initialUserMessage },
+            parent_tool_use_id: null, session_id: sdkSessionId ?? '', uuid: randomUUID(),
+          })
+        }
+        if (!hasPendingSessionStartHooks()) channel.sealInternal()
+      }).catch(error => debug(`late-session-start:${String(error)}`))
+        .finally(() => { latePollInFlight = undefined })
+    }
+    const latePollTimer = setInterval(pollLate, 50)
     const canUseTool: CanUseToolFn = async (
       tool,
       input,
@@ -1228,7 +1273,7 @@ export function createSdkQuery({
             yield ownedOutput
           }
           debug('ask:done')
-          await finalizePendingAsyncHooks()
+          await finalizePendingAsyncHooks({ excludeHookEvent: 'SessionStart' })
           for (const message of hookMessages.drain()) yield ownMessage(message)
           if (deferredResult) {
             yield deferredResult
@@ -1258,6 +1303,9 @@ export function createSdkQuery({
       debug(`error:${error instanceof Error ? error.stack : String(error)}`)
       throw error
     } finally {
+      clearInterval(latePollTimer)
+      channel.sealInternal()
+      await latePollInFlight
       let cleanupError: unknown
       try {
         await cleanup()
@@ -1287,6 +1335,8 @@ export function createSdkQuery({
         // Preserve the original initialize() error object.
       }
       hookMessages.close()
+      deliveredSetupError = error
+      setupErrorWasDelivered = true
       throw error
     }
     const owner = environmentOwner!
@@ -1332,6 +1382,7 @@ export function createSdkQuery({
   let finalizeCleanupAfterRun = false
   let cleanupPromise: Promise<void> | undefined
   const cleanupOwnedSnapshot = async () => {
+    channel.sealInternal()
     cleanupRequested = true
     let cleanupFailed = false
     const pending = cleanupPromise ??= (async () => {
@@ -1345,6 +1396,14 @@ export function createSdkQuery({
         setupError = error
       }
       await waitForControls()
+      await runSessionEndHooksOnce('other', {
+        getAppState: () => (setup?.appState ?? setupAppState)!,
+        setAppState: updater => {
+          const target = setup?.appState ?? setupAppState
+          if (target) Object.assign(target, updater(target))
+        },
+        extraHookTimeoutsSeconds: (options.hooks?.SessionEnd ?? []).map(matcher => matcher.timeout),
+      })
       let cleanupError: unknown
       const attempt = async (
         done: () => boolean,
@@ -1719,7 +1778,13 @@ export function createSdkQuery({
     },
     close: async (reason?: string) => {
       abortController.abort(reason)
-      await query.return(undefined)
+      try {
+        await query.return(undefined)
+      } catch (error) {
+        // next() already delivered this permanent setup failure. close() is a
+        // cleanup retry, not a second copy of the initialization error.
+        if (!setupErrorWasDelivered || error !== deliveredSetupError) throw error
+      }
     },
     getContextUsage: async () => {
       return withQueryControl(setup =>

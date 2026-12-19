@@ -163,6 +163,8 @@ export class StructuredIO {
     Promise.resolve(null)
 
   private inputClosed = false
+  private sessionStartOpen = false
+  private sessionStartWaiters: Array<() => void> = []
   private unexpectedResponseCallback?: (
     response: SDKControlResponse,
   ) => Promise<void>
@@ -231,6 +233,13 @@ export class StructuredIO {
         parent_tool_use_id: null,
       } satisfies SDKUserMessage) + '\n',
     )
+    for (const resolve of this.sessionStartWaiters.splice(0)) resolve()
+  }
+
+  retainSessionStart(): void { this.sessionStartOpen = true }
+  releaseSessionStart(): void {
+    this.sessionStartOpen = false
+    for (const resolve of this.sessionStartWaiters.splice(0)) resolve()
   }
 
   private async *read() {
@@ -271,6 +280,10 @@ export class StructuredIO {
       if (message) {
         yield message
       }
+    }
+    while (this.sessionStartOpen) {
+      await new Promise<void>(resolve => this.sessionStartWaiters.push(resolve))
+      yield* splitAndProcess()
     }
     this.inputClosed = true
     for (const request of this.pendingRequests.values()) {

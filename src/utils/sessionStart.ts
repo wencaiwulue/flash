@@ -1,4 +1,7 @@
 import { getMainThreadAgentType } from '../bootstrap/state.js'
+import type { AppState } from '../state/AppState.js'
+import type { ExitReason } from '../entrypoints/agentSdkTypes.js'
+import type { Command } from '../types/command.js'
 import type { HookResultMessage, Message } from '../types/message.js'
 import { createAttachmentMessage } from './attachments.js'
 import { logForDebugging } from './debug.js'
@@ -10,8 +13,10 @@ import {
   checkForAsyncHookResponses,
 } from './hooks/AsyncHookRegistry.js'
 import {
+  executeSessionEndHooks,
   executeSessionStartHooks,
   executeSetupHooks,
+  getSessionEndHookTimeoutMs,
   type SessionStartSource,
 } from './hooks.js'
 import { logError } from './log.js'
@@ -49,6 +54,53 @@ type SessionStartState = {
 const stateKey = Symbol('session-start-state')
 function state(): SessionStartState {
   return getScopedStore(stateKey, () => ({ initialAssigned: false, reloadSkills: false }))
+}
+
+type SessionEndLease = { armed: boolean; completed: boolean; promise?: Promise<void> }
+const endLeaseKey = Symbol('session-end-lease')
+function endLease(): SessionEndLease {
+  return getScopedStore(endLeaseKey, () => ({ armed: false, completed: false }))
+}
+export function armSessionEndHooks(newLifecycle: boolean): void {
+  const lease = endLease()
+  if (newLifecycle && lease.completed) {
+    lease.promise = undefined
+    lease.completed = false
+  }
+  lease.armed = true
+}
+export function runSessionEndHooksOnce(
+  reason: ExitReason,
+  options: {
+    getAppState?: () => AppState
+    setAppState?: (updater: (prev: AppState) => AppState) => void
+    signal?: AbortSignal
+    extraHookTimeoutsSeconds?: readonly (number | undefined)[]
+  } = {},
+): Promise<void> {
+  const lease = endLease()
+  if (lease.promise) return lease.promise
+  if (!lease.armed) return Promise.resolve()
+  lease.armed = false
+  lease.promise = (async () => {
+    const controller = new AbortController()
+    const budgetMs = getSessionEndHookTimeoutMs(options.extraHookTimeoutsSeconds ?? [])
+    const timer = setTimeout(() => controller.abort('session-end-budget'), budgetMs)
+    try {
+      await executeSessionEndHooks(reason, {
+        getAppState: options.getAppState,
+        setAppState: options.setAppState,
+        signal: controller.signal,
+        timeoutMs: budgetMs,
+      })
+    } catch (error) {
+      logForDebugging(`SessionEnd cleanup failed: ${String(error).slice(0, 160)}`, { level: 'error' })
+    } finally {
+      clearTimeout(timer)
+      lease.completed = true
+    }
+  })()
+  return lease.promise
 }
 
 export function deriveResumeCacheFields(
@@ -98,6 +150,13 @@ export function takeSessionStartReloadSkills(): boolean {
   const value = current.reloadSkills
   current.reloadSkills = false
   return value
+}
+
+export async function reloadSkillsAfterSessionStart(cwd: string): Promise<Command[] | undefined> {
+  if (!takeSessionStartReloadSkills()) return undefined
+  const { clearCommandsCache, getCommands } = await import('../commands.js')
+  clearCommandsCache()
+  return getCommands(cwd)
 }
 
 export function captureLateSessionStartResponse(
@@ -205,6 +264,7 @@ export async function processSessionStartHooks(
     }
     const title = canonicalTitle ?? aliasTitle
     if (title !== undefined) cacheSessionTitle(title)
+    armSessionEndHooks(source !== 'compact')
     return hookMessages
   } catch (error) {
     clearSessionStartStateForTesting()

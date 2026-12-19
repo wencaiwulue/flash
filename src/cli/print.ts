@@ -103,7 +103,7 @@ import { expandPath } from 'src/utils/path.js'
 import { extractReadFilesFromMessages } from 'src/utils/queryHelpers.js'
 import { registerHookEventHandler } from 'src/utils/hooks/hookEvents.js'
 import { executeFilePersistence } from 'src/utils/filePersistence/filePersistence.js'
-import { finalizePendingAsyncHooks } from 'src/utils/hooks/AsyncHookRegistry.js'
+import { finalizePendingAsyncHooks, hasPendingSessionStartHooks } from 'src/utils/hooks/AsyncHookRegistry.js'
 import {
   gracefulShutdown,
   gracefulShutdownSync,
@@ -158,6 +158,7 @@ import { generateSessionTitle } from 'src/utils/sessionTitle.js'
 import { buildSideQuestionFallbackParams } from 'src/utils/queryContext.js'
 import { runSideQuestion } from 'src/utils/sideQuestion.js'
 import {
+  pollLateSessionStartResponses,
   processSessionStartHooks,
   processSetupHooks,
   takeInitialUserMessage,
@@ -698,9 +699,9 @@ export async function runHeadless(
     })
   }
 
-  if (options.setupTrigger) {
-    await processSetupHooks(options.setupTrigger)
-  }
+  const setupMessages = options.setupTrigger
+    ? await processSetupHooks(options.setupTrigger)
+    : []
 
   headlessProfilerCheckpoint('before_loadInitialMessages')
   const appState = getAppState()
@@ -725,9 +726,9 @@ export async function runHeadless(
   // respond to. The hook promise is awaited inside loadInitialMessages, so the
   // module-level pending value is set by the time we get here.
   const hookInitialUserMessage = takeInitialUserMessage()
-  if (hookInitialUserMessage) {
-    structuredIO.prependUserMessage(hookInitialUserMessage)
-  }
+  if (hookInitialUserMessage !== undefined) structuredIO.prependUserMessage(hookInitialUserMessage)
+  const hasSessionStartInitial = hookInitialUserMessage !== undefined
+  structuredIO.retainSessionStart()
 
   // Restore agent setting from the resumed session (if not overridden by current --agent flag
   // or settings-based agent, which would already have set mainThreadAgentType in main.tsx)
@@ -801,7 +802,7 @@ export async function runHeadless(
     (Boolean(validateUuid(options.resume)) || options.resume.endsWith('.jsonl'))
   const isUsingSdkUrl = Boolean(options.sdkUrl)
 
-  if (!inputPrompt && !hasValidResumeSessionId && !isUsingSdkUrl) {
+  if (!inputPrompt && !hasSessionStartInitial && !hasValidResumeSessionId && !isUsingSdkUrl) {
     process.stderr.write(
       `Error: Input must be provided either through stdin or as a prompt argument when using --print\n`,
     )
@@ -886,19 +887,15 @@ export async function runHeadless(
       : null
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
-  for await (const message of runHeadlessStreaming(
+  const displayMessages = [...setupMessages, ...initialMessages]
+  for await (const message of withLatePrintInitial(
+    runHeadlessStreaming(
+      structuredIO, appState.mcp.clients, [...commands, ...appState.mcp.commands],
+      filteredTools, displayMessages, canUseTool, sdkMcpConfigs,
+      getAppState, setAppState, agents, options, turnInterruptionState,
+    ),
     structuredIO,
-    appState.mcp.clients,
-    [...commands, ...appState.mcp.commands],
-    filteredTools,
-    initialMessages,
-    canUseTool,
-    sdkMcpConfigs,
-    getAppState,
-    setAppState,
-    agents,
-    options,
-    turnInterruptionState,
+    displayMessages,
   )) {
     if (transformToStreamlined) {
       // Streamlined mode: transform messages and stream immediately
@@ -1011,6 +1008,28 @@ export async function runHeadless(
   gracefulShutdownSync(
     lastMessage?.type === 'result' && lastMessage?.is_error ? 1 : 0,
   )
+}
+
+async function* withLatePrintInitial(
+  source: AsyncIterable<StdoutMessage>,
+  structuredIO: StructuredIO,
+  messages: Message[],
+): AsyncGenerator<StdoutMessage, void> {
+  let inFlight: Promise<void> | undefined
+  const poll = () => {
+    if (inFlight) return
+    inFlight = pollLateSessionStartResponses().then(late => {
+      messages.push(...late.messages)
+      if (late.initialUserMessage) structuredIO.prependUserMessage(late.initialUserMessage)
+      if (!hasPendingSessionStartHooks()) structuredIO.releaseSessionStart()
+    }).catch(() => {}).finally(() => { inFlight = undefined })
+  }
+  const timer = setInterval(poll, 50)
+  try { yield* source } finally {
+    clearInterval(timer)
+    structuredIO.releaseSessionStart()
+    await inFlight
+  }
 }
 
 function runHeadlessStreaming(
@@ -2248,8 +2267,8 @@ function runHeadlessStreaming(
               forwardMessagesToBridge()
 
               if (message.type === 'result') {
-                // Finalize async hook responses before the terminal result barrier.
-                await finalizePendingAsyncHooks()
+                // SessionStart survives the turn barrier; all other async hooks retain it.
+                await finalizePendingAsyncHooks({ excludeHookEvent: 'SessionStart' })
                 // Flush pending SDK events so they appear before result on the stream.
                 for (const event of drainSdkEvents()) {
                   output.enqueue(event)
@@ -4958,6 +4977,7 @@ async function loadInitialMessages(
       const result = await loadConversationForResume(
         undefined /* sessionId */,
         undefined /* file path */,
+        { forkSession: options.forkSession === true },
       )
       if (result) {
         // Match coordinator mode to the resumed session's mode
@@ -5121,6 +5141,7 @@ async function loadInitialMessages(
       const result = await loadConversationForResume(
         parsedSessionId.sessionId,
         parsedSessionId.jsonlFile || undefined,
+        { forkSession: options.forkSession === true },
       )
 
       // hydrateFromCCRv2InternalEvents writes an empty transcript file for

@@ -3470,7 +3470,7 @@ async function getUnifiedTaskAttachments(
 }
 
 async function getAsyncHookResponseAttachments(): Promise<Attachment[]> {
-  const responses = await checkForAsyncHookResponses()
+  const responses = await checkForAsyncHookResponses({ excludeHookEvent: 'SessionStart' })
 
   if (responses.length === 0) {
     return []
