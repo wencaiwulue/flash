@@ -41,7 +41,7 @@
 
 **Interfaces:**
 - Consumes: `getScopedStore()`、`runWithParentSnapshot()`、`executeSessionStartHooks()`、`checkForAsyncHookResponses()`、`cacheSessionTitle()`。
-- Produces: `SessionStartSource = 'startup'|'resume'|'clear'|'compact'|'fork'`；`processSessionStartHooks(source, options): Promise<HookResultMessage[]>`；`deriveResumeCacheFields(messages, model, nowMs?)`；`takeInitialUserMessage(): string|undefined`；`takeLateInitialUserMessage(): string|undefined`；`takeSessionStartReloadSkills(): boolean`；`pollLateSessionStartResponses(): Promise<{messages:HookResultMessage[]; initialUserMessage?:string}>`；`initializeFileChangedWatcher(cwd)`、`updateWatchPaths(paths)`、`getWatchedPathsForTesting()`。
+- Produces: `SessionStartSource = 'startup'|'resume'|'clear'|'compact'|'fork'`；`processSessionStartHooks(source, options): Promise<HookResultMessage[]>`；`deriveResumeCacheFields(messages, model, nowMs?)`；`takeInitialUserMessage(): string|undefined`；`takeLateInitialUserMessage(): string|undefined`；`takeSessionStartReloadSkills(): boolean`；`captureLateSessionStartResponse(response: SyncHookJSONOutput, pluginId?: string): string | undefined`；`LateSessionStartPollResult = { messages: HookResultMessage[]; initialUserMessage?: string }`；`pollLateSessionStartResponses(): Promise<LateSessionStartPollResult>`；`initializeFileChangedWatcher(cwd)`、`updateWatchPaths(paths)`、`getWatchedPathsForTesting()`。
 
 - [ ] **Step 1: 写 schema、cache 纯推导、initial once/late 与 watcher A/B 失败测试**
 
@@ -67,6 +67,7 @@ const {
   takeInitialUserMessage,
   takeLateInitialUserMessage,
   captureLateSessionStartResponse,
+  pollLateSessionStartResponses,
   takeSessionStartReloadSkills,
 } = await import('../src/utils/sessionStart.ts')
 const {
@@ -181,6 +182,9 @@ describe('WP2-B SessionStart baseline', () => {
       expect(takeLateInitialUserMessage()).toBe('LOCAL_LATE')
       expect(takeLateInitialUserMessage()).toBeUndefined()
       expect(takeInitialUserMessage()).toBeUndefined()
+      await expect(pollLateSessionStartResponses()).resolves.toEqual({
+        messages: [], initialUserMessage: undefined,
+      })
     }, ownerA)
   })
 
@@ -287,7 +291,7 @@ z.object({
 }),
 ```
 
-在 `src/types/hooks.ts` 的 SessionStart 分支加入同一组 `sessionTitle/title/reloadSkills` 字段；在 `HookResult` 与 `AggregatedHookResult` 均加入：
+在 `src/types/hooks.ts` 的 SessionStart 分支加入同一组 `sessionTitle/title/reloadSkills` 字段，保持 schema/type assertion 一致。executor 实际消费的是 `src/utils/hooks.ts:382-426` 的同名接口，因此必须同时在该文件的 `HookResult` 与 `AggregatedHookResult` 中加入下列字段；只改 `src/types/hooks.ts` 不算完成：
 
 ```ts
 sessionTitle?: string
@@ -354,7 +358,7 @@ export async function* executeSessionStartHooks(
 在 `sdkQueryScope.ts` 增加：
 
 ```ts
-export function runWithQueryScope<T>(
+export async function runWithQueryScope<T>(
   scope: SdkQueryScope,
   read: () => T | Promise<T>,
 ): Promise<T> {
@@ -506,10 +510,12 @@ export function captureLateSessionStartResponse(
   return current.lateInitial
 }
 
-export async function pollLateSessionStartResponses(): Promise<{
+export type LateSessionStartPollResult = {
   messages: HookResultMessage[]
   initialUserMessage?: string
-}> {
+}
+
+export async function pollLateSessionStartResponses(): Promise<LateSessionStartPollResult> {
   const responses = await checkForAsyncHookResponses({ hookEvent: 'SessionStart' })
   const messages: HookResultMessage[] = []
   let initialUserMessage: string | undefined
@@ -851,13 +857,13 @@ git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-c
 - Modify: `src/utils/gracefulShutdown.ts:469-480`
 - Modify: `src/utils/sdkQuery.ts:476-530,758-1830`
 - Modify: `src/cli/structuredIO.ts:156-282`
-- Modify: `src/cli/print.ts:701-810,4939-5244`
+- Modify: `src/cli/print.ts:701-997,2250-2252,2710,4210,4939-5244`
 - Modify: `src/utils/conversationRecovery.ts:456-568`
 - Test: `tests/wp2SessionEndHooks.test.ts`
 - Test: `tests/integration/sdk/wp2-session-lifecycle.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 的 initial/late/reload/poll helpers 与 owner scope。
+- Consumes: Task 1 的 initial/reload helpers、owner scope，以及 `pollLateSessionStartResponses(): Promise<LateSessionStartPollResult>`；`LateSessionStartPollResult.messages` 追加到显示副本，`initialUserMessage` 只形成一次 late user turn。
 - Produces: `UserMessageChannel.prependInternal(message)`、`pushInternal(message)`；`armSessionEndHooks(newLifecycle)`、`runSessionEndHooksOnce(reason, options)`；`reloadSkillsAfterSessionStart(cwd): Promise<Command[]|undefined>`。不并发 `next()`，不复制 prompt。
 
 - [ ] **Step 1: 写 once、独立 signal、retry 和 FIFO 失败测试**
@@ -1146,7 +1152,7 @@ initializeFileChangedWatcher(cwd)
 const sessionStartMessages = await processSessionStartHooks(sessionStartSource, {
   sessionId: ownerSessionId,
   agentType: options.agent,
-  model: options.model,
+  model: options.model ?? getMainLoopModel(),
   sessionTitle: getCurrentSessionTitle(ownerSessionId),
   resumedMessages,
 })
@@ -1239,7 +1245,15 @@ await runSessionEndHooksOnce('other', {
 })
 ```
 
-- [ ] **Step 6: print initial-only/late 与 resume/fork**
+- [ ] **Step 6: print Setup/initial/late、result barrier 与 resume/fork**
+
+将 `src/cli/print.ts:701-703` 的 Setup 调用精确替换为以下保存语句；不得再丢弃 `processSetupHooks()` 返回值：
+
+```ts
+const setupMessages = options.setupTrigger
+  ? await processSetupHooks(options.setupTrigger)
+  : []
+```
 
 将 initial 消费和无输入守卫改为：
 
@@ -1283,6 +1297,16 @@ async function* withLatePrintInitial(
 }
 ```
 
+将 `src/cli/print.ts:2250-2252` 每个 terminal result 前的 async barrier 精确改为排除 SessionStart，避免首轮 result 杀掉尚未交付的 late initial：
+
+```ts
+if (message.type === 'result') {
+  // SessionStart survives the turn barrier; all other async hooks retain it.
+  await finalizePendingAsyncHooks({ excludeHookEvent: 'SessionStart' })
+```
+
+仅 `src/cli/print.ts:2710` 与 `:4210` 的最终关闭路径继续调用无参数 `finalizePendingAsyncHooks()`，全量 finalize 所有剩余 async hooks；不得把这两个最终关闭调用也加上 exclude。
+
 在 `StructuredIO` 增加 SessionStart hold，使 raw input 已 closed 时仍等待 async initial：
 
 ```ts
@@ -1306,9 +1330,10 @@ while (this.sessionStartOpen) {
 
 `runHeadless()` 完成 initial consume 后无条件调用 `structuredIO.retainSessionStart()`，wrapper 的 poll 在 `hasPendingSessionStartHooks()` 为 false 时调用 `structuredIO.releaseSessionStart()`，wrapper finally 也 release。print import 同一 registry helper。
 
-将 `runHeadlessStreaming()` 的 `initialMessages` 实参改为 `displayMessages`，并在其前定义 `const displayMessages = initialMessages`；for-await 开头精确写成：
+在 `runHeadlessStreaming()` 调用前创建且只创建一个 `displayMessages` 数组，把 Setup 消息放在 resume/startup 初始消息之前；同一个数组实参必须同时传给 `runHeadlessStreaming()` 和 late wrapper，使 late attachment 也进入真实显示副本。for-await 开头精确写成：
 
 ```ts
+const displayMessages = [...setupMessages, ...initialMessages]
 for await (const message of withLatePrintInitial(
   runHeadlessStreaming(
     structuredIO, appState.mcp.clients, [...commands, ...appState.mcp.commands],
@@ -1318,17 +1343,24 @@ for await (const message of withLatePrintInitial(
   structuredIO,
   displayMessages,
 )) {
+```
+
+在 `src/utils/conversationRecovery.ts` 增加现有模型模块的 import：
+
+```ts
+import { getMainLoopModel } from './model/model.js'
+```
 
 将 `loadConversationForResume()` 第三参数改为 `options: { forkSession?: boolean } = {}`，其 SessionStart 调用改为：
 
 ```ts
 const hookMessages = await processSessionStartHooks(
   options.forkSession ? 'fork' : 'resume',
-  { sessionId, resumedMessages: messages },
+  { sessionId, model: getMainLoopModel(), resumedMessages: messages },
 )
 ```
 
-print 两个调用传 `{ forkSession: options.forkSession === true }`；main 的 resume/fork 调用传 `{ forkSession: !!options.forkSession }`，其余 interactive 调用传 `{}`。
+print 两个调用传 `{ forkSession: options.forkSession === true }`；main 的 resume/fork 调用传 `{ forkSession: !!options.forkSession }`，其余 interactive 调用传 `{}`。SDK 与 print 的 resume/fork 因此始终向纯函数提供有效 model，Task 2 与 Task 6 对四个 cache 字段的存在性断言不得放宽。
 
 - [ ] **Step 7: 写真实 dist SDK 消费者测试**
 
@@ -1534,7 +1566,7 @@ describe('WP2-B dist SDK lifecycle', () => {
     h.mock.enqueue({ type: 'text', text: 'INTERRUPTED', gate })
     const interrupted = h.track(h.sdk.query({ prompt: 'INTERRUPT', options: { ...base(h), hooks, persistSession: false } }))
     const pending = h.collect(interrupted)
-    await h.waitFor(() => requests(h).length === 2)
+    await h.waitFor(() => requests(h).length === 1)
     await interrupted.interrupt()
     expect(ends).toBe(1)
     gate.release()
@@ -1588,6 +1620,7 @@ Expected: 修改前 SDK 无 SessionStart/End、initial-only 失败、late 不形
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add src/entrypoints/sdk/coreSchemas.ts src/utils/sessionStart.ts src/utils/hooks.ts src/utils/hooks/AsyncHookRegistry.ts src/utils/gracefulShutdown.ts src/utils/sdkQuery.ts src/cli/structuredIO.ts src/cli/print.ts src/utils/conversationRecovery.ts src/main.tsx tests/wp2SessionEndHooks.test.ts tests/integration/sdk/wp2-session-lifecycle.test.ts
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 commit -m "Wire SDK and print session lifecycle hooks" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
+```
 
 ### Task 3: Setup 与 PreCompact/PostCompact 真实消费
 
@@ -1736,6 +1769,8 @@ describe('WP2-B Setup and compact aggregation', () => {
   })
 })
 ```
+
+此 helper 测试只证明 Setup 聚合；真实 print 消费由 Task 2 Step 6 的 `setupMessages` 与共享 `displayMessages` 接线，Task 6 的 init/maintenance 真实 `/v1/messages` 请求必须继续断言 `SETUP_CONTEXT`，普通 print 不执行 Setup 的负例也保留。
 
 - [ ] **Step 2: 运行 RED**
 
@@ -1888,6 +1923,7 @@ Expected: exit 0。独立 spec/code review 必须核对 manual full/partial、pr
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add src/utils/hooks.ts src/services/compact/compact.ts src/services/compact/autoCompact.ts src/services/compact/reactiveCompact.ts src/commands/compact/compact.ts tests/wp2CompactNotificationHooks.test.ts
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 commit -m "Enforce PreCompact blocking semantics" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
+```
 
 ### Task 4: Notification 与统一 terminalSequence writer
 
@@ -1922,6 +1958,14 @@ const { sendNotification } = await import('../src/services/notifier.ts')
 const { runElicitationResultHooks } = await import('../src/services/mcp/elicitationHandler.ts')
 const { setSessionSettingsCache } = await import('../src/utils/settings/settingsCache.ts')
 import type { TerminalNotification } from '../src/ink/useTerminalNotification.ts'
+
+async function waitFor(condition: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for Notification hook')
+    await Bun.sleep(10)
+  }
+}
 ```
 
 在文件末尾追加：
@@ -2014,6 +2058,7 @@ describe('WP2-B Notification terminalSequence', () => {
       },
     }] }] })
     const result = await runElicitationResultHooks('local-double', { action: 'accept' }, new AbortController().signal)
+    await waitFor(() => types.length === 1)
     expect(result).toEqual({ action: 'accept' })
     expect(types).toEqual(['elicitation_response'])
   })
@@ -2146,7 +2191,7 @@ emitTerminalSequence(httpJson.terminalSequence)
 emitTerminalSequence(json.terminalSequence)
 ```
 
-这三处与 generator 共用同一个 `emitTerminalSequence()`，notifier 不解析 hook JSON。`executeNotificationHooks()` 保持 `Promise<void>`，不返回 additionalContext，也不把普通结果写回消息。
+这三处与 generator 共用同一个 `emitTerminalSequence()`，notifier 不解析 hook JSON。`executeNotificationHooks()` 保持 `Promise<void>`，不返回 additionalContext，也不把普通结果写回消息。elicitation 生产路径继续 `void executeNotificationHooks(...)` fire-and-forget；只有测试用上述有界 `waitFor` 等待 Notification callback，不得把生产主流程改成 await。
 
 - [ ] **Step 5: host/SDK 注入当前 owner writer**
 
@@ -2198,12 +2243,13 @@ Expected: exit 0；诊断不含原始序列、writer secret 或通知 additional
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add src/utils/hooks/terminalSequence.ts src/entrypoints/sdk/coreSchemas.ts src/types/hooks.ts src/utils/hooks.ts src/utils/sdkQuery.ts src/main.tsx tests/wp2CompactNotificationHooks.test.ts
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 commit -m "Validate and emit hook terminal sequences" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
+```
 
 ### Task 5: MessageDisplay 交互状态机与 completed-message transform
 
 **Files:**
 - Create: `src/utils/hooks/messageDisplay.ts`
-- Modify: `src/screens/REPL.tsx:1947-1951,3441-3577`
+- Modify: `src/screens/REPL.tsx:1947-1951,2111-2131,2838-2849,3441-3577`
 - Modify: `src/cli/print.ts:872-997`
 - Modify: `src/utils/sdkQuery.ts:1071-1273`
 - Modify: `tests/integration/support/mock-anthropic.ts:22-32,146-158`
@@ -2575,6 +2621,15 @@ const messageDisplayRef = useRef<InteractiveMessageDisplay | undefined>(undefine
 useEffect(() => () => messageDisplayRef.current?.abandon(), [])
 ```
 
+在 `src/screens/REPL.tsx:2111-2131` 的 `resetLoadingState()` 开头、任何 streaming 状态清理之前插入 abandon+clear；Escape/onCancel 已调用该函数，因此取消当前 turn 也会立即切断迟到 display：
+
+```ts
+messageDisplayRef.current?.abandon()
+messageDisplayRef.current = undefined
+```
+
+不能只依赖 unmount 或下一条 `user/message_start` 的 abandon。Task 6 Step 2 的真实 PTY 用例必须在取消后释放 gated MessageDisplay hook，并断言无迟到 replacement、无 final 发射；Task 5 Step 1 的 adapter abandoned 单测继续保留。
+
 在 REPL 的 hook imports 中加入：
 
 ```ts
@@ -2728,11 +2783,12 @@ test('assistant/result are replaced while transcript and next model request reta
 
 Run: `bun --cwd /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 run build && bun --cwd /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 test tests/wp2MessageDisplayHooks.test.ts tests/integration/sdk/wp2-session-lifecycle.test.ts tests/b1HookTriggers.test.ts && bun --cwd /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 run typecheck`
 
-Expected: exit 0；review 核对 response→assistant 顺序、result replacement、空 replacement、非 text block、失败原文、verbose 无例外。
+Expected: exit 0；review 核对 response→assistant 顺序、result replacement、空 replacement、非 text block、失败原文、verbose 无例外，以及 `resetLoadingState()` 开头 abandon+clear 覆盖 Escape/onCancel。
 
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add src/utils/hooks/messageDisplay.ts src/screens/REPL.tsx src/cli/print.ts src/utils/sdkQuery.ts tests/integration/support/mock-anthropic.ts tests/wp2MessageDisplayHooks.test.ts tests/integration/sdk/wp2-session-lifecycle.test.ts
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 commit -m "Align interactive and headless message display" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
+```
 
 ### Task 6: 真实 dist 全形式验收、独立终审、批准后矩阵与全量门禁
 
@@ -2748,7 +2804,7 @@ git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-c
 
 **Interfaces:**
 - Consumes: Tasks 1–5 的生产接口与真实 dist 测试。
-- Produces: print text/json/json-verbose/stream-json/init/init-only/maintenance/compact/PTY 证据；精确 6 aligned、117/596/8/10、原始 620 IDs 不变；不 push。
+- Produces: print text/json/json-verbose/stream-json/init/init-only/maintenance/compact/PTY 证据，含 Setup 真实请求、late 两请求、PTY 取消后释放无迟到 display/final；精确 6 aligned、117/596/8/10、原始 620 IDs 不变；不 push。
 
 - [ ] **Step 1: 写真实 dist print/init/maintenance/compact/PTY 验收**
 
@@ -2969,6 +3025,7 @@ describe('WP2-B real dist acceptance', () => {
     })
     expect(lastUsers[0]).toContain('PRINT_EXPLICIT')
     expect(lastUsers[1]).toContain('PRINT_LATE_INITIAL')
+    expect(lastUsers.filter(content => content.includes('PRINT_EXPLICIT'))).toHaveLength(1)
     const messages = lines(result.out)
     const resultIndex = messages.findIndex(message => message.type === 'result')
     const endIndex = messages.findIndex(message => message.subtype === 'hook_response' && message.hook_event === 'SessionEnd')
@@ -3100,7 +3157,52 @@ test('manual PreCompact block shows the reason and never requests a summary', as
     await pty.exited()
   } finally { await pty.kill().catch(() => {}) }
 }, 60_000)
+
+test('PTY cancel abandons a gated MessageDisplay before late release', async () => {
+  await setup({})
+  const h = sandbox!
+  const m = mock!
+  const displayTrace = join(h.project, 'cancel-display-trace')
+  const started = join(h.project, 'cancel-display-started')
+  const release = join(h.project, 'cancel-display-release')
+  const finished = join(h.project, 'cancel-display-finished')
+  await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    MessageDisplay: [{ hooks: [{
+      type: 'command',
+      command: `input=$(cat); printf '%s\\n' "$input" >> '${displayTrace}'; printf started >> '${started}'; while [ ! -f '${release}' ]; do sleep 0.02; done; WP2_INPUT="$input" bun -e 'const i=JSON.parse(process.env.WP2_INPUT);console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"MessageDisplay",displayContent:"LATE_AFTER_CANCEL"}}))'; printf 'finished\\n' >> '${finished}'`,
+    }] }],
+  } }))
+  m.enqueue({ type: 'text', text: 'ORIGINAL_BEFORE_CANCEL', textChunks: ['ORIGINAL_BEFORE_CANCEL'] })
+  const pty = await createFormLauncher('dist').spawnRepl({ sandbox: h, mockUrl: m.url })
+  try {
+    await pty.waitFor('/effort', 30_000)
+    pty.write('cancel display\r')
+    const startDeadline = Date.now() + 5_000
+    while (!await Bun.file(started).exists() && Date.now() < startDeadline) await Bun.sleep(10)
+    expect(await Bun.file(started).exists()).toBe(true)
+    pty.write('\x1b')
+    await pty.waitFor('Request interrupted by user', 5_000)
+    await writeFile(release, 'release')
+    const finishDeadline = Date.now() + 5_000
+    while (!await Bun.file(finished).exists() && Date.now() < finishDeadline) await Bun.sleep(10)
+    expect(await Bun.file(finished).exists()).toBe(true)
+    await Bun.sleep(200)
+    expect(pty.rawOutput()).not.toContain('LATE_AFTER_CANCEL')
+    const display = (await readFile(displayTrace, 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line) as { final: boolean; delta: string })
+    expect(display).toHaveLength(1)
+    expect(display[0]).toMatchObject({ final: false, delta: 'ORIGINAL_BEFORE_CANCEL' })
+    expect(display.some(event => event.final)).toBe(false)
+    pty.write('/exit\r')
+    await pty.exited()
+  } finally {
+    await writeFile(release, 'release').catch(() => {})
+    await pty.kill().catch(() => {})
+  }
+}, 60_000)
 ```
+
+该用例使用真实 dist REPL/PTY 和 force-sync gated command：Escape 先经过 `resetLoadingState()`，随后才释放 hook。缺少 reset 开头 abandon+clear 时，迟到 replacement 会重新进入 streaming UI，且 `message_stop` 会追加 final hook，两个断言均会失败。
 
 - [ ] **Step 3: 冻结 diff 并独立 whole-branch review**
 
@@ -3114,11 +3216,11 @@ git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-c
 Expected: 只有 WP2-B 文件，四个 token fixture 未跟踪且未修改，无 whitespace error。用 `superpowers:requesting-code-review` 交给未参与实施的独立 reviewer，输入 spec、六个测试文件、全部 diff 和 checklist：
 
 ```text
-1. 五种 source/cache/title/reload、initial once/late、A/B、watcher 全状态 owner scoped；FileChanged 未冒充 aligned。
-2. SDK/print SessionStart 时序、两 turn、初始无输入、init-only、初始化前后失败、normal/return/close/abort/interrupt/retry、独立 signal/60s 上限。
-3. Setup 仅 init/maintenance；PreCompact 三类 block、stdout 不进 instructions、10k；Post summary 和顺序。
-4. sanitizer 全 allowlist/OSC9;4/拼接、无原文诊断；generator 与 OutsideREPL callback/command/HTTP 同 writer；notifications_disabled/matcher/权限/elicitation。
-5. REPL 行批/100ms/3 in-flight/final/abandoned；所有非交互形式 assistant/result、空 replacement、非 text block、失败原文；transcript/下一请求原文。
+1. 五种 source/cache/title/reload、SDK 默认 model 与 print resume/fork model、initial once/late、A/B、watcher 全状态 owner scoped；FileChanged 未冒充 aligned。
+2. SDK/print SessionStart 时序、两 turn、初始无输入、init-only、print result barrier 排除 SessionStart 且最终全量 finalize、初始化前后失败、normal/return/close/abort/interrupt/retry、独立 signal/60s 上限。
+3. Setup 仅 init/maintenance，print 保存 setupMessages 并将同一 displayMessages 用于初始调用和 late wrapper；PreCompact 三类 block、stdout 不进 instructions、10k；Post summary 和顺序。
+4. sanitizer 全 allowlist/OSC9;4/拼接、无原文诊断；generator 与 OutsideREPL callback/command/HTTP 同 writer；notifications_disabled/matcher/权限/elicitation；测试有界等待但生产 Notification 仍 fire-and-forget。
+5. REPL 行批/100ms/3 in-flight/final/abandoned，`resetLoadingState()` 开头 abandon+clear，真实 PTY 取消后释放无迟到 display/final；所有非交互形式 assistant/result、空 replacement、非 text block、失败原文；transcript/下一请求原文。
 6. 真实 dist/marker/writer/model/transcript 证据与 live 边界；未改四 token fixture、WP2-C/D、MessageDisplay 计数。
 ```
 
@@ -3251,25 +3353,15 @@ Expected: 仅四个 token fixture 保持未跟踪；不 push，不合并。
 
 ## Self-Review
 
-- Spec §1/§3/§6 的 6 个转换项和 1 个守卫分别由 Tasks 1–5 实现、Task 6 验收；MessageDisplay 不进入矩阵转换。
-- Spec §4 的 owner、armed lease、blockedBy、writer、display copy 生命周期均有类型、失败路径和真实消费者证据；watch 注册不等于 FileChanged aligned。
-- Spec §5 的 five source/cache/title/reload、Setup 基线冲突、三类 compact、Notification 非注入、REPL/verbose/result/transcript 规则均有明确任务。
-- 跨任务接口一致：`pollLateSessionStartResponses()` 由 Task 1 产生、Task 2 消费；`blockingReason/blockedBy` 由 Task 3 传播；`emitTerminalSequence()` 由 Task 4 在两类 executor 调用；`CompletedMessageDisplay.transform()` 在 Task 5 同时接 print/SDK。
-- 六个测试文件与 coverage 一致；真实 provider/账号/桌面通知/live 均明确未执行。
-- 基线核对发现 `1feb3d1d` 的矩阵实际为 93 aligned / 620 ignored，而 spec 的 WP2-B 转换前置是 111/602；Task 6 因此含硬前置断言，前置批次未落地时停止，不把其他 ID 纳入本包 6 条转换。
-
-```
-
----
-```
-
----
-```
-
----
-```
-
----
-```
-
----
+- C1：print 保存 `setupMessages`，`[...setupMessages, ...initialMessages]` 形成的同一 `displayMessages` 同时进入 `runHeadlessStreaming()` 与 late wrapper；Task 6 保留 Setup 真实请求断言和普通 print 负例。
+- C2：SDK 使用 `options.model ?? getMainLoopModel()`，print resume/fork 在 `conversationRecovery.ts` 传 `getMainLoopModel()`；SDK 与 dist print 的四个 cache 字段存在性断言均未放宽。
+- C3：SDK 与 print 的 turn result barrier 都排除 SessionStart，print 两处最终关闭仍无参数全量 finalize；SDK/print late initial 的真实两请求、顺序和显式 prompt 仅一次断言保留。
+- C4：REPL `resetLoadingState()` 开头 abandon+clear；adapter 单测之外，Task 6 新增真实 dist PTY gated-hook 取消后释放证据，断言无迟到 replacement、无 final。
+- I1：`runWithQueryScope<T>` 已声明为 `async`，返回 `Promise<T>` 并 adopt ALS callback 的同步或异步结果；Task 1 typecheck 门禁保留。
+- I2：executor 实际的 `src/utils/hooks.ts` 中 `HookResult` 与 `AggregatedHookResult` 明确要求添加 `sessionTitle/title/reloadSkills`，`src/types/hooks.ts` schema/type assertion 同步。
+- I3：interrupt 用例等待第一个模型请求，前两例失败均不产生请求；interrupt 不触发 SessionEnd、close 后总计两次的断言不变。
+- I4：elicitation 测试用有界 `waitFor` 等待 Notification callback；生产 `void executeNotificationHooks(...)` fire-and-forget 语义不变。
+- 命名一致性：测试 import、Task 1 Produces/实现、Task 2 Consumes/调用统一为 `captureLateSessionStartResponse(response, pluginId?): string | undefined` 与 `pollLateSessionStartResponses(): Promise<LateSessionStartPollResult>`；`LateSessionStartPollResult` 的 `messages/initialUserMessage` 字段一致。
+- Spec §1/§3–§6 的 6 个转换项和 MessageDisplay 守卫分别由 Tasks 1–5 实现、Task 6 验收；owner、armed lease、blockedBy、writer、display copy 生命周期均有类型、失败路径和真实消费者证据，MessageDisplay 不重复计数，watch 注册不等于 FileChanged aligned。
+- 占位符、代码 fence、命令与行号引用同步检查；六个测试文件与 coverage 一致，真实 provider/账号/桌面通知/live 均明确未执行。
+- 独立审查已证明当前矩阵与 `1feb3d1d` 都是 111 aligned / 602 ignored-by-design / 8 blocked / 10 excluded，620 是 `originalGapIds` 数而非 ignored 状态数；Task 6 保持 111/602 硬前置、精确 6 IDs 转换和 117/596 目标，spec frontmatter 在用户批准前继续 draft。
