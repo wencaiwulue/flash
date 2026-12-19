@@ -236,7 +236,7 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
         type: 'command',
-        command: `input=$(cat); if [[ "$input" == *OWNER_A_PROMPT* ]]; then label=A; else label=B; fi; printf '%s' "$input" > "$label-input"; printf '{"async":true,"asyncTimeout":15000}\\n'; printf '%s_HOOK_MARKER_PROGRESS\\n' "$label"; printf started > "$label-started"; trap 'printf stopped > "$label-stopped"; exit 0' TERM INT; while [ ! -f "$label-release" ]; do sleep 0.05; done; printf '{"systemMessage":"%s_HOOK_MARKER_DONE"}\\n' "$label"; printf finished > "$label-finished"`,
+        command: `input=$(cat); case "$input" in *OWNER_A_PROMPT*) label=A ;; *) label=B ;; esac; printf '%s' "$input" > "$label-input"; printf '{"async":true,"asyncTimeout":15000}\\n'; printf '%s_HOOK_MARKER_PROGRESS\\n' "$label"; printf started > "$label-started"; trap 'printf stopped > "$label-stopped"; exit 0' TERM INT; while [ ! -f "$label-release" ]; do sleep 0.05; done; printf '{"systemMessage":"%s_HOOK_MARKER_DONE"}\\n' "$label"; printf finished > "$label-finished"`,
       }] }] } },
     })
     const h = harness
@@ -461,7 +461,7 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
         type: 'command',
-        command: `input=$(cat); if [[ "$input" == *OWNER_A* ]]; then label=a; else label=b; fi; printf '{"async":true,"asyncTimeout":30000}\\n'; printf '%s_PROGRESS\\n' "$label"; printf started > "$label-started"; trap 'printf stopped > "$label-stopped"; exit 0' TERM INT; while [ ! -f "$label-release" ]; do sleep 0.05; done; printf '{"systemMessage":"ASYNC_DONE_%s"}\\n' "$label"; printf finished > "$label-finished"`,
+        command: `input=$(cat); case "$input" in *OWNER_A*) label=a ;; *) label=b ;; esac; printf '{"async":true,"asyncTimeout":30000}\\n'; printf '%s_PROGRESS\\n' "$label"; printf started > "$label-started"; trap 'printf stopped > "$label-stopped"; exit 0' TERM INT; while [ ! -f "$label-release" ]; do sleep 0.05; done; printf '{"systemMessage":"ASYNC_DONE_%s"}\\n' "$label"; printf finished > "$label-finished"`,
       }] }] } },
     })
     const h = harness
@@ -667,7 +667,7 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { UserPromptSubmit: [{ hooks: [{
         type: 'command',
-        command: `input=$(cat); if [[ "$input" == *VALID_GENERATOR_CASE* ]]; then printf '%s\\n' '{"systemMessage":"VALID_GENERATOR_OUTPUT"}'; elif [[ "$input" == *SCHEMA_GENERATOR_CASE* ]]; then printf '{"continue":1,"secret":"%s"}\\n' "$WP2_SDK_GENERATOR_SCHEMA_SECRET"; else printf '{"systemMessage":"%s"\\n' "$WP2_SDK_GENERATOR_MALFORMED_SECRET"; fi`,
+        command: `input=$(cat); case "$input" in *VALID_GENERATOR_CASE*) printf '%s\\n' '{"systemMessage":"VALID_GENERATOR_OUTPUT"}' ;; *SCHEMA_GENERATOR_CASE*) printf '{"continue":1,"secret":"%s"}\\n' "$WP2_SDK_GENERATOR_SCHEMA_SECRET" ;; *) printf '{"systemMessage":"%s"\\n' "$WP2_SDK_GENERATOR_MALFORMED_SECRET" ;; esac`,
       }] }] } },
     })
     const h = harness
@@ -717,7 +717,7 @@ describe('WP2-A dist SDK observations and terminal states', () => {
     harness = await createSdkHarness({
       projectSettings: { hooks: { StopFailure: [{ hooks: [{
         type: 'command',
-        command: `input=$(cat); if [[ "$input" == *VALID_OUTPUT_CASE* ]]; then printf '%s\\n' '{"systemMessage":"VALID_COMMAND_OUTPUT"}'; elif [[ "$input" == *SCHEMA_OUTPUT_CASE* ]]; then printf '%s\\n' '{"continue":"not-a-boolean","secret":"${schemaSecret}"}'; else printf '%s\\n' '{"systemMessage":"UNCLOSED","secret":"${malformedSecret}"'; fi`,
+        command: `input=$(cat); case "$input" in *VALID_OUTPUT_CASE*) printf '%s\\n' '{"systemMessage":"VALID_COMMAND_OUTPUT"}' ;; *SCHEMA_OUTPUT_CASE*) printf '%s\\n' '{"continue":"not-a-boolean","secret":"${schemaSecret}"}' ;; *) printf '%s\\n' '{"systemMessage":"UNCLOSED","secret":"${malformedSecret}"' ;; esac`,
       }] }] } },
     })
     const h = harness

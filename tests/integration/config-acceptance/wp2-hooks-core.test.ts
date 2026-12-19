@@ -131,7 +131,7 @@ describe('WP2-A dist CLI and print evidence', () => {
     await setup({ hooks: {
       UserPromptSubmit: [{ hooks: [{
         type: 'command',
-        command: `input=$(cat); if [[ "$input" == *VALID_PRINT_GENERATOR* ]]; then printf '%s\\n' '{"systemMessage":"VALID_PRINT_GENERATOR_OUTPUT"}'; elif [[ "$input" == *SCHEMA_PRINT_GENERATOR* ]]; then printf '{"continue":1,"secret":"%s"}\\n' "$WP2_PRINT_GENERATOR_SCHEMA_SECRET"; else printf '{"systemMessage":"%s"\\n' "$WP2_PRINT_GENERATOR_MALFORMED_SECRET"; fi`,
+        command: `input=$(cat); case "$input" in *VALID_PRINT_GENERATOR*) printf '%s\\n' '{"systemMessage":"VALID_PRINT_GENERATOR_OUTPUT"}' ;; *SCHEMA_PRINT_GENERATOR*) printf '{"continue":1,"secret":"%s"}\\n' "$WP2_PRINT_GENERATOR_SCHEMA_SECRET" ;; *) printf '{"systemMessage":"%s"\\n' "$WP2_PRINT_GENERATOR_MALFORMED_SECRET" ;; esac`,
       }] }],
     } })
     const h = sandbox!
