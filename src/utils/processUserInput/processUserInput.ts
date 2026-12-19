@@ -488,6 +488,7 @@ async function processUserInputBase(
       uuid,
       isAlreadyProcessing,
       canUseTool,
+      querySource,
     )
     return addImageMetadataMessage(slashResult, imageMetadataTexts)
   }
@@ -547,6 +548,7 @@ async function processUserInputBase(
       uuid,
       isAlreadyProcessing,
       canUseTool,
+      querySource,
     )
     return addImageMetadataMessage(slashResult, imageMetadataTexts)
   }

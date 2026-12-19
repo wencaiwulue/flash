@@ -135,6 +135,41 @@ describe('WP2-B dist SDK lifecycle', () => {
     expect(success(result.messages).result).toBe('LATE_RESPONSE')
   }, 30_000)
 
+  test('prompt slash command leaves immediate late initial for one independent turn', async () => {
+    harness = await createSdkHarness({
+      projectSettings: {
+        hooks: {
+          SessionStart: [{
+            hooks: [{
+              type: 'command',
+              command: `cat >/dev/null; printf '{"async":true,"asyncTimeout":10000}\\n'; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","initialUserMessage":"SDK_SLASH_LATE_INITIAL"}}\\n'`,
+            }],
+          }],
+        },
+      },
+    })
+    const h = harness
+    await mkdir(join(h.sandbox.project, '.claude', 'skills', 'late-slash'), { recursive: true })
+    await writeFile(
+      join(h.sandbox.project, '.claude', 'skills', 'late-slash', 'SKILL.md'),
+      '---\nname: late-slash\ndescription: Late slash lifecycle regression\n---\nSDK_EXPANDED_EXPLICIT $ARGUMENTS',
+    )
+    h.mock.setRouter(request => lastUser(request).includes('SDK_SLASH_LATE_INITIAL')
+      ? { type: 'text', text: 'SDK_SLASH_LATE_RESPONSE' }
+      : { type: 'text', text: 'SDK_SLASH_EXPLICIT_RESPONSE' })
+    const query = h.track(h.sdk.query({
+      prompt: '/late-slash SDK_EXPLICIT_ONLY_ONCE',
+      options: { ...base(h), persistSession: false },
+    }))
+    const result = await h.collect(query, 20_000)
+    expect(result.error).toBeUndefined()
+    expect(requests(h)).toHaveLength(2)
+    expect(JSON.stringify(requests(h)[0]?.body)).toContain('SDK_EXPANDED_EXPLICIT SDK_EXPLICIT_ONLY_ONCE')
+    expect(lastUser(requests(h)[1]!)).toContain('SDK_SLASH_LATE_INITIAL')
+    expect(lastUser(requests(h)[1]!)).not.toContain('SDK_EXPLICIT_ONLY_ONCE')
+    expect(success(result.messages).result).toBe('SDK_SLASH_LATE_RESPONSE')
+  }, 30_000)
+
   test.each(['normal', 'return', 'close', 'abort'] as const)('SessionEnd %s fires once across cleanup retry', async mode => {
     harness = await createSdkHarness()
     const h = harness

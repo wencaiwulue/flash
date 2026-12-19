@@ -27,6 +27,7 @@ import type {
 } from 'src/types/message.js'
 import { addInvokedSkill, getSessionId } from '../../bootstrap/state.js'
 import { COMMAND_MESSAGE_TAG, COMMAND_NAME_TAG } from '../../constants/xml.js'
+import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -398,6 +399,7 @@ export async function processSlashCommand(
   uuid?: string,
   isAlreadyProcessing?: boolean,
   canUseTool?: CanUseToolFn,
+  querySource?: QuerySource,
 ): Promise<ProcessUserInputBaseResult> {
   const parsed = parseSlashCommand(inputString)
   if (!parsed) {
@@ -515,6 +517,7 @@ export async function processSlashCommand(
     isAlreadyProcessing,
     canUseTool,
     uuid,
+    querySource,
   )
 
   // Local slash commands that skip messages
@@ -702,6 +705,7 @@ async function getMessagesForSlashCommand(
   _isAlreadyProcessing?: boolean,
   canUseTool?: CanUseToolFn,
   uuid?: string,
+  querySource?: QuerySource,
 ): Promise<SlashCommandResult> {
   const command = getCommand(commandName, context.options.commands)
 
@@ -971,6 +975,7 @@ async function getMessagesForSlashCommand(
             precedingInputBlocks,
             imageContentBlocks,
             uuid,
+            querySource,
           )
         } catch (e) {
           // Handle abort errors specially to show proper "Interrupted" message
@@ -1095,6 +1100,7 @@ export async function processPromptSlashCommand(
   commands: Command[],
   context: ToolUseContext,
   imageContentBlocks: ContentBlockParam[] = [],
+  querySource?: QuerySource,
 ): Promise<SlashCommandResult> {
   const command = findCommand(commandName, commands)
   if (!command) {
@@ -1111,6 +1117,8 @@ export async function processPromptSlashCommand(
     context,
     [],
     imageContentBlocks,
+    undefined,
+    querySource,
   )
 }
 
@@ -1121,6 +1129,7 @@ async function getMessagesForPromptSlashCommand(
   precedingInputBlocks: ContentBlockParam[] = [],
   imageContentBlocks: ContentBlockParam[] = [],
   uuid?: string,
+  querySource?: QuerySource,
 ): Promise<SlashCommandResult> {
   // In coordinator mode (main thread only), skip loading the full skill content
   // and permissions. The coordinator only has Agent + TaskStop tools, so the
@@ -1283,6 +1292,13 @@ async function getMessagesForPromptSlashCommand(
   // content itself from triggering discovery — it's meta-content, not user
   // intent, and a large SKILL.md (e.g. 110KB) would fire chunked AKI queries
   // adding seconds of latency to every skill invocation.
+  // SkillTool calls this helper directly, without processUserInput's source.
+  // Preserve REPL generic consumption while leaving SDK/print SessionStart
+  // responses for the dedicated late-initial consumer.
+  const attachmentQuerySource =
+    querySource ??
+    context.options.querySource ??
+    (context.options.isNonInteractiveSession ? 'sdk' : 'repl_main_thread')
   const attachmentMessages = await toArray(
     getAttachmentMessages(
       result
@@ -1293,8 +1309,12 @@ async function getMessagesForPromptSlashCommand(
       null,
       [], // queuedCommands - handled by query.ts for mid-turn attachments
       context.messages,
-      'repl_main_thread',
-      { skipSkillDiscovery: true },
+      attachmentQuerySource,
+      {
+        skipSkillDiscovery: true,
+        excludeHookEvent:
+          attachmentQuerySource === 'sdk' ? 'SessionStart' : undefined,
+      },
     ),
   )
 
