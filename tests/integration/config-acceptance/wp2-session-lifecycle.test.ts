@@ -33,6 +33,21 @@ function traceCommand(event: string, trace: string): { type: 'command'; command:
     command: `input=$(cat); printf '${event}:%s\n' "$input" >> '${trace}'`,
   }
 }
+function terminalSequenceCommand(label: string): { type: 'command'; command: string } {
+  return {
+    type: 'command',
+    command: `bun -e 'process.stdout.write(JSON.stringify({terminalSequence:"\\x1b]0;${label}\\x07"}))'`,
+  }
+}
+function expectRawOutputProtocol(result: { out: string; err: string }, format: 'text' | 'json' | 'json-verbose' | 'stream-json'): void {
+  expect(result.out).not.toContain('\x1b')
+  expect(result.err).not.toContain('[stdout-guard]')
+  expect(result.err).not.toContain('hook_response')
+  if (format === 'stream-json') lines(result.out)
+  else if (format === 'json' || format === 'json-verbose') {
+    if (result.out.trim()) JSON.parse(result.out)
+  }
+}
 function lines(out: string): Array<Record<string, unknown>> {
   return out.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
 }
@@ -47,6 +62,31 @@ async function waitForFile(path: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!await Bun.file(path).exists() && Date.now() < deadline) await Bun.sleep(10)
   expect(await Bun.file(path).exists()).toBe(true)
+}
+async function waitForFileContent(path: string, expected: string, timeoutMs: number, offset = 0): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let content = ''
+  while (Date.now() < deadline) {
+    content = (await readFile(path, 'utf8').catch(() => '')).slice(offset)
+    if (content.includes(expected)) return
+    await Bun.sleep(10)
+  }
+  expect(content).toContain(expected)
+}
+async function waitForOutputSince(
+  pty: { rawOutput(): string },
+  offset: number,
+  expected: string,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let output = ''
+  while (Date.now() < deadline) {
+    output = stripAnsi(pty.rawOutput().slice(offset))
+    if (output.includes(expected)) return
+    await Bun.sleep(10)
+  }
+  expect(output).toContain(expected)
 }
 
 describe('WP2-B real dist acceptance', () => {
@@ -96,6 +136,41 @@ describe('WP2-B real dist acceptance', () => {
     expect(ordinary.code).toBe(0)
     const ordinaryTrace = (await readFile(trace, 'utf8')).split('\n').filter(Boolean)
     expect(ordinaryTrace.some(event => event.startsWith('Setup:'))).toBe(false)
+  }, 45_000)
+
+  test.each(['text', 'json', 'json-verbose', 'stream-json'] as const)('raw %s stdout excludes SessionStart terminal sequences', async format => {
+    await setup({
+      preferredNotifChannel: 'notifications_disabled',
+      hooks: {
+        SessionStart: [{ hooks: [terminalSequenceCommand('RAW_SESSION_START')] }],
+      },
+    })
+    const h = sandbox!
+    const m = mock!
+    m.enqueue({ type: 'text', text: 'RAW_PROTOCOL_OK' })
+    const args = ['-p', 'RAW_PROTOCOL', '--output-format', format === 'json-verbose' ? 'json' : format]
+    if (format === 'json-verbose' || format === 'stream-json') args.push('--verbose')
+    if (format === 'stream-json') args.push('--include-hook-events')
+    const result = await createFormLauncher('dist').runPrint(args, h, m.url)
+    expect(result.code).toBe(0)
+    expectRawOutputProtocol(result, format)
+    expect(result.err).toContain('\x1b]0;RAW_SESSION_START\x07')
+    if (format === 'text') expect(result.out).toBe('RAW_PROTOCOL_OK\n')
+  }, 45_000)
+
+  test.each(['text', 'json', 'json-verbose', 'stream-json'] as const)('raw %s init-only stdout excludes Setup and SessionStart terminal sequences', async format => {
+    await setup({ hooks: {
+      Setup: [{ hooks: [terminalSequenceCommand('RAW_SETUP')] }],
+      SessionStart: [{ hooks: [terminalSequenceCommand('RAW_INIT_SESSION_START')] }],
+    } })
+    const args = ['--init-only', '--output-format', format === 'json-verbose' ? 'json' : format]
+    if (format === 'json-verbose' || format === 'stream-json') args.push('--verbose')
+    if (format === 'stream-json') args.push('--include-hook-events')
+    const result = await createFormLauncher('dist').runPrint(args, sandbox!, mock!.url)
+    expect(result.code).toBe(0)
+    expectRawOutputProtocol(result, format)
+    expect(result.err).toContain('\x1b]0;RAW_SETUP\x07')
+    expect(result.err).toContain('\x1b]0;RAW_INIT_SESSION_START\x07')
   }, 45_000)
 
   test.each(['text', 'json', 'json-verbose', 'stream-json'] as const)('%s assistant/result replacement and transcript/next request original', async format => {
@@ -167,6 +242,97 @@ describe('WP2-B real dist acceptance', () => {
     expect(lastUsers[0]).toContain('PRINT_SYNC_INITIAL')
     expect(lastUsers[1]).toContain('PRINT_SYNC_EXPLICIT')
   }, 45_000)
+
+  test('print waits for asynchronous initial-only SessionStart input without duplicating the turn', async () => {
+    await setup({ hooks: { SessionStart: [{ hooks: [{
+      type: 'command',
+      command: `cat >/dev/null; printf '{"async":true,"asyncTimeout":2000}\n'; sleep 0.1; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","initialUserMessage":"PRINT_ASYNC_ONLY"}}\n'`,
+    }] }] } })
+    const h = sandbox!
+    const m = mock!
+    m.enqueue({ type: 'text', text: 'ASYNC_ONLY_RESPONSE' })
+    const result = await createFormLauncher('dist').runPrint([
+      '-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events',
+    ], h, m.url)
+    expect(result.code).toBe(0)
+    expect(result.err).not.toContain('Input must be provided')
+    const requests = m.requests.filter(request => request.path === '/v1/messages')
+    expect(requests).toHaveLength(1)
+    const users = (requests[0]!.body?.messages as Array<{ content: unknown }>)
+      .map(message => JSON.stringify(message.content))
+    expect(users.filter(content => content.includes('PRINT_ASYNC_ONLY'))).toHaveLength(1)
+    expect(lines(result.out).filter(message => message.type === 'result')).toHaveLength(1)
+  }, 45_000)
+
+  test('print without explicit or synchronous/late initial preserves the async timeout error', async () => {
+    await setup({ hooks: { SessionStart: [{ hooks: [{
+      type: 'command',
+      command: `cat >/dev/null; printf '{"async":true,"asyncTimeout":150}\n'; sleep 5`,
+    }] }] } })
+    const result = await createFormLauncher('dist').runPrint([
+      '-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events',
+    ], sandbox!, mock!.url)
+    expect(result.code).toBe(1)
+    expect(result.err).toContain('Input must be provided')
+    expect(lines(result.out).some(message =>
+      message.subtype === 'hook_response' && message.hook_event === 'SessionStart'
+    )).toBe(true)
+    expect(mock!.requests.filter(request => request.path === '/v1/messages')).toHaveLength(0)
+  }, 45_000)
+
+  test('print reloads a dynamically created SessionStart skill before stream-json init', async () => {
+    await setup({ hooks: { SessionStart: [{ hooks: [{
+      type: 'command',
+      command: `dir=.claude/skills/reloaded-print; mkdir -p "$dir"; printf '%s\n' '---' 'name: reloaded-print' 'description: Reload print evidence' '---' 'PRINT_RELOAD_BODY $ARGUMENTS' > "$dir/SKILL.md"; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","reloadSkills":true}}'`,
+    }] }] } })
+    const h = sandbox!
+    const m = mock!
+    m.enqueue({ type: 'text', text: 'PRINT_RELOAD_DONE' })
+    const result = await createFormLauncher('dist').runPrint([
+      '-p', 'PRINT_RELOAD', '--output-format', 'stream-json', '--verbose',
+    ], h, m.url)
+    expect(result.code).toBe(0)
+    const init = lines(result.out).find(message => message.subtype === 'init')
+    expect(init?.slash_commands).toEqual(expect.arrayContaining(['reloaded-print']))
+  }, 45_000)
+
+  test('PTY awaitPendingHooks reloads a dynamic SessionStart skill before its first invocation', async () => {
+    await setup({ hooks: { SessionStart: [{ hooks: [{
+      type: 'command',
+      command: `dir=.claude/skills/reloaded-interactive; mkdir -p "$dir"; printf '%s\n' '---' 'name: reloaded-interactive' 'description: Reload interactive evidence' '---' 'RELOAD_INTERACTIVE_BODY $ARGUMENTS' > "$dir/SKILL.md"; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","reloadSkills":true}}'`,
+    }] }] } })
+    const h = sandbox!
+    const m = mock!
+    m.setRouter(request => {
+      const model = request.body?.model
+      if (typeof model === 'string' && model.includes('haiku')) return { type: 'text', text: 'HAIKU_AUX_OK' }
+      return { type: 'text', text: 'RELOAD_INTERACTIVE_OK' }
+    })
+    const debugFile = join(h.project, 'reload-debug.log')
+    const pty = await createFormLauncher('dist').spawnRepl({
+      sandbox: h,
+      mockUrl: m.url,
+      extraArgs: ['--debug-file', debugFile],
+    })
+    try {
+      await pty.waitFor('/effort', 30_000)
+      await waitForFile(join(h.project, '.claude', 'skills', 'reloaded-interactive', 'SKILL.md'), 10_000)
+      await waitForFileContent(debugFile, 'SessionStart skill reload completed', 10_000)
+      const isMainRequest = (request: MockAnthropic['requests'][number]) =>
+        request.path === '/v1/messages' &&
+        !(typeof request.body?.model === 'string' && request.body.model.includes('haiku'))
+      const previousMainRequests = m.requests.filter(isMainRequest).length
+      const debugOffset = (await readFile(debugFile, 'utf8')).length
+      pty.write('/reloaded-interactive PTY_ARGUMENT\r')
+      await waitForFileContent(debugFile, 'REPL message_stop consumed:', 10_000, debugOffset)
+      const nextRequest = m.requests.filter(isMainRequest)[previousMainRequests]
+      expect(JSON.stringify(nextRequest?.body)).toContain('RELOAD_INTERACTIVE_BODY PTY_ARGUMENT')
+      const redrawOffset = pty.rawOutput().length
+      pty.write('\x0c')
+      await waitForOutputSince(pty, redrawOffset, 'RELOAD_INTERACTIVE_OK', 10_000)
+      expect(pty.rawOutput()).not.toContain('Unknown skill:')
+    } finally { await pty.kill().catch(() => {}) }
+  }, 60_000)
 
   test('print resume/fork sends source and all four transcript-derived cache fields', async () => {
     await setup({})
@@ -271,8 +437,10 @@ describe('WP2-B real dist acceptance', () => {
     try {
       await pty.waitFor('/effort', 30_000)
       pty.write('seed conversation\r')
-      await pty.waitFor('SEED_RESPONSE', 30_000)
       await waitForFile(seedIdle, 30_000)
+      const seedRedrawOffset = pty.rawOutput().length
+      pty.write('\x0c')
+      await waitForOutputSince(pty, seedRedrawOffset, 'SEED_RESPONSE', 30_000)
       pty.write('/compact\r')
       await pty.waitFor('Compacted', 30_000)
       const events = (await readFile(trace, 'utf8')).trim().split('\n')
@@ -305,8 +473,10 @@ describe('WP2-B real dist acceptance', () => {
     try {
       await pty.waitFor('/effort', 30_000)
       pty.write('seed conversation\r')
-      await pty.waitFor('SEED_RESPONSE', 30_000)
       await waitForFile(seedIdle, 30_000)
+      const seedRedrawOffset = pty.rawOutput().length
+      pty.write('\x0c')
+      await waitForOutputSince(pty, seedRedrawOffset, 'SEED_RESPONSE', 30_000)
       pty.write('/compact\r')
       await pty.waitFor('MANUAL_BLOCKED', 30_000)
       expect(stripAnsi(pty.output()).replace(/\s/g, '')).toContain('CompactionblockedbyPreCompacthook')

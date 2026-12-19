@@ -56,6 +56,16 @@ export class InteractiveMessageDisplay {
     await this.drain()
   }
 
+  async flush(): Promise<void> {
+    if (this.abandoned || this.finished) return
+    if (this.timer) clearTimeout(this.timer)
+    if (this.raw) {
+      this.enqueue(this.raw, false)
+      this.raw = ''
+    }
+    await this.drainAll()
+  }
+
   async finish(): Promise<void> {
     if (this.finished) {
       await this.appendChain
@@ -121,6 +131,11 @@ export class InteractiveMessageDisplay {
   private async drain(): Promise<void> {
     await this.pump()
     if (!this.finished) return
+    await this.drainAll()
+  }
+
+  private async drainAll(): Promise<void> {
+    await this.pump()
     while (this.queue.length > 0 || this.inFlight.size > 0) {
       await Promise.all([...this.inFlight])
       await this.pump()
@@ -139,9 +154,20 @@ export class CompletedMessageDisplay {
   private replacement: string | undefined
 
   async transform<T extends SDKMessage>(message: T): Promise<T> {
-    if (message.type === 'user' && !message.isSynthetic && !('isReplay' in message && message.isReplay)) {
-      this.turnId = message.uuid ?? this.turnId
-      this.replacement = undefined
+    if (message.type === 'user') {
+      const content = message.message.content
+      const isToolResult =
+        ('toolUseResult' in message && message.toolUseResult !== undefined) ||
+        (Array.isArray(content) && content.some(block => block.type === 'tool_result'))
+      if (
+        !message.isSynthetic &&
+        !('isMeta' in message && message.isMeta) &&
+        !('isReplay' in message && message.isReplay) &&
+        !isToolResult
+      ) {
+        this.turnId = message.uuid ?? this.turnId
+        this.replacement = undefined
+      }
       return message
     }
     if (message.type === 'assistant') {

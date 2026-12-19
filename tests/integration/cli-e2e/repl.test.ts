@@ -92,7 +92,7 @@ async function startRepl(options: { gateFinalDisplay?: boolean } = {}) {
   return { session, sandbox, mock, trace, debugFile, releaseFinal }
 }
 
-type DisplayTrace = { type?: string; final?: boolean; delta?: string; message_id?: string }
+type DisplayTrace = { type?: string; final?: boolean; delta?: string; message_id?: string; turn_id?: string }
 async function waitForDisplayTrace(
   path: string,
   predicate: (events: DisplayTrace[]) => boolean,
@@ -326,6 +326,88 @@ describe('REPL MessageDisplay', () => {
     } finally {
       newChunk.release()
       await writeFile(releaseFinal, 'release').catch(() => {})
+      await session.kill().catch(() => {})
+    }
+  })
+
+  test.each([false, true])('multi-block assistant (tool=%s) finishes once per API message and preserves originals', { timeout: 90_000 }, async withTool => {
+    const { session, sandbox, mock, trace } = await startRepl({ gateFinalDisplay: false })
+    try {
+      const toolPath = join(sandbox.project, 'multi-block-tool.txt')
+      await writeFile(toolPath, 'MULTI_BLOCK_TOOL_RESULT')
+      mock.enqueue({
+        type: 'content_blocks',
+        blocks: [
+          { type: 'text', text: 'first_block\n' },
+          ...(withTool ? [{ type: 'tool_use' as const, id: 'toolu_multi_block', name: 'Read', input: { file_path: toolPath } }] : []),
+          { type: 'text', text: 'second_block\n' },
+        ],
+      })
+      if (withTool) mock.enqueue({ type: 'text', text: 'TOOL_FOLLOW_UP\n' })
+      mock.enqueue({ type: 'text', text: 'NEXT_RAW_REPLY\n' })
+
+      session.write('multi-block display\r')
+      await waitForDisplayTrace(trace, events =>
+        events.some(event => !event.final && event.delta === 'second_block\n'),
+      )
+      await session.waitFor('SECOND_BLOCK', 5_000)
+      await waitForDisplayTrace(trace, events => events.filter(event => event.final).length >= 1)
+      if (withTool) {
+        await session.waitFor('TOOL_FOLLOW_UP', 30_000)
+        await waitForDisplayTrace(trace, events => events.filter(event => event.final).length >= 2)
+      }
+
+      session.write('next request after multi-block\r')
+      await session.waitFor('NEXT_RAW_REPLY', 30_000)
+      const expectedMessages = withTool ? 3 : 2
+      const events = await waitForDisplayTrace(trace, items =>
+        items.filter(item => item.final).length >= expectedMessages,
+      )
+      const redrawOffset = session.rawOutput().length
+      session.write('\x0c')
+      const completedOutput = await waitForOutputSince(session, redrawOffset, 'NEXT_RAW_REPLY', 5_000, true)
+
+      const firstMessageId = events[0]!.message_id
+      const firstMessage = events.filter(event => event.message_id === firstMessageId)
+      expect(firstMessage.filter(event => event.final)).toHaveLength(1)
+      expect(firstMessage.filter(event => !event.final && event.type !== 'final_return').map(event => event.delta))
+        .toEqual(['first_block\n', 'second_block\n'])
+      expect(firstMessage.find(event => event.final)?.delta).toBe('')
+      expect(events.filter(event => event.final)).toHaveLength(expectedMessages)
+      const messageIds = [...new Set(events.map(event => event.message_id))]
+      for (const messageId of messageIds) {
+        expect(events.filter(event => event.message_id === messageId && event.final)).toHaveLength(1)
+      }
+      const firstTurnId = firstMessage[0]!.turn_id
+      expect(firstTurnId).toBeDefined()
+      if (withTool) {
+        const toolFollowUp = events.filter(event => event.message_id === messageIds[1])
+        expect(toolFollowUp[0]!.turn_id).toBe(firstTurnId)
+      }
+      const nextPromptMessage = events.filter(event => event.message_id === messageIds.at(-1))
+      expect(nextPromptMessage[0]!.turn_id).not.toBe(firstTurnId)
+
+      const output = session.rawOutput()
+      expect(output).not.toContain('first_block')
+      expect(output).not.toContain('second_block')
+      expect(completedOutput.match(/FIRST_BLOCK/g) ?? []).toHaveLength(1)
+      expect(completedOutput.match(/SECOND_BLOCK/g) ?? []).toHaveLength(1)
+
+      const nextRequest = mock.requests.find(request =>
+        JSON.stringify(request.body?.messages ?? null).includes('next request after multi-block'),
+      )
+      expect(nextRequest).toBeDefined()
+      const nextRequestBody = JSON.stringify(nextRequest!.body)
+      expect(nextRequestBody).toContain('first_block')
+      expect(nextRequestBody).toContain('second_block')
+      expect(nextRequestBody).not.toContain('FIRST_BLOCK')
+      expect(nextRequestBody).not.toContain('SECOND_BLOCK')
+      const transcript = await readTranscript(sandbox.home)
+      expect(transcript).toContain('first_block')
+      expect(transcript).toContain('second_block')
+      expect(transcript).not.toContain('FIRST_BLOCK')
+      expect(transcript).not.toContain('SECOND_BLOCK')
+    } finally {
       await session.kill().catch(() => {})
     }
   })

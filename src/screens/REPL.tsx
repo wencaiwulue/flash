@@ -314,7 +314,7 @@ import { maybeMarkProjectOnboardingComplete } from '../projectOnboardingState.js
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import type { ScopedMcpServerConfig } from '../services/mcp/types.js'
 import { randomUUID, type UUID } from 'crypto'
-import { processSessionStartHooks } from '../utils/sessionStart.js'
+import { processSessionStartHooks, reloadSkillsAfterSessionStart } from '../utils/sessionStart.js'
 import {
   executeSessionEndHooks,
   getSessionEndHookTimeoutMs,
@@ -910,6 +910,13 @@ export type Screen = 'prompt' | 'transcript'
 type MessageDisplayContext = {
   abandoned: boolean
   adapter?: InteractiveMessageDisplay
+  displayOffset: number
+}
+
+function isToolResultUser(message: UserMessage): boolean {
+  if (message.toolUseResult !== undefined) return true
+  const content = message.message.content
+  return Array.isArray(content) && content.some(block => block.type === 'tool_result')
 }
 
 export function REPL({
@@ -1239,6 +1246,7 @@ export function REPL({
     () => (disableSlashCommands ? [] : mergedCommands),
     [disableSlashCommands, mergedCommands],
   )
+  const sessionStartCommandsRef = useRef<Command[] | undefined>(undefined)
 
   useIdeLogging(isRemoteSession ? EMPTY_MCP_CLIENTS : mcp.clients)
   useIdeSelection(
@@ -1797,10 +1805,35 @@ export function REPL({
   // Deferred SessionStart hook messages — REPL renders immediately and
   // hook messages are injected when they resolve. awaitPendingHooks()
   // must be called before the first API call so the model sees hook context.
-  const awaitPendingHooks = useDeferredHookMessages(
+  const awaitDeferredHookMessages = useDeferredHookMessages(
     pendingHookMessages,
     setMessages,
   )
+  const awaitPendingHooks = useCallback(async () => {
+    if (
+      sessionStartCommandsRef.current?.every(reloaded =>
+        commands.some(command => command.name === reloaded.name)
+      )
+    ) {
+      sessionStartCommandsRef.current = undefined
+    }
+    await awaitDeferredHookMessages()
+    const reloaded = await reloadSkillsAfterSessionStart(getOriginalCwd())
+    if (reloaded) {
+      sessionStartCommandsRef.current = [
+        ...reloaded,
+        ...commands.filter(command => !reloaded.some(item => item.name === command.name)),
+      ]
+      setLocalCommands(reloaded)
+    }
+    return sessionStartCommandsRef.current
+  }, [awaitDeferredHookMessages, commands])
+
+  // Resolve startup hooks eagerly so skills they create are available before
+  // the user submits their first slash command.
+  useEffect(() => {
+    void awaitPendingHooks()
+  }, [awaitPendingHooks])
 
   // Deferred messages for the Messages component — renders at transition
   // priority so the reconciler yields every 5ms, keeping input responsive
@@ -3210,7 +3243,7 @@ export function REPL({
       return {
         abortController,
         options: {
-          commands,
+          commands: sessionStartCommandsRef.current ?? commands,
           tools: computeTools(),
           debug,
           verbose: s.verbose,
@@ -3466,7 +3499,7 @@ export function REPL({
         event.type === 'stream_event' && event.event.type === 'message_stop'
           ? displayContext.adapter?.messageId
           : undefined
-      if (event.type === 'user' && !event.isMeta && !displayContext.abandoned) {
+      if (event.type === 'user' && !event.isMeta && !isToolResultUser(event) && !displayContext.abandoned) {
         messageDisplayTurnRef.current = randomUUID()
         displayContext.adapter?.abandon()
         displayContext.adapter = undefined
@@ -3482,6 +3515,7 @@ export function REPL({
         if (displayContext.abandoned && event.event.type !== 'message_stop') return
         if (event.event.type === 'message_start') {
           displayContext.adapter?.abandon()
+          displayContext.displayOffset = 0
           rawStreamingTextRef.current = ''
           messageDisplayTextRef.current = null
           const adapter = new InteractiveMessageDisplay({
@@ -3514,6 +3548,7 @@ export function REPL({
           return
         } else if (event.event.type === 'message_stop') {
           const adapter = displayContext.adapter
+          await adapter?.finish()
           adapter?.abandon()
           displayContext.adapter = undefined
           if (messageDisplayRef.current === adapter) {
@@ -3533,7 +3568,7 @@ export function REPL({
         if (displayContext.abandoned) return
         if (event.message.model !== SYNTHETIC_MODEL) {
           const adapter = displayContext.adapter
-          await adapter?.finish()
+          await adapter?.flush()
           if (
             displayContext.abandoned ||
             messageDisplayRef.current !== adapter ||
@@ -3541,7 +3576,9 @@ export function REPL({
           ) return
           const displayText = messageDisplayTextRef.current
           if (displayText !== null) {
-            messageDisplayCopiesRef.current.set(event, displayText)
+            const segment = displayText.slice(displayContext.displayOffset)
+            displayContext.displayOffset = displayText.length
+            messageDisplayCopiesRef.current.set(event, segment)
           }
         }
       }
@@ -3670,7 +3707,8 @@ export function REPL({
       mainLoopModelParam: string,
       effort?: EffortValue,
     ) => {
-      const displayOwner: MessageDisplayContext = { abandoned: false }
+      if (shouldQuery) messageDisplayTurnRef.current = randomUUID()
+      const displayOwner: MessageDisplayContext = { abandoned: false, displayOffset: 0 }
       if (messageDisplayOwnerRef.current) {
         messageDisplayOwnerRef.current.abandoned = true
         messageDisplayOwnerRef.current.adapter?.abandon()
@@ -4786,7 +4824,7 @@ export function REPL({
       }
 
       // Ensure SessionStart hook context is available before the first API call.
-      await awaitPendingHooks()
+      const commandsAfterHooks = await awaitPendingHooks()
 
       await handlePromptSubmit({
         input,
@@ -4794,7 +4832,7 @@ export function REPL({
         queryGuard,
         isExternalLoading,
         mode: inputMode,
-        commands,
+        commands: commandsAfterHooks ?? commands,
         onInputChange: setInputValue,
         setPastedContents,
         setToolJSX,

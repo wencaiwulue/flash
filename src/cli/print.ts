@@ -161,6 +161,7 @@ import {
   pollLateSessionStartResponses,
   processSessionStartHooks,
   processSetupHooks,
+  reloadSkillsAfterSessionStart,
   takeInitialUserMessage,
 } from 'src/utils/sessionStart.js'
 import {
@@ -683,7 +684,7 @@ export async function runHeadless(
   // module-level pending value is set by the time we get here.
   const hookInitialUserMessage = takeInitialUserMessage()
   if (hookInitialUserMessage !== undefined) structuredIO.prependUserMessage(hookInitialUserMessage)
-  const hasSessionStartInitial = hookInitialUserMessage !== undefined
+  let hasSessionStartInitial = hookInitialUserMessage !== undefined
   structuredIO.retainSessionStart()
 
   // Restore agent setting from the resumed session (if not overridden by current --agent flag
@@ -759,6 +760,16 @@ export async function runHeadless(
   const isUsingSdkUrl = Boolean(options.sdkUrl)
 
   if (!inputPrompt && !hasSessionStartInitial && !hasValidResumeSessionId && !isUsingSdkUrl) {
+    while (hasPendingSessionStartHooks()) {
+      const lateInitial = await pollPrintSessionStart(structuredIO, initialMessages)
+      if (lateInitial !== undefined) hasSessionStartInitial = true
+      if (hasPendingSessionStartHooks()) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    }
+  }
+
+  if (!inputPrompt && !hasSessionStartInitial && !hasValidResumeSessionId && !isUsingSdkUrl) {
     process.stderr.write(
       `Error: Input must be provided either through stdin or as a prompt argument when using --print\n`,
     )
@@ -773,6 +784,8 @@ export async function runHeadless(
     gracefulShutdownSync(1)
     return
   }
+
+  commands = await reloadSkillsAfterSessionStart(getCwd()) ?? commands
 
   // Filter out MCP tools that are in the deny list
   const allowedMcpTools = filterToolsByDenyRules(
@@ -953,6 +966,17 @@ export async function runHeadless(
   )
 }
 
+async function pollPrintSessionStart(
+  structuredIO: StructuredIO,
+  messages: Message[],
+): Promise<string | undefined> {
+  const late = await pollLateSessionStartResponses()
+  messages.push(...late.messages)
+  if (late.initialUserMessage) structuredIO.prependUserMessage(late.initialUserMessage)
+  if (!hasPendingSessionStartHooks()) structuredIO.releaseSessionStart()
+  return late.initialUserMessage
+}
+
 async function* withLatePrintInitial(
   source: AsyncIterable<StdoutMessage>,
   structuredIO: StructuredIO,
@@ -961,11 +985,10 @@ async function* withLatePrintInitial(
   let inFlight: Promise<void> | undefined
   const poll = () => {
     if (inFlight) return
-    inFlight = pollLateSessionStartResponses().then(late => {
-      messages.push(...late.messages)
-      if (late.initialUserMessage) structuredIO.prependUserMessage(late.initialUserMessage)
-      if (!hasPendingSessionStartHooks()) structuredIO.releaseSessionStart()
-    }).catch(() => {}).finally(() => { inFlight = undefined })
+    inFlight = pollPrintSessionStart(structuredIO, messages)
+      .then(() => {})
+      .catch(() => {})
+      .finally(() => { inFlight = undefined })
   }
   const timer = setInterval(poll, 50)
   try { yield* source } finally {

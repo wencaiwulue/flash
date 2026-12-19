@@ -33,6 +33,7 @@ export type ScriptedResponse =
   | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens'; textChunks?: string[]; textChunkGates?: Array<ResponseGate | undefined> } & Gated)
   | ({ type: 'tool_use' } & ToolCall & Gated)
   | ({ type: 'tool_batch'; calls: ToolCall[]; deferContentBlockStops?: boolean; contentBlockStopGate?: ResponseGate } & Gated)
+  | ({ type: 'content_blocks'; blocks: ContentBlock[]; stopReason?: 'end_turn' | 'tool_use' | 'max_tokens' } & Gated)
   | ({ type: 'error'; status: number; body: Record<string, unknown> } & Gated)
 
 export interface RecordedRequest {
@@ -134,15 +135,20 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
             name: call.name,
             input: call.input,
           }))
-        : [{ type: 'text', text: scripted.text }]
+        : scripted.type === 'content_blocks'
+          ? scripted.blocks
+          : [{ type: 'text', text: scripted.text }]
+    const stopReason = scripted.type === 'content_blocks'
+      ? scripted.stopReason ?? (content.some(block => block.type === 'tool_use') ? 'tool_use' : 'end_turn')
+      : scripted.type === 'text'
+        ? scripted.stopReason ?? 'end_turn'
+        : 'end_turn'
     const usage = { input_tokens: 10, output_tokens: 10 }
 
     if (!request?.stream) {
       return Response.json({
         id, type: 'message', role: 'assistant', model, content,
-        stop_reason: scripted.type === 'text'
-          ? scripted.stopReason ?? 'end_turn'
-          : 'end_turn',
+        stop_reason: stopReason,
         stop_sequence: null, usage,
       })
     }
@@ -201,9 +207,7 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
     chunks.push(sse('message_delta', {
       type: 'message_delta',
       delta: {
-        stop_reason: scripted.type === 'text'
-          ? scripted.stopReason ?? 'end_turn'
-          : 'end_turn',
+        stop_reason: stopReason,
         stop_sequence: null,
       },
       usage: { output_tokens: usage.output_tokens },

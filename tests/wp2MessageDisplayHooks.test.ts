@@ -147,6 +147,43 @@ describe('WP2-B MessageDisplay', () => {
     expect(await display.transform(result)).toMatchObject({ result: '' })
   })
 
+  test('turn id survives tool results and replay/meta users until the next real prompt', async () => {
+    const inputs: Array<{ turn_id: string; delta: string }> = []
+    registerHookCallbacks({ MessageDisplay: [{ hooks: [{
+      type: 'callback', async callback(input) {
+        const fields = input as unknown as { turn_id: string; delta: string }
+        inputs.push(fields)
+        return { hookSpecificOutput: { hookEventName: 'MessageDisplay', displayContent: fields.delta } }
+      },
+    }] }] })
+    const display = new CompletedMessageDisplay()
+    await display.transform(assistant([{ type: 'text', text: 'A1' }]))
+    await display.transform({
+      type: 'user', uuid: 'tool-result', session_id: 's', parent_tool_use_id: null,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'OK' }] },
+      toolUseResult: { content: 'OK' },
+    } as unknown as SDKMessage)
+    await display.transform(assistant([{ type: 'text', text: 'A2' }]))
+    await display.transform({
+      type: 'user', uuid: 'meta-user', isMeta: true, session_id: 's', parent_tool_use_id: null,
+      message: { role: 'user', content: 'META' },
+    } as unknown as SDKMessage)
+    await display.transform({
+      type: 'user', uuid: 'replay-user', isReplay: true, session_id: 's', parent_tool_use_id: null,
+      message: { role: 'user', content: 'REPLAY' },
+    } as unknown as SDKMessage)
+    await display.transform(assistant([{ type: 'text', text: 'A3' }]))
+    await display.transform({
+      type: 'user', uuid: 'next-real-prompt', session_id: 's', parent_tool_use_id: null,
+      message: { role: 'user', content: 'NEXT' },
+    } as unknown as SDKMessage)
+    await display.transform(assistant([{ type: 'text', text: 'A4' }]))
+    expect(inputs.map(input => input.delta)).toEqual(['A1', 'A2', 'A3', 'A4'])
+    expect(inputs[1]!.turn_id).toBe(inputs[0]!.turn_id)
+    expect(inputs[2]!.turn_id).toBe(inputs[0]!.turn_id)
+    expect(inputs[3]!.turn_id).toBe('next-real-prompt')
+  })
+
   test('per-hook timeout falls back to the original assistant', async () => {
     registerHookCallbacks({ MessageDisplay: [{ hooks: [{
       type: 'callback', timeout: 0.02, callback: async (_input, _id, signal) => {

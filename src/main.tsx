@@ -2934,8 +2934,11 @@ async function run(): Promise<CommanderCommand> {
       agentDefsPromise?.catch(() => {})
       await setupPromise
       const restoreTerminalSequenceWriter = setTerminalSequenceWriter({
-        // Ink routes stray stderr writes to the debug log; sanitized OSC belongs on its stdout.
-        write: sequence => { process.stdout.write(sequence) },
+        // Ink routes stray stderr writes to the debug log; structured/headless stdout is a protocol channel.
+        write: sequence => {
+          const output = getIsNonInteractiveSession() ? process.stderr : process.stdout
+          output.write(sequence)
+        },
       })
       registerCleanup(async () => restoreTerminalSequenceWriter())
       logForDebugging(

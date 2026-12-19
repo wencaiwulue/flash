@@ -2,7 +2,6 @@ import { join } from 'path'
 import { distMainPath } from '../../support/dist-fixture.ts'
 import { spawnPty, type PtySession } from '../../support/pty-driver.ts'
 import { MOCK_API_KEY } from '../../support/mock-anthropic.ts'
-import { stripAnsi } from '../../support/ansi.ts'
 import type { Sandbox } from '../../support/sandbox.ts'
 
 export type Form = 'dist' | 'source'
@@ -17,7 +16,7 @@ export interface Launcher {
     mockUrl: string,
     onStdout?: (chunk: string) => void | Promise<void>,
   ): Promise<PrintResult>
-  spawnRepl(opts: { sandbox: Sandbox; mockUrl: string; cols?: number; rows?: number }): Promise<PtySession>
+  spawnRepl(opts: { sandbox: Sandbox; mockUrl: string; cols?: number; rows?: number; extraArgs?: string[] }): Promise<PtySession>
   managedEnv(sandbox: Sandbox): Record<string, string> | null
 }
 
@@ -71,16 +70,16 @@ export function createFormLauncher(form: Form): Launcher {
       const [out, err, code] = await Promise.all([
         stdout, new Response(proc.stderr).text(), proc.exited,
       ])
-      return { out: stripAnsi(out), err: stripAnsi(err), code }
+      return { out, err, code }
     },
     async spawnRepl(opts) {
       const entry = form === 'dist' ? await distMainPath() : await sourceCliPath()
       return spawnPty({
-        cmd: [process.execPath, entry],
+        cmd: [process.execPath, entry, ...(opts.extraArgs ?? [])],
         cwd: opts.sandbox.project,
         cols: opts.cols,
         rows: opts.rows,
-        env: baseChildEnv(opts.sandbox, opts.mockUrl, form),
+        env: { ...baseChildEnv(opts.sandbox, opts.mockUrl, form), CI: '' },
       })
     },
     managedEnv(sandbox) {

@@ -168,7 +168,9 @@ export async function reloadSkillsAfterSessionStart(cwd: string): Promise<Comman
   if (!takeSessionStartReloadSkills()) return undefined
   const { clearCommandsCache, getCommands } = await import('../commands.js')
   clearCommandsCache()
-  return getCommands(cwd)
+  const commands = await getCommands(cwd)
+  logForDebugging('SessionStart skill reload completed')
+  return commands
 }
 
 export function captureLateSessionStartResponse(
