@@ -66,13 +66,14 @@ function startWatching(scope: SdkQueryScope): void {
     void runWithQueryScope(scope, () => executeFileChangedHooks(path, event))
       .then(({ results, watchPaths, systemMessages }) => {
         if (states.get(scope) !== current || current.generation !== generation) return
-        updateWatchPaths(watchPaths, scope)
+        if (watchPaths.length > 0) updateWatchPaths(watchPaths, scope)
         for (const text of systemMessages) current.notifier?.(text, false)
         for (const result of results) {
           if (!result.succeeded && result.output) current.notifier?.(result.output, true)
         }
       })
       .catch(error => {
+        if (states.get(scope) !== current || current.generation !== generation) return
         const text = errorMessage(error)
         logForDebugging(`FileChanged hook failed: ${text}`, { level: 'error' })
         current.notifier?.(text, true)

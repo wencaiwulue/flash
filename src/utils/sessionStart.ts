@@ -19,7 +19,8 @@ import { loadPluginHooks } from './plugins/loadPluginHooks.js'
 import { getScopedStore } from './sdkQueryScope.js'
 import { cacheSessionTitle } from './sessionStorage.js'
 import { getTokenCountFromUsage, getTokenUsage } from './tokens.js'
-import { getModelCosts } from './modelCost.js'
+import { MODEL_COSTS } from './modelCost.js'
+import { firstPartyNameToCanonical } from './model/model.js'
 import { isAbsolute } from 'node:path'
 import type { SyncHookJSONOutput } from '../entrypoints/agentSdkTypes.js'
 
@@ -65,12 +66,15 @@ export function deriveResumeCacheFields(
   const ttlMs = (creation?.ephemeral_1h_input_tokens ?? 0) > 0 ? 3_600_000 : 300_000
   const elapsedMs = Math.max(0, nowMs - timestamp)
   const contextTokens = getTokenCountFromUsage(usage)
+  const modelCosts = MODEL_COSTS[firstPartyNameToCanonical(model)]
   return {
     seconds_since_last_response: Math.floor(elapsedMs / 1000),
     context_tokens: contextTokens,
     prompt_cache_likely_expired: elapsedMs > ttlMs,
-    estimated_cache_write_usd:
-      contextTokens * getModelCosts(model, usage).promptCacheWriteTokens / 1_000_000,
+    ...(modelCosts ? {
+      estimated_cache_write_usd:
+        contextTokens * modelCosts.promptCacheWriteTokens / 1_000_000,
+    } : {}),
   }
 }
 
@@ -153,6 +157,8 @@ export async function processSessionStartHooks(
   const hookMessages: HookResultMessage[] = []
   const additionalContexts: string[] = []
   const watchPaths: string[] = []
+  let canonicalTitle: string | undefined
+  let aliasTitle: string | undefined
   try {
     if (shouldAllowManagedHooksOnly()) {
       logForDebugging('Skipping plugin hooks - allowManagedHooksOnly is enabled')
@@ -184,8 +190,8 @@ export async function processSessionStartHooks(
       }
       if (result.watchPaths) watchPaths.push(...result.watchPaths.filter(isAbsolute))
       if ((source === 'startup' || source === 'resume' || source === 'fork')) {
-        const title = result.sessionTitle ?? result.title
-        if (title !== undefined) cacheSessionTitle(title)
+        if (result.sessionTitle !== undefined) canonicalTitle = result.sessionTitle
+        if (result.title !== undefined) aliasTitle = result.title
       }
       if (result.reloadSkills === true) current.reloadSkills = true
     }
@@ -196,6 +202,8 @@ export async function processSessionStartHooks(
         hookName: 'SessionStart', toolUseID: 'SessionStart', hookEvent: 'SessionStart',
       }))
     }
+    const title = canonicalTitle ?? aliasTitle
+    if (title !== undefined) cacheSessionTitle(title)
     return hookMessages
   } catch (error) {
     clearSessionStartStateForTesting()

@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -8,6 +8,15 @@ Object.assign(globalThis, { MACRO: {
   VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
   VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
 } })
+type ExecuteFileChangedHooks = typeof import('../src/utils/hooks.ts').executeFileChangedHooks
+const hooksActual = await import('../src/utils/hooks.ts')
+const executeFileChangedHooksActual = hooksActual.executeFileChangedHooks
+let fileChangedExecutorOverride: ExecuteFileChangedHooks | undefined
+mock.module('../src/utils/hooks.ts', () => ({
+  ...hooksActual,
+  executeFileChangedHooks: (...args: Parameters<ExecuteFileChangedHooks>) =>
+    (fileChangedExecutorOverride ?? executeFileChangedHooksActual)(...args),
+}))
 const {
   SessionStartHookInputSchema,
   SessionStartHookSpecificOutputSchema,
@@ -21,18 +30,34 @@ const {
   takeSessionStartReloadSkills,
 } = await import('../src/utils/sessionStart.ts')
 const {
+  disposeFileChangedWatcher,
   getWatchedPathsForTesting,
   initializeFileChangedWatcher,
   resetFileChangedWatcherForTesting,
+  setEnvHookNotifier,
   updateWatchPaths,
 } = await import('../src/utils/hooks/fileChangedWatcher.ts')
 const {
   finalizeQueryScope,
+  getQueryScope,
   runWithParentSnapshot,
 } = await import('../src/utils/sdkQueryScope.ts')
 const { processSessionStartHooks } = await import('../src/utils/sessionStart.ts')
-const { getCurrentSessionTitle } = await import('../src/utils/sessionStorage.ts')
-const { clearRegisteredHooks, registerHookCallbacks } = await import('../src/bootstrap/state.ts')
+const { cacheSessionTitle, clearSessionMetadata, getCurrentSessionTitle } = await import('../src/utils/sessionStorage.ts')
+const {
+  clearAllAsyncHooks,
+  getPendingAsyncHooks,
+  registerPendingAsyncHook,
+} = await import('../src/utils/hooks/AsyncHookRegistry.ts')
+const {
+  clearRegisteredHooks,
+  getSessionId,
+  hasUnknownModelCost,
+  registerHookCallbacks,
+  resetCostState,
+} = await import('../src/bootstrap/state.ts')
+const { clearSessionStartStateForTesting } = await import('../src/utils/sessionStart.ts')
+type ShellCommand = import('../src/utils/ShellCommand.ts').ShellCommand
 
 const home = mkdtempSync(join(tmpdir(), 'wp2-session-start-'))
 const originalHome = process.env.HOME
@@ -49,12 +74,30 @@ beforeAll(() => {
   } })
 })
 beforeEach(() => {
+  fileChangedExecutorOverride = undefined
+  clearAllAsyncHooks()
+  resetCostState()
+  clearRegisteredHooks()
+  clearSessionStartStateForTesting()
+  clearSessionMetadata()
   resetFileChangedWatcherForTesting()
 })
+afterEach(async () => {
+  fileChangedExecutorOverride = undefined
+  clearAllAsyncHooks()
+  clearRegisteredHooks()
+  clearSessionStartStateForTesting()
+  clearSessionMetadata()
+  await disposeFileChangedWatcher()
+  for (const owner of [ownerA, ownerB]) {
+    await runWithParentSnapshot(undefined, async () => {
+      clearRegisteredHooks()
+      clearSessionStartStateForTesting()
+      await disposeFileChangedWatcher()
+    }, owner)
+  }
+})
 afterAll(async () => {
-  await runWithParentSnapshot(undefined, () => resetFileChangedWatcherForTesting(), ownerA)
-  await runWithParentSnapshot(undefined, () => resetFileChangedWatcherForTesting(), ownerB)
-  resetFileChangedWatcherForTesting()
   finalizeQueryScope(ownerA)
   finalizeQueryScope(ownerB)
   if (originalHome === undefined) delete process.env.HOME
@@ -79,6 +122,61 @@ function resumed(hourCache: boolean): Message[] {
       },
     },
   } as unknown as Message]
+}
+
+async function eventually(condition: () => boolean, timeoutMs = 3000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() >= deadline) return false
+    await Bun.sleep(25)
+  }
+  return true
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function completedShell(stdout: string): ShellCommand {
+  return {
+    status: 'completed',
+    result: Promise.resolve({ code: 0, stdout: '', stderr: '' }),
+    taskOutput: {
+      getStdout: async () => stdout,
+      getStderr: () => '',
+    },
+    kill() {},
+    cleanup() {},
+  } as unknown as ShellCommand
+}
+
+function registerCompletedHook(
+  processId: string,
+  hookEvent: 'SessionStart' | 'UserPromptSubmit',
+  response: Record<string, unknown>,
+): void {
+  registerPendingAsyncHook({
+    processId,
+    hookId: `hook-${processId}`,
+    asyncResponse: { async: true },
+    hookName: `${hookEvent}:Callback`,
+    hookEvent,
+    command: 'completed-test-hook',
+    shellCommand: completedShell(`${JSON.stringify(response)}\n`),
+  })
+}
+
+function fileChangedCommand(systemMessage: string) {
+  return {
+    type: 'command' as const,
+    command: `printf '${JSON.stringify({ systemMessage })}'`,
+  }
 }
 
 describe('WP2-B SessionStart baseline', () => {
@@ -110,6 +208,46 @@ describe('WP2-B SessionStart baseline', () => {
     expect(deriveResumeCacheFields([], 'claude-sonnet-4-5', now)).toEqual({})
     expect(deriveResumeCacheFields(resumed(false), 'claude-sonnet-4-5', now))
       .toEqual(deriveResumeCacheFields(resumed(false), 'claude-sonnet-4-5', now))
+  })
+
+  test('unknown models omit cache cost without global state and invalid response history is empty', () => {
+    const now = Date.parse('2026-12-19T00:06:00.000Z')
+    expect(hasUnknownModelCost()).toBe(false)
+    expect(deriveResumeCacheFields(resumed(false), 'unknown-private-model', now)).toEqual({
+      seconds_since_last_response: 360,
+      context_tokens: 120,
+      prompt_cache_likely_expired: true,
+    })
+    expect(hasUnknownModelCost()).toBe(false)
+
+    const withoutUsage = resumed(false) as unknown as Array<{
+      timestamp: string
+      message: { usage?: unknown }
+    }>
+    const usage = withoutUsage[0]!.message.usage
+    delete withoutUsage[0]!.message.usage
+    expect(deriveResumeCacheFields(withoutUsage as unknown as Message[], 'claude-sonnet-4-5', now)).toEqual({})
+    withoutUsage[0]!.message.usage = usage
+    withoutUsage[0]!.timestamp = 'not-a-timestamp'
+    expect(deriveResumeCacheFields(withoutUsage as unknown as Message[], 'claude-sonnet-4-5', now)).toEqual({})
+  })
+
+  test('resume cache derivation does not consult global model overrides', async () => {
+    const settingsModule = await import('../src/utils/settings/settings.ts')
+    const settingsSpy = spyOn(settingsModule, 'getInitialSettings').mockReturnValue({
+      modelOverrides: { 'claude-sonnet-4-5': 'unknown-private-model' },
+    })
+    try {
+      const fields = deriveResumeCacheFields(
+        resumed(false),
+        'unknown-private-model',
+        Date.parse('2026-12-19T00:06:00.000Z'),
+      )
+      expect(fields.estimated_cache_write_usd).toBeUndefined()
+      expect(settingsSpy).not.toHaveBeenCalled()
+    } finally {
+      settingsSpy.mockRestore()
+    }
   })
 
   test('initial is consumed once and late plugin initial/title is ignored', async () => {
@@ -199,5 +337,246 @@ describe('WP2-B SessionStart baseline', () => {
     await runWithParentSnapshot(undefined, async () => {
       expect(getWatchedPathsForTesting()).toEqual([pathB])
     }, ownerB)
+  })
+
+  test('FileChanged without new watchPaths keeps a real dynamic watcher alive', async () => {
+    const path = join(home, 'persistent.env')
+    writeFileSync(path, 'initial')
+    const notifications: string[] = []
+    await runWithParentSnapshot(undefined, async () => {
+      registerHookCallbacks({ FileChanged: [{ hooks: [fileChangedCommand('PERSISTENT_EVENT')] }] })
+      initializeFileChangedWatcher(home)
+      setEnvHookNotifier((text, isError) => {
+        if (!isError) notifications.push(text)
+      })
+      updateWatchPaths([path])
+      await Bun.sleep(300)
+
+      writeFileSync(path, 'first')
+      expect(await eventually(() => notifications.length >= 1)).toBe(true)
+      const firstCount = notifications.length
+      writeFileSync(path, 'second')
+      const secondEventObserved = await eventually(() => notifications.length > firstCount, 2000)
+      expect({ secondEventObserved, watched: getWatchedPathsForTesting() }).toEqual({
+        secondEventObserved: true,
+        watched: [path],
+      })
+    }, ownerA)
+  })
+
+  test('disposing watcher A leaves watcher B delivering real file events', async () => {
+    const pathA = join(home, 'dispose-a.env')
+    const pathB = join(home, 'dispose-b.env')
+    writeFileSync(pathA, 'a')
+    writeFileSync(pathB, 'b')
+    const notificationsA: string[] = []
+    const notificationsB: string[] = []
+    await runWithParentSnapshot(undefined, async () => {
+      registerHookCallbacks({ FileChanged: [{ hooks: [fileChangedCommand('A_EVENT')] }] })
+      initializeFileChangedWatcher(home)
+      setEnvHookNotifier(text => notificationsA.push(text))
+      updateWatchPaths([pathA])
+    }, ownerA)
+    await runWithParentSnapshot(undefined, async () => {
+      registerHookCallbacks({ FileChanged: [{ hooks: [fileChangedCommand('B_EVENT')] }] })
+      initializeFileChangedWatcher(home)
+      setEnvHookNotifier(text => notificationsB.push(text))
+      updateWatchPaths([pathB])
+    }, ownerB)
+    await Bun.sleep(300)
+
+    await runWithParentSnapshot(undefined, () => disposeFileChangedWatcher(), ownerA)
+    writeFileSync(pathB, 'changed-after-a-dispose')
+    expect(await eventually(() => notificationsB.includes('B_EVENT'))).toBe(true)
+    expect(notificationsA).toEqual([])
+    await runWithParentSnapshot(undefined, async () => {
+      expect(getWatchedPathsForTesting()).toEqual([pathB])
+    }, ownerB)
+  })
+
+  test('late async polling filters SessionStart and keeps other events pending per owner', async () => {
+    for (const [owner, label] of [[ownerA, 'A'], [ownerB, 'B']] as const) {
+      await runWithParentSnapshot(undefined, () => {
+        registerCompletedHook(`session-${label}`, 'SessionStart', {
+          hookSpecificOutput: {
+            hookEventName: 'SessionStart',
+            initialUserMessage: `LATE_${label}`,
+            reloadSkills: true,
+          },
+        })
+        registerCompletedHook(`other-${label}`, 'UserPromptSubmit', {
+          systemMessage: `OTHER_${label}`,
+        })
+      }, owner)
+    }
+
+    const [resultA, resultB] = await Promise.all([
+      runWithParentSnapshot(undefined, () => pollLateSessionStartResponses(), ownerA),
+      runWithParentSnapshot(undefined, () => pollLateSessionStartResponses(), ownerB),
+    ])
+    expect(resultA.initialUserMessage).toBe('LATE_A')
+    expect(resultB.initialUserMessage).toBe('LATE_B')
+    expect(resultA.messages).toHaveLength(1)
+    expect(resultB.messages).toHaveLength(1)
+    for (const [owner, label] of [[ownerA, 'A'], [ownerB, 'B']] as const) {
+      await runWithParentSnapshot(undefined, async () => {
+        expect(getPendingAsyncHooks().map(hook => hook.processId)).toEqual([`other-${label}`])
+        expect(takeSessionStartReloadSkills()).toBe(true)
+        expect(takeLateInitialUserMessage()).toBeUndefined()
+      }, owner)
+    }
+  })
+
+  test('concurrent initial, title, reload and watch aggregation is owner scoped', async () => {
+    const pathA = join(home, 'concurrent-a.env')
+    const pathB = join(home, 'concurrent-b.env')
+    const aggregate = (owner: object, label: string, path: string) =>
+      runWithParentSnapshot(undefined, async () => {
+        initializeFileChangedWatcher(home)
+        registerHookCallbacks({ SessionStart: [{ hooks: [{
+          type: 'callback',
+          callback: async () => ({ hookSpecificOutput: {
+            hookEventName: 'SessionStart',
+            initialUserMessage: `INITIAL_${label}`,
+            sessionTitle: `TITLE_${label}`,
+            reloadSkills: true,
+            watchPaths: [path],
+          } }),
+        }] }] })
+        await processSessionStartHooks('startup', { sessionId: `concurrent-${label}` })
+        return {
+          initial: takeInitialUserMessage(),
+          reload: takeSessionStartReloadSkills(),
+          title: getCurrentSessionTitle(`concurrent-${label}`),
+          watched: getWatchedPathsForTesting(),
+        }
+      }, owner)
+    const [resultA, resultB] = await Promise.all([
+      aggregate(ownerA, 'A', pathA),
+      aggregate(ownerB, 'B', pathB),
+    ])
+    expect(resultA).toEqual({ initial: 'INITIAL_A', reload: true, title: 'TITLE_A', watched: [pathA] })
+    expect(resultB).toEqual({ initial: 'INITIAL_B', reload: true, title: 'TITLE_B', watched: [pathB] })
+  })
+
+  test('canonical sessionTitle wins over title in the same hook output', async () => {
+    await runWithParentSnapshot(undefined, async () => {
+      registerHookCallbacks({ SessionStart: [{ hooks: [{
+        type: 'callback',
+        callback: async () => ({ hookSpecificOutput: {
+          hookEventName: 'SessionStart', sessionTitle: 'CANONICAL', title: 'ALIAS',
+        } }),
+      }] }] })
+      await processSessionStartHooks('startup', { sessionId: 'canonical-same-output' })
+      expect(getCurrentSessionTitle('canonical-same-output')).toBe('CANONICAL')
+    }, ownerA)
+  })
+
+  test('later alias results cannot override an earlier canonical sessionTitle', async () => {
+    await runWithParentSnapshot(undefined, async () => {
+      const aliasGate = deferred()
+      registerHookCallbacks({ SessionStart: [{ hooks: [
+        {
+          type: 'callback',
+          callback: async () => ({ hookSpecificOutput: {
+            hookEventName: 'SessionStart', sessionTitle: 'CANONICAL', reloadSkills: true,
+          } }),
+        },
+        {
+          type: 'callback',
+          callback: async () => {
+            await aliasGate.promise
+            return { hookSpecificOutput: { hookEventName: 'SessionStart', title: 'LATER_ALIAS' } }
+          },
+        },
+      ] }] })
+      const processing = processSessionStartHooks('startup', { sessionId: 'canonical-across-results' })
+      expect(await eventually(() => takeSessionStartReloadSkills())).toBe(true)
+      aliasGate.resolve()
+      await processing
+      expect(getCurrentSessionTitle('canonical-across-results')).toBe('CANONICAL')
+    }, ownerB)
+  })
+
+  test.each(['host', 'A', 'B'] as const)('a real aggregation failure after title cleans %s pending state', async label => {
+    const owner = label === 'A' ? ownerA : label === 'B' ? ownerB : undefined
+    const run = <T>(read: () => T | Promise<T>) => owner
+      ? runWithParentSnapshot(undefined, read, owner)
+      : read()
+    await run(async () => {
+      const sessionId = owner ? `failure-${label}` : getSessionId()
+      const previousPath = join(home, `failure-${label}.env`)
+      writeFileSync(previousPath, 'previous')
+      initializeFileChangedWatcher(home)
+      updateWatchPaths([previousPath])
+      cacheSessionTitle(`EXISTING_${label}`)
+      const failureGate = deferred()
+      registerHookCallbacks({ SessionStart: [{ hooks: [
+        {
+          type: 'callback',
+          callback: async () => ({ hookSpecificOutput: {
+            hookEventName: 'SessionStart',
+            initialUserMessage: `SENSITIVE_INITIAL_${label}`,
+            sessionTitle: `SENSITIVE_TITLE_${label}`,
+            reloadSkills: true,
+          } }),
+        },
+        {
+          type: 'callback',
+          callback: async () => {
+            await failureGate.promise
+            return { hookSpecificOutput: {
+              hookEventName: 'SessionStart', watchPaths: [null] as unknown as string[],
+            } }
+          },
+        },
+      ] }] })
+      const processing = processSessionStartHooks('startup', { sessionId })
+      expect(await eventually(() => takeSessionStartReloadSkills())).toBe(true)
+      expect(await eventually(() => takeInitialUserMessage() === `SENSITIVE_INITIAL_${label}`)).toBe(true)
+      failureGate.resolve()
+      await expect(processing).rejects.toThrow()
+      expect(getCurrentSessionTitle(sessionId)).toBe(`EXISTING_${label}`)
+      expect(takeInitialUserMessage()).toBeUndefined()
+      expect(takeLateInitialUserMessage()).toBeUndefined()
+      expect(takeSessionStartReloadSkills()).toBe(false)
+      expect(getWatchedPathsForTesting()).toEqual([])
+    })
+  })
+
+  test.each(['restart', 'dispose'] as const)('late FileChanged rejection after %s does not notify a new generation', async action => {
+    const firstPath = join(home, `late-${action}-first.env`)
+    const nextPath = join(home, `late-${action}-next.env`)
+    writeFileSync(firstPath, 'first')
+    writeFileSync(nextPath, 'next')
+    await runWithParentSnapshot(undefined, async () => {
+      let started = false
+      const pending = deferred<Awaited<ReturnType<ExecuteFileChangedHooks>>>()
+      fileChangedExecutorOverride = () => {
+        started = true
+        return pending.promise
+      }
+      const oldNotifications: Array<{ text: string; isError: boolean }> = []
+      const newNotifications: Array<{ text: string; isError: boolean }> = []
+      initializeFileChangedWatcher(home)
+      setEnvHookNotifier((text, isError) => oldNotifications.push({ text, isError }))
+      updateWatchPaths([firstPath])
+      await Bun.sleep(300)
+      writeFileSync(firstPath, 'trigger')
+      expect(await eventually(() => started)).toBe(true)
+
+      if (action === 'restart') {
+        updateWatchPaths([nextPath])
+      } else {
+        await disposeFileChangedWatcher(getQueryScope())
+        initializeFileChangedWatcher(home)
+        updateWatchPaths([nextPath])
+      }
+      setEnvHookNotifier((text, isError) => newNotifications.push({ text, isError }))
+      pending.reject(new Error('STALE_REJECTION'))
+      await Bun.sleep(25)
+      expect(oldNotifications).toEqual([])
+      expect(newNotifications).toEqual([])
+    }, ownerA)
   })
 })
