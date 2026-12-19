@@ -178,7 +178,7 @@ print/SDK completed assistant → full text/index=0/final=true
 | Compact hook 结果 | manual/auto/partial/reactive compact | Pre/Post trigger | blockedBy、instructions、display、summary | 每次 compact 新建 | block 阻止；reactive 保留原 API 错误 | compact 结束释放，不写回 hook stdout 为 summary |
 | Notification side effect | notifier/elicitation 等真实 trigger | matcher 命中 | 原通知 channel + 合法 terminalSequence | 每个 notification 新建 | 普通 hook 失败不阻断 | writer 结束释放；无模型 context 残留 |
 
-## 5. 逐事件契约与工程取舍
+## 5. 失败语义与工程取舍
 
 ### 5.1 SessionStart
 

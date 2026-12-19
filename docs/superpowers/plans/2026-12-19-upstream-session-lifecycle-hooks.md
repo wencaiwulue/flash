@@ -2342,6 +2342,27 @@ describe('WP2-B MessageDisplay', () => {
     expect(displayed.slice(0, 5)).toEqual(['R0', 'raw1\n', 'R2', 'R3', 'R4'])
   })
 
+  test('final waits for earlier in-flight hooks', async () => {
+    const gate = deferred()
+    const inputs: Array<{ final: boolean }> = []
+    registerHookCallbacks({ MessageDisplay: [{ hooks: [{
+      type: 'callback', async callback(input) {
+        const fields = input as unknown as { final: boolean; delta: string }
+        inputs.push({ final: fields.final })
+        if (!fields.final) await gate.promise
+        return { hookSpecificOutput: { hookEventName: 'MessageDisplay', displayContent: fields.delta } }
+      },
+    }] }] })
+    const state = new InteractiveMessageDisplay({ turnId: 'turn', onDelta: () => {} })
+    await state.push('raw\n')
+    const finishing = state.finish()
+    await Bun.sleep(30)
+    expect(inputs).toEqual([{ final: false }])
+    gate.release()
+    await finishing
+    expect(inputs).toEqual([{ final: false }, { final: true }])
+  })
+
   test('abandoned suppresses every late emission', async () => {
     const gate = deferred()
     const displayed: string[] = []
@@ -2531,7 +2552,11 @@ export class InteractiveMessageDisplay {
   }
 
   private async pump(): Promise<void> {
-    while (this.queue.length > 0 && this.inFlight.size < 3) {
+    while (
+      this.queue.length > 0 &&
+      this.inFlight.size < 3 &&
+      !(this.queue[0]!.final && this.inFlight.size > 0)
+    ) {
       const batch = this.queue.shift()!
       const operation = displayDelta(this.options.turnId, this.messageId, batch)
       const appended = this.appendChain.then(async () => {
@@ -2609,7 +2634,7 @@ export class CompletedMessageDisplay {
 }
 ```
 
-`push()` 只调度，不等待 hook；`finish()` 循环等待 queue 与 in-flight 全部排空，因此第三批 backpressure 不会阻塞调用方释放 gate，appendChain 仍保证显示顺序。
+`push()` 只调度，不等待 hook；`finish()` 循环等待 queue 与 in-flight 全部排空，因此第三批 backpressure 不会阻塞调用方释放 gate，appendChain 仍保证显示顺序。`pump()` 在队首为 final 且已有 in-flight 时停止派发，final 必须等前批全部完成；Task 5 Step 1 的 `final waits for earlier in-flight hooks` 单测对此有独立断言。
 
 - [ ] **Step 4: REPL 使用 per-message adapter**
 
@@ -2797,7 +2822,7 @@ git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-c
 - Review: `1feb3d1d..HEAD` 全部分支变更
 - Modify（仅用户批准后）: `fixtures/upstream-config/2.1.311/compatibility.yaml`
 - Modify（仅用户批准后）: `fixtures/upstream-config/2.1.311/implementation-roadmap.yaml`
-- Modify（仅用户批准后）: `docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md:6`
+- Modify（计划整改已完成结构修正；保持 `status: draft`，仅用户批准后可改状态）: `docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md:6,181`
 - Modify（仅用户批准后）: `docs/architecture/coverage/upstream-session-lifecycle-hooks.yaml:4`
 - Modify（仅用户批准后）: `docs/architecture/coverage/manifest.yaml` 的 `upstream-session-lifecycle-hooks`
 - Modify（仅用户批准后）: `docs/architecture/INDEX.md` 的 `upstream-session-lifecycle-hooks`
@@ -2891,6 +2916,7 @@ describe('WP2-B real dist acceptance', () => {
       '-p', '--maintenance', 'MAINTENANCE_PROMPT', '--output-format', 'json',
     ], h, m.url)
     expect(maintenance.code).toBe(0)
+    expect(JSON.stringify(m.requests.at(-1)?.body)).toContain('SETUP_CONTEXT')
     const events = (await readFile(trace, 'utf8')).split('\n').filter(Boolean)
     expect(events.at(-1)).toContain('"reason":"other"')
     expect(events.some(event => event.includes('"trigger":"maintenance"'))).toBe(true)
@@ -3172,7 +3198,7 @@ test('PTY cancel abandons a gated MessageDisplay before late release', async () 
       command: `input=$(cat); printf '%s\\n' "$input" >> '${displayTrace}'; printf started >> '${started}'; while [ ! -f '${release}' ]; do sleep 0.02; done; WP2_INPUT="$input" bun -e 'const i=JSON.parse(process.env.WP2_INPUT);console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"MessageDisplay",displayContent:"LATE_AFTER_CANCEL"}}))'; printf 'finished\\n' >> '${finished}'`,
     }] }],
   } }))
-  m.enqueue({ type: 'text', text: 'ORIGINAL_BEFORE_CANCEL', textChunks: ['ORIGINAL_BEFORE_CANCEL'] })
+  m.enqueue({ type: 'text', text: 'ORIGINAL_BEFORE_CANCEL\n', textChunks: ['ORIGINAL_BEFORE_CANCEL\n'] })
   const pty = await createFormLauncher('dist').spawnRepl({ sandbox: h, mockUrl: m.url })
   try {
     await pty.waitFor('/effort', 30_000)
@@ -3191,7 +3217,7 @@ test('PTY cancel abandons a gated MessageDisplay before late release', async () 
     const display = (await readFile(displayTrace, 'utf8')).trim().split('\n')
       .map(line => JSON.parse(line) as { final: boolean; delta: string })
     expect(display).toHaveLength(1)
-    expect(display[0]).toMatchObject({ final: false, delta: 'ORIGINAL_BEFORE_CANCEL' })
+    expect(display[0]).toMatchObject({ final: false, delta: 'ORIGINAL_BEFORE_CANCEL\n' })
     expect(display.some(event => event.final)).toBe(false)
     pty.write('/exit\r')
     await pty.exited()
@@ -3202,7 +3228,7 @@ test('PTY cancel abandons a gated MessageDisplay before late release', async () 
 }, 60_000)
 ```
 
-该用例使用真实 dist REPL/PTY 和 force-sync gated command：Escape 先经过 `resetLoadingState()`，随后才释放 hook。缺少 reset 开头 abandon+clear 时，迟到 replacement 会重新进入 streaming UI，且 `message_stop` 会追加 final hook，两个断言均会失败。
+该用例使用真实 dist REPL/PTY 和 force-sync gated command：带换行的首个 chunk 在 `message_stop` 前形成完整 non-final 批并被 gate，final 因前批 in-flight 而留在队列；Escape 先经过 `resetLoadingState()`，abandon 清掉排队 final，随后才释放 hook。缺少 reset 开头 abandon+clear 时，迟到 replacement 会重新进入 streaming UI，release 后还会发射 final；缺少 final 等前批的 pump 条件时，final 会在 Escape 前提前启动，两种缺陷都会被该用例捕获。
 
 - [ ] **Step 3: 冻结 diff 并独立 whole-branch review**
 
@@ -3227,6 +3253,8 @@ Expected: 只有 WP2-B 文件，四个 token fixture 未跟踪且未修改，无
 Expected: 0 Critical/0 Important。发现必须登记 Finding ID、主责 spec、行号、复现、整改 commit；回到对应任务 RED→GREEN 后重审全分支。
 
 - [ ] **Step 4: 全量测试先行并取得用户批准**
+
+spec 第 5 章的结构修正已在本轮计划整改中完成：标题是 `## 5. 失败语义与工程取舍`，正文不变，frontmatter 继续保持 `status: draft`。执行者不得写回旧标题，也不得在用户批准前改为 `approved`。先运行全量门禁：
 
 ```bash
 bun run test
@@ -3341,7 +3369,7 @@ bun scripts/checkUpstreamConfigImplementationRoadmap.ts
 git diff --check 1feb3d1d..HEAD
 ```
 
-Expected: 全部 exit 0、0 diagnostics、无新增 skip、origin 不变。任何环境失败不得写成通过；修复或在可用环境重跑。
+Expected: 所有命令 exit 0；design check 0 errors，warnings 按实际数量记录；无新增 skip、origin 不变。任何环境失败不得写成通过；修复或在可用环境重跑。
 
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add fixtures/upstream-config/2.1.311/compatibility.yaml fixtures/upstream-config/2.1.311/implementation-roadmap.yaml docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md docs/superpowers/plans/2026-12-19-upstream-session-lifecycle-hooks.md docs/architecture/coverage/upstream-session-lifecycle-hooks.yaml docs/architecture/coverage/manifest.yaml docs/architecture/INDEX.md tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
@@ -3365,3 +3393,6 @@ Expected: 仅四个 token fixture 保持未跟踪；不 push，不合并。
 - Spec §1/§3–§6 的 6 个转换项和 MessageDisplay 守卫分别由 Tasks 1–5 实现、Task 6 验收；owner、armed lease、blockedBy、writer、display copy 生命周期均有类型、失败路径和真实消费者证据，MessageDisplay 不重复计数，watch 注册不等于 FileChanged aligned。
 - 占位符、代码 fence、命令与行号引用同步检查；六个测试文件与 coverage 一致，真实 provider/账号/桌面通知/live 均明确未执行。
 - 独立审查已证明当前矩阵与 `1feb3d1d` 都是 111 aligned / 602 ignored-by-design / 8 blocked / 10 excluded，620 是 `originalGapIds` 数而非 ignored 状态数；Task 6 保持 111/602 硬前置、精确 6 IDs 转换和 117/596 目标，spec frontmatter 在用户批准前继续 draft。
+- 第二轮 C-1：`pump()` 禁止 final 在已有 in-flight 时启动，Task 5 新增 final 等前批的确定性单测；真实 PTY chunk 与期望 delta 均为 `ORIGINAL_BEFORE_CANCEL\n`，保证 non-final gated → Escape abandon → release 后无 final。
+- 第二轮 I-1：spec 第 5 章标题结构修正已完成且保持 draft，Task 6 Files/Step 4 不再安排或允许写回旧标题；最终门禁不再要求 0 diagnostics，而是 design check 0 errors、warnings 按实际数量记录。
+- 第二轮 I-2：maintenance 退出码后立即断言最新真实请求包含 `SETUP_CONTEXT`，普通 print 不执行 Setup 的负例保留。
