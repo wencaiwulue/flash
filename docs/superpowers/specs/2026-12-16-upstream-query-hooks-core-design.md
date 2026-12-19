@@ -3,7 +3,7 @@ id: upstream-query-hooks-core
 batch: 2
 title: WP2-A：Query 执行骨架与核心 Hooks
 date: 2026-12-16
-status: draft
+status: approved
 ---
 
 # WP2-A：Query 执行骨架与核心 Hooks
@@ -219,3 +219,11 @@ Coverage：[`upstream-query-hooks-core.yaml`](../../architecture/coverage/upstre
 | P1 | WP2-D 的 watcher/agent/task/MCP/worktree 范围跨多个子系统 | 另写 WP2-D spec，按垂直切片独立验收，ID 不重复计数 | 高 | 离线 agent/team/MCP/worktree fixture | L | 已证实范围 |
 | P2 | 本包事件 schema 无 usage/cost 输入，但 Query result 的全局 cost/modelUsage 仍有并发归因风险 | WP3 主责 result usage/cost 归因；WP2-A 不预留未消费 context | 高 | WP3 固定 usage response + 独立 query 对照，WP2-A 只验四项 payload | M | 用户已批准移交边界 |
 | P2 | 真实 provider、PTY 和 live-required 缓存/计费不属于本轮离线证据 | 获得授权后单独记录 head、环境、run URL 与真实标记 | 高 | 隔离 provider/PTY/live 环境 | M | 已证实未执行 |
+
+## 10. 终态验收记录（2026-12-17）
+
+- 用户已明确批准 WP2-A 最终 spec，并授权仅将本包 8 个 hook 矩阵条目转为 aligned、登记 approved；实现最终 HEAD 为 `c2edd1e1301c784b2a0308039d7eb31ac3f9379f`。
+- 独立终审 `final-rereview3.md` 结论为 Spec PASS / Code APPROVED，0 Critical / 0 Important / 0 Minor findings。
+- 实现验收的完整 `bun run test` 真实退出码为 0，逐文件汇总 **167 files / 1530 pass / 0 fail / 1 skip**；真实 dist 四文件 integration 真实退出码为 0，合计 **42 pass / 0 fail**。
+- 本包精确转换 `PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`PermissionDenied`、`UserPromptSubmit`、`Stop`、`StopFailure`；矩阵终态为 **111 aligned / 602 ignored-by-design / 8 blocked / 10 excluded**，原始 620 IDs 不变。
+- 上述 dist 证据使用本地 mock 与离线临时环境；真实 provider/live 与 Windows process-tree live **未执行**，不记为通过。

@@ -1,7 +1,7 @@
 schema_version: 1
 spec_id: upstream-query-hooks-core
 spec: ../../superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
-status: draft
+status: approved
 groups:
   - id: wp2-hook-owner-context
     kind: source

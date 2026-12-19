@@ -9920,68 +9920,88 @@ entries:
       sourceAnchor: null
     ownerBatch: 1
   - id: hook:PermissionDenied
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/tools/toolExecution.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ToolPermissionHooks.test.ts
+      - tests/wp2HookExecutionIsolation.test.ts
+      - tests/wp2HookOwnerScope.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PermissionDenied 在 HOOK_EVENTS 与 coreSchemas 登记；toolExecution 的真实 auto-mode classifier denial 路径调用 executePermissionDeniedHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 tool_name/tool_input/tool_use_id/reason 与 owner-local base payload；callback/command/HTTP 输出经统一 hook schema 解析"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无 classifier verdict、classifier unavailable 或达到 denial limit 时不执行 PermissionDenied，也不注入 retry"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "仅真实 auto-mode classifier 返回 deny verdict 的拒绝触发；普通权限拒绝与无 verdict 对照不触发"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "tool_name matcher 与来源启用规则先过滤；只有显式 verdict 才允许一次 retry，不放宽既有权限裁决"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "真实 dist runToolUse 对照验证一次 PermissionDenied 与下一请求 retry；无 verdict 不执行，owner 清理和错误隔离有离线回归"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PermissionRequest
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/permissions/permissions.ts
+      - src/hooks/toolPermission/PermissionContext.ts
+      - src/cli/structuredIO.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ToolPermissionHooks.test.ts
+      - tests/wp2HookExecutionIsolation.test.ts
+      - tests/wp2HookOwnerScope.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PermissionRequest 在 HOOK_EVENTS 与 coreSchemas 登记；permissions、PermissionContext 和 structuredIO 均接入 executePermissionRequestHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 tool_name/tool_input、可选 permission_suggestions 与 owner-local base payload；allow/deny 输出保留 updatedInput/updatedPermissions/message/interrupt"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无匹配 hook 时沿用原权限流程；hook 超时、取消或迟到决策不覆盖已经确定的权限结果"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "交互权限、SDK structuredIO 与本地权限管线共用执行器，支持 callback/command/HTTP 等已注册来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "tool_name matcher、来源启用与既有权限规则依次生效；hook allow/deny 不绕过 settings deny 或父级取消"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "真实消费者应用 updatedInput 与 session permission updates，deny interrupt 进入实际结果；timeout/late decision 对照及 owner 隔离通过离线回归"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PostCompact
     status: ignored-by-design
@@ -10095,68 +10115,89 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:PostToolUse
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/tools/toolHooks.ts
+      - src/services/tools/toolExecution.ts
+      - src/services/mcp/client.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ToolPermissionHooks.test.ts
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/wp2HookExecutionIsolation.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PostToolUse 在 HOOK_EVENTS 与 coreSchemas 登记；toolExecution 经 runPostToolUseHooks 调用 executePostToolHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 tool_name/tool_input/tool_response/tool_use_id；输出支持 additionalContext 与 MCP updatedMCPToolOutput"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "成功工具结果完成后、下一模型请求前执行；无 replacement 时保留原 tool output 与 MCP metadata"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "toolHooks/toolExecution 的真实成功工具路径支持 callback/command/HTTP/prompt/agent 等统一执行器来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "tool_name matcher 与来源启用规则先过滤；replacement 仅用于 MCP，timeout/abort 后的迟到输出不进入消费者"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "additionalContext 进入下一请求；processMCPResult 归一化 content/structuredContent，isError 与 _meta 完整替换，空 content 和取消对照有离线回归"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PostToolUseFailure
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/tools/toolHooks.ts
+      - src/services/tools/toolExecution.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ToolPermissionHooks.test.ts
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/wp2HookExecutionIsolation.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PostToolUseFailure 在 HOOK_EVENTS 与 coreSchemas 登记；toolExecution 经 runPostToolUseFailureHooks 调用真实失败工具路径"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 tool_name/tool_input/tool_use_id/error 与可选 is_interrupt；输出支持 additionalContext、blockingError 和取消结果"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "工具失败后执行并保留原 tool_result 错误；无 hook 输出时不伪造 context 或成功结果"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "toolHooks/toolExecution 的真实失败路径复用统一执行器，支持 callback/command/HTTP/prompt/agent 来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "tool_name matcher 与来源启用规则先过滤；原工具错误优先，blocking/context 只作为附加反馈，父级取消优先于迟到输出"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "原 shell 错误保留，additionalContext/block 进入下一请求且不改写成功；is_interrupt、timeout、cancel 与迟到 context 丢弃均有离线回归"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PreCompact
     status: ignored-by-design
@@ -10231,36 +10272,46 @@ entries:
       sourceAnchor: null
     ownerBatch: 1
   - id: hook:PreToolUse
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/tools/toolHooks.ts
+      - src/services/tools/toolExecution.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ToolPermissionHooks.test.ts
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/wp2HookExecutionIsolation.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PreToolUse 在 HOOK_EVENTS 与 coreSchemas 登记；toolExecution 在权限与工具副作用前调用 runPreToolUseHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 tool_name/tool_input/tool_use_id 与 owner-local base payload；输出支持 allow/deny/ask、updatedInput、additionalContext 和 continue"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "权限检查和工具执行前运行；无匹配 hook 时保持原输入与原权限流程"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "toolHooks/toolExecution 共用 callback/command/HTTP/prompt/agent 执行骨架，配置来源与 SDK owner 上下文不串用"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "settings deny 优先于 hook allow；continue:false 在权限检查前短路，timeout/abort 后迟到决策不得生效"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "allow/deny/ask 与 updatedInput 进入真实权限结果，deny 和 continue:false 均无工具副作用；跨事件下一请求 context 有离线 mock 回归"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:SessionEnd
     status: ignored-by-design
@@ -10359,68 +10410,95 @@ entries:
       sourceAnchor: null
     ownerBatch: 1
   - id: hook:Stop
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/query/stopHooks.ts
+      - src/query.ts
+      - src/utils/sdkQuery.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/wp2HookOwnerScope.test.ts
+      - tests/wp2SdkHookMessageQueue.test.ts
+      - tests/integration/sdk/wp2-hooks-core.test.ts
+      - tests/integration/config-acceptance/wp2-hooks-core.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "Stop 在 HOOK_EVENTS 与 coreSchemas 登记；stopHooks/query 在 assistant 停止与 result 前执行 executeStopHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 stop_hook_active、可选 last_assistant_message 与 owner-local base payload；支持 block/continue 和 async response"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无 blocking 时正常结束；continue:false 终止，blocking feedback 继续 query，普通 next_turn 之外不清零 continuation cap"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "interactive、print 与 SDK 复用 executeStopHooks/stopHooks，支持 callback、command 及统一执行器的其他已注册来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "父级取消与首个业务错误优先；block cap 在 reactive compact、max-output 与 token-budget continuation 中保留"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "blockingError 经 attachment 进入下一模型请求，cap/continue 对照通过；真实 dist SDK/PTY 观察 owner-local started/progress/response/result 与清理"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:StopFailure
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/hooks/AsyncHookRegistry.ts
+      - src/query.ts
+      - src/utils/sdkQuery.ts
+      - src/cli/print.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/wp2HookExecutionIsolation.test.ts
+      - tests/wp2HookOwnerScope.test.ts
+      - tests/integration/sdk/wp2-hooks-core.test.ts
+      - tests/integration/config-acceptance/wp2-hooks-core.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "StopFailure 在 HOOK_EVENTS 与 coreSchemas 登记；query 的真实 API error 分支调用 executeStopFailureHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 error、可选 error_details/last_assistant_message 与 owner-local base payload；error matcher 使用真实 API error 类型"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "API error 保持终态且不被 hook 改写；matcher 不匹配时不执行，匹配时等待 hook 完成后交付原 error result"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "query、print 与 SDK 终态共用 OutsideREPL/generator 和 AsyncHookRegistry，支持 callback、command、HTTP 等来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "原 API error 与父级取消优先；started/response 在 error result 前可观察，异步 finalization 失败可重试且不重复交付"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "真实 dist SDK/print 验证同步与 async StopFailure 各一个终态 response、原错误保留；schema/malformed 诊断固定有界且无 secret"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:SubagentStart
     status: ignored-by-design
@@ -10622,36 +10700,47 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:UserPromptSubmit
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-17
+      baseline: 2.1.311
+    spec: upstream-query-hooks-core
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/processUserInput/processUserInput.ts
+      - src/utils/sdkQuery.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/wp2HookOwnerScope.test.ts
+      - tests/integration/sdk/wp2-hooks-core.test.ts
+      - tests/integration/config-acceptance/wp2-hooks-core.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "UserPromptSubmit 在 HOOK_EVENTS 与 coreSchemas 登记；processUserInput 在首份模型请求前调用 executeUserPromptSubmitHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含原始 prompt 与 owner-local session/prompt/transcript/cwd；输出支持 additionalContext、block 和 continue:false"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无匹配 hook 时保留原 prompt；blocking 或 continue:false 阻止模型请求，非 blocking context 随 query 继续"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "interactive、print 与 SDK prompt 输入复用 processUserInput/统一执行器，支持 callback、command、HTTP 等来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "来源启用与 matcher 先过滤；block、continue:false 和父级 abort 优先于模型请求，迟到输出不得注入后续 query"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "真实消费者验证 block/continue:false 无请求、additionalContext 进入下一请求；真实 dist SDK/PTY 记录 prompt→Stop 与 owner-local 事件顺序"
+    notes: "独立终审 0 findings，用户批准；真实 provider/live 与 Windows process-tree live 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:WorktreeCreate
     status: ignored-by-design
