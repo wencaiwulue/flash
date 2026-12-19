@@ -232,6 +232,25 @@ describe('WP2-B SessionStart baseline', () => {
     expect(deriveResumeCacheFields(withoutUsage as unknown as Message[], 'claude-sonnet-4-5', now)).toEqual({})
   })
 
+  test.each(['constructor', '__proto__'])('prototype model key %s omits cache cost without global state', model => {
+    const fields = deriveResumeCacheFields(
+      resumed(false),
+      model,
+      Date.parse('2026-12-19T00:06:00.000Z'),
+    )
+    expect(Object.hasOwn(fields, 'estimated_cache_write_usd')).toBe(false)
+    expect(fields).toEqual({
+      seconds_since_last_response: 360,
+      context_tokens: 120,
+      prompt_cache_likely_expired: true,
+    })
+    expect(SessionStartHookInputSchema().safeParse({
+      session_id: 's', transcript_path: '/tmp/s.jsonl', cwd: '/tmp',
+      hook_event_name: 'SessionStart', source: 'resume', ...fields,
+    }).success).toBe(true)
+    expect(hasUnknownModelCost()).toBe(false)
+  })
+
   test('resume cache derivation does not consult global model overrides', async () => {
     const settingsModule = await import('../src/utils/settings/settings.ts')
     const settingsSpy = spyOn(settingsModule, 'getInitialSettings').mockReturnValue({

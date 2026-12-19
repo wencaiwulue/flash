@@ -66,7 +66,8 @@ export function deriveResumeCacheFields(
   const ttlMs = (creation?.ephemeral_1h_input_tokens ?? 0) > 0 ? 3_600_000 : 300_000
   const elapsedMs = Math.max(0, nowMs - timestamp)
   const contextTokens = getTokenCountFromUsage(usage)
-  const modelCosts = MODEL_COSTS[firstPartyNameToCanonical(model)]
+  const canonical = firstPartyNameToCanonical(model)
+  const modelCosts = Object.hasOwn(MODEL_COSTS, canonical) ? MODEL_COSTS[canonical] : undefined
   return {
     seconds_since_last_response: Math.floor(elapsedMs / 1000),
     context_tokens: contextTokens,
