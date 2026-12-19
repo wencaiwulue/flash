@@ -88,6 +88,9 @@ export const syncHookResponseSchema = lazySchema(() =>
             .array(z.string())
             .describe('Absolute paths to watch for FileChanged hooks')
             .optional(),
+          sessionTitle: z.string().optional(),
+          title: z.string().optional(),
+          reloadSkills: z.boolean().optional(),
         }),
         z.object({
           hookEventName: z.literal('Setup'),
@@ -290,6 +293,9 @@ export type HookResult = {
   hookPermissionDecisionReason?: string
   additionalContext?: string
   initialUserMessage?: string
+  sessionTitle?: string
+  title?: string
+  reloadSkills?: boolean
   updatedInput?: Record<string, unknown>
   updatedMCPToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult
@@ -305,6 +311,9 @@ export type AggregatedHookResult = {
   permissionBehavior?: PermissionResult['behavior']
   additionalContexts?: string[]
   initialUserMessage?: string
+  sessionTitle?: string
+  title?: string
+  reloadSkills?: boolean
   updatedInput?: Record<string, unknown>
   updatedMCPToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult

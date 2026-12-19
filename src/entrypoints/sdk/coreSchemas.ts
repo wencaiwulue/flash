@@ -508,9 +508,14 @@ export const SessionStartHookInputSchema = lazySchema(() =>
   BaseHookInputSchema().and(
     z.object({
       hook_event_name: z.literal('SessionStart'),
-      source: z.enum(['startup', 'resume', 'clear', 'compact']),
+      source: z.enum(['startup', 'resume', 'clear', 'compact', 'fork']),
       agent_type: z.string().optional(),
       model: z.string().optional(),
+      session_title: z.string().optional(),
+      seconds_since_last_response: z.number().nonnegative().optional(),
+      context_tokens: z.number().int().nonnegative().optional(),
+      prompt_cache_likely_expired: z.boolean().optional(),
+      estimated_cache_write_usd: z.number().nonnegative().optional(),
     }),
   ),
 )
@@ -932,6 +937,9 @@ export const SessionStartHookSpecificOutputSchema = lazySchema(() =>
     additionalContext: z.string().optional(),
     initialUserMessage: z.string().optional(),
     watchPaths: z.array(z.string()).optional(),
+    sessionTitle: z.string().optional(),
+    title: z.string().optional(),
+    reloadSkills: z.boolean().optional(),
   }),
 )
 

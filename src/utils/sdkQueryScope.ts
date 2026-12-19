@@ -136,6 +136,13 @@ export async function runWithParentSnapshot<T>(
   return scopeStorage.run(scope, read)
 }
 
+export async function runWithQueryScope<T>(
+  scope: SdkQueryScope,
+  read: () => T | Promise<T>,
+): Promise<T> {
+  return scopeStorage.run(scope, read)
+}
+
 export function finalizeQueryScope(owner: object): void {
   const scope = ownerScopes.get(owner)
   if (!scope) return

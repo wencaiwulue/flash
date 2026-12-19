@@ -91,6 +91,7 @@ import {
   SKIP_PRECOMPACT_THRESHOLD,
 } from './sessionStoragePortable.js'
 import { recoverOrphanedParallelToolResults } from './sessionChainRecovery.js'
+import { getQueryScopeCacheKey, getScopedStore } from './sdkQueryScope.js'
 import { getSettings_DEPRECATED } from './settings/settings.js'
 import { jsonParse, jsonStringify } from './slowOperations.js'
 import type { ContentReplacementRecord } from './toolResultStorage.js'
@@ -2637,13 +2638,16 @@ export function getCurrentSessionTag(sessionId: UUID): string | undefined {
   return undefined
 }
 
+const sessionTitleStoreKey = Symbol('session-title')
+type SessionTitleStore = { title?: string }
+
 export function getCurrentSessionTitle(
-  sessionId: SessionId,
+  sessionId: SessionId | string,
 ): string | undefined {
-  // Only returns title for current session (the only one we cache)
-  if (sessionId === getSessionId()) {
-    return getProject().currentSessionTitle
+  if (getQueryScopeCacheKey() !== 0) {
+    return getScopedStore<SessionTitleStore>(sessionTitleStoreKey, () => ({})).title
   }
+  if (sessionId === getSessionId()) return getProject().currentSessionTitle
   return undefined
 }
 
@@ -2769,6 +2773,10 @@ export function saveAgentSetting(agentSetting: string): void {
  * orphan metadata-only file is created before the session ID is finalized.
  */
 export function cacheSessionTitle(customTitle: string): void {
+  if (getQueryScopeCacheKey() !== 0) {
+    getScopedStore<SessionTitleStore>(sessionTitleStoreKey, () => ({})).title = customTitle
+    return
+  }
   getProject().currentSessionTitle = customTitle
 }
 

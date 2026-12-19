@@ -1,5 +1,5 @@
 import chokidar, { type FSWatcher } from 'chokidar'
-import { isAbsolute, join } from 'path'
+import { isAbsolute, join } from 'node:path'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
 import { errorMessage } from '../errors.js'
@@ -9,183 +9,132 @@ import {
   type HookOutsideReplResult,
 } from '../hooks.js'
 import { clearCwdEnvFiles } from '../sessionEnvironment.js'
+import {
+  getQueryScope,
+  runWithQueryScope,
+  type SdkQueryScope,
+} from '../sdkQueryScope.js'
 import { getHooksConfigFromSnapshot } from './hooksConfigSnapshot.js'
 
-let watcher: FSWatcher | null = null
-let currentCwd: string
-let dynamicWatchPaths: string[] = []
-let dynamicWatchPathsSorted: string[] = []
-let initialized = false
-let hasEnvHooks = false
-let notifyCallback: ((text: string, isError: boolean) => void) | null = null
-
-export function setEnvHookNotifier(
-  cb: ((text: string, isError: boolean) => void) | null,
-): void {
-  notifyCallback = cb
+type WatchState = {
+  watcher: FSWatcher | null
+  cwd: string
+  dynamicPaths: string[]
+  initialized: boolean
+  generation: number
+  notifier: ((text: string, isError: boolean) => void) | null
 }
-
-export function initializeFileChangedWatcher(cwd: string): void {
-  if (initialized) return
-  initialized = true
-  currentCwd = cwd
-
-  const config = getHooksConfigFromSnapshot()
-  hasEnvHooks =
-    (config?.CwdChanged?.length ?? 0) > 0 ||
-    (config?.FileChanged?.length ?? 0) > 0
-
-  if (hasEnvHooks) {
-    registerCleanup(async () => dispose())
-  }
-
-  const paths = resolveWatchPaths(config)
-  if (paths.length === 0) return
-
-  startWatching(paths)
-}
-
-function resolveWatchPaths(
-  config?: ReturnType<typeof getHooksConfigFromSnapshot>,
-): string[] {
-  const matchers = (config ?? getHooksConfigFromSnapshot())?.FileChanged ?? []
-
-  // Matcher field: filenames to watch in cwd, pipe-separated (e.g. ".envrc|.env")
-  const staticPaths: string[] = []
-  for (const m of matchers) {
-    if (!m.matcher) continue
-    for (const name of m.matcher.split('|').map(s => s.trim())) {
-      if (!name) continue
-      staticPaths.push(isAbsolute(name) ? name : join(currentCwd, name))
+const states = new Map<SdkQueryScope, WatchState>()
+function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
+  let value = states.get(scope)
+  if (!value) {
+    value = {
+      watcher: null, cwd, dynamicPaths: [], initialized: false,
+      generation: 0, notifier: null,
     }
+    states.set(scope, value)
   }
-
-  // Combine static matcher paths with dynamic paths from hook output
-  return [...new Set([...staticPaths, ...dynamicWatchPaths])]
+  return value
 }
-
-function startWatching(paths: string[]): void {
-  logForDebugging(`FileChanged: watching ${paths.length} paths`)
-  watcher = chokidar.watch(paths, {
-    persistent: true,
-    ignoreInitial: true,
+function resolvePaths(scope: SdkQueryScope): string[] {
+  const current = state(scope)
+  const config = getHooksConfigFromSnapshot()
+  const staticPaths = (config?.FileChanged ?? []).flatMap(matcher =>
+    (matcher.matcher ?? '').split('|').map(v => v.trim()).filter(Boolean)
+      .map(name => isAbsolute(name) ? name : join(current.cwd, name)),
+  )
+  return [...new Set([...staticPaths, ...current.dynamicPaths])].sort()
+}
+function closeWatcher(current: WatchState): void {
+  current.generation++
+  if (current.watcher) void current.watcher.close()
+  current.watcher = null
+}
+function startWatching(scope: SdkQueryScope): void {
+  const current = state(scope)
+  closeWatcher(current)
+  const paths = resolvePaths(scope)
+  if (!current.initialized || paths.length === 0) return
+  const generation = current.generation
+  current.watcher = chokidar.watch(paths, {
+    persistent: true, ignoreInitial: true,
     awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 },
     ignorePermissionErrors: true,
   })
-  watcher.on('change', p => handleFileEvent(p, 'change'))
-  watcher.on('add', p => handleFileEvent(p, 'add'))
-  watcher.on('unlink', p => handleFileEvent(p, 'unlink'))
-}
-
-function handleFileEvent(
-  path: string,
-  event: 'change' | 'add' | 'unlink',
-): void {
-  logForDebugging(`FileChanged: ${event} ${path}`)
-  void executeFileChangedHooks(path, event)
-    .then(({ results, watchPaths, systemMessages }) => {
-      if (watchPaths.length > 0) {
-        updateWatchPaths(watchPaths)
-      }
-      for (const msg of systemMessages) {
-        notifyCallback?.(msg, false)
-      }
-      for (const r of results) {
-        if (!r.succeeded && r.output) {
-          notifyCallback?.(r.output, true)
+  const onEvent = (path: string, event: 'change'|'add'|'unlink') => {
+    if (states.get(scope) !== current || current.generation !== generation) return
+    void runWithQueryScope(scope, () => executeFileChangedHooks(path, event))
+      .then(({ results, watchPaths, systemMessages }) => {
+        if (states.get(scope) !== current || current.generation !== generation) return
+        updateWatchPaths(watchPaths, scope)
+        for (const text of systemMessages) current.notifier?.(text, false)
+        for (const result of results) {
+          if (!result.succeeded && result.output) current.notifier?.(result.output, true)
         }
-      }
-    })
-    .catch(e => {
-      const msg = errorMessage(e)
-      logForDebugging(`FileChanged hook failed: ${msg}`, {
-        level: 'error',
       })
-      notifyCallback?.(msg, true)
-    })
-}
-
-export function updateWatchPaths(paths: string[]): void {
-  if (!initialized) return
-  const sorted = paths.slice().sort()
-  if (
-    sorted.length === dynamicWatchPathsSorted.length &&
-    sorted.every((p, i) => p === dynamicWatchPathsSorted[i])
-  ) {
-    return
+      .catch(error => {
+        const text = errorMessage(error)
+        logForDebugging(`FileChanged hook failed: ${text}`, { level: 'error' })
+        current.notifier?.(text, true)
+      })
   }
-  dynamicWatchPaths = paths
-  dynamicWatchPathsSorted = sorted
-  restartWatching()
+  current.watcher.on('change', path => onEvent(path, 'change'))
+  current.watcher.on('add', path => onEvent(path, 'add'))
+  current.watcher.on('unlink', path => onEvent(path, 'unlink'))
 }
-
-function restartWatching(): void {
-  if (watcher) {
-    void watcher.close()
-    watcher = null
-  }
-  const paths = resolveWatchPaths()
-  if (paths.length > 0) {
-    startWatching(paths)
-  }
+export function setEnvHookNotifier(cb: ((text: string, isError: boolean) => void) | null): void {
+  state(getQueryScope()).notifier = cb
 }
-
-export async function onCwdChangedForHooks(
-  oldCwd: string,
-  newCwd: string,
-): Promise<void> {
+export function initializeFileChangedWatcher(cwd: string): void {
+  const scope = getQueryScope()
+  const current = state(scope, cwd)
+  if (current.initialized) return
+  current.cwd = cwd
+  current.initialized = true
+  registerCleanup(async () => disposeFileChangedWatcher(scope))
+  startWatching(scope)
+}
+export function updateWatchPaths(paths: string[], scope = getQueryScope()): void {
+  const current = state(scope)
+  if (!current.initialized) return
+  const next = [...new Set(paths.filter(isAbsolute))].sort()
+  if (JSON.stringify(next) === JSON.stringify(current.dynamicPaths)) return
+  current.dynamicPaths = next
+  startWatching(scope)
+}
+export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Promise<void> {
   if (oldCwd === newCwd) return
-
-  // Re-evaluate from the current snapshot so mid-session hook changes are picked up
-  const config = getHooksConfigFromSnapshot()
-  const currentHasEnvHooks =
-    (config?.CwdChanged?.length ?? 0) > 0 ||
-    (config?.FileChanged?.length ?? 0) > 0
-  if (!currentHasEnvHooks) return
-  currentCwd = newCwd
-
+  const scope = getQueryScope()
+  const current = state(scope)
+  current.cwd = newCwd
   await clearCwdEnvFiles()
-  const hookResult = await executeCwdChangedHooks(oldCwd, newCwd).catch(e => {
-    const msg = errorMessage(e)
-    logForDebugging(`CwdChanged hook failed: ${msg}`, {
-      level: 'error',
-    })
-    notifyCallback?.(msg, true)
-    return {
-      results: [] as HookOutsideReplResult[],
-      watchPaths: [] as string[],
-      systemMessages: [] as string[],
-    }
+  const fallback = { results: [] as HookOutsideReplResult[], watchPaths: [] as string[], systemMessages: [] as string[] }
+  const result = await executeCwdChangedHooks(oldCwd, newCwd).catch(error => {
+    current.notifier?.(errorMessage(error), true)
+    return fallback
   })
-  dynamicWatchPaths = hookResult.watchPaths
-  dynamicWatchPathsSorted = hookResult.watchPaths.slice().sort()
-  for (const msg of hookResult.systemMessages) {
-    notifyCallback?.(msg, false)
+  updateWatchPaths(result.watchPaths, scope)
+  for (const text of result.systemMessages) current.notifier?.(text, false)
+  for (const item of result.results) {
+    if (!item.succeeded && item.output) current.notifier?.(item.output, true)
   }
-  for (const r of hookResult.results) {
-    if (!r.succeeded && r.output) {
-      notifyCallback?.(r.output, true)
-    }
-  }
-
-  // Re-resolve matcher paths against the new cwd
-  if (initialized) {
-    restartWatching()
-  }
+  startWatching(scope)
 }
-
-function dispose(): void {
-  if (watcher) {
-    void watcher.close()
-    watcher = null
-  }
-  dynamicWatchPaths = []
-  dynamicWatchPathsSorted = []
-  initialized = false
-  hasEnvHooks = false
-  notifyCallback = null
+export async function disposeFileChangedWatcher(scope = getQueryScope()): Promise<void> {
+  const current = states.get(scope)
+  if (!current) return
+  const watcher = current.watcher
+  closeWatcher(current)
+  await watcher?.close()
+  states.delete(scope)
 }
-
 export function resetFileChangedWatcherForTesting(): void {
-  dispose()
+  const current = state(getQueryScope())
+  closeWatcher(current)
+  current.dynamicPaths = []
+  current.initialized = false
+  current.notifier = null
+}
+export function getWatchedPathsForTesting(scope = getQueryScope()): string[] {
+  return resolvePaths(scope)
 }

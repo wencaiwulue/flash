@@ -190,8 +190,20 @@ function finalizeHook(
   return finalization
 }
 
-export async function checkForAsyncHookResponses(): Promise<
-  Array<{
+export async function checkForAsyncHookResponses(
+  filter: { hookEvent?: 'SessionStart' } = {},
+): Promise<Array<{
+  processId: string
+  response: SyncHookJSONOutput
+  hookName: string
+  hookEvent: HookEvent | 'StatusLine' | 'FileSuggestion'
+  toolName?: string
+  pluginId?: string
+  stdout: string
+  stderr: string
+  exitCode?: number
+}>> {
+  const responses: Array<{
     processId: string
     response: SyncHookJSONOutput
     hookName: string
@@ -201,26 +213,16 @@ export async function checkForAsyncHookResponses(): Promise<
     stdout: string
     stderr: string
     exitCode?: number
-  }>
-> {
-  const responses: {
-    processId: string
-    response: SyncHookJSONOutput
-    hookName: string
-    hookEvent: HookEvent | 'StatusLine' | 'FileSuggestion'
-    toolName?: string
-    pluginId?: string
-    stdout: string
-    stderr: string
-    exitCode?: number
-  }[] = []
+  }> = []
 
   const ownerHooks = currentOwnerHooks()
   const pendingCount = ownerHooks.size
   logForDebugging(`Hooks: Found ${pendingCount} total hooks in registry`)
 
   // Snapshot hooks before processing — we'll mutate the map after.
-  const hooks = Array.from(ownerHooks.values())
+  const hooks = Array.from(ownerHooks.values()).filter(
+    hook => filter.hookEvent === undefined || hook.hookEvent === filter.hookEvent,
+  )
 
   const settled = await Promise.allSettled(
     hooks.map(async hook => {

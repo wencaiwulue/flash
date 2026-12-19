@@ -398,6 +398,9 @@ export interface HookResult {
   permissionRequestResult?: PermissionRequestResult
   elicitationResponse?: ElicitationResponse
   watchPaths?: string[]
+  sessionTitle?: string
+  title?: string
+  reloadSkills?: boolean
   elicitationResultResponse?: ElicitationResponse
   retry?: boolean
   hook: HookCommand | HookCallback | FunctionHook
@@ -420,6 +423,9 @@ export type AggregatedHookResult = {
   updatedMCPToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult
   watchPaths?: string[]
+  sessionTitle?: string
+  title?: string
+  reloadSkills?: boolean
   elicitationResponse?: ElicitationResponse
   elicitationResultResponse?: ElicitationResponse
   retry?: boolean
@@ -686,6 +692,9 @@ export function processHookJSONOutput({
         ) {
           result.watchPaths = json.hookSpecificOutput.watchPaths
         }
+        result.sessionTitle = json.hookSpecificOutput.sessionTitle
+        result.title = json.hookSpecificOutput.title
+        result.reloadSkills = json.hookSpecificOutput.reloadSkills
         break
       case 'Setup':
         result.additionalContext = json.hookSpecificOutput.additionalContext
@@ -3056,9 +3065,13 @@ async function* executeHooks({
       yield { plainTextOutput: result.plainTextOutput }
     }
 
-    if (result.displayContent) {
+    if (result.displayContent !== undefined) {
       yield { displayContent: result.displayContent }
     }
+
+    if (result.sessionTitle !== undefined) yield { sessionTitle: result.sessionTitle }
+    if (result.title !== undefined) yield { title: result.title }
+    if (result.reloadSkills !== undefined) yield { reloadSkills: result.reloadSkills }
 
     if (result.suppressOriginalPrompt !== undefined) {
       yield { suppressOriginalPrompt: result.suppressOriginalPrompt }
@@ -4664,14 +4677,21 @@ export async function* executeUserPromptSubmitHooks(
  * @param timeoutMs Optional timeout in milliseconds for hook execution
  * @returns Async generator that yields progress messages and hook results
  */
+export type SessionStartSource = 'startup' | 'resume' | 'clear' | 'compact' | 'fork'
+export type SessionStartFields = Omit<
+  SessionStartHookInput,
+  BaseHookFields | 'hook_event_name' | 'source' | 'agent_type' | 'model'
+>
+
 export async function* executeSessionStartHooks(
-  source: 'startup' | 'resume' | 'clear' | 'compact',
+  source: SessionStartSource,
   sessionId?: string,
   agentType?: string,
   model?: string,
   signal?: AbortSignal,
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
   forceSyncExecution?: boolean,
+  fields: SessionStartFields = {},
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: SessionStartHookInput = {
     ...createBaseHookInput(undefined, sessionId),
@@ -4679,8 +4699,8 @@ export async function* executeSessionStartHooks(
     source,
     agent_type: agentType,
     model,
+    ...fields,
   }
-
   yield* executeHooks({
     hookInput,
     toolUseID: randomUUID(),
