@@ -2,6 +2,7 @@
 import { describe, test, expect, afterAll } from 'bun:test'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import stripAnsi from 'strip-ansi'
 import { distMainPath } from '../support/dist-fixture.ts'
 import { createSandbox, type Sandbox } from '../support/sandbox.ts'
 import { createMockAnthropic, createResponseGate, MOCK_API_KEY, type MockAnthropic } from '../support/mock-anthropic.ts'
@@ -107,13 +108,34 @@ async function waitForDisplayTrace(
   }
 }
 
-async function waitForMessageStopConsumed(path: string, messageId: string, timeoutMs = 15_000): Promise<void> {
-  const marker = `REPL message_stop consumed: message_id=${messageId}`
+async function waitForDebugText(path: string, marker: string, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const debug = await readFile(path, 'utf8').catch(() => '')
     if (debug.includes(marker)) return
-    if (Date.now() > deadline) throw new Error(`message_stop consumption timeout: message_id=${messageId}`)
+    if (Date.now() > deadline) throw new Error(`debug marker timeout: ${marker}`)
+    await Bun.sleep(25)
+  }
+}
+
+async function waitForMessageStopConsumed(path: string, messageId: string, timeoutMs = 15_000): Promise<void> {
+  await waitForDebugText(path, `REPL message_stop consumed: message_id=${messageId}`, timeoutMs)
+}
+
+async function waitForOutputSince(
+  session: PtySession,
+  offset: number,
+  pattern: RegExp | string,
+  timeoutMs = 15_000,
+  raw = false,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const output = session.rawOutput().slice(offset)
+    const matchedOutput = raw ? output : stripAnsi(output)
+    const matched = typeof pattern === 'string' ? matchedOutput.includes(pattern) : pattern.test(matchedOutput)
+    if (matched) return matchedOutput
+    if (Date.now() > deadline) throw new Error(`output timeout for ${pattern}:\n${output}`)
     await Bun.sleep(25)
   }
 }
@@ -303,6 +325,69 @@ describe('REPL MessageDisplay', () => {
       expect(newMessageId).not.toBe(oldMessageId)
     } finally {
       newChunk.release()
+      await writeFile(releaseFinal, 'release').catch(() => {})
+      await session.kill().catch(() => {})
+    }
+  })
+
+  test('released old final preserves the new streaming tool input and mode', { timeout: 90_000 }, async () => {
+    const newToolInput = createResponseGate()
+    const newContentBlockStop = createResponseGate()
+    const { session, sandbox, mock, trace, debugFile, releaseFinal } = await startRepl({ gateFinalDisplay: true })
+    const firstInput = `{"command":"echo WP2_OWNER_${'a'.repeat(120)}`
+    const secondInput = `${'b'.repeat(140)}"}`
+    try {
+      mock.enqueue(
+        { type: 'text', text: 'old_tool_barrier\n', textChunks: ['old_tool_barrier\n'] },
+        {
+          type: 'tool_batch',
+          calls: [
+            {
+              id: 'toolu_cross_turn_stream', name: 'Bash',
+              input: { command: `echo WP2_OWNER_${'a'.repeat(120)}${'b'.repeat(140)}` },
+              inputJsonChunks: [firstInput, secondInput],
+              inputJsonChunkGates: [undefined, newToolInput],
+            },
+            { id: 'toolu_force_stream_render', name: 'Bash', input: { command: 'echo WP2_RENDER_STREAM' } },
+          ],
+          contentBlockStopGate: newContentBlockStop,
+          deferContentBlockStops: true,
+        },
+      )
+      session.write('old gated tool barrier\r')
+      await waitForDisplayTrace(trace, events =>
+        events.some(event => !event.final && event.delta === 'old_tool_barrier\n'),
+      )
+      const oldEvents = await waitForDisplayTrace(trace, events => events.some(event => event.final))
+      const oldMessageId = oldEvents.find(event => event.final)!.message_id
+
+      session.write('\x1b')
+      await waitForTranscriptText(sandbox.home, 'old_tool_barrier')
+      const newTurnOutputOffset = session.rawOutput().length
+      session.write('new streaming tool turn\r')
+      await waitForOutputSince(session, newTurnOutputOffset, 'WP2_OWNER_', 30_000)
+
+      await writeFile(releaseFinal, 'release')
+      await waitForDisplayTrace(trace, events =>
+        events.some(event => event.type === 'final_return' && event.message_id === oldMessageId),
+      )
+      await waitForMessageStopConsumed(debugFile, oldMessageId!)
+
+      const oldConsumedOutputOffset = session.rawOutput().length
+      await waitForOutputSince(session, oldConsumedOutputOffset, '\x1b[?2026l', 15_000, true)
+      const continuedInputOffset = session.rawOutput().length
+      newToolInput.release()
+      await waitForOutputSince(session, continuedInputOffset, 'WP2_RENDER_STREAM')
+      const redrawOffset = session.rawOutput().length
+      session.write('\x0c')
+      const redrawOutput = await waitForOutputSince(session, redrawOffset, 'WP2_OWNER_')
+      expect(redrawOutput).toContain('WP2_RENDER_STREAM')
+
+      session.write('\x1b')
+      await waitForDebugText(debugFile, 'streamMode=tool-input')
+    } finally {
+      newToolInput.release()
+      newContentBlockStop.release()
       await writeFile(releaseFinal, 'release').catch(() => {})
       await session.kill().catch(() => {})
     }

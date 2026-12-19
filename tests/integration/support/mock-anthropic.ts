@@ -21,14 +21,18 @@ export function createResponseGate(): ResponseGate {
 
 type Gated = { gate?: ResponseGate }
 
+type ToolCall = {
+  id: string
+  name: string
+  input: Record<string, unknown>
+  inputJsonChunks?: string[]
+  inputJsonChunkGates?: Array<ResponseGate | undefined>
+}
+
 export type ScriptedResponse =
   | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens'; textChunks?: string[]; textChunkGates?: Array<ResponseGate | undefined> } & Gated)
-  | ({ type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } & Gated)
-  | ({ type: 'tool_batch'; calls: Array<{
-      id: string
-      name: string
-      input: Record<string, unknown>
-    }> } & Gated)
+  | ({ type: 'tool_use' } & ToolCall & Gated)
+  | ({ type: 'tool_batch'; calls: ToolCall[]; deferContentBlockStops?: boolean; contentBlockStopGate?: ResponseGate } & Gated)
   | ({ type: 'error'; status: number; body: Record<string, unknown> } & Gated)
 
 export interface RecordedRequest {
@@ -151,7 +155,15 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
       message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage },
     }))
     content.forEach((block, index) => {
-      chunks.push(sse('content_block_start', { type: 'content_block_start', index, content_block: block }))
+      const toolCall = scripted.type === 'tool_use'
+        ? scripted
+        : scripted.type === 'tool_batch'
+          ? scripted.calls[index]
+          : undefined
+      const inputJsonChunks = block.type === 'tool_use' ? toolCall?.inputJsonChunks : undefined
+      chunks.push(sse('content_block_start', {
+        type: 'content_block_start', index, content_block: block,
+      }))
       if (block.type === 'text' && scripted.type === 'text' && scripted.textChunks) {
         for (const text of scripted.textChunks) {
           const gate = scripted.textChunkGates?.[textChunkIndex++]
@@ -160,14 +172,32 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
             type: 'content_block_delta', index, delta: { type: 'text_delta', text },
           }))
         }
+      } else if (inputJsonChunks) {
+        for (const [inputIndex, partialJson] of inputJsonChunks.entries()) {
+          const gate = toolCall?.inputJsonChunkGates?.[inputIndex]
+          if (gate) chunkGates.set(chunks.length, gate)
+          chunks.push(sse('content_block_delta', {
+            type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: partialJson },
+          }))
+        }
       } else {
         chunks.push(sse('content_block_delta', block.type === 'text'
           ? { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }
           : { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } },
         ))
       }
-      chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
+      if (!(scripted.type === 'tool_batch' && scripted.deferContentBlockStops)) {
+        chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
+      }
     })
+    if (scripted.type === 'tool_batch' && scripted.deferContentBlockStops) {
+      if (scripted.contentBlockStopGate) {
+        chunkGates.set(chunks.length, scripted.contentBlockStopGate)
+      }
+      content.forEach((_block, index) => {
+        chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
+      })
+    }
     chunks.push(sse('message_delta', {
       type: 'message_delta',
       delta: {

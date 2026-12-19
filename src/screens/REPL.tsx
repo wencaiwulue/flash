@@ -3477,8 +3477,8 @@ export function REPL({
         }
       }
       if (event.type === 'stream_event') {
-        // Drain the terminal stream event even after abandonment; the adapter
-        // and shared refs below remain guarded against stale-owner cleanup.
+        // Drain terminal adapter cleanup after abandonment, but keep stale
+        // terminal events out of the shared stream consumer below.
         if (displayContext.abandoned && event.event.type !== 'message_stop') return
         if (event.event.type === 'message_start') {
           displayContext.adapter?.abandon()
@@ -3520,6 +3520,12 @@ export function REPL({
             messageDisplayRef.current = undefined
             rawStreamingTextRef.current = ''
             messageDisplayTextRef.current = null
+          }
+          if (displayContext.abandoned) {
+            if (messageStopId !== undefined) {
+              logForDebugging(`REPL message_stop consumed: message_id=${messageStopId}`)
+            }
+            return
           }
         }
       }
