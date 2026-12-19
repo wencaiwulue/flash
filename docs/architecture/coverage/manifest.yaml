@@ -394,6 +394,11 @@ specs:
     coverage: docs/architecture/coverage/upstream-query-hooks-core.yaml
     batch: 2
     status: approved
+  - id: upstream-session-lifecycle-hooks
+    spec: docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
+    coverage: docs/architecture/coverage/upstream-session-lifecycle-hooks.yaml
+    batch: 2
+    status: draft
   - id: upstream-config-b3-security-filesystem
     spec: docs/superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md
     coverage: docs/architecture/coverage/upstream-config-b3-security-filesystem.yaml
