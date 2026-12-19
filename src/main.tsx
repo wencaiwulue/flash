@@ -120,7 +120,7 @@ import { getBaseRenderOptions } from './utils/renderOptions.js'
 import { getSessionIngressAuthToken } from './utils/sessionIngressAuth.js'
 import { settingsChangeDetector } from './utils/settings/changeDetector.js'
 import { skillChangeDetector } from './utils/skills/skillChangeDetector.js'
-import { jsonParse, writeFileSync_DEPRECATED } from './utils/slowOperations.js'
+import { jsonParse, jsonStringify, writeFileSync_DEPRECATED } from './utils/slowOperations.js'
 import { computeInitialTeamContext } from './utils/swarm/reconnection.js'
 import { initializeWarningHandler } from './utils/warningHandler.js'
 import { isWorktreeModeEnabled } from './utils/worktreeModeEnabled.js'
@@ -347,10 +347,10 @@ import {
   gracefulShutdown,
   gracefulShutdownSync,
 } from 'src/utils/gracefulShutdown.js'
-import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
+import { registerHookEventDisplay, setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
 import { setTerminalSequenceWriter } from './utils/hooks/terminalSequence.js'
 import { refreshModelCapabilities } from 'src/utils/model/modelCapabilities.js'
-import { peekForStdinData, writeToStderr } from 'src/utils/process.js'
+import { peekForStdinData, writeToStderr, writeToStdout } from 'src/utils/process.js'
 import { setCwd } from 'src/utils/Shell.js'
 import {
   type ProcessedResume,
@@ -2934,7 +2934,8 @@ async function run(): Promise<CommanderCommand> {
       agentDefsPromise?.catch(() => {})
       await setupPromise
       const restoreTerminalSequenceWriter = setTerminalSequenceWriter({
-        write: sequence => { process.stderr.write(sequence) },
+        // Ink routes stray stderr writes to the debug log; sanitized OSC belongs on its stdout.
+        write: sequence => { process.stdout.write(sequence) },
       })
       registerCleanup(async () => restoreTerminalSequenceWriter())
       logForDebugging(
@@ -3769,6 +3770,11 @@ async function run(): Promise<CommanderCommand> {
         initOnly || init ? 'init' : maintenance ? 'maintenance' : null
       if (initOnly) {
         applyConfigEnvironmentVariables()
+        if (outputFormat === 'stream-json' && verbose) {
+          registerHookEventDisplay(message => {
+            writeToStdout(jsonStringify(message) + '\n')
+          })
+        }
         await processSetupHooks('init', { forceSyncExecution: true })
         await processSessionStartHooks('startup', { forceSyncExecution: true })
         gracefulShutdownSync(0)

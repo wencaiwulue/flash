@@ -2,7 +2,10 @@
  * Hook execution observations. Print uses the host handler; classic SDK uses
  * the current SdkQueryScope store so overlapping owners never share handlers.
  */
+import { randomUUID } from 'crypto'
 import { HOOK_EVENTS } from 'src/entrypoints/sdk/coreTypes.js'
+import type { StdoutMessage } from 'src/entrypoints/sdk/controlTypes.js'
+import { getSessionId } from '../../bootstrap/state.js'
 import { logForDebugging } from '../debug.js'
 import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
 import { redactTerminalSequenceTextForDiagnostics } from './terminalSequence.js'
@@ -89,6 +92,56 @@ export function registerHookEventHandler(
   if (handler && pendingEvents.length > 0) {
     for (const event of pendingEvents.splice(0)) handler(event)
   }
+}
+
+export function registerHookEventDisplay(
+  write: (message: StdoutMessage) => void,
+): void {
+  registerHookEventHandler(event => {
+    const message: StdoutMessage = (() => {
+      switch (event.type) {
+        case 'started':
+          return {
+            type: 'system' as const,
+            subtype: 'hook_started' as const,
+            hook_id: event.hookId,
+            hook_name: event.hookName,
+            hook_event: event.hookEvent,
+            uuid: randomUUID(),
+            session_id: getSessionId(),
+          }
+        case 'progress':
+          return {
+            type: 'system' as const,
+            subtype: 'hook_progress' as const,
+            hook_id: event.hookId,
+            hook_name: event.hookName,
+            hook_event: event.hookEvent,
+            stdout: event.stdout,
+            stderr: event.stderr,
+            output: event.output,
+            uuid: randomUUID(),
+            session_id: getSessionId(),
+          }
+        case 'response':
+          return {
+            type: 'system' as const,
+            subtype: 'hook_response' as const,
+            hook_id: event.hookId,
+            hook_name: event.hookName,
+            hook_event: event.hookEvent,
+            output: event.output,
+            stdout: event.stdout,
+            stderr: event.stderr,
+            exit_code: event.exitCode,
+            outcome: event.outcome,
+            uuid: randomUUID(),
+            session_id: getSessionId(),
+          }
+      }
+    })()
+    write(message)
+  })
 }
 
 function emit(event: HookExecutionEvent): void {

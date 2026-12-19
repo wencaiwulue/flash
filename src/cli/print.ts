@@ -101,7 +101,7 @@ import {
 } from 'src/utils/fileStateCache.js'
 import { expandPath } from 'src/utils/path.js'
 import { extractReadFilesFromMessages } from 'src/utils/queryHelpers.js'
-import { registerHookEventHandler } from 'src/utils/hooks/hookEvents.js'
+import { registerHookEventDisplay } from 'src/utils/hooks/hookEvents.js'
 import { executeFilePersistence } from 'src/utils/filePersistence/filePersistence.js'
 import { finalizePendingAsyncHooks, hasPendingSessionStartHooks } from 'src/utils/hooks/AsyncHookRegistry.js'
 import {
@@ -650,49 +650,7 @@ export async function runHeadless(
   }
 
   if (options.outputFormat === 'stream-json' && options.verbose) {
-    registerHookEventHandler(event => {
-      const message: StdoutMessage = (() => {
-        switch (event.type) {
-          case 'started':
-            return {
-              type: 'system' as const,
-              subtype: 'hook_started' as const,
-              hook_id: event.hookId,
-              hook_name: event.hookName,
-              hook_event: event.hookEvent,
-              uuid: randomUUID(),
-              session_id: getSessionId(),
-            }
-          case 'progress':
-            return {
-              type: 'system' as const,
-              subtype: 'hook_progress' as const,
-              hook_id: event.hookId,
-              hook_name: event.hookName,
-              hook_event: event.hookEvent,
-              stdout: event.stdout,
-              stderr: event.stderr,
-              output: event.output,
-              uuid: randomUUID(),
-              session_id: getSessionId(),
-            }
-          case 'response':
-            return {
-              type: 'system' as const,
-              subtype: 'hook_response' as const,
-              hook_id: event.hookId,
-              hook_name: event.hookName,
-              hook_event: event.hookEvent,
-              output: event.output,
-              stdout: event.stdout,
-              stderr: event.stderr,
-              exit_code: event.exitCode,
-              outcome: event.outcome,
-              uuid: randomUUID(),
-              session_id: getSessionId(),
-            }
-        }
-      })()
+    registerHookEventDisplay(message => {
       void structuredIO.write(message)
     })
   }
