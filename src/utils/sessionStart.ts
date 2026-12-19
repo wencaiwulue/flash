@@ -85,18 +85,30 @@ export function runSessionEndHooksOnce(
   lease.promise = (async () => {
     const controller = new AbortController()
     const budgetMs = getSessionEndHookTimeoutMs(options.extraHookTimeoutsSeconds ?? [])
-    const timer = setTimeout(() => controller.abort('session-end-budget'), budgetMs)
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      await executeSessionEndHooks(reason, {
+      const executor = executeSessionEndHooks(reason, {
         getAppState: options.getAppState,
         setAppState: options.setAppState,
         signal: controller.signal,
         timeoutMs: budgetMs,
       })
+      const observedExecutor = executor.catch(error => {
+        logForDebugging(`SessionEnd cleanup failed: ${String(error).slice(0, 160)}`, { level: 'error' })
+      })
+      await Promise.race([
+        observedExecutor,
+        new Promise<void>(resolve => {
+          timer = setTimeout(() => {
+            controller.abort('session-end-budget')
+            resolve()
+          }, budgetMs)
+        }),
+      ])
     } catch (error) {
       logForDebugging(`SessionEnd cleanup failed: ${String(error).slice(0, 160)}`, { level: 'error' })
     } finally {
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       lease.completed = true
     }
   })()

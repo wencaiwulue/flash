@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
 import type { SDKMessage, SDKResultSuccess } from '../../../src/entrypoints/sdk/coreTypes.ts'
-import { createSdkHarness, type SdkHarness } from '../support/sdk.ts'
+import { createSdkHarness, type SdkHarness, withDeadline } from '../support/sdk.ts'
 import { createResponseGate } from '../support/mock-anthropic.ts'
 
 let harness: SdkHarness | undefined
@@ -160,6 +160,34 @@ describe('WP2-B dist SDK lifecycle', () => {
     expect(starts).toBe(1)
     expect(ends).toBe(1)
   }, 30_000)
+
+  test('non-cooperative SessionEnd callback has a bounded close and fires once', async () => {
+    harness = await createSdkHarness({}, { isolateDist: true })
+    const h = harness
+    h.mock.enqueue({ type: 'text', text: 'NON_COOPERATIVE_DONE' })
+    let endStarted = 0
+    const query = h.sdk.query({
+      prompt: 'NON_COOPERATIVE_CLOSE',
+      options: {
+        ...base(h), persistSession: false,
+        env: { ...base(h).env, CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS: '40' },
+        hooks: {
+          SessionEnd: [{ hooks: [async () => {
+            endStarted++
+            await new Promise(() => {})
+            return {}
+          }] }],
+        },
+      },
+    })
+    await withDeadline(query.next(), 'initial SDK message before non-cooperative close', 5_000)
+    const started = Date.now()
+    await withDeadline(query.close('non-cooperative-close'), 'non-cooperative SessionEnd close', 500)
+    expect(Date.now() - started).toBeLessThan(500)
+    await withDeadline(query.return(undefined), 'return after bounded close', 500)
+    await withDeadline(query.close('non-cooperative-close-retry'), 'close retry', 500)
+    expect(endStarted).toBe(1)
+  }, 10_000)
 
   test('closing A runs only A SessionEnd while B remains armed', async () => {
     harness = await createSdkHarness()

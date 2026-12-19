@@ -1322,6 +1322,7 @@ async function* queryLoop(
             ...stopHookResult.blockingErrors,
           ],
           querySource,
+          querySource === 'sdk' ? { excludeHookEvent: 'SessionStart' } : undefined,
         )) {
           yield attachment
           stopHookAttachments.push(attachment)
@@ -1727,6 +1728,7 @@ async function* queryLoop(
       queuedCommandsSnapshot,
       [...messagesForQuery, ...assistantMessages, ...toolResults],
       querySource,
+      querySource === 'sdk' ? { excludeHookEvent: 'SessionStart' } : undefined,
     )) {
       yield attachment
       toolResults.push(attachment)

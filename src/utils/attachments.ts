@@ -756,7 +756,7 @@ export async function getAttachments(
   queuedCommands: QueuedCommand[],
   messages?: Message[],
   querySource?: QuerySource,
-  options?: { skipSkillDiscovery?: boolean },
+  options?: { skipSkillDiscovery?: boolean; excludeHookEvent?: 'SessionStart' },
 ): Promise<Attachment[]> {
   if (
     isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS) ||
@@ -971,7 +971,7 @@ export async function getAttachments(
           getUnifiedTaskAttachments(toolUseContext),
         ),
         maybe('async_hook_responses', async () =>
-          getAsyncHookResponseAttachments(),
+          getAsyncHookResponseAttachments(options),
         ),
         maybe('token_usage', async () =>
           Promise.resolve(
@@ -2949,7 +2949,7 @@ export async function* getAttachmentMessages(
   queuedCommands: QueuedCommand[],
   messages?: Message[],
   querySource?: QuerySource,
-  options?: { skipSkillDiscovery?: boolean },
+  options?: { skipSkillDiscovery?: boolean; excludeHookEvent?: 'SessionStart' },
 ): AsyncGenerator<AttachmentMessage, void> {
   // TODO: Compute this upstream
   const attachments = await getAttachments(
@@ -3469,8 +3469,12 @@ async function getUnifiedTaskAttachments(
   }))
 }
 
-async function getAsyncHookResponseAttachments(): Promise<Attachment[]> {
-  const responses = await checkForAsyncHookResponses({ excludeHookEvent: 'SessionStart' })
+async function getAsyncHookResponseAttachments(
+  options?: { excludeHookEvent?: 'SessionStart' },
+): Promise<Attachment[]> {
+  const responses = await checkForAsyncHookResponses({
+    excludeHookEvent: options?.excludeHookEvent,
+  })
 
   if (responses.length === 0) {
     return []

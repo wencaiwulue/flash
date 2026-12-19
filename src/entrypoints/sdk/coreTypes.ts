@@ -64,5 +64,4 @@ export const EXIT_REASONS = [
   'logout',
   'prompt_input_exit',
   'other',
-  'bypass_permissions_disabled',
 ] as const
