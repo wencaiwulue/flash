@@ -67,6 +67,7 @@ export const syncHookResponseSchema = lazySchema(() =>
       .string()
       .describe('Warning message shown to the user')
       .optional(),
+    terminalSequence: z.string().optional(),
     hookSpecificOutput: z
       .union([
         z.object({

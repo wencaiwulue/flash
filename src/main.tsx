@@ -348,6 +348,7 @@ import {
   gracefulShutdownSync,
 } from 'src/utils/gracefulShutdown.js'
 import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
+import { setTerminalSequenceWriter } from './utils/hooks/terminalSequence.js'
 import { refreshModelCapabilities } from 'src/utils/model/modelCapabilities.js'
 import { peekForStdinData, writeToStderr } from 'src/utils/process.js'
 import { setCwd } from 'src/utils/Shell.js'
@@ -2932,6 +2933,10 @@ async function run(): Promise<CommanderCommand> {
       commandsPromise?.catch(() => {})
       agentDefsPromise?.catch(() => {})
       await setupPromise
+      const restoreTerminalSequenceWriter = setTerminalSequenceWriter({
+        write: sequence => { process.stderr.write(sequence) },
+      })
+      registerCleanup(async () => restoreTerminalSequenceWriter())
       logForDebugging(
         `[STARTUP] setup() completed in ${Date.now() - setupStart}ms`,
       )

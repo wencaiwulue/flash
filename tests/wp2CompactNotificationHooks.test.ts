@@ -11,12 +11,37 @@ const {
   executePreCompactHooks,
   PreCompactBlockedError,
 } = await import('../src/utils/hooks.ts')
-const { processSetupHooks } = await import('../src/utils/sessionStart.ts')
+const {
+  armSessionEndHooks,
+  processSetupHooks,
+  runSessionEndHooksOnce,
+} = await import('../src/utils/sessionStart.ts')
 const { autoCompactIfNeeded, shouldAutoCompact } = await import('../src/services/compact/autoCompact.ts')
 const { compactConversation, partialCompactConversation } = await import('../src/services/compact/compact.ts')
 const { initReactiveCompact, tryReactiveCompact } = await import('../src/services/compact/reactiveCompact.ts')
 const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
 const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+const {
+  emitTerminalSequence,
+  sanitizeTerminalSequence,
+  setTerminalSequenceWriter,
+} = await import('../src/utils/hooks/terminalSequence.ts')
+const {
+  executeMessageDisplayHooks,
+  executeNotificationHooks,
+} = await import('../src/utils/hooks.ts')
+const { sendNotification } = await import('../src/services/notifier.ts')
+const { runElicitationResultHooks } = await import('../src/services/mcp/elicitationHandler.ts')
+const { setSessionSettingsCache } = await import('../src/utils/settings/settingsCache.ts')
+import type { TerminalNotification } from '../src/ink/useTerminalNotification.ts'
+
+async function waitFor(condition: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for Notification hook')
+    await Bun.sleep(10)
+  }
+}
 
 beforeEach(() => clearRegisteredHooks())
 afterEach(() => clearRegisteredHooks())
@@ -249,5 +274,115 @@ describe('WP2-B Setup and compact aggregation', () => {
     } finally {
       mock.module('../src/utils/forkedAgent.ts', () => forkedAgent)
     }
+  })
+})
+
+describe('WP2-B Notification terminalSequence', () => {
+  test('allowlist accepts concatenated legal sequences and rejects every injection without raw diagnostics', () => {
+    const legal = '\x1b]0;TITLE\x07\x1b]1;ICON\x1b\\\x1b]2;WINDOW\x07' +
+      '\x1b]9;hello\x07\x1b]9;4;1;50\x07\x1b]99;BODY\x07\x1b]777;BODY\x07\x07'
+    expect(sanitizeTerminalSequence(legal)).toBe(legal)
+    for (const illegal of [
+      '\x1b]8;;https://example.invalid\x07', '\x1b]9;4;1;101\x07',
+      '\x1b]9;9;NOT_PROGRESS\x07', '\x1b]0;UNTERMINATED',
+      `${legal}\x1b]8;;SECRET\x07`, '\x1b]0;X\x1b\\TRAILING',
+    ]) expect(sanitizeTerminalSequence(illegal)).toBeUndefined()
+    const writes: string[] = []
+    const restore = setTerminalSequenceWriter({ write: value => writes.push(value) })
+    emitTerminalSequence('\x1b]8;;DO_NOT_WRITE\x07')
+    expect(writes).toEqual([])
+    restore()
+  })
+
+  test('generator and OutsideREPL callback/command/HTTP all use the same writer', async () => {
+    const writes: string[] = []
+    const restore = setTerminalSequenceWriter({ write: value => writes.push(value) })
+    try {
+      clearRegisteredHooks()
+      registerHookCallbacks({ MessageDisplay: [{ hooks: [{
+        type: 'callback', callback: async () => ({
+          terminalSequence: '\x1b]0;GENERATOR\x07',
+          hookSpecificOutput: { hookEventName: 'MessageDisplay', displayContent: 'DISPLAY' },
+        }),
+      }] }] })
+      for await (const _ of executeMessageDisplayHooks({
+        turn_id: 't', message_id: 'm', index: 0, final: true, delta: 'raw',
+      })) void _
+      clearRegisteredHooks()
+      registerHookCallbacks({ Notification: [{ hooks: [
+        { type: 'callback', callback: async () => ({ terminalSequence: '\x1b]0;CALLBACK\x07' }) },
+        { type: 'command', command: `printf '{"terminalSequence":"\\u001b]0;COMMAND\\u0007"}'` },
+      ] }] })
+      await executeNotificationHooks({ message: 'm', notificationType: 'elicitation_response' })
+      expect(writes).toEqual([
+        '\x1b]0;GENERATOR\x07', '\x1b]0;CALLBACK\x07', '\x1b]0;COMMAND\x07',
+      ])
+      const server = Bun.serve({ port: 0, fetch: () => new Response(JSON.stringify({
+        terminalSequence: '\x1b]0;HTTP\x07',
+      })) })
+      try {
+        clearRegisteredHooks()
+        registerHookCallbacks({ Notification: [{ hooks: [{ type: 'http', url: `http://127.0.0.1:${server.port}` }] }] })
+        await executeNotificationHooks({ message: 'm', notificationType: 'elicitation_response' })
+        expect(writes.at(-1)).toBe('\x1b]0;HTTP\x07')
+      } finally { server.stop(true) }
+    } finally { restore() }
+  })
+
+  test('notifications_disabled still runs matcher and never changes channel or injects model context', async () => {
+    setSessionSettingsCache({ settings: { preferredNotifChannel: 'notifications_disabled' }, errors: [] })
+    const calls: string[] = []
+    const writes: string[] = []
+    const restore = setTerminalSequenceWriter({ write: value => writes.push(value) })
+    try {
+      registerHookCallbacks({ Notification: [
+        { matcher: 'worker_permission_prompt', hooks: [{ type: 'callback', callback: async () => {
+          calls.push('permission')
+          return {
+            continue: false, decision: 'block', systemMessage: 'NO_MODEL',
+            hookSpecificOutput: { hookEventName: 'Notification', additionalContext: 'NO_MODEL_CONTEXT' },
+            terminalSequence: '\x1b]0;PERMISSION\x07',
+          }
+        } }] },
+        { matcher: 'other', hooks: [{ type: 'callback', callback: async () => { calls.push('wrong'); return {} } }] },
+      ] })
+      let channels = 0
+      const terminal = new Proxy({}, { get: () => () => { channels++ } }) as TerminalNotification
+      await sendNotification({ message: 'permission', notificationType: 'worker_permission_prompt' }, terminal)
+      expect(calls).toEqual(['permission'])
+      expect(channels).toBe(0)
+      expect(writes).toEqual(['\x1b]0;PERMISSION\x07'])
+    } finally { restore() }
+  })
+
+  test('local elicitation result fires Notification without altering the elicitation result', async () => {
+    const types: string[] = []
+    registerHookCallbacks({ Notification: [{ matcher: 'elicitation_response', hooks: [{
+      type: 'callback', callback: async input => {
+        types.push((input as { notification_type: string }).notification_type)
+        return { decision: 'block', hookSpecificOutput: { hookEventName: 'Notification', additionalContext: 'NO_INJECT' } }
+      },
+    }] }] })
+    const result = await runElicitationResultHooks('local-double', { action: 'accept' }, new AbortController().signal)
+    await waitFor(() => types.length === 1)
+    expect(result).toEqual({ action: 'accept' })
+    expect(types).toEqual(['elicitation_response'])
+  })
+
+  test('writer failure does not change notification or query result', async () => {
+    const restore = setTerminalSequenceWriter({ write: () => { throw new Error('WRITER_SECRET') } })
+    try {
+      registerHookCallbacks({
+        Notification: [{ hooks: [{
+          type: 'callback', callback: async () => ({ terminalSequence: '\x1b]0;VALID\x07' }),
+        }] }],
+        SessionEnd: [{ hooks: [{
+          type: 'callback', callback: async () => ({ terminalSequence: '\x1b]0;VALID\x07' }),
+        }] }],
+      })
+      await expect(executeNotificationHooks({ message: 'unchanged', notificationType: 'idle_prompt' })).resolves.toBeUndefined()
+      armSessionEndHooks(true)
+      await expect(runSessionEndHooksOnce('other')).resolves.toBeUndefined()
+    } finally { restore() }
   })
 })

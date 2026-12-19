@@ -47,6 +47,7 @@ import {
   shouldAllowManagedHooksOnly,
   shouldDisableAllHooksIncludingManaged,
 } from './hooks/hooksConfigSnapshot.js'
+import { emitTerminalSequence } from './hooks/terminalSequence.js'
 import {
   getTranscriptPathForSession,
   getAgentTranscriptPath,
@@ -582,6 +583,7 @@ export function processHookJSONOutput({
 
   // At this point we know it's a sync response
   const syncJson = json
+  emitTerminalSequence(syncJson.terminalSequence)
 
   // Handle common elements
   if (syncJson.continue === false) {
@@ -3527,6 +3529,8 @@ export async function executeHooksOutsideREPL({
             }
           }
 
+          emitTerminalSequence(json.terminalSequence)
+
           const output =
             hookEvent === 'WorktreeCreate' &&
             isSyncHookJSONOutput(json) &&
@@ -3720,6 +3724,7 @@ export async function executeHooksOutsideREPL({
             }
           }
           if (httpJson && !isAsyncHookJSONOutput(httpJson)) {
+            emitTerminalSequence(httpJson.terminalSequence)
             logForDebugging(
               `Parsed JSON output from HTTP hook: ${jsonStringify(httpJson)}`,
               { level: 'verbose' },
@@ -3850,6 +3855,7 @@ export async function executeHooksOutsideREPL({
           throw new Error(INVALID_HOOK_OUTPUT_DIAGNOSTIC)
         }
         if (json && !isAsyncHookJSONOutput(json)) {
+          emitTerminalSequence(json.terminalSequence)
           logForDebugging(
             `Parsed JSON output from hook: ${jsonStringify(json)}`,
             { level: 'verbose' },

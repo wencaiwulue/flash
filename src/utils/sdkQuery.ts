@@ -82,6 +82,7 @@ import {
   setHookOwnerContext,
 } from './hooks/hookOwnerContext.js'
 import { captureHooksConfigSnapshot } from './hooks/hooksConfigSnapshot.js'
+import { setTerminalSequenceWriter } from './hooks/terminalSequence.js'
 import {
   registerHookEventHandler,
   setAllHookEventsEnabled,
@@ -795,6 +796,7 @@ export function createSdkQuery({
 
   let releasePersistence: (() => void) | undefined
   let releaseHooks: (() => void) | undefined
+  let restoreTerminalSequenceWriter: (() => void) | undefined
   let releaseRemotePolicyDecisionSubscription: (() => void) | undefined
   const pendingRemotePolicyDecisions = new Set<Promise<void>>()
   let restoreEnv: (() => void) | undefined
@@ -963,6 +965,9 @@ export function createSdkQuery({
       applySafeConfigEnvironmentVariables()
       applyConfigEnvironmentVariables()
       captureHooksConfigSnapshot()
+      restoreTerminalSequenceWriter = setTerminalSequenceWriter({
+        write: sequence => { process.stderr.write(sequence) },
+      })
       if (options.plugins) {
         setInlinePlugins(options.plugins.map(plugin => plugin.path))
       }
@@ -1374,6 +1379,7 @@ export function createSdkQuery({
   let asyncHooksCleanupDone = false
   let hookEventsCleanupDone = false
   let hooksReleaseDone = false
+  let terminalWriterCleanupDone = false
   let remotePolicySubscriptionCleanupDone = false
   let policyHelperDisposeDone = false
   let parentReleaseDone = false
@@ -1487,6 +1493,11 @@ export function createSdkQuery({
           registerHookEventHandler(null)
           setAllHookEventsEnabled(false)
         },
+      )
+      await attempt(
+        () => terminalWriterCleanupDone,
+        () => { terminalWriterCleanupDone = true },
+        () => restoreTerminalSequenceWriter?.(),
       )
       await attempt(
         () => hooksReleaseDone,

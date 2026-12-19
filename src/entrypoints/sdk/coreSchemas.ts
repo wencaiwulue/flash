@@ -1066,6 +1066,7 @@ export const SyncHookJSONOutputSchema = lazySchema(() =>
     decision: z.enum(['approve', 'block']).optional(),
     systemMessage: z.string().optional(),
     reason: z.string().optional(),
+    terminalSequence: z.string().optional(),
     hookSpecificOutput: z
       .union([
         PreToolUseHookSpecificOutputSchema(),
