@@ -2457,11 +2457,16 @@ export function REPL({
         })
 
         // Process session start hooks for resume
-        const hookMessages = await processSessionStartHooks('resume', {
-          sessionId,
-          agentType: mainThreadAgentDefinition?.agentType,
-          model: mainLoopModel,
-        })
+        const hookMessages = await processSessionStartHooks(
+          entrypoint === 'fork' ? 'fork' : 'resume',
+          {
+            sessionId,
+            agentType: mainThreadAgentDefinition?.agentType,
+            model: mainLoopModel,
+            sessionTitle: log.customTitle,
+            resumedMessages: messages,
+          },
+        )
 
         // Append hook messages to the conversation
         messages.push(...hookMessages)

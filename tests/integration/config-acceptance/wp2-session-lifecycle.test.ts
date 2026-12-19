@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createMockAnthropic, createResponseGate, type MockAnthropic } from '../support/mock-anthropic.ts'
 import { createSandbox, type Sandbox } from '../support/sandbox.ts'
@@ -296,10 +296,10 @@ describe('WP2-B real dist acceptance', () => {
     expect(init?.slash_commands).toEqual(expect.arrayContaining(['reloaded-print']))
   }, 45_000)
 
-  test('PTY awaitPendingHooks reloads a dynamic SessionStart skill before its first invocation', async () => {
+  test('PTY awaitPendingHooks shares its reload with an immediate dynamic skill submission', async () => {
     await setup({ hooks: { SessionStart: [{ hooks: [{
       type: 'command',
-      command: `dir=.claude/skills/reloaded-interactive; mkdir -p "$dir"; printf '%s\n' '---' 'name: reloaded-interactive' 'description: Reload interactive evidence' '---' 'RELOAD_INTERACTIVE_BODY $ARGUMENTS' > "$dir/SKILL.md"; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","reloadSkills":true}}'`,
+      command: `dir=.claude/skills/reloaded-interactive; mkdir -p "$dir"; printf '%s\n' '---' 'name: reloaded-interactive' 'description: Reload interactive evidence' '---' 'RELOAD_INTERACTIVE_BODY $ARGUMENTS' > "$dir/SKILL.md"; sleep 1; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","reloadSkills":true}}'`,
     }] }] } })
     const h = sandbox!
     const m = mock!
@@ -316,8 +316,6 @@ describe('WP2-B real dist acceptance', () => {
     })
     try {
       await pty.waitFor('/effort', 30_000)
-      await waitForFile(join(h.project, '.claude', 'skills', 'reloaded-interactive', 'SKILL.md'), 10_000)
-      await waitForFileContent(debugFile, 'SessionStart skill reload completed', 10_000)
       const isMainRequest = (request: MockAnthropic['requests'][number]) =>
         request.path === '/v1/messages' &&
         !(typeof request.body?.model === 'string' && request.body.model.includes('haiku'))
@@ -365,8 +363,118 @@ describe('WP2-B real dist acceptance', () => {
       expect(input.context_tokens).toEqual(expect.any(Number))
       expect(input.prompt_cache_likely_expired).toEqual(expect.any(Boolean))
       expect(input.estimated_cache_write_usd).toEqual(expect.any(Number))
+      expect(input).not.toHaveProperty('session_title')
     }
   }, 45_000)
+
+  test('PTY resume chooser fork sends fork source, title, model and all cache fields', async () => {
+    await setup({})
+    const h = sandbox!
+    const m = mock!
+    m.enqueue({ type: 'text', text: 'CHOOSER_SEED_RESPONSE' })
+    const seed = await createFormLauncher('dist').runPrint([
+      '-p', 'CHOOSER_SEED', '--output-format', 'json',
+    ], h, m.url)
+    expect(seed.code).toBe(0)
+    const sessionId = lines(seed.out)[0]!.session_id as string
+    const sessionPaths: string[] = []
+    for await (const path of new Bun.Glob(`**/${sessionId}.jsonl`).scan({
+      cwd: h.home, onlyFiles: true, dot: true,
+    })) sessionPaths.push(path)
+    expect(sessionPaths).toHaveLength(1)
+    await appendFile(join(h.home, sessionPaths[0]!), `${JSON.stringify({
+      type: 'custom-title', sessionId, customTitle: 'CHOOSER_FORK_TITLE',
+    })}\n`)
+
+    const trace = join(h.project, 'interactive-resume-cache-trace')
+    await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({
+      preferredNotifChannel: 'notifications_disabled',
+      hooks: { SessionStart: [{ hooks: [traceCommand('SessionStart', trace)] }] },
+    }))
+    const pty = await createFormLauncher('dist').spawnRepl({
+      sandbox: h,
+      mockUrl: m.url,
+      cols: 140,
+      rows: 40,
+      extraArgs: ['--resume', '--fork-session'],
+    })
+    try {
+      await pty.waitFor('CHOOSER_FORK_TITLE', 30_000)
+      pty.write('\r')
+      await pty.waitFor('/effort', 30_000)
+
+      let inputs: Array<Record<string, unknown>> = []
+      const deadline = Date.now() + 15_000
+      while (inputs.length < 1 && Date.now() < deadline) {
+        inputs = (await readFile(trace, 'utf8').catch(() => '')).trim().split('\n')
+          .filter(Boolean)
+          .map(line => JSON.parse(line.slice(line.indexOf(':') + 1)) as Record<string, unknown>)
+        if (inputs.length < 1) await Bun.sleep(20)
+      }
+      expect(inputs).toHaveLength(1)
+      const input = inputs[0]!
+      expect(input.source).toBe('fork')
+      expect(input.session_title).toBe('CHOOSER_FORK_TITLE')
+      expect(input.model).toEqual(expect.any(String))
+      expect(input.model).not.toBe('')
+      expect(input.seconds_since_last_response).toEqual(expect.any(Number))
+      expect(input.context_tokens).toEqual(expect.any(Number))
+      expect(input.prompt_cache_likely_expired).toEqual(expect.any(Boolean))
+      expect(input.estimated_cache_write_usd).toEqual(expect.any(Number))
+    } finally { await pty.kill().catch(() => {}) }
+  }, 60_000)
+
+  test('PTY REPL branch sends fork source, title, model and all cache fields', async () => {
+    await setup({})
+    const h = sandbox!
+    const m = mock!
+    const trace = join(h.project, 'repl-branch-cache-trace')
+    await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({
+      preferredNotifChannel: 'notifications_disabled',
+      hooks: {
+        SessionStart: [{ hooks: [traceCommand('SessionStart', trace)] }],
+      },
+    }))
+    m.setRouter(request => {
+      const model = request.body?.model
+      if (typeof model === 'string' && model.includes('haiku')) return { type: 'text', text: 'HAIKU_AUX_OK' }
+      return { type: 'text', text: 'REPL_BRANCH_SEED_RESPONSE' }
+    })
+    const pty = await createFormLauncher('dist').spawnRepl({ sandbox: h, mockUrl: m.url })
+    try {
+      await pty.waitFor('/effort', 30_000)
+      pty.write('REPL_BRANCH_SEED\r')
+      let seededTranscript = ''
+      const transcriptDeadline = Date.now() + 30_000
+      while (Date.now() < transcriptDeadline) {
+        seededTranscript = await transcript(h)
+        if (seededTranscript.includes('"type":"assistant"') && seededTranscript.includes('"usage"')) break
+        await Bun.sleep(20)
+      }
+      expect(seededTranscript).toContain('"type":"assistant"')
+      expect(seededTranscript).toContain('"usage"')
+      pty.write('/branch REPL_BRANCH_TITLE\r')
+
+      let inputs: Array<Record<string, unknown>> = []
+      const deadline = Date.now() + 15_000
+      while (inputs.length < 2 && Date.now() < deadline) {
+        inputs = (await readFile(trace, 'utf8').catch(() => '')).trim().split('\n')
+          .filter(Boolean)
+          .map(line => JSON.parse(line.slice(line.indexOf(':') + 1)) as Record<string, unknown>)
+        if (inputs.length < 2) await Bun.sleep(20)
+      }
+      expect(inputs).toHaveLength(2)
+      const input = inputs[1]!
+      expect(input.source).toBe('fork')
+      expect(input.session_title).toBe('REPL_BRANCH_TITLE (Branch)')
+      expect(input.model).toEqual(expect.any(String))
+      expect(input.model).not.toBe('')
+      expect(input.seconds_since_last_response).toEqual(expect.any(Number))
+      expect(input.context_tokens).toEqual(expect.any(Number))
+      expect(input.prompt_cache_likely_expired).toEqual(expect.any(Boolean))
+      expect(input.estimated_cache_write_usd).toEqual(expect.any(Number))
+    } finally { await pty.kill().catch(() => {}) }
+  }, 60_000)
 
   test('print SessionEnd marker follows result and late initial is a separate request', async () => {
     await setup({})

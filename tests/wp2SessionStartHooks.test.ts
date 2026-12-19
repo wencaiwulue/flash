@@ -17,6 +17,24 @@ mock.module('../src/utils/hooks.ts', () => ({
   executeFileChangedHooks: (...args: Parameters<ExecuteFileChangedHooks>) =>
     (fileChangedExecutorOverride ?? executeFileChangedHooksActual)(...args),
 }))
+const commandsActual = await import('../src/commands.ts')
+const getCommandsActual = commandsActual.getCommands
+const clearCommandsCacheActual = commandsActual.clearCommandsCache
+type GetCommands = typeof commandsActual.getCommands
+let getCommandsOverride: GetCommands | undefined
+let getCommandsCalls = 0
+let clearCommandsCacheCalls = 0
+mock.module('../src/commands.ts', () => ({
+  ...commandsActual,
+  clearCommandsCache: () => {
+    clearCommandsCacheCalls++
+    clearCommandsCacheActual()
+  },
+  getCommands: ((...args: Parameters<GetCommands>) => {
+    getCommandsCalls++
+    return (getCommandsOverride ?? getCommandsActual)(...args)
+  }) as GetCommands,
+}))
 const {
   SessionStartHookInputSchema,
   SessionStartHookSpecificOutputSchema,
@@ -28,6 +46,7 @@ const {
   captureLateSessionStartResponse,
   pollLateSessionStartResponses,
   takeSessionStartReloadSkills,
+  reloadSkillsAfterSessionStart,
 } = await import('../src/utils/sessionStart.ts')
 const {
   disposeFileChangedWatcher,
@@ -75,6 +94,9 @@ beforeAll(() => {
 })
 beforeEach(() => {
   fileChangedExecutorOverride = undefined
+  getCommandsOverride = undefined
+  getCommandsCalls = 0
+  clearCommandsCacheCalls = 0
   clearAllAsyncHooks()
   resetCostState()
   clearRegisteredHooks()
@@ -267,6 +289,54 @@ describe('WP2-B SessionStart baseline', () => {
     } finally {
       settingsSpy.mockRestore()
     }
+  })
+
+  test('concurrent skill reloads share one in-flight command promise and result', async () => {
+    const reloaded = [{ name: 'reloaded-skill' }] as unknown as Awaited<ReturnType<GetCommands>>
+    const gate = deferred<Awaited<ReturnType<GetCommands>>>()
+    getCommandsOverride = (() => gate.promise) as GetCommands
+    captureLateSessionStartResponse({ hookSpecificOutput: {
+      hookEventName: 'SessionStart', reloadSkills: true,
+    } })
+
+    const first = reloadSkillsAfterSessionStart(home)
+    const second = reloadSkillsAfterSessionStart(home)
+    expect(await eventually(() => getCommandsCalls === 1)).toBe(true)
+    gate.resolve(reloaded)
+
+    expect(await Promise.all([first, second])).toEqual([reloaded, reloaded])
+    expect(second).toBe(first)
+    expect(getCommandsCalls).toBe(1)
+    expect(clearCommandsCacheCalls).toBe(1)
+    expect(await reloadSkillsAfterSessionStart(home)).toBeUndefined()
+    expect(getCommandsCalls).toBe(1)
+  })
+
+  test('failed shared skill reload rejects both callers and can retry without a new hook marker', async () => {
+    const failure = new Error('RELOAD_FAILED')
+    const firstAttempt = deferred<Awaited<ReturnType<GetCommands>>>()
+    getCommandsOverride = (() => firstAttempt.promise) as GetCommands
+    captureLateSessionStartResponse({ hookSpecificOutput: {
+      hookEventName: 'SessionStart', reloadSkills: true,
+    } })
+
+    const first = reloadSkillsAfterSessionStart(home)
+    const second = reloadSkillsAfterSessionStart(home)
+    expect(await eventually(() => getCommandsCalls === 1)).toBe(true)
+    firstAttempt.reject(failure)
+    expect(await Promise.allSettled([first, second])).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'rejected', reason: failure },
+    ])
+
+    const reloaded = [{ name: 'retried-skill' }] as unknown as Awaited<ReturnType<GetCommands>>
+    getCommandsOverride = (() => Promise.resolve(reloaded)) as GetCommands
+    expect(await reloadSkillsAfterSessionStart(home)).toBe(reloaded)
+    expect(getCommandsCalls).toBe(2)
+    expect(clearCommandsCacheCalls).toBe(2)
+    expect(takeSessionStartReloadSkills()).toBe(false)
+    expect(await reloadSkillsAfterSessionStart(home)).toBeUndefined()
+    expect(getCommandsCalls).toBe(2)
   })
 
   test('initial is consumed once and late plugin initial/title is ignored', async () => {

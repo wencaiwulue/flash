@@ -50,6 +50,7 @@ type SessionStartState = {
   lateInitial?: string
   initialAssigned: boolean
   reloadSkills: boolean
+  reloadPromise?: Promise<Command[]>
 }
 const stateKey = Symbol('session-start-state')
 function state(): SessionStartState {
@@ -164,13 +165,30 @@ export function takeSessionStartReloadSkills(): boolean {
   return value
 }
 
-export async function reloadSkillsAfterSessionStart(cwd: string): Promise<Command[] | undefined> {
-  if (!takeSessionStartReloadSkills()) return undefined
-  const { clearCommandsCache, getCommands } = await import('../commands.js')
-  clearCommandsCache()
-  const commands = await getCommands(cwd)
-  logForDebugging('SessionStart skill reload completed')
-  return commands
+export function reloadSkillsAfterSessionStart(cwd: string): Promise<Command[] | undefined> {
+  const current = state()
+  if (current.reloadPromise) return current.reloadPromise
+  if (!takeSessionStartReloadSkills()) return Promise.resolve(undefined)
+  const promise = (async () => {
+    const { clearCommandsCache, getCommands } = await import('../commands.js')
+    clearCommandsCache()
+    const commands = await getCommands(cwd)
+    logForDebugging('SessionStart skill reload completed')
+    return commands
+  })()
+  current.reloadPromise = promise
+  void promise.then(
+    () => {
+      if (current.reloadPromise === promise) current.reloadPromise = undefined
+    },
+    () => {
+      if (current.reloadPromise === promise) {
+        current.reloadPromise = undefined
+        current.reloadSkills = true
+      }
+    },
+  )
+  return promise
 }
 
 export function captureLateSessionStartResponse(
@@ -216,6 +234,7 @@ export function clearSessionStartStateForTesting(): void {
   current.lateInitial = undefined
   current.initialAssigned = false
   current.reloadSkills = false
+  current.reloadPromise = undefined
 }
 
 export async function processSessionStartHooks(
@@ -228,6 +247,7 @@ export async function processSessionStartHooks(
   current.lateInitial = undefined
   current.initialAssigned = false
   current.reloadSkills = false
+  current.reloadPromise = undefined
   const hookMessages: HookResultMessage[] = []
   const additionalContexts: string[] = []
   const watchPaths: string[] = []

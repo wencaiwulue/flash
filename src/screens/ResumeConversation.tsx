@@ -234,7 +234,9 @@ export function ResumeConversation({
     }
 
     try {
-      const result = await loadConversationForResume(log, undefined)
+      const result = await loadConversationForResume(log, undefined, {
+        forkSession: !!forkSession,
+      })
       if (!result) {
         throw new Error('Failed to load conversation')
       }

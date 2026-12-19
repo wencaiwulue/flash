@@ -566,7 +566,12 @@ export async function loadConversationForResume(
     // Process session start hooks for resume
     const hookMessages = await processSessionStartHooks(
       options.forkSession ? 'fork' : 'resume',
-      { sessionId, model: getMainLoopModel(), resumedMessages: messages },
+      {
+        sessionId,
+        model: getMainLoopModel(),
+        sessionTitle: log?.customTitle,
+        resumedMessages: messages,
+      },
     )
 
     // Append hook messages to the conversation
