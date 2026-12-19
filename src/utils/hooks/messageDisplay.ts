@@ -73,6 +73,10 @@ export class InteractiveMessageDisplay {
     await this.appendChain
   }
 
+  get isAbandoned(): boolean {
+    return this.abandoned
+  }
+
   abandon(): void {
     this.abandoned = true
     this.finished = true

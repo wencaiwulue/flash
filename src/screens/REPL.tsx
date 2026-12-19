@@ -268,6 +268,7 @@ import {
   createSystemMessage,
   createCommandInputMessage,
   formatCommandInputTags,
+  SYNTHETIC_MODEL,
 } from '../utils/messages.js'
 import { generateSessionTitle } from '../utils/sessionTitle.js'
 import {
@@ -291,6 +292,7 @@ import {
 } from '../utils/queryProfiler.js'
 import type {
   Message as MessageType,
+  AssistantMessage,
   UserMessage,
   ProgressMessage,
   HookResultMessage,
@@ -904,6 +906,11 @@ export type Props = {
 }
 
 export type Screen = 'prompt' | 'transcript'
+
+type MessageDisplayContext = {
+  abandoned: boolean
+  adapter?: InteractiveMessageDisplay
+}
 
 export function REPL({
   commands: initialCommands,
@@ -1948,6 +1955,10 @@ export function REPL({
   // without changing the original stream or completed transcript message.
   const messageDisplayTurnRef = useRef(randomUUID())
   const messageDisplayRef = useRef<InteractiveMessageDisplay | undefined>(undefined)
+  const messageDisplayOwnerRef = useRef<MessageDisplayContext | undefined>(undefined)
+  const rawStreamingTextRef = useRef('')
+  const messageDisplayTextRef = useRef<string | null>(null)
+  const messageDisplayCopiesRef = useRef(new WeakMap<AssistantMessage, string>())
   useEffect(() => () => messageDisplayRef.current?.abandon(), [])
   // API performance metrics ref for ant-only spinner display (TTFT/OTPS).
   // Accumulates metrics from all API requests in a turn for P50 aggregation.
@@ -2108,9 +2119,14 @@ export function REPL({
 
   // Resets UI loading state. Does NOT call onTurnComplete - that should be
   // called explicitly only when a query turn actually completes.
-  const resetLoadingState = useCallback(() => {
+  const resetLoadingState = useCallback((displayOwner?: MessageDisplayContext) => {
+    if (displayOwner && messageDisplayOwnerRef.current !== displayOwner) return
+    if (messageDisplayOwnerRef.current) messageDisplayOwnerRef.current.abandoned = true
     messageDisplayRef.current?.abandon()
     messageDisplayRef.current = undefined
+    messageDisplayOwnerRef.current = undefined
+    rawStreamingTextRef.current = ''
+    messageDisplayTextRef.current = null
     // isLoading is now derived from queryGuard — no setter call needed.
     // queryGuard.end() (onQuery finally) or cancelReservation() (executeUserInput
     // finally) have already transitioned the guard to idle by the time this runs.
@@ -2837,14 +2853,15 @@ export function REPL({
     queryGuard.forceEnd()
     skipIdleCheckRef.current = false
 
-    // Preserve partially-streamed text so the user can read what was
-    // generated before pressing Esc. Pushed before resetLoadingState clears
-    // streamingText, and before query.ts yields the async interrupt marker,
-    // giving final order [user, partial-assistant, [Request interrupted by user]].
-    if (streamingText?.trim()) {
+    // Preserve the raw partial, not the MessageDisplay replacement. Pushed
+    // before resetLoadingState clears the refs, and before query.ts yields the
+    // async interrupt marker, giving final order
+    // [user, partial-assistant, [Request interrupted by user]].
+    const rawStreamingText = rawStreamingTextRef.current
+    if (rawStreamingText.trim()) {
       setMessages(prev => [
         ...prev,
-        createAssistantMessage({ content: streamingText }),
+        createAssistantMessage({ content: rawStreamingText }),
       ])
     }
 
@@ -3441,28 +3458,79 @@ export function REPL({
   })
 
   const onQueryEvent = useCallback(
-    async (event: Parameters<typeof handleMessageFromStream>[0]) => {
-      if (event.type === 'user' && !event.isMeta) {
+    async (
+      event: Parameters<typeof handleMessageFromStream>[0],
+      displayContext: MessageDisplayContext,
+    ) => {
+      if (event.type === 'user' && !event.isMeta && !displayContext.abandoned) {
         messageDisplayTurnRef.current = randomUUID()
-        messageDisplayRef.current?.abandon()
-        messageDisplayRef.current = undefined
+        displayContext.adapter?.abandon()
+        displayContext.adapter = undefined
+        if (messageDisplayOwnerRef.current === displayContext) {
+          messageDisplayRef.current = undefined
+          rawStreamingTextRef.current = ''
+          messageDisplayTextRef.current = null
+        }
       }
       if (event.type === 'stream_event') {
+        if (displayContext.abandoned) return
         if (event.event.type === 'message_start') {
-          messageDisplayRef.current?.abandon()
-          messageDisplayRef.current = new InteractiveMessageDisplay({
+          displayContext.adapter?.abandon()
+          rawStreamingTextRef.current = ''
+          messageDisplayTextRef.current = null
+          const adapter = new InteractiveMessageDisplay({
             turnId: messageDisplayTurnRef.current,
             onDelta: delta => {
+              if (
+                displayContext.abandoned ||
+                messageDisplayRef.current !== adapter ||
+                adapter.isAbandoned
+              ) return
+              messageDisplayTextRef.current =
+                (messageDisplayTextRef.current ?? '') + delta
               setResponseLength(length => length + delta.length)
               onStreamingText?.(current => (current ?? '') + delta)
             },
           })
+          displayContext.adapter = adapter
+          messageDisplayRef.current = adapter
         } else if (event.event.type === 'content_block_delta' && event.event.delta.type === 'text_delta') {
-          await messageDisplayRef.current?.push(event.event.delta.text)
+          const adapter = displayContext.adapter
+          if (messageDisplayRef.current === adapter) {
+            rawStreamingTextRef.current += event.event.delta.text
+          }
+          await adapter?.push(event.event.delta.text)
+          if (
+            displayContext.abandoned ||
+            messageDisplayRef.current !== adapter ||
+            adapter?.isAbandoned
+          ) return
           return
         } else if (event.event.type === 'message_stop') {
-          await messageDisplayRef.current?.finish()
-          messageDisplayRef.current = undefined
+          const adapter = displayContext.adapter
+          adapter?.abandon()
+          displayContext.adapter = undefined
+          if (messageDisplayRef.current === adapter) {
+            messageDisplayRef.current = undefined
+            rawStreamingTextRef.current = ''
+            messageDisplayTextRef.current = null
+          }
+        }
+      }
+      if (event.type === 'assistant') {
+        if (displayContext.abandoned) return
+        if (event.message.model !== SYNTHETIC_MODEL) {
+          const adapter = displayContext.adapter
+          await adapter?.finish()
+          if (
+            displayContext.abandoned ||
+            messageDisplayRef.current !== adapter ||
+            adapter?.isAbandoned
+          ) return
+          const displayText = messageDisplayTextRef.current
+          if (displayText !== null) {
+            messageDisplayCopiesRef.current.set(event, displayText)
+          }
         }
       }
       handleMessageFromStream(
@@ -3587,6 +3655,16 @@ export function REPL({
       mainLoopModelParam: string,
       effort?: EffortValue,
     ) => {
+      const displayOwner: MessageDisplayContext = { abandoned: false }
+      if (messageDisplayOwnerRef.current) {
+        messageDisplayOwnerRef.current.abandoned = true
+        messageDisplayOwnerRef.current.adapter?.abandon()
+      }
+      messageDisplayRef.current = undefined
+      messageDisplayOwnerRef.current = displayOwner
+      rawStreamingTextRef.current = ''
+      messageDisplayTextRef.current = null
+
       // Prepare IDE integration for new prompt. Read mcpClients fresh from
       // store — useManageMCPConnections may have populated it since the
       // render that captured this closure (same pattern as computeTools).
@@ -3694,7 +3772,7 @@ export function REPL({
             proactiveModule?.setContextBlocked(false)
           }
         }
-        resetLoadingState()
+        resetLoadingState(displayOwner)
         setAbortController(null)
         return
       }
@@ -3791,7 +3869,7 @@ export function REPL({
         toolUseContext,
         querySource: getQuerySourceForREPL(),
       })) {
-        await onQueryEvent(event)
+        await onQueryEvent(event, displayOwner)
       }
 
 
@@ -3853,7 +3931,7 @@ export function REPL({
         ])
       }
 
-      resetLoadingState()
+      resetLoadingState(displayOwner)
 
       // Log query profiling report if enabled
       logQueryProfileReport()
@@ -6043,11 +6121,33 @@ export function REPL({
   const usesSyncMessages = showStreamingText || !isLoading
   // When viewing an agent, never fall through to leader — empty until
   // bootstrap/stream fills. Closes the see-leader-type-agent footgun.
-  const displayedMessages = viewedAgentTask
-    ? (viewedAgentTask.messages ?? [])
-    : usesSyncMessages
-      ? messages
-      : deferredMessages
+  const displayedMessages = useMemo(() => {
+    const source = viewedAgentTask
+      ? (viewedAgentTask.messages ?? [])
+      : usesSyncMessages
+        ? messages
+        : deferredMessages
+    return source.map(message => {
+      if (message.type !== 'assistant') return message
+      const displayText = messageDisplayCopiesRef.current.get(message)
+      if (displayText === undefined) return message
+      let replaced = false
+      return {
+        ...message,
+        message: {
+          ...message.message,
+          content: message.message.content.map(block => {
+            if (block.type !== 'text') return block
+            if (!replaced) {
+              replaced = true
+              return { ...block, text: displayText }
+            }
+            return { ...block, text: '' }
+          }),
+        },
+      }
+    })
+  }, [viewedAgentTask, usesSyncMessages, messages, deferredMessages])
   // Show the placeholder until the real user message appears in
   // displayedMessages. userInputOnProcessing stays set for the whole turn
   // (cleared in resetLoadingState); this length check hides it once

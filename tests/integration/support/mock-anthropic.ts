@@ -22,7 +22,7 @@ export function createResponseGate(): ResponseGate {
 type Gated = { gate?: ResponseGate }
 
 export type ScriptedResponse =
-  | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens'; textChunks?: string[] } & Gated)
+  | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens'; textChunks?: string[]; textChunkGates?: Array<ResponseGate | undefined> } & Gated)
   | ({ type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } & Gated)
   | ({ type: 'tool_batch'; calls: Array<{
       id: string
@@ -144,6 +144,8 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
     }
 
     const chunks: string[] = []
+    const chunkGates = new Map<number, ResponseGate>()
+    let textChunkIndex = 0
     chunks.push(sse('message_start', {
       type: 'message_start',
       message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage },
@@ -152,6 +154,8 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
       chunks.push(sse('content_block_start', { type: 'content_block_start', index, content_block: block }))
       if (block.type === 'text' && scripted.type === 'text' && scripted.textChunks) {
         for (const text of scripted.textChunks) {
+          const gate = scripted.textChunkGates?.[textChunkIndex++]
+          if (gate) chunkGates.set(chunks.length, gate)
           chunks.push(sse('content_block_delta', {
             type: 'content_block_delta', index, delta: { type: 'text_delta', text },
           }))
@@ -175,6 +179,22 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
       usage: { output_tokens: usage.output_tokens },
     }))
     chunks.push(sse('message_stop', { type: 'message_stop' }))
+    if (chunkGates.size > 0) {
+      const stream = new ReadableStream<string>({
+        async start(controller) {
+          try {
+            for (const [index, chunk] of chunks.entries()) {
+              await waitForGate(chunkGates.get(index), req.signal)
+              controller.enqueue(chunk)
+            }
+            controller.close()
+          } catch (error) {
+            controller.error(error)
+          }
+        },
+      })
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+    }
     return new Response(chunks.join(''), { headers: { 'content-type': 'text/event-stream' } })
   }
 
