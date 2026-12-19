@@ -3274,6 +3274,7 @@ export type HookOutsideReplResult = {
   succeeded: boolean
   output: string
   blocked: boolean
+  blockingReason?: string
   watchPaths?: string[]
   systemMessage?: string
   preventContinuation?: boolean
@@ -3536,13 +3537,16 @@ export async function executeHooksOutsideREPL({
                 : json.systemMessage || ''
           const blocked =
             isSyncHookJSONOutput(json) && json.decision === 'block'
+          const blockingReason = blocked && isSyncHookJSONOutput(json)
+            ? json.reason || json.systemMessage || 'Blocked by hook'
+            : undefined
 
           logForDebugging(`${hookName} [callback] completed successfully`)
           emitHookResponse({
             hookId: callbackHookId, hookName, hookEvent,
             output, stdout: '', stderr: '', outcome: 'success',
           })
-          return { command: 'callback', succeeded: true, output, blocked }
+          return { command: 'callback', succeeded: true, output, blocked, blockingReason }
         } catch {
           const cancelled = abortSignal.aborted
           const diagnostic = cancelled
@@ -3740,6 +3744,9 @@ export async function executeHooksOutsideREPL({
                 ? httpJson.hookSpecificOutput.worktreePath
                 : ''
               : httpResult.body
+          const blockingReason = jsonBlocked
+            ? (httpJson && isSyncHookJSONOutput(httpJson) ? httpJson.reason : undefined) || output || 'Blocked by hook'
+            : undefined
 
           emitHookResponse({
             hookId: httpHookId, hookName, hookEvent,
@@ -3752,6 +3759,7 @@ export async function executeHooksOutsideREPL({
             succeeded: true,
             output,
             blocked: !!jsonBlocked,
+            blockingReason,
           }
         } catch (error) {
           const errorMessage =
@@ -3855,10 +3863,13 @@ export async function executeHooksOutsideREPL({
           isSyncHookJSONOutput(json) &&
           json.decision === 'block'
         const blocked = result.status === 2 || !!jsonBlocked
+        const blockingReason = blocked
+          ? (json && isSyncHookJSONOutput(json) ? json.reason : undefined) || result.stdout || result.stderr || 'Blocked by hook'
+          : undefined
 
-        // For successful hooks (exit code 0), use stdout; for failed hooks, use stderr
-        const output =
-          result.status === 0 ? result.stdout || '' : result.stderr || ''
+        const output = result.status === 0 || result.status === 2
+          ? result.stdout || result.stderr || ''
+          : result.stderr || ''
 
         const watchPaths =
           json &&
@@ -3886,6 +3897,7 @@ export async function executeHooksOutsideREPL({
           succeeded: result.status === 0,
           output,
           blocked,
+          blockingReason,
           watchPaths,
           systemMessage,
         }
@@ -4781,6 +4793,25 @@ export async function* executeSubagentStartHooks(
   })
 }
 
+const PRE_COMPACT_STDOUT_LIMIT = 10_000
+const PRE_COMPACT_TRUNCATED = '\n[truncated to 10000 characters]'
+function preCompactOutput(output: string): string {
+  return output.length <= PRE_COMPACT_STDOUT_LIMIT
+    ? output
+    : output.slice(0, PRE_COMPACT_STDOUT_LIMIT) + PRE_COMPACT_TRUNCATED
+}
+export type PreCompactHookResult = {
+  newCustomInstructions?: string
+  userDisplayMessage?: string
+  blockedBy?: string
+}
+export class PreCompactBlockedError extends Error {
+  constructor(readonly blockedBy: string, readonly userDisplayMessage?: string) {
+    super(`Compaction blocked by PreCompact hook: ${blockedBy}`)
+    this.name = 'PreCompactBlockedError'
+  }
+}
+
 /**
  * Execute pre-compact hooks if configured
  * @param compactData The compact data to pass to hooks
@@ -4795,10 +4826,7 @@ export async function executePreCompactHooks(
   },
   signal?: AbortSignal,
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
-): Promise<{
-  newCustomInstructions?: string
-  userDisplayMessage?: string
-}> {
+): Promise<PreCompactHookResult> {
   const hookInput: PreCompactHookInput = {
     ...createBaseHookInput(undefined),
     hook_event_name: 'PreCompact',
@@ -4812,45 +4840,21 @@ export async function executePreCompactHooks(
     signal,
     timeoutMs,
   })
-
-  if (results.length === 0) {
-    return {}
-  }
-
-  // Extract custom instructions from successful hooks with non-empty output
   const successfulOutputs = results
-    .filter(result => result.succeeded && result.output.trim().length > 0)
-    .map(result => result.output.trim())
-
-  // Build user display messages with command info
-  const displayMessages: string[] = []
-  for (const result of results) {
-    if (result.succeeded) {
-      if (result.output.trim()) {
-        displayMessages.push(
-          `PreCompact [${result.command}] completed successfully: ${result.output.trim()}`,
-        )
-      } else {
-        displayMessages.push(
-          `PreCompact [${result.command}] completed successfully`,
-        )
-      }
-    } else {
-      if (result.output.trim()) {
-        displayMessages.push(
-          `PreCompact [${result.command}] failed: ${result.output.trim()}`,
-        )
-      } else {
-        displayMessages.push(`PreCompact [${result.command}] failed`)
-      }
-    }
-  }
-
+    .filter(result => result.succeeded && !result.blocked && result.output.trim())
+    .map(result => preCompactOutput(result.output.trim()))
+  const displayMessages = results.map(result => {
+    const output = result.output.trim()
+    if (result.blocked) return `PreCompact [${result.command}] blocked: ${result.blockingReason ?? output}`
+    if (!result.succeeded) return `PreCompact [${result.command}] failed${output ? `: ${output}` : ''}`
+    return `PreCompact [${result.command}] completed successfully${output ? `: ${output}` : ''}`
+  })
+  const blockedBy = results.find(result => result.blocked)?.blockingReason
+    ?? results.find(result => result.blocked)?.output
   return {
-    newCustomInstructions:
-      successfulOutputs.length > 0 ? successfulOutputs.join('\n\n') : undefined,
-    userDisplayMessage:
-      displayMessages.length > 0 ? displayMessages.join('\n') : undefined,
+    ...(successfulOutputs.length ? { newCustomInstructions: successfulOutputs.join('\n\n') } : {}),
+    ...(displayMessages.length ? { userDisplayMessage: displayMessages.join('\n') } : {}),
+    ...(blockedBy ? { blockedBy } : {}),
   }
 }
 

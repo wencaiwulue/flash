@@ -54,6 +54,7 @@ import {
 import {
   executePostCompactHooks,
   executePreCompactHooks,
+  PreCompactBlockedError,
 } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { MEMORY_TYPE_VALUES } from '../../utils/memory/types.js'
@@ -416,6 +417,7 @@ export async function compactConversation(
       ? {
           newCustomInstructions: undefined,
           userDisplayMessage: undefined,
+          blockedBy: undefined,
         }
       : await executePreCompactHooks(
           {
@@ -424,6 +426,9 @@ export async function compactConversation(
           },
           context.abortController.signal,
         )
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
     customInstructions = mergeHookInstructions(
       customInstructions,
       hookResult.newCustomInstructions,
@@ -829,6 +834,9 @@ export async function partialCompactConversation(
       },
       context.abortController.signal,
     )
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
 
     // Merge hook instructions with user feedback
     let customInstructions: string | undefined

@@ -110,6 +110,7 @@ export async function tryReactiveCompact(
     { trigger: 'auto', customInstructions: null },
     attempt.cacheSafeParams.toolUseContext.abortController.signal,
   )
+  if (hookResult.blockedBy) return null
   const outcome = await reactiveCompactOnPromptTooLong(
     attempt.messages,
     attempt.cacheSafeParams,
