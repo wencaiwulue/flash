@@ -22,7 +22,7 @@ export function createResponseGate(): ResponseGate {
 type Gated = { gate?: ResponseGate }
 
 export type ScriptedResponse =
-  | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens' } & Gated)
+  | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens'; textChunks?: string[] } & Gated)
   | ({ type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } & Gated)
   | ({ type: 'tool_batch'; calls: Array<{
       id: string
@@ -150,10 +150,18 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
     }))
     content.forEach((block, index) => {
       chunks.push(sse('content_block_start', { type: 'content_block_start', index, content_block: block }))
-      chunks.push(sse('content_block_delta', block.type === 'text'
-        ? { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }
-        : { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } },
-      ))
+      if (block.type === 'text' && scripted.type === 'text' && scripted.textChunks) {
+        for (const text of scripted.textChunks) {
+          chunks.push(sse('content_block_delta', {
+            type: 'content_block_delta', index, delta: { type: 'text_delta', text },
+          }))
+        }
+      } else {
+        chunks.push(sse('content_block_delta', block.type === 'text'
+          ? { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }
+          : { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } },
+        ))
+      }
       chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
     })
     chunks.push(sse('message_delta', {

@@ -139,6 +139,7 @@ import { runStartupPolicyHelperPass } from '../mainPolicyHelper.js'
 import { subscribeRemotePolicyDecisions } from '../services/remoteManagedSettings/index.js'
 import { handleRemotePolicyDecision } from './settings/policyHelperRemote.js'
 import { disposePolicyHelper } from './settings/policyHelperRuntime.js'
+import { CompletedMessageDisplay } from './hooks/messageDisplay.js'
 
 export {
   acquireManagedParentScope,
@@ -1206,6 +1207,7 @@ export function createSdkQuery({
           })
         }
         currentTurnAbortController = turnAbortController
+        const messageDisplay = new CompletedMessageDisplay()
         try {
           const content = message.message.content
           const promptContent: string | ContentBlockParam[] =
@@ -1260,22 +1262,25 @@ export function createSdkQuery({
             agents: parseAgentsFromJson(options.agents ?? {}),
           })
           const firstAskOutput = await askIterator.next()
-          if (!firstAskOutput.done) yield ownMessage(firstAskOutput.value)
+          if (!firstAskOutput.done) {
+            yield await messageDisplay.transform(ownMessage(firstAskOutput.value))
+          }
           for await (const output of mergeSdkAskWithHooks(
             askIterator,
             hookMessages,
             () => turnAbortController.abort('return'),
           )) {
             const ownedOutput = ownMessage(output)
-            debug(`message:${ownedOutput.type}`)
-            if (ownedOutput.type === 'result') {
-              if (ownedOutput.subtype !== 'success' || ownedOutput.is_error) {
-                terminalErrorResult = ownedOutput
+            const displayedOutput = await messageDisplay.transform(ownedOutput)
+            debug(`message:${displayedOutput.type}`)
+            if (displayedOutput.type === 'result') {
+              if (displayedOutput.subtype !== 'success' || displayedOutput.is_error) {
+                terminalErrorResult = displayedOutput
               }
-              deferredResult = ownedOutput
+              deferredResult = displayedOutput
               continue
             }
-            yield ownedOutput
+            yield displayedOutput
           }
           debug('ask:done')
           await finalizePendingAsyncHooks({ excludeHookEvent: 'SessionStart' })

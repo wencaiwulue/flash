@@ -314,10 +314,10 @@ import type { ScopedMcpServerConfig } from '../services/mcp/types.js'
 import { randomUUID, type UUID } from 'crypto'
 import { processSessionStartHooks } from '../utils/sessionStart.js'
 import {
-  executeMessageDisplayHooks,
   executeSessionEndHooks,
   getSessionEndHookTimeoutMs,
 } from '../utils/hooks.js'
+import { InteractiveMessageDisplay } from '../utils/hooks/messageDisplay.js'
 import { type IDESelection, useIdeSelection } from '../hooks/useIdeSelection.js'
 import { getTools, assembleToolPool } from '../tools.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
@@ -1944,11 +1944,11 @@ export function REPL({
   // Ref instead of state to avoid triggering React re-renders on every
   // streaming text_delta. The spinner reads this via its animation timer.
   const responseLengthRef = useRef(0)
-  // MessageDisplay (upstream 2.1.311): stable per-turn/per-message UUIDs and a
-  // per-message delta index for the interactive streaming display hook.
+  // MessageDisplay (upstream 2.1.311): batch replacements per assistant message
+  // without changing the original stream or completed transcript message.
   const messageDisplayTurnRef = useRef(randomUUID())
-  const messageDisplayMessageRef = useRef(randomUUID())
-  const messageDisplayIndexRef = useRef(0)
+  const messageDisplayRef = useRef<InteractiveMessageDisplay | undefined>(undefined)
+  useEffect(() => () => messageDisplayRef.current?.abandon(), [])
   // API performance metrics ref for ant-only spinner display (TTFT/OTPS).
   // Accumulates metrics from all API requests in a turn for P50 aggregation.
   const apiMetricsRef = useRef<
@@ -2109,6 +2109,8 @@ export function REPL({
   // Resets UI loading state. Does NOT call onTurnComplete - that should be
   // called explicitly only when a query turn actually completes.
   const resetLoadingState = useCallback(() => {
+    messageDisplayRef.current?.abandon()
+    messageDisplayRef.current = undefined
     // isLoading is now derived from queryGuard — no setter call needed.
     // queryGuard.end() (onQuery finally) or cancelReservation() (executeUserInput
     // finally) have already transitioned the guard to idle by the time this runs.
@@ -3440,38 +3442,27 @@ export function REPL({
 
   const onQueryEvent = useCallback(
     async (event: Parameters<typeof handleMessageFromStream>[0]) => {
-      // MessageDisplay (upstream 2.1.311): interactive REPL fires the hook per
-      // display batch; displayContent replaces the rendered delta only (the
-      // transcript and model-visible text are unchanged). Awaited here in the
-      // data layer before the delta is appended to streamingText.
+      if (event.type === 'user' && !event.isMeta) {
+        messageDisplayTurnRef.current = randomUUID()
+        messageDisplayRef.current?.abandon()
+        messageDisplayRef.current = undefined
+      }
       if (event.type === 'stream_event') {
         if (event.event.type === 'message_start') {
-          messageDisplayMessageRef.current = randomUUID()
-          messageDisplayIndexRef.current = 0
-        } else if (
-          event.event.type === 'content_block_delta' &&
-          event.event.delta.type === 'text_delta'
-        ) {
-          const deltaText = event.event.delta.text
-          let displayDelta = deltaText
-          for await (const r of executeMessageDisplayHooks({
-            turn_id: messageDisplayTurnRef.current,
-            message_id: messageDisplayMessageRef.current,
-            index: messageDisplayIndexRef.current++,
-            final: false,
-            delta: deltaText,
-          })) {
-            if (r.displayContent) displayDelta = r.displayContent
-          }
-          if (displayDelta !== deltaText) {
-            event = {
-              ...event,
-              event: {
-                ...event.event,
-                delta: { ...event.event.delta, text: displayDelta },
-              },
-            }
-          }
+          messageDisplayRef.current?.abandon()
+          messageDisplayRef.current = new InteractiveMessageDisplay({
+            turnId: messageDisplayTurnRef.current,
+            onDelta: delta => {
+              setResponseLength(length => length + delta.length)
+              onStreamingText?.(current => (current ?? '') + delta)
+            },
+          })
+        } else if (event.event.type === 'content_block_delta' && event.event.delta.type === 'text_delta') {
+          await messageDisplayRef.current?.push(event.event.delta.text)
+          return
+        } else if (event.event.type === 'message_stop') {
+          await messageDisplayRef.current?.finish()
+          messageDisplayRef.current = undefined
         }
       }
       handleMessageFromStream(

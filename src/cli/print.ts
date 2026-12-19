@@ -247,10 +247,8 @@ import {
   runElicitationHooks,
   runElicitationResultHooks,
 } from 'src/services/mcp/elicitationHandler.js'
-import {
-  executeMessageDisplayHooks,
-  executeNotificationHooks,
-} from 'src/utils/hooks.js'
+import { executeNotificationHooks } from 'src/utils/hooks.js'
+import { CompletedMessageDisplay } from 'src/utils/hooks/messageDisplay.js'
 import {
   ElicitRequestSchema,
   ElicitationCompleteNotificationSchema,
@@ -888,6 +886,7 @@ export async function runHeadless(
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
   const displayMessages = [...setupMessages, ...initialMessages]
+  const messageDisplay = new CompletedMessageDisplay()
   for await (const message of withLatePrintInitial(
     runHeadlessStreaming(
       structuredIO, appState.mcp.clients, [...commands, ...appState.mcp.commands],
@@ -897,14 +896,18 @@ export async function runHeadless(
     structuredIO,
     displayMessages,
   )) {
+    const displayedMessage =
+      message.type === 'user' || message.type === 'assistant' || message.type === 'result'
+        ? await messageDisplay.transform(message)
+        : message
     if (transformToStreamlined) {
       // Streamlined mode: transform messages and stream immediately
-      const transformed = transformToStreamlined(message)
+      const transformed = transformToStreamlined(displayedMessage)
       if (transformed) {
         await structuredIO.write(transformed)
       }
     } else if (options.outputFormat === 'stream-json' && options.verbose) {
-      await structuredIO.write(message)
+      await structuredIO.write(displayedMessage)
     }
     // Should not be getting control messages or stream events in non-stream mode.
     // Also filter out streamlined types since they're only produced by the transformer.
@@ -912,27 +915,27 @@ export async function runHeadless(
     // (session_state_changed(idle) and any late task_notification drain after
     // result in the finally block).
     if (
-      message.type !== 'control_response' &&
-      message.type !== 'control_request' &&
-      message.type !== 'control_cancel_request' &&
+      displayedMessage.type !== 'control_response' &&
+      displayedMessage.type !== 'control_request' &&
+      displayedMessage.type !== 'control_cancel_request' &&
       !(
-        message.type === 'system' &&
-        (message.subtype === 'session_state_changed' ||
-          message.subtype === 'task_notification' ||
-          message.subtype === 'task_started' ||
-          message.subtype === 'task_progress' ||
-          message.subtype === 'post_turn_summary')
+        displayedMessage.type === 'system' &&
+        (displayedMessage.subtype === 'session_state_changed' ||
+          displayedMessage.subtype === 'task_notification' ||
+          displayedMessage.subtype === 'task_started' ||
+          displayedMessage.subtype === 'task_progress' ||
+          displayedMessage.subtype === 'post_turn_summary')
       ) &&
-      message.type !== 'stream_event' &&
-      message.type !== 'keep_alive' &&
-      message.type !== 'streamlined_text' &&
-      message.type !== 'streamlined_tool_use_summary' &&
-      message.type !== 'prompt_suggestion'
+      displayedMessage.type !== 'stream_event' &&
+      displayedMessage.type !== 'keep_alive' &&
+      displayedMessage.type !== 'streamlined_text' &&
+      displayedMessage.type !== 'streamlined_tool_use_summary' &&
+      displayedMessage.type !== 'prompt_suggestion'
     ) {
       if (needsFullArray) {
-        messages.push(message)
+        messages.push(displayedMessage)
       }
-      lastMessage = message
+      lastMessage = displayedMessage
     }
   }
 
@@ -956,25 +959,7 @@ export async function runHeadless(
       }
       switch (lastMessage.subtype) {
         case 'success': {
-          // MessageDisplay (upstream 2.1.311): headless emits a single display
-          // event (index=0, final=true, delta=full text). displayContent
-          // replaces the rendered text only; exit 2 / failure shows the
-          // original. GAP: REPL streaming deltas not wired (needs turn/message
-          // tracking in the streaming layer).
-          let displayResult = lastMessage.result
-          const messageId = crypto.randomUUID()
-          for await (const r of executeMessageDisplayHooks({
-            turn_id: messageId,
-            message_id: messageId,
-            index: 0,
-            final: true,
-            delta: lastMessage.result,
-          })) {
-            if (r.displayContent) displayResult = r.displayContent
-          }
-          writeToStdout(
-            displayResult.endsWith('\n') ? displayResult : displayResult + '\n',
-          )
+          writeToStdout(lastMessage.result.endsWith('\n') ? lastMessage.result : lastMessage.result + '\n')
           break
         }
         case 'error_during_execution':

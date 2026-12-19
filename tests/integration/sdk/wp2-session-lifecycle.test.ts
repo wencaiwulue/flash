@@ -11,7 +11,11 @@ let harness: SdkHarness | undefined
 afterEach(async () => { await harness?.cleanup(); harness = undefined })
 function base(h: SdkHarness): Options {
   return {
-    ...h.baseOptions, env: { ...h.baseOptions.env, CLAUDE_CODE_MAX_RETRIES: '0' },
+    ...h.baseOptions, env: {
+      ...h.baseOptions.env,
+      CLAUDE_CODE_MAX_RETRIES: '0',
+      TEST_ENABLE_SESSION_PERSISTENCE: '1',
+    },
     tools: [], includeHookEvents: true,
   }
 }
@@ -315,5 +319,44 @@ describe('WP2-B dist SDK lifecycle', () => {
       expect(input.prompt_cache_likely_expired).toEqual(expect.any(Boolean))
       expect(input.estimated_cache_write_usd).toEqual(expect.any(Number))
     }
+  }, 30_000)
+
+  test('assistant/result are replaced while transcript and next model request retain original', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    h.mock.enqueue(
+      { type: 'text', text: 'ORIGINAL_FIRST', textChunks: ['ORIGINAL_', 'FIRST'] },
+      { type: 'text', text: 'ORIGINAL_SECOND' },
+    )
+    let stops = 0
+    const query = h.track(h.sdk.query({
+      prompt: 'DISPLAY_BOUNDARY',
+      options: {
+        ...base(h), persistSession: true,
+        hooks: {
+          MessageDisplay: [{ hooks: [async () => ({
+            hookSpecificOutput: { hookEventName: 'MessageDisplay', displayContent: 'DISPLAY_REPLACED' },
+          })] }],
+          Stop: [{ hooks: [async () => {
+            stops++
+            return stops === 1 ? { decision: 'block', reason: 'NEXT_TURN' } : {}
+          }] }],
+        },
+      },
+    }))
+    const result = await h.collect(query)
+    expect(result.error).toBeUndefined()
+    const assistants = result.messages.filter(message => message.type === 'assistant')
+    expect(JSON.stringify(assistants)).toContain('DISPLAY_REPLACED')
+    expect(JSON.stringify(assistants)).not.toContain('ORIGINAL_FIRST')
+    expect(success(result.messages).result).toBe('DISPLAY_REPLACED')
+    expect(requests(h)).toHaveLength(2)
+    expect(JSON.stringify(requests(h)[1]!.body)).toContain('ORIGINAL_FIRST')
+    expect(JSON.stringify(requests(h)[1]!.body)).not.toContain('DISPLAY_REPLACED')
+    const transcripts = new Bun.Glob('**/*.jsonl').scan({ cwd: h.sandbox.home, onlyFiles: true, dot: true })
+    let transcript = ''
+    for await (const path of transcripts) transcript += await Bun.file(join(h.sandbox.home, path)).text()
+    expect(transcript).toContain('ORIGINAL_FIRST')
+    expect(transcript).not.toContain('DISPLAY_REPLACED')
   }, 30_000)
 })
