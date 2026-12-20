@@ -82,8 +82,20 @@ function expectNoTerminalSequenceLeak(logs: string, sequences: string[], secrets
   for (const secret of secrets) expect(logs).not.toContain(secret)
 }
 
-beforeEach(() => clearRegisteredHooks())
-afterEach(() => clearRegisteredHooks())
+const originalApiKey = process.env.ANTHROPIC_API_KEY
+const originalOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN
+beforeEach(() => {
+  clearRegisteredHooks()
+  process.env.ANTHROPIC_API_KEY = 'mock-key'
+  delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+})
+afterEach(() => {
+  clearRegisteredHooks()
+  if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+  else process.env.ANTHROPIC_API_KEY = originalApiKey
+  if (originalOauthToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+  else process.env.CLAUDE_CODE_OAUTH_TOKEN = originalOauthToken
+})
 function commands(event: 'PreCompact'|'PostCompact'|'Setup', bodies: string[]): void {
   registerHookCallbacks({ [event]: [{ hooks: bodies.map(command => ({ type: 'command' as const, command })) }] })
 }
