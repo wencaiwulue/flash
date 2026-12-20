@@ -10,10 +10,7 @@ import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
-import {
-  executePreCompactHooks,
-  PreCompactBlockedError,
-} from '../../utils/hooks.js'
+import { PreCompactBlockedError } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
@@ -23,7 +20,9 @@ import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.
 import {
   type CompactionResult,
   compactConversation,
+  endCompactProgress,
   ERROR_MESSAGE_USER_ABORT,
+  executePreCompactHooksWithProgress,
   type RecompactionInfo,
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
@@ -288,13 +287,10 @@ export async function autoCompactIfNeeded(
   }
 
   try {
-    const hookResult = await executePreCompactHooks(
+    const hookResult = await executePreCompactHooksWithProgress(
+      toolUseContext,
       { trigger: 'auto', customInstructions: null },
-      toolUseContext.abortController.signal,
     )
-    if (hookResult.blockedBy) {
-      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
-    }
 
     // Session memory cannot consume custom instructions supplied by PreCompact.
     const sessionMemoryResult = hookResult.newCustomInstructions
@@ -305,6 +301,7 @@ export async function autoCompactIfNeeded(
           recompactionInfo.autoCompactThreshold,
         )
     if (sessionMemoryResult) {
+      endCompactProgress(toolUseContext)
       // Reset lastSummarizedMessageId since session memory compaction prunes messages
       // and the old message UUID will no longer exist after the REPL replaces messages
       setLastSummarizedMessageId(undefined)

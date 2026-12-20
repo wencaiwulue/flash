@@ -8,9 +8,11 @@ import { notifyCompaction } from '../../services/api/promptCacheBreakDetection.j
 import {
   type CompactionResult,
   compactConversation,
+  endCompactProgress,
   ERROR_MESSAGE_INCOMPLETE_RESPONSE,
   ERROR_MESSAGE_NOT_ENOUGH_MESSAGES,
   ERROR_MESSAGE_USER_ABORT,
+  executePreCompactHooksWithProgress,
   mergeHookInstructions,
 } from '../../services/compact/compact.js'
 import { suppressCompactWarning } from '../../services/compact/compactWarningState.js'
@@ -23,7 +25,6 @@ import type { LocalCommandCall } from '../../types/command.js'
 import type { Message } from '../../types/message.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import {
-  executePreCompactHooks,
   type PreCompactHookResult,
   PreCompactBlockedError,
 } from '../../utils/hooks.js'
@@ -58,13 +59,10 @@ export const call: LocalCommandCall = async (args, context) => {
   try {
     // Every manual compact path shares one PreCompact execution. In particular,
     // a block must win before session-memory can run SessionStart(compact).
-    const hookResult = await executePreCompactHooks(
+    const hookResult = await executePreCompactHooksWithProgress(
+      context,
       { trigger: 'manual', customInstructions: customInstructions || null },
-      context.abortController.signal,
     )
-    if (hookResult.blockedBy) {
-      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
-    }
     const mergedInstructions = mergeHookInstructions(
       customInstructions,
       hookResult.newCustomInstructions,
@@ -78,6 +76,7 @@ export const call: LocalCommandCall = async (args, context) => {
         context.agentId,
       )
       if (sessionMemoryResult) {
+        endCompactProgress(context)
         getUserContext.cache.clear?.()
         runPostCompactCleanup()
         // Reset cache read baseline so the post-compact drop isn't flagged
@@ -174,10 +173,6 @@ async function compactViaReactive(
   compactionResult: CompactionResult
   displayText: string
 }> {
-  context.onCompactProgress?.({
-    type: 'hooks_start',
-    hookType: 'pre_compact',
-  })
   context.setSDKStatus?.('compacting')
 
   try {

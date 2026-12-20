@@ -12,6 +12,7 @@ import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import {
   executePreCompactHooks,
   type PreCompactHookResult,
+  PreCompactBlockedError,
 } from '../../utils/hooks.js'
 import { isMediaSizeErrorMessage, isPromptTooLongMessage } from '../api/errors.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
@@ -19,6 +20,7 @@ import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.
 import {
   compactConversation,
   type CompactionResult,
+  executePreCompactHooksWithProgress,
   mergeHookInstructions,
   stripImagesFromMessages,
 } from './compact.js'
@@ -110,11 +112,17 @@ export async function tryReactiveCompact(
   if (attempt.querySource === 'compact' || attempt.querySource === 'session_memory') {
     return null
   }
-  const hookResult = await dependencies.preCompact(
-    { trigger: 'auto', customInstructions: null },
-    attempt.cacheSafeParams.toolUseContext.abortController.signal,
-  )
-  if (hookResult.blockedBy) return null
+  let hookResult: PreCompactHookResult
+  try {
+    hookResult = await executePreCompactHooksWithProgress(
+      attempt.cacheSafeParams.toolUseContext,
+      { trigger: 'auto', customInstructions: null },
+      dependencies.preCompact,
+    )
+  } catch (error) {
+    if (error instanceof PreCompactBlockedError) return null
+    throw error
+  }
   const outcome = await reactiveCompactOnPromptTooLong(
     attempt.messages,
     attempt.cacheSafeParams,

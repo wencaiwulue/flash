@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
-import type { ToolUseContext } from '../src/Tool.ts'
+import type { CompactProgressEvent, ToolUseContext } from '../src/Tool.ts'
 import type { Message } from '../src/types/message.ts'
 import type { CacheSafeParams } from '../src/utils/forkedAgent.ts'
 
@@ -63,14 +63,50 @@ describe('manual compact PreCompact orchestration', () => {
     try {
       const { call } = await import('../src/commands/compact/compact.ts?session-memory-order')
       const messages = [createUserMessage({ content: 'session memory context' })]
-      const result = await call('', manualContext(messages))
+      const context = manualContext(messages)
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
+      const result = await call('', context)
       if (result.type !== 'compact') throw new Error('expected compact result')
       expect(events).toEqual(['pre', 'session-memory'])
       expect(result.compactionResult.userDisplayMessage).toContain('PRE_DISPLAY')
       expect(result.displayText).toContain('PRE_DISPLAY')
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
     } finally {
       mock.module('../src/services/compact/sessionMemoryCompact.ts', () => sessionMemory)
     }
+  })
+
+  test('slow manual PreCompact has visible progress and blocked closes it', async () => {
+    let markStarted!: () => void
+    let releaseHook!: () => void
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const gate = new Promise<void>(resolve => { releaseHook = resolve })
+    registerHookCallbacks({ PreCompact: [{ hooks: [{
+      type: 'callback', callback: async () => {
+        markStarted()
+        await gate
+        return { decision: 'block', reason: 'SLOW_MANUAL_BLOCK' }
+      },
+    }] }] })
+    const { call } = await import('../src/commands/compact/compact.ts?slow-precompact-progress')
+    const messages = [createUserMessage({ content: 'slow manual hook context' })]
+    const context = manualContext(messages)
+    const progress: CompactProgressEvent[] = []
+    context.onCompactProgress = event => { progress.push(event) }
+    const pending = call('', context)
+    await started
+    const duringHook = [...progress]
+    releaseHook()
+    await expect(pending).rejects.toBeInstanceOf(PreCompactBlockedError)
+    expect(duringHook).toEqual([{ type: 'hooks_start', hookType: 'pre_compact' }])
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
   })
 
   test('blocked PreCompact prevents session-memory and subsequent compact hooks', async () => {
@@ -139,6 +175,46 @@ describe('manual compact PreCompact orchestration', () => {
       mock.module('../src/services/compact/compact.ts', () => compact)
     }
   })
+
+  test('manual reactive reuses the outer progress start without duplicating it', async () => {
+    let markStarted!: () => void
+    let releaseHook!: () => void
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const gate = new Promise<void>(resolve => { releaseHook = resolve })
+    registerHookCallbacks({ PreCompact: [{ hooks: [{
+      type: 'callback', callback: async () => {
+        markStarted()
+        await gate
+        return {}
+      },
+    }] }] })
+    const reactive = await import('../src/services/compact/reactiveCompact.ts')
+    mock.module('../src/services/compact/reactiveCompact.ts', () => ({
+      ...reactive,
+      isReactiveOnlyMode: () => true,
+      reactiveCompactOnPromptTooLong: async () => ({ ok: true, result: compactResult() }),
+    }))
+    try {
+      const { call } = await import('../src/commands/compact/compact.ts?reactive-precompact-progress')
+      const messages = [createUserMessage({ content: 'manual reactive hook context' })]
+      const context = manualContext(messages)
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
+      const pending = call('USER', context)
+      await started
+      const duringHook = [...progress]
+      releaseHook()
+      await pending
+      expect(duringHook).toEqual([{ type: 'hooks_start', hookType: 'pre_compact' }])
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_start' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      mock.module('../src/services/compact/reactiveCompact.ts', () => reactive)
+    }
+  })
 })
 
 describe('shared and proactive compact PreCompact reuse', () => {
@@ -163,12 +239,14 @@ describe('shared and proactive compact PreCompact reuse', () => {
     try {
       const { compactConversation } = await import('../src/services/compact/compact.ts?precomputed-result')
       const appState = getDefaultAppState()
+      const progress: CompactProgressEvent[] = []
       const context = {
         abortController: new AbortController(),
         getAppState: () => appState,
         setAppState: (updater: (previous: typeof appState) => typeof appState) => Object.assign(appState, updater(appState)),
         readFileState: new Map(),
         loadedNestedMemoryPaths: new Set(),
+        onCompactProgress: (event: CompactProgressEvent) => { progress.push(event) },
         options: {
           mainLoopModel: 'claude-sonnet-4-5', tools: [], mcpClients: [],
           agentDefinitions: { activeAgents: [] },
@@ -186,8 +264,45 @@ describe('shared and proactive compact PreCompact reuse', () => {
       expect(summaryPrompt.split('HOOK')).toHaveLength(2)
       expect(result.userDisplayMessage).toContain('PRE_DISPLAY')
       expect(result.userDisplayMessage).toContain('POST_DISPLAY')
+      expect(progress.filter(event =>
+        event.type === 'hooks_start' && event.hookType === 'pre_compact',
+      )).toHaveLength(0)
+      expect(progress[0]).toEqual({ type: 'compact_start' })
+      expect(progress.at(-1)).toEqual({ type: 'compact_end' })
     } finally {
       mock.module('../src/utils/forkedAgent.ts', () => forkedAgent)
+    }
+  })
+
+  test('proactive session-memory success closes outer PreCompact progress', async () => {
+    const sessionMemory = await import('../src/services/compact/sessionMemoryCompact.ts')
+    mock.module('../src/services/compact/sessionMemoryCompact.ts', () => ({
+      ...sessionMemory,
+      trySessionMemoryCompaction: async () => compactResult(),
+    }))
+    const previousPercent = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+    const previousCollapse = process.env.CLAUDE_CONTEXT_COLLAPSE
+    process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '0.000001'
+    process.env.CLAUDE_CONTEXT_COLLAPSE = '0'
+    try {
+      const { autoCompactIfNeeded } = await import('../src/services/compact/autoCompact.ts?session-memory-progress')
+      const messages = [createUserMessage({ content: 'proactive session memory progress' })]
+      const context = manualContext(messages)
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
+      const cache = { toolUseContext: context, forkContextMessages: messages } as unknown as CacheSafeParams
+      const result = await autoCompactIfNeeded(messages, context, cache)
+      expect(result.wasCompacted).toBe(true)
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      if (previousPercent === undefined) delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+      else process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = previousPercent
+      if (previousCollapse === undefined) delete process.env.CLAUDE_CONTEXT_COLLAPSE
+      else process.env.CLAUDE_CONTEXT_COLLAPSE = previousCollapse
+      mock.module('../src/services/compact/sessionMemoryCompact.ts', () => sessionMemory)
     }
   })
 
@@ -209,11 +324,17 @@ describe('shared and proactive compact PreCompact reuse', () => {
       const { autoCompactIfNeeded, shouldAutoCompact } = await import('../src/services/compact/autoCompact.ts?session-memory-blocked')
       const messages = [createUserMessage({ content: 'proactive session memory context' })]
       const context = manualContext(messages)
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
       const cache = { toolUseContext: context, forkContextMessages: messages } as unknown as CacheSafeParams
       expect(await shouldAutoCompact(messages, context.options.mainLoopModel)).toBe(true)
       const result = await autoCompactIfNeeded(messages, context, cache)
       expect(result.wasCompacted).toBe(false)
       expect(sessionMemoryCalls).toBe(0)
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
     } finally {
       if (previousPercent === undefined) delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
       else process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = previousPercent

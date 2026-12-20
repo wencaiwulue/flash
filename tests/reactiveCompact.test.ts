@@ -8,7 +8,7 @@ import {
   reactiveCompactOnPromptTooLong,
   tryReactiveCompact,
 } from '../src/services/compact/reactiveCompact.ts'
-import type { ToolUseContext } from '../src/Tool.ts'
+import type { CompactProgressEvent, ToolUseContext } from '../src/Tool.ts'
 import type { Message } from '../src/types/message.ts'
 import type { CacheSafeParams } from '../src/utils/forkedAgent.ts'
 import { createAssistantMessage, createUserMessage } from '../src/utils/messages.ts'
@@ -137,6 +137,50 @@ describe('reactiveCompactOnPromptTooLong', () => {
 })
 
 describe('tryReactiveCompact', () => {
+  test('blocked PreCompact emits matching progress without compacting', async () => {
+    const compact = mock(async () => compactResult())
+    initReactiveCompact({
+      compact: compact as never,
+      preCompact: async () => ({ blockedBy: 'REACTIVE_BLOCK' }),
+    })
+    const cache = cacheParams()
+    const progress: CompactProgressEvent[] = []
+    cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+    const result = await tryReactiveCompact({
+      hasAttempted: false,
+      querySource: 'sdk',
+      aborted: false,
+      messages: conversation(),
+      cacheSafeParams: cache,
+    })
+    expect(result).toBeNull()
+    expect(compact).not.toHaveBeenCalled()
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
+  })
+
+  test('a PreCompact failure closes progress and preserves the error', async () => {
+    initReactiveCompact({
+      preCompact: async () => { throw new Error('REACTIVE_HOOK_FAILURE') },
+    })
+    const cache = cacheParams()
+    const progress: CompactProgressEvent[] = []
+    cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+    await expect(tryReactiveCompact({
+      hasAttempted: false,
+      querySource: 'sdk',
+      aborted: false,
+      messages: conversation(),
+      cacheSafeParams: cache,
+    })).rejects.toThrow('REACTIVE_HOOK_FAILURE')
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
+  })
+
   test('merges hook messages and performs success cleanup once', async () => {
     const compact = mock(async () => compactResult())
     const preCompact = mock(async () => ({
