@@ -257,7 +257,7 @@ describe('WP2-B Setup and compact aggregation', () => {
         options: { mainLoopModel: 'claude-sonnet-4-5', tools: [], mcpClients: [] },
       } as unknown as ToolUseContext & { messages: typeof messages; setMessages: () => void }
       await expect(call('USER', context)).rejects.toThrow('STOP_REACTIVE_MANUAL')
-      expect(reactiveModeChecks).toBe(1)
+      expect(reactiveModeChecks).toBe(0)
       expect(summaryCalls).toBe(0)
       expect(postCalls).toBe(0)
     } finally {

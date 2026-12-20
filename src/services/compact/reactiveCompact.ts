@@ -9,13 +9,17 @@ import type {
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvDefinedFalsy } from '../../utils/envUtils.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
-import { executePreCompactHooks } from '../../utils/hooks.js'
+import {
+  executePreCompactHooks,
+  type PreCompactHookResult,
+} from '../../utils/hooks.js'
 import { isMediaSizeErrorMessage, isPromptTooLongMessage } from '../api/errors.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.js'
 import {
   compactConversation,
   type CompactionResult,
+  mergeHookInstructions,
   stripImagesFromMessages,
 } from './compact.js'
 import { suppressCompactWarning } from './compactWarningState.js'
@@ -115,8 +119,9 @@ export async function tryReactiveCompact(
     attempt.messages,
     attempt.cacheSafeParams,
     {
-      customInstructions: hookResult.newCustomInstructions,
+      customInstructions: undefined,
       trigger: 'auto',
+      preCompactHookResult: hookResult,
     },
   )
   if (!outcome.ok) return null
@@ -139,6 +144,7 @@ export async function reactiveCompactOnPromptTooLong(
   options: {
     customInstructions: string | undefined
     trigger: 'manual' | 'auto'
+    preCompactHookResult: PreCompactHookResult
   },
 ): Promise<ReactiveCompactOutcome> {
   if (cacheSafeParams.toolUseContext.abortController.signal.aborted) {
@@ -157,16 +163,21 @@ export async function reactiveCompactOnPromptTooLong(
   }
 
   const stripped = stripImagesFromMessages(messages)
+  const customInstructions = mergeHookInstructions(
+    options.customInstructions,
+    options.preCompactHookResult.newCustomInstructions,
+  )
   try {
     const result = await dependencies.compact(
       stripped,
       cacheSafeParams.toolUseContext,
       { ...cacheSafeParams, forkContextMessages: stripped },
       true,
-      options.customInstructions,
+      customInstructions,
       options.trigger === 'auto',
       undefined,
-      true,
+      // This outer reactive path owns the PreCompact display merge below.
+      {},
     )
     return { ok: true, result }
   } catch (error) {

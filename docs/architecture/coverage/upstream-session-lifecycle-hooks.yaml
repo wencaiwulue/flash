@@ -18,6 +18,7 @@ groups:
       - tests/wp2SessionStartHooks.test.ts
       - tests/wp2SessionEndHooks.test.ts
       - tests/wp2CompactNotificationHooks.test.ts
+      - tests/compactPreCompact.test.ts
       - tests/wp2MessageDisplayHooks.test.ts
       - tests/integration/sdk/wp2-session-lifecycle.test.ts
       - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts

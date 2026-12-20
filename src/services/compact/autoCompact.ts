@@ -10,7 +10,10 @@ import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
-import { PreCompactBlockedError } from '../../utils/hooks.js'
+import {
+  executePreCompactHooks,
+  PreCompactBlockedError,
+} from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
@@ -284,32 +287,46 @@ export async function autoCompactIfNeeded(
     querySource,
   }
 
-  // EXPERIMENT: Try session memory compaction first
-  const sessionMemoryResult = await trySessionMemoryCompaction(
-    messages,
-    toolUseContext.agentId,
-    recompactionInfo.autoCompactThreshold,
-  )
-  if (sessionMemoryResult) {
-    // Reset lastSummarizedMessageId since session memory compaction prunes messages
-    // and the old message UUID will no longer exist after the REPL replaces messages
-    setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup(querySource)
-    // Reset cache read baseline so the post-compact drop isn't flagged as a
-    // break. compactConversation does this internally; SM-compact doesn't.
-    // BQ 2026-03-01: missing this made 20% of tengu_prompt_cache_break events
-    // false positives (systemPromptChanged=true, timeSinceLastAssistantMsg=-1).
-    if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
-      notifyCompaction(querySource ?? 'compact', toolUseContext.agentId)
-    }
-    markPostCompaction()
-    return {
-      wasCompacted: true,
-      compactionResult: sessionMemoryResult,
-    }
-  }
-
   try {
+    const hookResult = await executePreCompactHooks(
+      { trigger: 'auto', customInstructions: null },
+      toolUseContext.abortController.signal,
+    )
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
+
+    // Session memory cannot consume custom instructions supplied by PreCompact.
+    const sessionMemoryResult = hookResult.newCustomInstructions
+      ? null
+      : await trySessionMemoryCompaction(
+          messages,
+          toolUseContext.agentId,
+          recompactionInfo.autoCompactThreshold,
+        )
+    if (sessionMemoryResult) {
+      // Reset lastSummarizedMessageId since session memory compaction prunes messages
+      // and the old message UUID will no longer exist after the REPL replaces messages
+      setLastSummarizedMessageId(undefined)
+      runPostCompactCleanup(querySource)
+      // Reset cache read baseline so the post-compact drop isn't flagged as a
+      // break. compactConversation does this internally; SM-compact doesn't.
+      // BQ 2026-03-01: missing this made 20% of tengu_prompt_cache_break events
+      // false positives (systemPromptChanged=true, timeSinceLastAssistantMsg=-1).
+      if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
+        notifyCompaction(querySource ?? 'compact', toolUseContext.agentId)
+      }
+      markPostCompaction()
+      const userDisplayMessage = [
+        hookResult.userDisplayMessage,
+        sessionMemoryResult.userDisplayMessage,
+      ].filter(Boolean).join('\n') || undefined
+      return {
+        wasCompacted: true,
+        compactionResult: { ...sessionMemoryResult, userDisplayMessage },
+      }
+    }
+
     const compactionResult = await compactConversation(
       messages,
       toolUseContext,
@@ -318,6 +335,7 @@ export async function autoCompactIfNeeded(
       undefined, // No custom instructions for autocompact
       true, // isAutoCompact
       recompactionInfo,
+      hookResult,
     )
 
     // Reset lastSummarizedMessageId since legacy compaction replaces all messages

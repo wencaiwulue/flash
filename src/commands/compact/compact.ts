@@ -24,6 +24,7 @@ import type { Message } from '../../types/message.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import {
   executePreCompactHooks,
+  type PreCompactHookResult,
   PreCompactBlockedError,
 } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
@@ -55,9 +56,23 @@ export const call: LocalCommandCall = async (args, context) => {
   const customInstructions = args.trim()
 
   try {
-    // Try session memory compaction first if no custom instructions
-    // (session memory compaction doesn't support custom instructions)
-    if (!customInstructions) {
+    // Every manual compact path shares one PreCompact execution. In particular,
+    // a block must win before session-memory can run SessionStart(compact).
+    const hookResult = await executePreCompactHooks(
+      { trigger: 'manual', customInstructions: customInstructions || null },
+      context.abortController.signal,
+    )
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
+    const mergedInstructions = mergeHookInstructions(
+      customInstructions,
+      hookResult.newCustomInstructions,
+    )
+
+    // Session memory compaction doesn't support custom instructions, including
+    // instructions contributed by PreCompact stdout.
+    if (!mergedInstructions) {
       const sessionMemoryResult = await trySessionMemoryCompaction(
         messages,
         context.agentId,
@@ -77,10 +92,14 @@ export const call: LocalCommandCall = async (args, context) => {
         // Suppress warning immediately after successful compaction
         suppressCompactWarning()
 
+        const userDisplayMessage = [
+          hookResult.userDisplayMessage,
+          sessionMemoryResult.userDisplayMessage,
+        ].filter(Boolean).join('\n') || undefined
         return {
           type: 'compact',
-          compactionResult: sessionMemoryResult,
-          displayText: buildDisplayText(context),
+          compactionResult: { ...sessionMemoryResult, userDisplayMessage },
+          displayText: buildDisplayText(context, userDisplayMessage),
         }
       }
     }
@@ -92,6 +111,7 @@ export const call: LocalCommandCall = async (args, context) => {
         messages,
         context,
         customInstructions,
+        hookResult,
         reactiveCompact,
       )
     }
@@ -108,6 +128,8 @@ export const call: LocalCommandCall = async (args, context) => {
       false,
       customInstructions,
       false,
+      undefined,
+      hookResult,
     )
 
     // Reset lastSummarizedMessageId since legacy compaction replaces all messages
@@ -132,6 +154,8 @@ export const call: LocalCommandCall = async (args, context) => {
       throw new Error(ERROR_MESSAGE_NOT_ENOUGH_MESSAGES)
     } else if (hasExactErrorMessage(error, ERROR_MESSAGE_INCOMPLETE_RESPONSE)) {
       throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
+    } else if (error instanceof PreCompactBlockedError) {
+      throw error
     } else {
       logError(error)
       throw new Error(`Error during compaction: ${error}`)
@@ -143,6 +167,7 @@ async function compactViaReactive(
   messages: Message[],
   context: ToolUseContext,
   customInstructions: string,
+  hookResult: PreCompactHookResult,
   reactive: NonNullable<typeof reactiveCompact>,
 ): Promise<{
   type: 'compact'
@@ -156,23 +181,7 @@ async function compactViaReactive(
   context.setSDKStatus?.('compacting')
 
   try {
-    // Hooks and cache-param build are independent — run concurrently.
-    // getCacheSharingParams walks all tools to build the system prompt;
-    // pre-compact hooks spawn subprocesses. Neither depends on the other.
-    const [hookResult, cacheSafeParams] = await Promise.all([
-      executePreCompactHooks(
-        { trigger: 'manual', customInstructions: customInstructions || null },
-        context.abortController.signal,
-      ),
-      getCacheSharingParams(context, messages),
-    ])
-    if (hookResult.blockedBy) {
-      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
-    }
-    const mergedInstructions = mergeHookInstructions(
-      customInstructions,
-      hookResult.newCustomInstructions,
-    )
+    const cacheSafeParams = await getCacheSharingParams(context, messages)
 
     context.setStreamMode?.('requesting')
     context.setResponseLength?.(() => 0)
@@ -181,7 +190,11 @@ async function compactViaReactive(
     const outcome = await reactive.reactiveCompactOnPromptTooLong(
       messages,
       cacheSafeParams,
-      { customInstructions: mergedInstructions, trigger: 'manual' },
+      {
+        customInstructions,
+        trigger: 'manual',
+        preCompactHookResult: hookResult,
+      },
     )
 
     if (!outcome.ok) {
@@ -208,10 +221,9 @@ async function compactViaReactive(
     suppressCompactWarning()
     getUserContext.cache.clear?.()
 
-    // reactiveCompactOnPromptTooLong runs PostCompact hooks but not PreCompact
-    // — both callers (here and tryReactiveCompact) run PreCompact outside so
-    // they can merge its userDisplayMessage with PostCompact's here. This
-    // caller additionally runs it concurrently with getCacheSharingParams.
+    // reactiveCompactOnPromptTooLong runs PostCompact hooks but not PreCompact.
+    // The caller has already run PreCompact once, so merge its display with
+    // PostCompact's display here without repeating either hook.
     const combinedMessage =
       [hookResult.userDisplayMessage, outcome.result.userDisplayMessage]
         .filter(Boolean)

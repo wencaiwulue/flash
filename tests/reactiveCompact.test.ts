@@ -77,13 +77,17 @@ describe('reactiveCompactOnPromptTooLong', () => {
     const outcome = await reactiveCompactOnPromptTooLong(input, cacheParams(), {
       customInstructions: 'custom',
       trigger: 'auto',
+      preCompactHookResult: {
+        newCustomInstructions: 'from hook',
+        userDisplayMessage: 'pre',
+      },
     })
     expect(outcome.ok).toBe(true)
     const args = compact.mock.calls[0] as unknown as unknown[]
     expect(JSON.stringify(args[0])).toContain('[image]')
-    expect(args[4]).toBe('custom')
+    expect(args[4]).toBe('custom\n\nfrom hook')
     expect(args[5]).toBe(true)
-    expect(args[7]).toBe(true)
+    expect(args[7]).toEqual({})
   })
 
   test('returns media_unstrippable when no media can be removed', async () => {
@@ -93,7 +97,7 @@ describe('reactiveCompactOnPromptTooLong', () => {
     const outcome = await reactiveCompactOnPromptTooLong(
       [createUserMessage({ content: 'text' }), media],
       cacheParams(),
-      { customInstructions: undefined, trigger: 'auto' },
+      { customInstructions: undefined, trigger: 'auto', preCompactHookResult: {} },
     )
     expect(outcome).toEqual({ ok: false, reason: 'media_unstrippable' })
   })
@@ -103,7 +107,7 @@ describe('reactiveCompactOnPromptTooLong', () => {
       await reactiveCompactOnPromptTooLong(
         [createUserMessage({ content: 'only' })],
         cacheParams(),
-        { customInstructions: undefined, trigger: 'auto' },
+        { customInstructions: undefined, trigger: 'auto', preCompactHookResult: {} },
       ),
     ).toEqual({ ok: false, reason: 'too_few_groups' })
 
@@ -113,6 +117,7 @@ describe('reactiveCompactOnPromptTooLong', () => {
       await reactiveCompactOnPromptTooLong(conversation(), aborted, {
         customInstructions: undefined,
         trigger: 'auto',
+        preCompactHookResult: {},
       }),
     ).toEqual({ ok: false, reason: 'aborted' })
 
@@ -125,6 +130,7 @@ describe('reactiveCompactOnPromptTooLong', () => {
       await reactiveCompactOnPromptTooLong(conversation(), cacheParams(), {
         customInstructions: undefined,
         trigger: 'auto',
+        preCompactHookResult: {},
       }),
     ).toEqual({ ok: false, reason: 'exhausted' })
   })
@@ -152,6 +158,7 @@ describe('tryReactiveCompact', () => {
     })
     expect(result?.userDisplayMessage).toBe('pre\npost')
     expect(compact.mock.calls[0]?.[4]).toBe('from hook')
+    expect(compact.mock.calls[0]?.[7]).toEqual({})
     expect(onSuccess).toHaveBeenCalledWith('sdk')
 
     expect(

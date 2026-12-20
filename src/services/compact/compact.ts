@@ -54,6 +54,7 @@ import {
 import {
   executePostCompactHooks,
   executePreCompactHooks,
+  type PreCompactHookResult,
   PreCompactBlockedError,
 } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
@@ -393,7 +394,7 @@ export async function compactConversation(
   customInstructions?: string,
   isAutoCompact: boolean = false,
   recompactionInfo?: RecompactionInfo,
-  skipPreCompactHooks = false,
+  preCompactHookResult?: PreCompactHookResult,
 ): Promise<CompactionResult> {
   try {
     if (messages.length === 0) {
@@ -410,22 +411,16 @@ export async function compactConversation(
       hookType: 'pre_compact',
     })
 
-    // Reactive callers run PreCompact separately to merge instructions before
-    // entering this shared implementation.
+    // Callers that already ran PreCompact pass the result through so hook
+    // instructions and display text are reused without executing hooks twice.
     context.setSDKStatus?.('compacting')
-    const hookResult = skipPreCompactHooks
-      ? {
-          newCustomInstructions: undefined,
-          userDisplayMessage: undefined,
-          blockedBy: undefined,
-        }
-      : await executePreCompactHooks(
-          {
-            trigger: isAutoCompact ? 'auto' : 'manual',
-            customInstructions: customInstructions ?? null,
-          },
-          context.abortController.signal,
-        )
+    const hookResult = preCompactHookResult ?? await executePreCompactHooks(
+      {
+        trigger: isAutoCompact ? 'auto' : 'manual',
+        customInstructions: customInstructions ?? null,
+      },
+      context.abortController.signal,
+    )
     if (hookResult.blockedBy) {
       throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
     }
