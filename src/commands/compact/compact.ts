@@ -56,6 +56,8 @@ export const call: LocalCommandCall = async (args, context) => {
 
   const customInstructions = args.trim()
 
+  let preCompactCompleted = false
+  let downstreamOwnsProgress = false
   try {
     // Every manual compact path shares one PreCompact execution. In particular,
     // a block must win before session-memory can run SessionStart(compact).
@@ -63,6 +65,7 @@ export const call: LocalCommandCall = async (args, context) => {
       context,
       { trigger: 'manual', customInstructions: customInstructions || null },
     )
+    preCompactCompleted = true
     const mergedInstructions = mergeHookInstructions(
       customInstructions,
       hookResult.newCustomInstructions,
@@ -76,6 +79,7 @@ export const call: LocalCommandCall = async (args, context) => {
         context.agentId,
       )
       if (sessionMemoryResult) {
+        downstreamOwnsProgress = true
         endCompactProgress(context)
         getUserContext.cache.clear?.()
         runPostCompactCleanup()
@@ -106,6 +110,7 @@ export const call: LocalCommandCall = async (args, context) => {
     // Reactive-only mode: route /compact through the reactive path.
     // Checked after session-memory (that path is cheap and orthogonal).
     if (reactiveCompact?.isReactiveOnlyMode()) {
+      downstreamOwnsProgress = true
       return await compactViaReactive(
         messages,
         context,
@@ -119,11 +124,13 @@ export const call: LocalCommandCall = async (args, context) => {
     // Run microcompact first to reduce tokens before summarization
     const microcompactResult = await microcompactMessages(messages, context)
     const messagesForCompact = microcompactResult.messages
+    const cacheSafeParams = await getCacheSharingParams(context, messagesForCompact)
 
+    downstreamOwnsProgress = true
     const result = await compactConversation(
       messagesForCompact,
       context,
-      await getCacheSharingParams(context, messagesForCompact),
+      cacheSafeParams,
       false,
       customInstructions,
       false,
@@ -159,6 +166,10 @@ export const call: LocalCommandCall = async (args, context) => {
       logError(error)
       throw new Error(`Error during compaction: ${error}`)
     }
+  } finally {
+    if (preCompactCompleted && !downstreamOwnsProgress) {
+      endCompactProgress(context)
+    }
   }
 }
 
@@ -173,15 +184,16 @@ async function compactViaReactive(
   compactionResult: CompactionResult
   displayText: string
 }> {
-  context.setSDKStatus?.('compacting')
-
+  let downstreamOwnsProgress = false
   try {
+    context.setSDKStatus?.('compacting')
     const cacheSafeParams = await getCacheSharingParams(context, messages)
 
     context.setStreamMode?.('requesting')
     context.setResponseLength?.(() => 0)
     context.onCompactProgress?.({ type: 'compact_start' })
 
+    downstreamOwnsProgress = true
     const outcome = await reactive.reactiveCompactOnPromptTooLong(
       messages,
       cacheSafeParams,
@@ -235,7 +247,9 @@ async function compactViaReactive(
   } finally {
     context.setStreamMode?.('requesting')
     context.setResponseLength?.(() => 0)
-    context.onCompactProgress?.({ type: 'compact_end' })
+    if (!downstreamOwnsProgress) {
+      context.onCompactProgress?.({ type: 'compact_end' })
+    }
     context.setSDKStatus?.(null)
   }
 }

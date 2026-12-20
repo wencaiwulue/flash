@@ -181,6 +181,142 @@ describe('tryReactiveCompact', () => {
     ])
   })
 
+  test('abort after successful PreCompact closes progress without compacting', async () => {
+    const compact = mock(async () => compactResult())
+    const cache = cacheParams()
+    const progress: CompactProgressEvent[] = []
+    cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+    initReactiveCompact({
+      compact: compact as never,
+      preCompact: async () => {
+        cache.toolUseContext.abortController.abort()
+        return {}
+      },
+    })
+    const result = await tryReactiveCompact({
+      hasAttempted: false,
+      querySource: 'sdk',
+      aborted: false,
+      messages: conversation(),
+      cacheSafeParams: cache,
+    })
+    expect(result).toBeNull()
+    expect(compact).not.toHaveBeenCalled()
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
+  })
+
+  test('too_few_groups after successful PreCompact closes progress without compacting', async () => {
+    const compact = mock(async () => compactResult())
+    initReactiveCompact({ compact: compact as never, preCompact: async () => ({}) })
+    const cache = cacheParams()
+    const progress: CompactProgressEvent[] = []
+    cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+    const result = await tryReactiveCompact({
+      hasAttempted: false,
+      querySource: 'sdk',
+      aborted: false,
+      messages: [createUserMessage({ content: 'only' })],
+      cacheSafeParams: cache,
+    })
+    expect(result).toBeNull()
+    expect(compact).not.toHaveBeenCalled()
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
+  })
+
+  test('media_unstrippable after successful PreCompact closes progress without compacting', async () => {
+    const compact = mock(async () => compactResult())
+    initReactiveCompact({ compact: compact as never, preCompact: async () => ({}) })
+    const cache = cacheParams()
+    const progress: CompactProgressEvent[] = []
+    cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+    const media = createAssistantMessage({ content: 'image too large' })
+    media.isApiErrorMessage = true
+    media.errorDetails = 'image exceeds 5 MB maximum'
+    const result = await tryReactiveCompact({
+      hasAttempted: false,
+      querySource: 'sdk',
+      aborted: false,
+      messages: [createUserMessage({ content: 'first' }), media],
+      cacheSafeParams: cache,
+    })
+    expect(result).toBeNull()
+    expect(compact).not.toHaveBeenCalled()
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
+  })
+
+  test('a stripImages failure after successful PreCompact closes progress once', async () => {
+    const compactModule = await import('../src/services/compact/compact.ts')
+    const originalStripImagesFromMessages = compactModule.stripImagesFromMessages
+    mock.module('../src/services/compact/compact.ts', () => ({
+      ...compactModule,
+      stripImagesFromMessages: () => { throw new Error('STRIP_FAILURE') },
+    }))
+    try {
+      const reactive = await import('../src/services/compact/reactiveCompact.ts?strip-failure')
+      const compact = mock(async () => compactResult())
+      reactive.initReactiveCompact({
+        compact: compact as never,
+        preCompact: async () => ({}),
+      })
+      const cache = cacheParams()
+      const progress: CompactProgressEvent[] = []
+      cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+      await expect(reactive.tryReactiveCompact({
+        hasAttempted: false,
+        querySource: 'sdk',
+        aborted: false,
+        messages: conversation(),
+        cacheSafeParams: cache,
+      })).rejects.toThrow('STRIP_FAILURE')
+      expect(compact).not.toHaveBeenCalled()
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      mock.module('../src/services/compact/compact.ts', () => ({
+        ...compactModule,
+        stripImagesFromMessages: originalStripImagesFromMessages,
+      }))
+    }
+  })
+
+  test('shared compactor failure owns the only compact_end', async () => {
+    const cache = cacheParams()
+    const progress: CompactProgressEvent[] = []
+    cache.toolUseContext.onCompactProgress = event => { progress.push(event) }
+    initReactiveCompact({
+      preCompact: async () => ({}),
+      compact: async () => {
+        cache.toolUseContext.onCompactProgress?.({ type: 'compact_start' })
+        cache.toolUseContext.onCompactProgress?.({ type: 'compact_end' })
+        throw new Error('SHARED_FAILURE')
+      },
+    })
+    const result = await tryReactiveCompact({
+      hasAttempted: false,
+      querySource: 'sdk',
+      aborted: false,
+      messages: conversation(),
+      cacheSafeParams: cache,
+    })
+    expect(result).toBeNull()
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_start' },
+      { type: 'compact_end' },
+    ])
+  })
+
   test('merges hook messages and performs success cleanup once', async () => {
     const compact = mock(async () => compactResult())
     const preCompact = mock(async () => ({

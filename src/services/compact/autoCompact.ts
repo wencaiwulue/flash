@@ -286,11 +286,14 @@ export async function autoCompactIfNeeded(
     querySource,
   }
 
+  let preCompactCompleted = false
+  let downstreamOwnsProgress = false
   try {
     const hookResult = await executePreCompactHooksWithProgress(
       toolUseContext,
       { trigger: 'auto', customInstructions: null },
     )
+    preCompactCompleted = true
 
     // Session memory cannot consume custom instructions supplied by PreCompact.
     const sessionMemoryResult = hookResult.newCustomInstructions
@@ -301,6 +304,7 @@ export async function autoCompactIfNeeded(
           recompactionInfo.autoCompactThreshold,
         )
     if (sessionMemoryResult) {
+      downstreamOwnsProgress = true
       endCompactProgress(toolUseContext)
       // Reset lastSummarizedMessageId since session memory compaction prunes messages
       // and the old message UUID will no longer exist after the REPL replaces messages
@@ -324,6 +328,7 @@ export async function autoCompactIfNeeded(
       }
     }
 
+    downstreamOwnsProgress = true
     const compactionResult = await compactConversation(
       messages,
       toolUseContext,
@@ -366,5 +371,9 @@ export async function autoCompactIfNeeded(
       )
     }
     return { wasCompacted: false, consecutiveFailures: nextFailures }
+  } finally {
+    if (preCompactCompleted && !downstreamOwnsProgress) {
+      endCompactProgress(toolUseContext)
+    }
   }
 }

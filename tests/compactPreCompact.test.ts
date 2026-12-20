@@ -41,7 +41,7 @@ function manualContext(messages: Message[]) {
     getAppState: () => appState,
     setAppState: (updater: (previous: typeof appState) => typeof appState) => Object.assign(appState, updater(appState)),
     messages,
-    options: { mainLoopModel: 'claude-sonnet-4-5', tools: [], mcpClients: [] },
+    options: { mainLoopModel: 'claude-sonnet-4-5', tools: [], mcpClients: [], agentDefinitions: { activeAgents: [] } },
   } as unknown as ToolUseContext & { messages: Message[] }
 }
 
@@ -138,6 +138,99 @@ describe('manual compact PreCompact orchestration', () => {
     }
   })
 
+  test('session-memory failure after PreCompact closes progress once', async () => {
+    const sessionMemory = await import('../src/services/compact/sessionMemoryCompact.ts')
+    const originalTrySessionMemoryCompaction = sessionMemory.trySessionMemoryCompaction
+    mock.module('../src/services/compact/sessionMemoryCompact.ts', () => ({
+      ...sessionMemory,
+      trySessionMemoryCompaction: async () => { throw new Error('MANUAL_SESSION_MEMORY_FAILURE') },
+    }))
+    try {
+      const { call } = await import('../src/commands/compact/compact.ts?session-memory-failure')
+      const context = manualContext([createUserMessage({ content: 'session memory failure' })])
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
+      await expect(call('', context)).rejects.toThrow('MANUAL_SESSION_MEMORY_FAILURE')
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      mock.module('../src/services/compact/sessionMemoryCompact.ts', () => ({
+        ...sessionMemory,
+        trySessionMemoryCompaction: originalTrySessionMemoryCompaction,
+      }))
+    }
+  })
+
+  test('microcompact failure after PreCompact closes progress once', async () => {
+    const microcompact = await import('../src/services/compact/microCompact.ts')
+    const originalMicrocompactMessages = microcompact.microcompactMessages
+    mock.module('../src/services/compact/microCompact.ts', () => ({
+      ...microcompact,
+      microcompactMessages: async () => { throw new Error('MICROCOMPACT_FAILURE') },
+    }))
+    try {
+      const { call } = await import('../src/commands/compact/compact.ts?microcompact-failure')
+      const context = manualContext([createUserMessage({ content: 'microcompact failure' })])
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
+      await expect(call('USER', context)).rejects.toThrow('MICROCOMPACT_FAILURE')
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      mock.module('../src/services/compact/microCompact.ts', () => ({
+        ...microcompact,
+        microcompactMessages: originalMicrocompactMessages,
+      }))
+    }
+  })
+
+  test('cache-param failure after PreCompact closes progress once', async () => {
+    const { call } = await import('../src/commands/compact/compact.ts?cache-param-failure')
+    const context = manualContext([createUserMessage({ content: 'cache param failure' })])
+    context.getAppState = () => { throw new Error('CACHE_PARAM_FAILURE') }
+    const progress: CompactProgressEvent[] = []
+    context.onCompactProgress = event => { progress.push(event) }
+    await expect(call('USER', context)).rejects.toThrow('CACHE_PARAM_FAILURE')
+    expect(progress).toEqual([
+      { type: 'hooks_start', hookType: 'pre_compact' },
+      { type: 'compact_end' },
+    ])
+  })
+
+  test('traditional shared failure owns the only compact_end', async () => {
+    const compact = await import('../src/services/compact/compact.ts')
+    const originalCompactConversation = compact.compactConversation
+    const context = manualContext([createUserMessage({ content: 'shared failure' })])
+    const progress: CompactProgressEvent[] = []
+    context.onCompactProgress = event => { progress.push(event) }
+    mock.module('../src/services/compact/compact.ts', () => ({
+      ...compact,
+      compactConversation: async () => {
+        context.onCompactProgress?.({ type: 'compact_start' })
+        context.onCompactProgress?.({ type: 'compact_end' })
+        throw new Error('MANUAL_SHARED_FAILURE')
+      },
+    }))
+    try {
+      const { call } = await import('../src/commands/compact/compact.ts?shared-failure')
+      await expect(call('USER', context)).rejects.toThrow('MANUAL_SHARED_FAILURE')
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_start' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      mock.module('../src/services/compact/compact.ts', () => ({
+        ...compact,
+        compactConversation: originalCompactConversation,
+      }))
+    }
+  })
+
   test('instructions bypass session-memory and traditional receives one precomputed result', async () => {
     let preCalls = 0
     let sessionMemoryCalls = 0
@@ -192,7 +285,10 @@ describe('manual compact PreCompact orchestration', () => {
     mock.module('../src/services/compact/reactiveCompact.ts', () => ({
       ...reactive,
       isReactiveOnlyMode: () => true,
-      reactiveCompactOnPromptTooLong: async () => ({ ok: true, result: compactResult() }),
+      reactiveCompactOnPromptTooLong: async (_messages: Message[], cacheSafeParams: CacheSafeParams) => {
+        cacheSafeParams.toolUseContext.onCompactProgress?.({ type: 'compact_end' })
+        return { ok: true, result: compactResult() }
+      },
     }))
     try {
       const { call } = await import('../src/commands/compact/compact.ts?reactive-precompact-progress')
@@ -303,6 +399,86 @@ describe('shared and proactive compact PreCompact reuse', () => {
       if (previousCollapse === undefined) delete process.env.CLAUDE_CONTEXT_COLLAPSE
       else process.env.CLAUDE_CONTEXT_COLLAPSE = previousCollapse
       mock.module('../src/services/compact/sessionMemoryCompact.ts', () => sessionMemory)
+    }
+  })
+
+  test('proactive session-memory failure after PreCompact closes progress once', async () => {
+    const sessionMemory = await import('../src/services/compact/sessionMemoryCompact.ts')
+    const originalTrySessionMemoryCompaction = sessionMemory.trySessionMemoryCompaction
+    mock.module('../src/services/compact/sessionMemoryCompact.ts', () => ({
+      ...sessionMemory,
+      trySessionMemoryCompaction: async () => { throw new Error('PROACTIVE_SESSION_MEMORY_FAILURE') },
+    }))
+    const previousPercent = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+    const previousCollapse = process.env.CLAUDE_CONTEXT_COLLAPSE
+    process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '0.000001'
+    process.env.CLAUDE_CONTEXT_COLLAPSE = '0'
+    try {
+      const { autoCompactIfNeeded } = await import('../src/services/compact/autoCompact.ts?session-memory-failure')
+      const messages = [createUserMessage({ content: 'proactive session memory failure' })]
+      const context = manualContext(messages)
+      const progress: CompactProgressEvent[] = []
+      context.onCompactProgress = event => { progress.push(event) }
+      const cache = { toolUseContext: context, forkContextMessages: messages } as unknown as CacheSafeParams
+      const result = await autoCompactIfNeeded(messages, context, cache)
+      expect(result).toEqual({ wasCompacted: false, consecutiveFailures: 1 })
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      if (previousPercent === undefined) delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+      else process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = previousPercent
+      if (previousCollapse === undefined) delete process.env.CLAUDE_CONTEXT_COLLAPSE
+      else process.env.CLAUDE_CONTEXT_COLLAPSE = previousCollapse
+      mock.module('../src/services/compact/sessionMemoryCompact.ts', () => ({
+        ...sessionMemory,
+        trySessionMemoryCompaction: originalTrySessionMemoryCompaction,
+      }))
+    }
+  })
+
+  test('proactive shared failure owns the only compact_end', async () => {
+    registerHookCallbacks({ PreCompact: [{ hooks: [{ type: 'callback', callback: async () => ({
+      systemMessage: 'BYPASS_SESSION_MEMORY',
+    }) }] }] })
+    const compact = await import('../src/services/compact/compact.ts')
+    const originalCompactConversation = compact.compactConversation
+    const messages = [createUserMessage({ content: 'proactive shared failure' })]
+    const context = manualContext(messages)
+    const progress: CompactProgressEvent[] = []
+    context.onCompactProgress = event => { progress.push(event) }
+    mock.module('../src/services/compact/compact.ts', () => ({
+      ...compact,
+      compactConversation: async () => {
+        context.onCompactProgress?.({ type: 'compact_start' })
+        context.onCompactProgress?.({ type: 'compact_end' })
+        throw new Error('PROACTIVE_SHARED_FAILURE')
+      },
+    }))
+    const previousPercent = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+    const previousCollapse = process.env.CLAUDE_CONTEXT_COLLAPSE
+    process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '0.000001'
+    process.env.CLAUDE_CONTEXT_COLLAPSE = '0'
+    try {
+      const { autoCompactIfNeeded } = await import('../src/services/compact/autoCompact.ts?shared-failure')
+      const cache = { toolUseContext: context, forkContextMessages: messages } as unknown as CacheSafeParams
+      const result = await autoCompactIfNeeded(messages, context, cache)
+      expect(result).toEqual({ wasCompacted: false, consecutiveFailures: 1 })
+      expect(progress).toEqual([
+        { type: 'hooks_start', hookType: 'pre_compact' },
+        { type: 'compact_start' },
+        { type: 'compact_end' },
+      ])
+    } finally {
+      if (previousPercent === undefined) delete process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+      else process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = previousPercent
+      if (previousCollapse === undefined) delete process.env.CLAUDE_CONTEXT_COLLAPSE
+      else process.env.CLAUDE_CONTEXT_COLLAPSE = previousCollapse
+      mock.module('../src/services/compact/compact.ts', () => ({
+        ...compact,
+        compactConversation: originalCompactConversation,
+      }))
     }
   })
 
