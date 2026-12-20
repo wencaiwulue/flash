@@ -58,6 +58,16 @@ async function transcript(h: Sandbox): Promise<string> {
   }
   return result
 }
+async function waitForTranscriptContent(h: Sandbox, expected: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let content = ''
+  while (Date.now() < deadline) {
+    content = await transcript(h)
+    if (content.includes(expected)) return
+    await Bun.sleep(20)
+  }
+  expect(content).toContain(expected)
+}
 async function waitForFile(path: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!await Bun.file(path).exists() && Date.now() < deadline) await Bun.sleep(10)
@@ -524,11 +534,9 @@ describe('WP2-B real dist acceptance', () => {
     const h = sandbox!
     const m = mock!
     const trace = join(h.project, 'compact-trace')
-    const seedIdle = join(h.project, 'compact-seed-idle')
     await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({
       preferredNotifChannel: 'notifications_disabled',
       hooks: {
-      Notification: [{ hooks: [{ type: 'command', command: `printf idle >> '${seedIdle}'` }] }],
       PreCompact: [{ hooks: [
         { type: 'command', command: `printf PRE_INSTRUCTIONS` },
         traceCommand('PreCompact', trace),
@@ -545,10 +553,8 @@ describe('WP2-B real dist acceptance', () => {
     try {
       await pty.waitFor('/effort', 30_000)
       pty.write('seed conversation\r')
-      await waitForFile(seedIdle, 30_000)
-      const seedRedrawOffset = pty.rawOutput().length
-      pty.write('\x0c')
-      await waitForOutputSince(pty, seedRedrawOffset, 'SEED_RESPONSE', 30_000)
+      await waitForTranscriptContent(h, 'SEED_RESPONSE', 30_000)
+      await waitForTranscriptContent(h, 'SEED_RESPONSE', 30_000)
       pty.write('/compact\r')
       await pty.waitFor('Compacted', 30_000)
       const events = (await readFile(trace, 'utf8')).trim().split('\n')
@@ -564,11 +570,9 @@ describe('WP2-B real dist acceptance', () => {
     await setup({})
     const h = sandbox!
     const trace = join(h.project, 'blocked-compact-trace')
-    const seedIdle = join(h.project, 'blocked-compact-seed-idle')
     await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({
       preferredNotifChannel: 'notifications_disabled',
       hooks: {
-      Notification: [{ hooks: [{ type: 'command', command: `printf idle >> '${seedIdle}'` }] }],
       PreCompact: [{ hooks: [{
         type: 'command', command: `printf 'MANUAL_BLOCKED' >&2; exit 2`,
       }] }],
@@ -581,10 +585,8 @@ describe('WP2-B real dist acceptance', () => {
     try {
       await pty.waitFor('/effort', 30_000)
       pty.write('seed conversation\r')
-      await waitForFile(seedIdle, 30_000)
-      const seedRedrawOffset = pty.rawOutput().length
-      pty.write('\x0c')
-      await waitForOutputSince(pty, seedRedrawOffset, 'SEED_RESPONSE', 30_000)
+      await waitForTranscriptContent(h, 'SEED_RESPONSE', 30_000)
+      await waitForTranscriptContent(h, 'SEED_RESPONSE', 30_000)
       pty.write('/compact\r')
       await pty.waitFor('MANUAL_BLOCKED', 30_000)
       expect(stripAnsi(pty.output()).replace(/\s/g, '')).toContain('CompactionblockedbyPreCompacthook')
