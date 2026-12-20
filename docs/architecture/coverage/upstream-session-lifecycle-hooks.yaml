@@ -1,7 +1,7 @@
 schema_version: 1
 spec_id: upstream-session-lifecycle-hooks
 spec: ../../superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
-status: draft
+status: approved
 groups:
   - id: wp2-session-display-adapters
     kind: source

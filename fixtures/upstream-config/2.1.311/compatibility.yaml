@@ -9888,36 +9888,46 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:Notification
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-20
+      baseline: 2.1.311
+    spec: upstream-session-lifecycle-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/hooks/terminalSequence.ts
+      - src/services/notifier.ts
+      - src/services/mcp/elicitationHandler.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2CompactNotificationHooks.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "Notification 在 HOOK_EVENTS 与 coreSchemas 登记；notifier、print 和本地 elicitation 真实入口调用 executeNotificationHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 message、title、notification_type 与 owner-local base payload；普通 decision/context 输出被丢弃，terminalSequence 经独立 allowlist 校验"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "通知不可 block 或修改；无 hook 输出时保留原 channel，notifications_disabled 只禁用通知 channel、不禁用 hook"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "notifier 与本地权限/elicitation trigger 复用统一 executor，callback/command/HTTP/generator 共享当前 owner 注入的 terminal writer"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "notification_type matcher 与来源启用规则先过滤；systemMessage/continue/additionalContext 不注入模型，非法序列有界脱敏诊断"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证 notifications_disabled 下仍执行 hook、合法 OSC/BEL 到达 writer、writer 失败不改变通知或 query 结果"
+    notes: "独立终审 0 findings，用户批准；真实 provider、真实账号、桌面通知和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PermissionDenied
     status: aligned
@@ -10004,36 +10014,44 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:PostCompact
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-20
+      baseline: 2.1.311
+    spec: upstream-session-lifecycle-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/compact/compact.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2CompactNotificationHooks.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PostCompact 在 HOOK_EVENTS 与 coreSchemas 登记；compact 在 summary 与 SessionStart:compact 后调用 executePostCompactHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 trigger 与原始 compact_summary；输出仅形成 display 文本，无 decision control 或 summary replacement"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无 hook 输出时保留原 summary；PreCompact 阻断时不生成 summary，也不执行 PostCompact"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "manual、auto 与 partial compact 的真实成功路径复用统一 hook executor；callback/command/HTTP 等来源由 owner context 提供"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "执行顺序固定为 PreCompact→summary→SessionStart:compact→PostCompact；普通 hook 失败沿用 compact 错误边界"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测和真实 dist compact 验证原始 summary 输入、stdout 仅显示且不改写 compact_summary，完整顺序与阻断负例均覆盖"
+    notes: "独立终审 0 findings，用户批准；真实 provider、真实账号和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PostModelSwitch
     status: ignored-by-design
@@ -10200,36 +10218,45 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:PreCompact
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-20
+      baseline: 2.1.311
+    spec: upstream-session-lifecycle-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/compact/compact.ts
+      - src/services/compact/reactiveCompact.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2CompactNotificationHooks.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "PreCompact 在 HOOK_EVENTS 与 coreSchemas 登记；manual/proactive compact 与 reactiveCompact 均在 summary 前调用 executePreCompactHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 trigger 与 custom_instructions；exit 2 或 decision:block 返回 blockedBy，成功 stdout 聚合为 instructions，单 hook 上限 10000 字符"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无阻断时继续原 compact；无 stdout 时不添加 instructions，阻断 stdout 只显示原因、绝不合并为 instructions"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "manual、proactive、reactive 与 partial compact 的真实入口复用统一 executor，支持已注册 callback/command/HTTP 等 hook 来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "manual block 停止并显示原因，proactive auto 跳过并保留未压缩上下文，reactive auto 保留原 context-limit 错误；block 先于 summary/PostCompact"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY/compact 验证 decision block、exit 2、成功 instructions 顺序和截断；阻断路径无 summary 请求或 PostCompact"
+    notes: "独立终审 0 findings，用户批准；真实 provider、真实账号和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PreModelSwitch
     status: ignored-by-design
@@ -10314,100 +10341,134 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:SessionEnd
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-20
+      baseline: 2.1.311
+    spec: upstream-session-lifecycle-hooks
+    implementation:
+      - src/utils/sessionStart.ts
+      - src/utils/hooks.ts
+      - src/utils/sdkQuery.ts
+      - src/utils/gracefulShutdown.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2SessionEndHooks.test.ts
+      - tests/integration/sdk/wp2-session-lifecycle.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "SessionEnd 在 HOOK_EVENTS 与 coreSchemas 登记；sessionStart once lease 连接 SDK、gracefulShutdown 与 resume/clear/logout/exit 清理路径"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入 reason 仅 clear/resume/logout/prompt_input_exit/other 与 owner-local base payload；普通 decision JSON 丢弃，合法 terminalSequence 保留"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SessionStart 完成后才 armed；默认每 hook/总预算 1.5s，显式非插件 timeout 与环境覆盖遵守总预算上限"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "normal result、return、close、abort 与 host graceful shutdown 共用当前 owner 的 runSessionEndHooksOnce，未 armed 的初始化失败不触发"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "所有终态和 cleanup retry 共享同一 Promise；turn abort signal 不取消独立 cleanup，单 hook 失败不覆盖首个业务/初始化错误"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist SDK/print 验证 once、A/B owner 隔离、interrupt 不触发、init-only 清理顺序、result 后 marker 与不合作 callback 有界结束"
+    notes: "独立终审 0 findings，用户批准；真实 provider、真实账号和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:SessionStart
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-20
+      baseline: 2.1.311
+    spec: upstream-session-lifecycle-hooks
+    implementation:
+      - src/utils/sessionStart.ts
+      - src/utils/hooks.ts
+      - src/utils/sdkQuery.ts
+      - src/cli/print.ts
+      - src/screens/REPL.tsx
+      - src/screens/ResumeConversation.tsx
+      - src/utils/conversationRecovery.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2SessionStartHooks.test.ts
+      - tests/integration/sdk/wp2-session-lifecycle.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "SessionStart 在 HOOK_EVENTS 与 coreSchemas 登记；sessionStart 聚合器接入 SDK、print、REPL、resume/fork chooser 与 compact 真实消费者"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含五种 source、可选 model/session_title 与 resume/fork 四项 transcript cache；输出支持 additionalContext、initialUserMessage、title、watchPaths、reloadSkills"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "initialUserMessage 是独立首 turn，显式 prompt 紧随其后；迟到 initial 不回插已开始 prompt，无最后响应或未知模型时不伪造 cache 字段"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "startup/resume/fork/clear/compact 均由真实入口提供；chooser 按 forkSession/entrypoint 区分 source，cache 仅从恢复 transcript/model/TTL 推导"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "initial 一次消费，canonical sessionTitle 优先于 alias，watch/reload/commands 在 tools 构建或首次提交前就位；所有待交付值与 shared reload Promise 均 owner scoped"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测、真实 dist SDK/CLI 与 PTY 验证 initial-only/两 turn、五种 source、title/cache、动态 watcher、并发 reload single-flight、失败重试及 A/B 隔离"
+    notes: "独立终审 0 findings，用户批准；真实 provider、真实账号和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:Setup
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-20
+      baseline: 2.1.311
+    spec: upstream-session-lifecycle-hooks
+    implementation:
+      - src/utils/sessionStart.ts
+      - src/utils/hooks.ts
+      - src/cli/print.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2CompactNotificationHooks.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "Setup 在 HOOK_EVENTS 与 coreSchemas 登记；print 的 init-only/init/maintenance 启动路径在 SessionStart 前调用 runSetupHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入 trigger 仅 init/maintenance；按 2.1.311 二进制保留 additionalContext 聚合，stdout/stderr/exit 可由 stream-json hook_response 观察"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "普通 print 不触发 Setup；不可 block，未配置或无输出时继续原初始化流程，init-only 成功不伪造 conversation result"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "--init-only、print --init 与 --maintenance 真实 flag 分别提供 init/maintenance trigger，统一 executor 支持已注册 hook 来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "顺序为 Setup→SessionStart→initial/prompt 或 SessionEnd；additionalContext 进入真实后续请求，普通输出不覆盖主结果"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist print/init-only 验证 trigger 负例、hook_response、Setup/SessionStart/SessionEnd marker 顺序及 additionalContext 请求证据"
+    notes: "独立终审 0 findings，用户批准；真实 provider、真实账号和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:Stop
     status: aligned

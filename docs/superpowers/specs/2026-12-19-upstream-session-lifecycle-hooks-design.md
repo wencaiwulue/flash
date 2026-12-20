@@ -3,7 +3,7 @@ id: upstream-session-lifecycle-hooks
 batch: 2
 title: WP2-B：Session 生命周期、Compact、Notification 与 Display Hooks
 date: 2026-12-19
-status: draft
+status: approved
 ---
 
 # WP2-B：Session 生命周期、Compact、Notification 与 Display Hooks
@@ -249,3 +249,16 @@ Coverage：[`upstream-session-lifecycle-hooks.yaml`](../../architecture/coverage
 | P1 | WP2-D watcher/agent/team/task/MCP/worktree 跨多个子系统 | 另写 WP2-D spec，按垂直切片独立验收 | 高 | 离线 fixture 与真实消费者 | L | 已证实范围 |
 | P2 | 当前在线文档在 Setup additionalContext、verbose display 上与 2.1.311 不同 | 保留本 spec 的基线冲突表；升级基线时重新取证，不静默沿用 | 中 | 新基线文档+二进制+probe 三层对照 | M | 已实测冲突 |
 | P2 | 真实桌面通知、provider、账号与 live-required 尚未执行 | 获授权后单独记录 head、环境、run URL 和真实标记 | 高 | 隔离 live 环境 | M | 已证实未执行 |
+
+## 10. 终态验收（2026-12-20）
+
+| 验收项 | 终态记录 |
+|---|---|
+| 用户批准 | 用户已明确批准 WP2-B 最终 spec，并授权精确 6 条矩阵转 aligned、登记 approved 及后续真实 CI；不合并 main |
+| 最终整改 HEAD | `de88338ee0c54fb64edeec3393e2a491e15df8f0`（`Fix WP2-B resume fork and reload races`，本次终态记录前的代码 HEAD） |
+| 独立终审 | `final-rereview2.md`：Spec PASS / Code APPROVED / Ready YES，Critical / Important / Minor = 0 / 0 / 0，Finding 总数 0 |
+| 全量测试 | 最终 `bun run test` 退出码 0：171 files / 1588 pass / 0 fail / 1 skip，无 `Failed test files`；首次 `openBackends` 环境/flake 观察经单文件与完整重跑恢复，未改写为首次通过 |
+| focused 测试 | 90 pass / 0 fail：config/REPL/SDK integration 49 pass，Display/SessionStart/SessionEnd unit 41 pass |
+| 真实运行证据 | 本地 mock、隔离 HOME/project 下的真实 dist SDK/CLI 与 PTY 已执行；覆盖 resume/fork chooser、REPL `/branch`、立即动态 skill 提交、compact、Notification writer 与 display 边界 |
+| 矩阵终态 | 只转换 `SessionStart`、`SessionEnd`、`Setup`、`PreCompact`、`PostCompact`、`Notification`；117 aligned / 596 ignored / 8 blocked / 10 excluded，原始 620 IDs 与 MessageDisplay 不变 |
+| 未执行边界 | 真实 provider、真实账号、桌面通知和 live-required 验证均未执行；本验收不将 mock/offline/PTY 证据写成 live 通过 |
