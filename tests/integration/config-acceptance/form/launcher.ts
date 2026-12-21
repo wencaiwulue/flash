@@ -15,6 +15,7 @@ export interface Launcher {
     sandbox: Sandbox,
     mockUrl: string,
     onStdout?: (chunk: string) => void | Promise<void>,
+    input?: string,
   ): Promise<PrintResult>
   spawnRepl(opts: { sandbox: Sandbox; mockUrl: string; cols?: number; rows?: number; extraArgs?: string[] }): Promise<PtySession>
   managedEnv(sandbox: Sandbox): Record<string, string> | null
@@ -33,7 +34,7 @@ async function sourceCliPath(): Promise<string> {
 function baseChildEnv(sandbox: Sandbox, mockUrl: string, form: Form): Record<string, string> {
   const env: Record<string, string> = {
     ...sandbox.env,
-    ANTHROPIC_API_KEY: MOCK_API_KEY,
+    ANTHROPIC_API_KEY: sandbox.env.ANTHROPIC_API_KEY ?? MOCK_API_KEY,
     ANTHROPIC_BASE_URL: mockUrl,
   }
   if (form === 'source') {
@@ -46,14 +47,17 @@ function baseChildEnv(sandbox: Sandbox, mockUrl: string, form: Form): Record<str
 export function createFormLauncher(form: Form): Launcher {
   return {
     form,
-    async runPrint(args, sandbox, mockUrl, onStdout) {
+    async runPrint(args, sandbox, mockUrl, onStdout, input) {
       const entry = form === 'dist' ? await distMainPath() : await sourceCliPath()
       const proc = Bun.spawn([process.execPath, entry, ...args], {
         cwd: sandbox.project,
         env: baseChildEnv(sandbox, mockUrl, form),
+        stdin: 'pipe',
         stdout: 'pipe',
         stderr: 'pipe',
       })
+      if (input !== undefined) await proc.stdin.write(input)
+      await proc.stdin.end()
       const stdout = (async () => {
         let out = ''
         const decoder = new TextDecoder()

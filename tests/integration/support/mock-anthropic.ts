@@ -19,7 +19,15 @@ export function createResponseGate(): ResponseGate {
   }
 }
 
-type Gated = { gate?: ResponseGate }
+type Gated = {
+  gate?: ResponseGate
+  usage?: {
+    input_tokens: number
+    output_tokens: number
+    cache_creation_input_tokens?: number
+    cache_read_input_tokens?: number
+  }
+}
 
 type ToolCall = {
   id: string
@@ -143,7 +151,7 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
       : scripted.type === 'text'
         ? scripted.stopReason ?? 'end_turn'
         : 'end_turn'
-    const usage = { input_tokens: 10, output_tokens: 10 }
+    const usage = scripted.usage ?? { input_tokens: 10, output_tokens: 10 }
 
     if (!request?.stream) {
       return Response.json({

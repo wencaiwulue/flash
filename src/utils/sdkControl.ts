@@ -5,7 +5,7 @@ import {
   setFlagSettingsInline,
   setMainLoopModelOverride,
 } from '../bootstrap/state.js'
-import { getMainLoopModel } from './model/model.js'
+import { getMainLoopModel, parseUserSpecifiedModel } from './model/model.js'
 import { stopTask } from '../tasks/stopTask.js'
 import { getSettingsWithSources } from './settings/settings.js'
 import { settingsChangeDetector } from './settings/changeDetector.js'
@@ -94,7 +94,9 @@ export function getSdkSettings(
   ) {
     sources.push({ source: 'policySettings', settings: {}, policyHelper })
   }
-  const model = getMainLoopModel()
+  const model = appState.mainLoopModel == null
+    ? getMainLoopModel()
+    : parseUserSpecifiedModel(appState.mainLoopModel)
   const effort = modelSupportsEffort(model)
     ? resolveAppliedEffort(model, appState?.effortValue)
     : undefined
