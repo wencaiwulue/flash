@@ -7,6 +7,7 @@ import {
   getSettingsForSource,
 } from '../settings/settings.js'
 import { getParentManagedSettings } from '../settings/managedSettingsRuntime.js'
+import { getPolicyHelperSnapshot } from '../settings/policyHelperState.js'
 import { isEnvTruthy } from '../envUtils.js'
 import {
   getTokenUsage,
@@ -132,12 +133,13 @@ export function readManagedModelPricing(): CompiledModelPricing | undefined {
   const origin = getPolicySettingsOrigin()
   const parent = getParentManagedSettings() as Record<string, unknown> | undefined
   const parentHasPricing = parent !== undefined && own(parent, 'modelPricing')
-  const policyValue = policy && own(policy, 'modelPricing')
+  const hasHelperPolicy = getPolicyHelperSnapshot()?.output.managedSettings !== undefined
+  const policyValue = policy && (origin !== 'hkcu' || hasHelperPolicy) && own(policy, 'modelPricing')
     ? policy.modelPricing
     : MISSING
-  // With no admin origin, the composed policy may be only the parent fallback.
-  // Never consume that parent-provided value unless managed-by-host is truthy.
-  if (policyValue !== MISSING && (origin !== null || !parentHasPricing)) {
+  // HKCU is user-writable and never supplies managed pricing. A helper's own
+  // composed policy remains admin-owned even when HKCU also has content.
+  if (policyValue !== MISSING) {
     if (origin === 'remote' && !isRemoteManagedSettingsConfirmed()) return undefined
     return compileManagedModelPricing(policyValue)
   }

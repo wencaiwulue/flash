@@ -45,6 +45,7 @@ import { isRemoteManagedSettingsEligible, resetSyncCache } from './syncCache.js'
 import {
   getRemoteManagedSettingsSyncFromCache,
   getSettingsPath,
+  isRemoteManagedSettingsConfirmed,
   setSessionCache,
 } from './syncCacheState.js'
 import {
@@ -538,7 +539,7 @@ async function fetchAndLoadRemoteManagedSettings(
       logForDebugging(
         'Remote settings: Using stale cache after fetch failure',
       )
-      setSessionCache(cachedSettings)
+      setSessionCache(cachedSettings, isRemoteManagedSettingsConfirmed())
       await publishRemotePolicyDecision({
         settings: cachedSettings,
         verified: false,

@@ -8,6 +8,7 @@ import * as debug from '../src/utils/debug.ts'
 import {
   getRemoteManagedSettingsSyncFromCache,
   getSettingsPath,
+  isRemoteManagedSettingsConfirmed,
 } from '../src/services/remoteManagedSettings/syncCacheState.ts'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
 import type { RemotePolicyDecision } from '../src/utils/settings/policyHelperRemote.ts'
@@ -553,6 +554,7 @@ describe('remote managed settings decision publication', () => {
         { settings: cached, verified: false, approved: false },
         { settings: cached, verified: true, approved: true },
       ])
+      expect(isRemoteManagedSettingsConfirmed()).toBe(true)
     } finally {
       finish()
     }
@@ -580,8 +582,62 @@ describe('remote managed settings decision publication', () => {
         { settings: cached, verified: false, approved: false },
         { settings: cached, verified: false, approved: false },
       ])
+      expect(isRemoteManagedSettingsConfirmed()).toBe(false)
     } finally {
       finish()
+    }
+  })
+
+  test('keeps confirmation when a background poll fails after a confirmed load', async () => {
+    const intervals = spyOn(globalThis, 'setInterval')
+    let unsubscribe: (() => void) | undefined
+    try {
+      const settings = {
+        modelPricing: { multiplier: 2 },
+      } as SettingsJson
+      axiosGet = async () => ({
+        status: 200,
+        data: {
+          uuid: 'confirmed-pricing',
+          checksum: 'confirmed-pricing',
+          settings,
+        },
+      })
+      const {
+        loadRemoteManagedSettings,
+        subscribeRemotePolicyDecisions,
+      } = await import('../src/services/remoteManagedSettings/index.ts')
+      await loadRemoteManagedSettings()
+      expect(getRemoteManagedSettingsSyncFromCache()).toEqual(settings)
+      expect(isRemoteManagedSettingsConfirmed()).toBe(true)
+      const poll = intervals.mock.calls.find(call => call[1] === 3600000)?.[0] as
+        | (() => void)
+        | undefined
+      expect(poll).toBeDefined()
+
+      let markStalePublished!: () => void
+      const stalePublished = new Promise<void>(resolve => {
+        markStalePublished = resolve
+      })
+      unsubscribe = subscribeRemotePolicyDecisions(decision => {
+        if (!decision.verified) markStalePublished()
+      })
+      axiosGet = async () => {
+        throw {
+          isAxiosError: true,
+          response: { status: 401 },
+          message: 'offline stale poll refusal',
+        }
+      }
+      poll!()
+      await stalePublished
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(getRemoteManagedSettingsSyncFromCache()).toEqual(settings)
+      expect(isRemoteManagedSettingsConfirmed()).toBe(true)
+    } finally {
+      unsubscribe?.()
+      intervals.mockRestore()
     }
   })
 
@@ -602,6 +658,7 @@ describe('remote managed settings decision publication', () => {
         verified: true,
         approved: true,
       })
+      expect(isRemoteManagedSettingsConfirmed()).toBe(true)
     } finally {
       finish()
     }

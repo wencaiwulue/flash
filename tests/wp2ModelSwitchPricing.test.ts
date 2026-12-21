@@ -5,6 +5,8 @@ let pricing: typeof import('../src/utils/model/modelSwitchPricing.ts')
 let remote: typeof import('../src/services/remoteManagedSettings/syncCacheState.ts')
 let resetRemote: typeof import('../src/services/remoteManagedSettings/syncCache.ts').resetSyncCache
 let managed: typeof import('../src/utils/settings/managedSettingsRuntime.ts')
+let helperState: typeof import('../src/utils/settings/policyHelperState.ts')
+let mdm: typeof import('../src/utils/settings/mdm/settings.ts')
 let resetSettings: typeof import('../src/utils/settings/settingsCache.ts').resetSettingsCache
 
 beforeAll(async () => {
@@ -16,10 +18,17 @@ beforeAll(async () => {
   remote = await import('../src/services/remoteManagedSettings/syncCacheState.ts')
   ;({ resetSyncCache: resetRemote } = await import('../src/services/remoteManagedSettings/syncCache.ts'))
   managed = await import('../src/utils/settings/managedSettingsRuntime.ts')
+  helperState = await import('../src/utils/settings/policyHelperState.ts')
+  mdm = await import('../src/utils/settings/mdm/settings.ts')
   ;({ resetSettingsCache: resetSettings } = await import('../src/utils/settings/settingsCache.ts'))
 })
 
 afterEach(() => {
+  helperState.getPolicyHelperState().snapshot = undefined
+  mdm.setMdmSettingsCache(
+    { settings: {}, errors: [] },
+    { settings: {}, errors: [] },
+  )
   managed.setParentManagedSettings(undefined)
   resetRemote()
   resetSettings()
@@ -142,6 +151,89 @@ describe('WP2-C model switch pricing', () => {
     resetSettings()
     expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
       estimated_cache_write_usd: 0.0075, pricing: 'configured',
+    })
+  })
+
+  test.each([
+    { name: 'disabled', managedByHost: undefined },
+    { name: 'enabled', managedByHost: '1' },
+  ])('helper-only pricing wins over parent pricing with managed-by-host $name', ({
+    managedByHost,
+  }) => {
+    helperState.getPolicyHelperState().snapshot = {
+      config: null,
+      fromPerOs: false,
+      source: 'file',
+      entryKey: 'policyHelper',
+      serving: 'helper',
+      remote: false,
+      mergesOutput: false,
+      baseSettings: {},
+      output: { managedSettings: { modelPricing: { multiplier: 2 } } },
+      warnings: [],
+    }
+    managed.setParentManagedSettings({ modelPricing: { multiplier: 3 } })
+    if (managedByHost !== undefined) {
+      process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = managedByHost
+    }
+    resetSettings()
+
+    expect(pricing.readManagedModelPricing()?.multiplier).toBe(2)
+    expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
+      estimated_cache_write_usd: 0.0075,
+      pricing: 'configured',
+    })
+  })
+
+  test('helper pricing wins when HKCU also has a pricing row', () => {
+    helperState.getPolicyHelperState().snapshot = {
+      config: null,
+      fromPerOs: false,
+      source: 'file',
+      entryKey: 'policyHelper',
+      serving: 'helper',
+      remote: false,
+      mergesOutput: false,
+      baseSettings: {},
+      output: { managedSettings: { modelPricing: { multiplier: 2 } } },
+      warnings: [],
+    }
+    mdm.setMdmSettingsCache(
+      { settings: {}, errors: [] },
+      { settings: { modelPricing: { multiplier: 3 } }, errors: [] },
+    )
+    resetSettings()
+
+    expect(pricing.readManagedModelPricing()?.multiplier).toBe(2)
+  })
+
+  test('HKCU-only pricing stays catalog', () => {
+    mdm.setMdmSettingsCache(
+      { settings: {}, errors: [] },
+      { settings: { modelPricing: { multiplier: 2 } }, errors: [] },
+    )
+    resetSettings()
+
+    expect(pricing.readManagedModelPricing()).toBeUndefined()
+    expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
+      estimated_cache_write_usd: 0.0038,
+      pricing: 'catalog',
+    })
+  })
+
+  test('HKCU pricing is ignored in favor of a legitimate host fallback', () => {
+    mdm.setMdmSettingsCache(
+      { settings: {}, errors: [] },
+      { settings: { modelPricing: { multiplier: 2 } }, errors: [] },
+    )
+    managed.setParentManagedSettings({ modelPricing: { multiplier: 3 } })
+    process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
+    resetSettings()
+
+    expect(pricing.readManagedModelPricing()?.multiplier).toBe(3)
+    expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
+      estimated_cache_write_usd: 0.0113,
+      pricing: 'configured',
     })
   })
 
