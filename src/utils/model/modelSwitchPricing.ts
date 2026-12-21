@@ -122,8 +122,11 @@ export function compileManagedModelPricing(
       webSearchRequests: COST_TIER_5_25.webSearchRequests,
     }
     if (!exact.has(model)) exact.set(model, costs)
-    const canonical = canonicalizeModelForMatch(model).toLowerCase()
-    if (!builtin.has(canonical)) builtin.set(canonical, costs)
+    const canonical = canonicalizeModelForMatch(model)
+    if (Object.prototype.hasOwnProperty.call(MODEL_COSTS, canonical)) {
+      const builtinKey = canonical.toLowerCase()
+      if (!builtin.has(builtinKey)) builtin.set(builtinKey, costs)
+    }
   }
   return { multiplier, exact, builtin }
 }
@@ -133,14 +136,16 @@ export function readManagedModelPricing(): CompiledModelPricing | undefined {
   const origin = getPolicySettingsOrigin()
   const parent = getParentManagedSettings() as Record<string, unknown> | undefined
   const parentHasPricing = parent !== undefined && own(parent, 'modelPricing')
-  const hasHelperPolicy = getPolicyHelperSnapshot()?.output.managedSettings !== undefined
+  const helperSnapshot = getPolicyHelperSnapshot()
+  const hasHelperPolicy = helperSnapshot?.output.managedSettings !== undefined
+  const hasLocalHelperPolicy = hasHelperPolicy && helperSnapshot?.remote === false
   const policyValue = policy && (origin !== 'hkcu' || hasHelperPolicy) && own(policy, 'modelPricing')
     ? policy.modelPricing
     : MISSING
-  // HKCU is user-writable and never supplies managed pricing. A helper's own
-  // composed policy remains admin-owned even when HKCU also has content.
+  // HKCU is user-writable and never supplies managed pricing. A local helper's
+  // own composed policy is not made untrusted by another remote cache's origin.
   if (policyValue !== MISSING) {
-    if (origin === 'remote' && !isRemoteManagedSettingsConfirmed()) return undefined
+    if (origin === 'remote' && !hasLocalHelperPolicy && !isRemoteManagedSettingsConfirmed()) return undefined
     return compileManagedModelPricing(policyValue)
   }
   if (

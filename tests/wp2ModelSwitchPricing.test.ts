@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import type { Message } from '../src/types/message.ts'
 
 let pricing: typeof import('../src/utils/model/modelSwitchPricing.ts')
+let settings: typeof import('../src/utils/settings/settings.ts')
 let remote: typeof import('../src/services/remoteManagedSettings/syncCacheState.ts')
 let resetRemote: typeof import('../src/services/remoteManagedSettings/syncCache.ts').resetSyncCache
 let managed: typeof import('../src/utils/settings/managedSettingsRuntime.ts')
@@ -15,6 +16,7 @@ beforeAll(async () => {
     VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
   } })
   pricing = await import('../src/utils/model/modelSwitchPricing.ts')
+  settings = await import('../src/utils/settings/settings.ts')
   remote = await import('../src/services/remoteManagedSettings/syncCacheState.ts')
   ;({ resetSyncCache: resetRemote } = await import('../src/services/remoteManagedSettings/syncCache.ts'))
   managed = await import('../src/utils/settings/managedSettingsRuntime.ts')
@@ -131,6 +133,43 @@ describe('WP2-C model switch pricing', () => {
     resetSettings()
     expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
       estimated_cache_write_usd: 0.01, pricing: 'configured',
+    })
+  })
+
+  test.each([
+    { helperRemote: false, confirmed: false, managed: true },
+    { helperRemote: false, confirmed: true, managed: true },
+    { helperRemote: true, confirmed: false, managed: false },
+    { helperRemote: true, confirmed: true, managed: true },
+  ])('helper remote=$helperRemote with remote confirmed=$confirmed keeps policy ownership and confirmation aligned', ({
+    helperRemote,
+    confirmed,
+    managed,
+  }) => {
+    helperState.getPolicyHelperState().snapshot = {
+      config: null,
+      fromPerOs: false,
+      source: helperRemote ? 'remote' : 'file',
+      entryKey: 'policyHelper',
+      serving: 'helper',
+      remote: helperRemote,
+      mergesOutput: false,
+      baseSettings: {},
+      output: { managedSettings: { modelPricing: { multiplier: 2 } } },
+      warnings: [],
+    }
+    remote.setEligibility(true)
+    remote.setSessionCache({ model: 'remote-other-key' }, confirmed)
+    resetSettings()
+
+    expect(settings.getSettingsForSource('policySettings')).toEqual({
+      modelPricing: { multiplier: 2 },
+    })
+    expect(settings.getPolicySettingsOrigin()).toBe('remote')
+    expect(pricing.readManagedModelPricing()?.multiplier).toBe(managed ? 2 : undefined)
+    expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
+      estimated_cache_write_usd: managed ? 0.0075 : 0.0038,
+      pricing: managed ? 'configured' : 'catalog',
     })
   })
 
@@ -269,6 +308,40 @@ describe('WP2-C model switch pricing', () => {
     })
     expect(pricing.estimateCacheWriteUsd('claude-opus-4-6', 1000, '5m', configured)).toEqual({
       estimated_cache_write_usd: 0.004, pricing: 'configured',
+    })
+  })
+
+  test.each(['FOO', 'AZURE/deployment-a'])('unconfigured custom ID %s stays default instead of using a lowercase builtin fallback', target => {
+    const configured = pricing.compileManagedModelPricing({
+      overrides: {
+        Foo: { ...override, cacheWrite: 1 },
+        foo: { ...override, cacheWrite: 2 },
+        'azure/Deployment-A': { ...override, cacheWrite: 3 },
+      },
+    })
+
+    expect(pricing.estimateCacheWriteUsd(target, 1000, '5m', configured)).toEqual({
+      estimated_cache_write_usd: 0.0063, pricing: 'default',
+    })
+  })
+
+  test('builtin alias, date and provider overrides share their canonical catalog row', () => {
+    const configured = pricing.compileManagedModelPricing({
+      overrides: {
+        opus: { ...override, cacheWrite: 4 },
+        'claude-sonnet-4-6-20260201': { ...override, cacheWrite: 5 },
+        'us.anthropic.claude-haiku-4-5-20251001-v1:0': { ...override, cacheWrite: 6 },
+      },
+    })!
+
+    expect(pricing.estimateCacheWriteUsd('claude-opus-4-6-20251001', 1000, '5m', configured)).toEqual({
+      estimated_cache_write_usd: 0.004, pricing: 'configured',
+    })
+    expect(pricing.estimateCacheWriteUsd('sonnet', 1000, '5m', configured)).toEqual({
+      estimated_cache_write_usd: 0.005, pricing: 'configured',
+    })
+    expect(pricing.estimateCacheWriteUsd('haiku', 1000, '5m', configured)).toEqual({
+      estimated_cache_write_usd: 0.006, pricing: 'configured',
     })
   })
 
