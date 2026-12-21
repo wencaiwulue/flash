@@ -4,7 +4,7 @@
 
 **Goal:** 在真实模型切换入口、SDK 控制请求和下一模型请求上对齐上游 2.1.311 的 PreModelSwitch、PostModelSwitch、cache/token 与只读 modelPricing 推导；独立终审和用户批准后只转换 2 个 ignored 条目。
 
-**Architecture:** 复用 WP2-A/B 的 owner context、ALS、hook executor、错误边界与 cleanup。`modelSwitchPricing.ts` 纯推导 fields 与 managed 价格，`modelSwitch.ts` 统一 Pre 决策、状态重验、latestPick 和真实 apply，`postModelSwitchQueue.ts` 以 owner-local landedOn/inFlight/pending 在 `query()` 的真实 `callModel` 前交付 latest-only 输出。
+**Architecture:** 复用 WP2-A/B 的 owner context、ALS、hook executor、错误边界与 cleanup。`modelSwitchPricing.ts` 纯推导 fields 与 managed 价格，`modelSwitch.ts` 统一 Pre 决策、状态重验、latestPick 和真实 apply，`postModelSwitchQueue.ts` 以 owner-local landedOn/generation/inFlight/pending 在每个用户 query turn 的第一次主线程 `callModel` 前交付当前 generation 的 latest-only 输出；SDK、print bridge、REPL bridge 与 callout 共用同一 wrapper。
 
 **Tech Stack:** Bun、TypeScript、Zod、Node.js AsyncLocalStorage、React/Ink、真实 shell writer/marker、离线 MockAnthropic、dist SDK/CLI/PTY harness。
 
@@ -13,7 +13,7 @@
 - 工作目录固定为 `/Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0`，基线 HEAD 为 `e67ffe45`；唯一需求来源是 `docs/superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md`，上游基线为 `2.1.311`，二进制证据 SHA-256 为 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`。
 - 复用现有模型 canonicalization、模型写入、settings、QueryEngine、Query、SDK controls 和 mock/dist 设施；不得新建第二套 hook 协议、executor 或全局模型 runtime，不得读取 WP3 全局累计 `modelUsage/cost` 代替最后主线程响应。
 - Pre 默认 30s 总等待上限且 deny > ask > allow；exit 2/block、timeout、控制流关闭、managed hook 不可用 fail-closed，其他非 0/2 为非阻塞错误。ask 只允许交互 `/model` 弹窗；auto/resume 跳过 Pre。
-- Post 默认执行上限 30s，下一真实模型请求最多等 inFlight 5s；超时顺延、latest-only、去重、close 禁止迟到交付。单 turn fallback chain 不执行 Post，重复同值 setModel 不执行 Pre/Post。
+- Post 默认执行上限 30s，到时 abort+detach 并禁止迟到输出；下一真实模型请求最多等当前 generation 的 inFlight 5s，只有该 drain 超时顺延到后续主请求；latest-only、去重、close 禁止迟到交付。单 turn fallback chain 不执行 Post，重复同值 setModel 不执行 Pre/Post。
 - context_tokens 为最后主线程响应 input+cacheRead+cacheWrite+output，首响应前 0；warm/TTL 属切换前会话；estimated_cache_write_usd 按 to_model/cache_ttl 估算且最多四位小数。pricing 只可能 configured/catalog/default。
 - `setting:modelPricing`、`setting:modelPricing.multiplier`、`setting:modelPricing.overrides` 始终不转 aligned；只读 managed 配置，remote 未确认保持 catalog，非法 managed 必须显式失败，prototype 键不得读写原型。
 - 只创建 spec 指定的五个测试文件；可改现有 integration support，但不得以 callback 被调用或 mock 自证代替真实切换、下一请求、writer/marker。真实 provider、账号、远程 managed 服务和 live-required 验证未执行不得写通过。
@@ -23,6 +23,26 @@
 - 所有提交信息以 `Co-Authored-By: Kimi <noreply@anthropic.com>` 结尾；本工作包不 push。
 
 ---
+
+## WP2-C 独立审查整改映射
+
+| Finding | 本计划的强制修复与真实行为证据 |
+|---|---|
+| P01 | Task 2 以 `applyOnUnchanged` 分离“模型不变”和“其他 flag 不变”；Task 5 分别用 SDK 与 print `apply_flag_settings` 验证同模型仍应用其他 flag、Pre/Post/model breadcrumb 均为零。 |
+| P02 | Task 4 同时修改 `fast.tsx` 与 `PromptInput.tsx` 的 `FastModePicker`；Task 5 的 meta+o 热键 PTY 用第一响应后的真实 messages 断言 Pre cache 字段。 |
+| P03 | Task 2 的 Pre 专用 match/managed catch 产出 `blockingError`；测试直接驱动真实 `executePreModelSwitchHooks`，不注入 throw，并以真实普通非 0 hook 验证非阻塞。 |
+| P04 | Task 2 在重验时发现 canonical `observed===target` 立即 `unchanged`；Task 4 在 wrapper 与 queue 两层同值防御，断言 Pre 一次、apply/Post 零次。 |
+| P05 | Task 3 每次 schedule 单调递增 generation，Pending/Flight/addPending/drain 全带 generation；A→B→A 与旧 flight 迟到 settle 不得复活。 |
+| P06 | Task 3 以 30s race/deadline detach inFlight，观察原执行 Promise 的迟到 settle/rejection；addPending 同查 closed/aborted/generation，5s 仅用于 drain。 |
+| P07 | Task 3 仅 `sdk`/`repl_main_thread*` observe/drain；真实 query 负例覆盖 compact、subagent 不同模型、model validation，主 pending 留到下一主请求。 |
+| P08 | Task 3 的 turn-local once guard 只在第一次主请求观察；Task 5 的 529 fallback 返回 tool_use 并继续下一 API 请求，仍断言 Post 为零。 |
+| P09 | Task 1 同时 gate managed-by-host truthy 与有效 managed policy 无 own `modelPricing`；覆盖 admin 其他 key、admin pricing 优先、remote 未确认/确认。 |
+| P10 | Task 4 接 `useReplBridge`、print bridge、bridge awaitable verdict 与 REPL callout，surface 分别 sdk/picker；本地 mock transport 验证 deny reason 与 allow，callout 验证 Pre/Post。 |
+| M01 | Task 1 四种 managed rate 均限定 0..10000，覆盖 0、10000、10001、负数、Infinity、NaN。 |
+| M02 | Task 1 exact 保留大小写、`/` 与 custom ID，仅拒绝空键/原型污染键；canonical builtin 使用独立 map。 |
+| M03 | 按用户本次明确决定，不改既有选择：所有计划提交及本次修复提交继续使用 `Co-Authored-By: Kimi <noreply@anthropic.com>`，不改成 Claude。 |
+
+所有新增边界均先取得行为 RED：单元测试先对旧行为/缺失接口失败，真实 executor 与 query 测试不得仅靠模块缺失充当最终 RED；Task 5 在 `e67ffe45` dist 上重跑同一消费者测试并记录各项失败，再在当前分支取得 GREEN。
 
 ### Task 1: modelSwitchPricing 的最后响应、TTL 与 managed 价格推导
 
@@ -66,6 +86,7 @@ afterEach(() => {
   managed.setParentManagedSettings(undefined)
   resetRemote()
   resetSettings()
+  delete process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST
 })
 
 function assistant(
@@ -167,13 +188,19 @@ describe('WP2-C model switch pricing', () => {
     })
   })
 
-  test('host pricing is used only with no admin managed key', () => {
+  test('host pricing requires managed-by-host and no own admin modelPricing key', () => {
     managed.setParentManagedSettings({ modelPricing: {
       overrides: { 'claude-sonnet-4-6': override },
     } })
     resetSettings()
-    expect(pricing.readManagedModelPricing()?.exact.has('claude-sonnet-4-6')).toBe(true)
+    expect(pricing.readManagedModelPricing()).toBeUndefined()
+
+    process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
     remote.setEligibility(true)
+    remote.setSessionCache({ model: 'admin-other-key-only' }, true)
+    resetSettings()
+    expect(pricing.readManagedModelPricing()?.exact.has('claude-sonnet-4-6')).toBe(true)
+
     remote.setSessionCache({ modelPricing: { multiplier: 2 } }, true)
     resetSettings()
     expect(pricing.estimateCacheWriteUsd('claude-sonnet-4-6', 1000, '5m')).toEqual({
@@ -181,11 +208,49 @@ describe('WP2-C model switch pricing', () => {
     })
   })
 
+  test('managed rates accept 0 and 10000 and reject every out-of-range boundary', () => {
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
+      for (const rate of [0, 10_000]) {
+        expect(() => pricing.compileManagedModelPricing({
+          overrides: { custom: { ...override, [key]: rate } },
+        })).not.toThrow()
+      }
+      for (const rate of [-1, 10_001, Number.POSITIVE_INFINITY, Number.NaN]) {
+        expect(() => pricing.compileManagedModelPricing({
+          overrides: { custom: { ...override, [key]: rate } },
+        })).toThrow(`custom.${key}`)
+      }
+    }
+  })
+
+  test('exact custom IDs preserve case and slash while builtin canonical lookup stays independent', () => {
+    const configured = pricing.compileManagedModelPricing({
+      overrides: {
+        Foo: { ...override, cacheWrite: 1 },
+        foo: { ...override, cacheWrite: 2 },
+        'azure/Deployment-A': { ...override, cacheWrite: 3 },
+        opus: { ...override, cacheWrite: 4 },
+      },
+    })!
+    expect([...configured.exact.keys()]).toEqual(['Foo', 'foo', 'azure/Deployment-A', 'opus'])
+    expect(configured.exact.get('Foo')?.promptCacheWriteTokens).toBe(1)
+    expect(configured.exact.get('foo')?.promptCacheWriteTokens).toBe(2)
+    expect(pricing.estimateCacheWriteUsd('azure/Deployment-A', 1000, '5m', configured)).toEqual({
+      estimated_cache_write_usd: 0.003, pricing: 'configured',
+    })
+    expect(pricing.estimateCacheWriteUsd('claude-opus-4-6', 1000, '5m', configured)).toEqual({
+      estimated_cache_write_usd: 0.004, pricing: 'configured',
+    })
+  })
+
   test('invalid managed values fail explicitly and prototype keys are rejected', () => {
     for (const value of [
       [], { multiplier: 0 }, { multiplier: 11 }, { overrides: [] },
+      { overrides: { '': override } },
       { overrides: { 'claude-sonnet-4-6': { ...override, cacheWrite: -1 } } },
       JSON.parse('{"overrides":{"__proto__":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4}}}'),
+      { overrides: { prototype: override } },
+      { overrides: { constructor: override } },
     ]) {
       expect(() => pricing.compileManagedModelPricing(value)).toThrow()
     }
@@ -262,6 +327,7 @@ import { getPromptCache1hEligible } from '../../bootstrap/state.js'
 import { isRemoteManagedSettingsConfirmed } from '../../services/remoteManagedSettings/syncCacheState.js'
 import type { Message } from '../../types/message.js'
 import { getParentManagedSettings } from '../settings/managedSettingsRuntime.js'
+import { isEnvTruthy } from '../envUtils.js'
 import {
   getPolicySettingsOrigin,
   getSettingsForSource,
@@ -318,7 +384,10 @@ function own(value: Record<string, unknown>, key: string): boolean {
 }
 
 function finiteNonnegative(value: unknown, path: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+  if (
+    typeof value !== 'number' || !Number.isFinite(value) ||
+    value < 0 || value > 10_000
+  ) {
     throw new Error(`Invalid managed modelPricing.${path}`)
   }
   return value
@@ -365,7 +434,7 @@ export function compileManagedModelPricing(
   const exact = new Map<string, ModelCosts>()
   const builtin = new Map<string, ModelCosts>()
   for (const [model, row] of Object.entries(value.overrides ?? {})) {
-    if (FORBIDDEN_KEYS.has(model) || !/^[a-zA-Z0-9_.:[\]-]+$/.test(model) || !isRecord(row)) {
+    if (model.length === 0 || FORBIDDEN_KEYS.has(model) || !isRecord(row)) {
       throw new Error(`Invalid managed modelPricing.overrides.${model}`)
     }
     const costs: ModelCosts = {
@@ -375,8 +444,7 @@ export function compileManagedModelPricing(
       promptCacheWriteTokens: finiteNonnegative(row.cacheWrite, `${model}.cacheWrite`),
       webSearchRequests: COST_TIER_5_25.webSearchRequests,
     }
-    const exactKey = model.trim().toLowerCase()
-    if (!exact.has(exactKey)) exact.set(exactKey, costs)
+    if (!exact.has(model)) exact.set(model, costs)
     const canonical = canonicalizeModelForMatch(model).toLowerCase()
     if (!builtin.has(canonical)) builtin.set(canonical, costs)
   }
@@ -386,15 +454,21 @@ export function compileManagedModelPricing(
 export function readManagedModelPricing(): CompiledModelPricing | undefined {
   const policy = getSettingsForSource('policySettings') as Record<string, unknown> | null
   const origin = getPolicySettingsOrigin()
+  const parent = getParentManagedSettings() as Record<string, unknown> | undefined
+  const parentHasPricing = parent !== undefined && own(parent, 'modelPricing')
   const policyValue = policy && own(policy, 'modelPricing')
     ? policy.modelPricing
     : MISSING
-  if (policyValue !== MISSING) {
+  // With no admin origin, the composed policy may be only the parent fallback.
+  // Never consume that parent-provided value unless managed-by-host is truthy.
+  if (policyValue !== MISSING && (origin !== null || !parentHasPricing)) {
     if (origin === 'remote' && !isRemoteManagedSettingsConfirmed()) return undefined
     return compileManagedModelPricing(policyValue)
   }
-  const parent = getParentManagedSettings() as Record<string, unknown> | undefined
-  if (origin === null && parent && own(parent, 'modelPricing')) {
+  if (
+    isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST) &&
+    parentHasPricing
+  ) {
     return compileManagedModelPricing(parent.modelPricing)
   }
   return undefined
@@ -414,7 +488,7 @@ export function estimateCacheWriteUsd(
   cacheTTL: CacheTTL,
   managed = readManagedModelPricing(),
 ): { estimated_cache_write_usd: number; pricing: PricingSource } {
-  const exact = managed?.exact.get(toModel.trim().toLowerCase())
+  const exact = managed?.exact.get(toModel)
   const override = exact ?? managed?.builtin.get(
     canonicalizeModelForMatch(toModel).toLowerCase(),
   )
@@ -466,7 +540,7 @@ bun test tests/wp2ModelSwitchPricing.test.ts tests/wp1ManagedParentSdkLease.test
 bun run typecheck
 ```
 
-Expected: 全部 exit 0；remote cache 未确认与已确认断言均保留，未访问真实远程服务。独立 spec/code review 核对最后响应而非累计 usage、1h catalog 倍率、managed override 不乘 1h 倍率、host fallback 条件和非法输入显式异常。
+Expected: 全部 exit 0；remote cache 未确认与已确认断言均保留，未访问真实远程服务。独立 spec/code review 核对最后响应而非累计 usage、1h catalog 倍率、managed override 不乘 1h 倍率、rate 0..10000 全边界、exact custom ID 原样保留、独立 builtin map，以及 host 必须 managed-by-host truthy 且有效 managed policy 无 own `modelPricing`；admin 其他 key 不阻塞，admin pricing 优先，非法输入显式异常。
 
 - [ ] **Step 5: 提交 Task 1**
 
@@ -481,11 +555,12 @@ git commit -m "Derive model switch cache and pricing fields" -m "Co-Authored-By:
 - Create: `src/utils/model/modelSwitch.ts`
 - Modify: `src/utils/sdkQuery.ts:120-130,1677-1682,1848-1858`
 - Modify: `src/cli/print.ts` 的 `set_model`、`apply_flag_settings` 控制分支
+- Modify: `src/utils/hooks.ts:2225-2251` 的 PreModelSwitch 专用 match/managed 失败边界
 - Test: `tests/wp2PreModelSwitchHooks.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1 的 `buildModelSwitchFields()`、`ModelSwitchFields`；现有 `executePreModelSwitchHooks()`、`getScopedStore()`、SDK `withQueryControl()`、print `mutableMessages`。
-- Produces: `PreModelSwitchSource = 'command'|'picker'|'sdk'`；`ModelSwitchResult = { status:'applied'|'unchanged'; fields:ModelSwitchFields } | { status:'denied'; reason:string; fields?:ModelSwitchFields }`；`coordinateModelSwitch(options): Promise<ModelSwitchResult>`；`CoordinateModelSwitchOptions` 的 `getMessages/getCurrentModel/apply/confirmAsk/executePre/signal/timeoutMs`。
+- Produces: `PreModelSwitchSource = 'command'|'picker'|'sdk'`；`ModelSwitchResult = { status:'applied'|'unchanged'; fields:ModelSwitchFields } | { status:'denied'; reason:string; fields?:ModelSwitchFields }`；`coordinateModelSwitch(options): Promise<ModelSwitchResult>`；`CoordinateModelSwitchOptions` 的 `getMessages/getCurrentModel/apply/applyOnUnchanged/confirmAsk/executePre/signal/timeoutMs`。`applyOnUnchanged` 只用于原子应用同模型 flags 中的其他设置，禁止写 model/breadcrumb 或发 Pre/Post。
 
 - [ ] **Step 1: 写决策、超时、stale、latestPick、canonical 与真实 apply 失败测试**
 
@@ -591,13 +666,49 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     expect(applied).toBe(false)
   })
 
-  test('managed executor unavailability is fail-closed while ordinary results continue', async () => {
-    expect(await coordinator.coordinateModelSwitch(options({
-      executePre: async function* () { throw new Error('managed hooks unavailable') },
-    }))).toMatchObject({ status: 'denied', reason: 'managed hooks unavailable' })
-    expect(await coordinator.coordinateModelSwitch(options({
-      executePre: () => results({}),
-    }))).toMatchObject({ status: 'applied' })
+  test('real managed match failure yields blocking Pre output without executor injection', async () => {
+    const hooks = await import('../src/utils/hooks.ts')
+    const managedRuntime = await import('../src/utils/settings/managedSettingsRuntime.ts')
+    const settings = await import('../src/utils/settings/settings.ts')
+    managedRuntime.setFileManagedSettingsLoader(() => {
+      throw new Error('managed hooks unavailable')
+    })
+    try {
+      const actual: AggregatedHookResult[] = []
+      for await (const result of hooks.executePreModelSwitchHooks({
+        from_model: 'model-a', to_model: 'model-b', requested_model: 'model-b',
+        context_tokens: 0, prompt_cache_warm: false, cache_ttl: '5m',
+        estimated_cache_write_usd: 0, pricing: 'default', source: 'sdk',
+      })) actual.push(result)
+      expect(actual).toHaveLength(1)
+      expect(actual[0]?.blockingError).toEqual({
+        blockingError: 'Failed to match hooks for PreModelSwitch',
+        command: 'PreModelSwitch',
+      })
+    } finally {
+      managedRuntime.setFileManagedSettingsLoader(settings.loadManagedFileSettings)
+    }
+  })
+
+  test('real ordinary non-zero Pre hook remains non-blocking', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    bootstrap.clearRegisteredHooks()
+    bootstrap.setIsInteractive(false)
+    const release = bootstrap.registerHookCallbacks({ PreModelSwitch: [{
+      hooks: [{ type: 'command', command: 'exit 1' }],
+      pluginRoot: process.cwd(), pluginName: 'wp2c-nonzero', pluginId: 'wp2c-nonzero@local',
+    }] })
+    try {
+      let applied = 0
+      const result = await coordinator.coordinateModelSwitch(options({
+        apply: () => { applied++ },
+      }))
+      expect(result.status).toBe('applied')
+      expect(applied).toBe(1)
+    } finally {
+      release()
+      bootstrap.clearRegisteredHooks()
+    }
   })
 
   test('revalidates one changed model and rejects a second change', async () => {
@@ -633,6 +744,26 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     expect(applied).toBe(false)
   })
 
+  test('revalidation that reaches the target is unchanged without a second Pre or apply', async () => {
+    let current = 'model-a'
+    let hooks = 0
+    let applies = 0
+    let unchangedApplies = 0
+    const result = await coordinator.coordinateModelSwitch(options({
+      getCurrentModel: () => current,
+      apply: () => { applies++ },
+      applyOnUnchanged: () => { unchangedApplies++ },
+      executePre: async function* () {
+        hooks++
+        current = 'model-b'
+      },
+    }))
+    expect(result.status).toBe('unchanged')
+    expect(hooks).toBe(1)
+    expect(applies).toBe(0)
+    expect(unchangedApplies).toBe(0)
+  })
+
   test('latestPick prevents an older async decision from overwriting a newer selection', async () => {
     let current = 'model-a'
     let release!: () => void
@@ -656,16 +787,30 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     expect(current).toBe('model-c')
   })
 
-  test('same-value request has no Pre or apply', async () => {
+  test('same-value model skips Pre/model write but atomically applies other flags', async () => {
     let hooks = 0
-    let applies = 0
+    let modelApplies = 0
+    let otherFlagApplies = 0
     const result = await coordinator.coordinateModelSwitch(options({
       toModel: 'model-a', requestedModel: 'model-a',
-      executePre: async function* () { hooks++ }, apply: () => { applies++ },
+      executePre: async function* () { hooks++ },
+      apply: () => { modelApplies++ },
+      applyOnUnchanged: () => { otherFlagApplies++ },
     }))
     expect(result.status).toBe('unchanged')
     expect(hooks).toBe(0)
-    expect(applies).toBe(0)
+    expect(modelApplies).toBe(0)
+    expect(otherFlagApplies).toBe(1)
+
+    const plainSetModel = await coordinator.coordinateModelSwitch(options({
+      toModel: 'model-a', requestedModel: 'model-a',
+      executePre: async function* () { hooks++ },
+      apply: () => { modelApplies++ },
+    }))
+    expect(plainSetModel.status).toBe('unchanged')
+    expect(hooks).toBe(0)
+    expect(modelApplies).toBe(0)
+    expect(otherFlagApplies).toBe(1)
   })
 })
 ```
@@ -674,7 +819,7 @@ describe('WP2-C PreModelSwitch coordinator', () => {
 
 Run: `bun test tests/wp2PreModelSwitchHooks.test.ts`
 
-Expected: exit 1，找不到 `modelSwitch.ts`，且现有 SDK 直接写入尚无协调器。
+Expected: exit 1；初次脚手架 RED 是找不到 `modelSwitch.ts`，但最终行为 RED 必须另外满足：在基线直接运行真实 `executePreModelSwitchHooks` 的 managed loader 故障只产生 `non_blocking_error` 而无 `blockingError`，普通非 0 用例用于排除“所有错误都阻断”的伪修复；同模型其他 flag、重验到目标两个状态机断言分别在旧实现上失败。Task 5 的基线 dist SDK/print 同一消费者断言是最终 RED 证据，不能只记录模块缺失。
 
 - [ ] **Step 3: 实现协调器并接 SDK/print 控制请求**
 
@@ -712,6 +857,7 @@ export type CoordinateModelSwitchOptions = {
   getMessages: () => readonly Message[]
   getCurrentModel: () => string
   apply: () => void | Promise<void>
+  applyOnUnchanged?: () => void | Promise<void>
   confirmAsk?: (reason: string) => Promise<boolean>
   signal?: AbortSignal
   timeoutMs?: number
@@ -796,12 +942,13 @@ export async function coordinateModelSwitch(
   let fields: ModelSwitchFields & { source: PreModelSwitchSource }
   try {
     if (canonicalizeModelForMatch(options.getCurrentModel()) === canonicalizeModelForMatch(options.toModel)) {
-      const fields = buildModelSwitchFields({
+      const unchangedFields = buildModelSwitchFields({
         fromModel: options.fromModel, toModel: options.toModel,
         requestedModel: options.requestedModel, source: options.source,
         getMessages: options.getMessages,
       })
-      return { status: 'unchanged', fields }
+      await options.applyOnUnchanged?.()
+      return { status: 'unchanged', fields: unchangedFields }
     }
     fields = buildModelSwitchFields({
       fromModel: options.fromModel, toModel: options.toModel,
@@ -815,6 +962,9 @@ export async function coordinateModelSwitch(
   let reason = await decide(fields, options)
   if (reason !== undefined) return { status: 'denied', reason, fields }
   const observed = options.getCurrentModel()
+  if (canonicalizeModelForMatch(observed) === canonicalizeModelForMatch(options.toModel)) {
+    return { status: 'unchanged', fields }
+  }
   if (observed !== options.fromModel) {
     try {
       fields = buildModelSwitchFields({
@@ -835,6 +985,28 @@ export async function coordinateModelSwitch(
   await options.apply()
   return { status: 'applied', fields }
 }
+```
+
+将 `executeHooks()` 的 match/managed catch 整个 `yield` 替换为以下结果。只有 PreModelSwitch 把基础设施不可用提升为可识别 `blockingError`；其他事件及普通 hook 非 0/2 执行结果仍走原非阻塞路径：
+
+```ts
+    yield {
+      message: createAttachmentMessage({
+        type: 'hook_error_during_execution',
+        hookName,
+        toolUseID,
+        hookEvent,
+        content: `Failed to match hooks for ${hookEvent}`,
+      }),
+      ...(hookEvent === 'PreModelSwitch' ? {
+        blockingError: {
+          blockingError: `Failed to match hooks for ${hookEvent}`,
+          command: 'PreModelSwitch',
+        },
+      } : {}),
+      outcome: hookEvent === 'PreModelSwitch' ? 'blocking' : 'non_blocking_error',
+      hook: { type: 'callback', callback: async () => ({}) },
+    } as AggregatedHookResult
 ```
 
 在 `sdkQuery.ts` 增加：
@@ -877,9 +1049,11 @@ import {
 ```ts
     applyFlagSettings: async (settings: Record<string, unknown>) => {
       return withQueryControl(async setup => {
-        const apply = () => {
-          applySdkFlagSettings(settings)
-          if ('model' in settings) {
+        const apply = (includeModel: boolean) => {
+          const incoming = { ...settings }
+          if (!includeModel) delete incoming.model
+          applySdkFlagSettings(incoming)
+          if (includeModel && 'model' in settings) {
             setup.userSpecifiedModel = settings.model == null
               ? undefined
               : String(settings.model)
@@ -889,7 +1063,7 @@ import {
           }
         }
         if (!('model' in settings)) {
-          apply()
+          apply(false)
           return
         }
         const readModel = () => setup.userSpecifiedModel
@@ -904,7 +1078,8 @@ import {
           source: 'sdk',
           getMessages: () => setup.mutableMessages ?? [],
           getCurrentModel: readModel,
-          apply,
+          apply: () => apply(true),
+          applyOnUnchanged: () => apply(false),
         })
         if (result.status === 'denied') throw new Error(result.reason)
       })
@@ -949,10 +1124,12 @@ import { coordinateModelSwitch } from '../utils/model/modelSwitch.js'
 ```ts
         } else if (message.request.subtype === 'apply_flag_settings') {
           const incoming = message.request.settings
-          const apply = () => {
+          const apply = (includeModel: boolean) => {
             const prevModel = getMainLoopModel()
             const existing = getFlagSettingsInline() ?? {}
-            const merged = { ...existing, ...incoming }
+            const effectiveIncoming = { ...incoming }
+            if (!includeModel) delete effectiveIncoming.model
+            const merged = { ...existing, ...effectiveIncoming }
             for (const key of Object.keys(merged)) {
               if (merged[key as keyof typeof merged] === null) {
                 delete merged[key as keyof typeof merged]
@@ -960,13 +1137,13 @@ import { coordinateModelSwitch } from '../utils/model/modelSwitch.js'
             }
             setFlagSettingsInline(merged)
             settingsChangeDetector.notifyChange('flagSettings')
-            if ('model' in incoming) {
+            if (includeModel && 'model' in incoming) {
               setMainLoopModelOverride(
                 incoming.model == null ? undefined : String(incoming.model),
               )
             }
             const newModel = getMainLoopModel()
-            if (newModel !== prevModel) {
+            if (includeModel && newModel !== prevModel) {
               activeUserSpecifiedModel = newModel
               const modelArg = incoming.model ? String(incoming.model) : 'default'
               notifySessionMetadataChanged({ model: newModel })
@@ -974,7 +1151,7 @@ import { coordinateModelSwitch } from '../utils/model/modelSwitch.js'
             }
           }
           if (!('model' in incoming)) {
-            apply()
+            apply(false)
             sendControlResponseSuccess(message)
             continue
           }
@@ -988,7 +1165,8 @@ import { coordinateModelSwitch } from '../utils/model/modelSwitch.js'
             source: 'sdk',
             getMessages: () => mutableMessages,
             getCurrentModel: () => getMainLoopModel(),
-            apply,
+            apply: () => apply(true),
+            applyOnUnchanged: () => apply(false),
           })
           if (result.status === 'denied') {
             sendControlResponseError(message, result.reason)
@@ -1004,12 +1182,12 @@ bun test tests/wp2PreModelSwitchHooks.test.ts tests/wp2ModelSwitchPricing.test.t
 bun run typecheck
 ```
 
-Expected: 全部 exit 0。独立 spec/code review 必须逐项检查 deny>ask>allow、30s 包括非协作 callback、迟到 settle 被观察、只重验一次、latestPick、deny reason 未改写，以及含 model 的 flags 在 allow 前没有任何 merge/notify/model 写入。
+Expected: 全部 exit 0。独立 spec/code review 必须逐项检查 deny>ask>allow、30s 包括非协作 callback、迟到 settle 被观察、真实 managed/matcher 基础设施错误只在 Pre 产生 `blockingError` 而普通非 0/2 非阻塞、重验到目标立即 unchanged 且不二次 Pre/apply、latestPick、deny reason 未改写，以及含 model 的 flags 在 allow 前没有任何 merge/notify/model 写入；同模型时 `applyOnUnchanged` 只应用其他 flag，不重写 model/breadcrumb、不发 Pre/Post。
 
 - [ ] **Step 5: 提交 Task 2**
 
 ```bash
-git add src/utils/model/modelSwitch.ts src/utils/sdkQuery.ts src/cli/print.ts tests/wp2PreModelSwitchHooks.test.ts
+git add src/utils/model/modelSwitch.ts src/utils/sdkQuery.ts src/cli/print.ts src/utils/hooks.ts tests/wp2PreModelSwitchHooks.test.ts
 git commit -m "Coordinate pre model switch controls" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
 ```
 
@@ -1024,7 +1202,7 @@ git commit -m "Coordinate pre model switch controls" -m "Co-Authored-By: Kimi <n
 
 **Interfaces:**
 - Consumes: Task 1 的 fields/builder；现有 `executePostModelSwitchHooks()`、`getScopedStore()`、`createAttachmentMessage()`、SDK owner cleanup。
-- Produces: `POST_MODEL_SWITCH_EXECUTION_TIMEOUT_MS = 30_000`；`POST_MODEL_SWITCH_DRAIN_WAIT_MS = 5_000`；`schedulePostModelSwitch(fields, options?): void`；`drainPostModelSwitch(toModel, options?): Promise<string[]>`；`observeModelForRequest(options): void`；`closePostModelSwitchQueue(): void`；`resetPostModelSwitchQueueForTesting(): void`。
+- Produces: `POST_MODEL_SWITCH_EXECUTION_TIMEOUT_MS = 30_000`；`POST_MODEL_SWITCH_DRAIN_WAIT_MS = 5_000`；`schedulePostModelSwitch(fields, options?): void`；`drainPostModelSwitch(toModel, options?): Promise<string[]>`；`observeModelForRequest(options): void`；`closePostModelSwitchQueue(): void`；`resetPostModelSwitchQueueForTesting(): void`。每次 schedule 的 `generation` 单调递增并写入 Pending/Flight；Query 的 `querySource` gate 与 turn-local once guard 保证仅 `sdk`/`repl_main_thread*` 的第一次主请求 observe/drain。
 
 - [ ] **Step 1: 写 30s/5s、顺延、latest-only、去重、A/B 与 close 失败测试**
 
@@ -1052,9 +1230,13 @@ afterEach(() => {
   queue.resetPostModelSwitchQueueForTesting()
 })
 
-function fields(to: string, source: ModelSwitchFields['source'] = 'sdk'): ModelSwitchFields {
+function fields(
+  to: string,
+  source: ModelSwitchFields['source'] = 'sdk',
+  from = 'model-a',
+): ModelSwitchFields {
   return {
-    from_model: 'model-a', to_model: to, requested_model: to, source,
+    from_model: from, to_model: to, requested_model: to, source,
     context_tokens: 0, prompt_cache_warm: false, cache_ttl: '5m',
     estimated_cache_write_usd: 0, pricing: 'default',
   }
@@ -1115,6 +1297,73 @@ describe('WP2-C PostModelSwitch queue', () => {
     await Bun.sleep(0)
     expect(await queue.drainPostModelSwitch('model-old')).toEqual([])
     expect(await queue.drainPostModelSwitch('model-new')).toEqual([])
+  })
+
+  test('A to B to A delivers only the current generation and old flight cannot revive', async () => {
+    const old = deferred<void>()
+    queue.schedulePostModelSwitch(fields('model-a', 'sdk', 'model-initial'), {
+      execute: async function* () {
+        await old.promise
+        yield { additionalContexts: ['OLD_A'] }
+      },
+    })
+    queue.schedulePostModelSwitch(fields('model-b'), {
+      execute: () => output([{ additionalContexts: ['OLD_B'] }]),
+    })
+    queue.schedulePostModelSwitch(fields('model-a', 'sdk', 'model-b'), {
+      execute: () => output([{ additionalContexts: ['NEW_A'] }]),
+    })
+    expect(await queue.drainPostModelSwitch('model-a')).toEqual(['NEW_A'])
+    old.resolve()
+    await Bun.sleep(0)
+    expect(await queue.drainPostModelSwitch('model-a')).toEqual([])
+  })
+
+  test('30s deadline detaches non-cooperative flight and rejects all late output', async () => {
+    const gate = deferred<void>()
+    queue.schedulePostModelSwitch(fields('model-b'), {
+      timeoutMs: 20,
+      execute: async function* () {
+        await gate.promise
+        yield { additionalContexts: ['LATE_AFTER_DEADLINE'] }
+        throw new Error('observed late rejection')
+      },
+    })
+    expect(await queue.drainPostModelSwitch('model-b', { waitMs: 100 })).toEqual([])
+    gate.resolve()
+    await Bun.sleep(0)
+    expect(await queue.drainPostModelSwitch('model-b', { waitMs: 0 })).toEqual([])
+  })
+
+  test('custom executor cannot add pending after abort even within one generation', async () => {
+    let signal: AbortSignal | undefined
+    let yieldLate!: () => void
+    const gate = new Promise<void>(resolve => { yieldLate = resolve })
+    queue.schedulePostModelSwitch(fields('model-b'), {
+      timeoutMs: 20,
+      execute: async function* (_fields, nextSignal) {
+        signal = nextSignal
+        await gate
+        yield { additionalContexts: ['ABORTED_YIELD'] }
+      },
+    })
+    await Bun.sleep(30)
+    expect(signal?.aborted).toBe(true)
+    yieldLate()
+    await Bun.sleep(0)
+    expect(await queue.drainPostModelSwitch('model-b', { waitMs: 0 })).toEqual([])
+  })
+
+  test('queue itself rejects canonical same-value fields before starting a flight', async () => {
+    let executions = 0
+    queue.schedulePostModelSwitch(fields('model-a'), {
+      execute: () => {
+        executions++
+        return output([{ additionalContexts: ['SAME_VALUE_POST'] }])
+      },
+    })
+    expect(executions).toBe(0)
+    expect(await queue.drainPostModelSwitch('model-a')).toEqual([])
   })
 
   test('additionalContext and plain stdout are deduplicated as one batch', async () => {
@@ -1188,6 +1437,66 @@ describe('WP2-C PostModelSwitch queue', () => {
       requested_model: null, source: 'auto',
     })
   })
+
+  test('compact, subagent and model validation never observe or steal main pending', async () => {
+    const { query } = await import('../src/query.ts')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    const { createAbortController } = await import('../src/utils/abortController.ts')
+    const { enableConfigs } = await import('../src/utils/config.ts')
+    const { createFileStateCacheWithSizeLimit } = await import('../src/utils/fileStateCache.ts')
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const { asSystemPrompt } = await import('../src/utils/systemPromptType.ts')
+    enableConfigs()
+
+    async function runRealQuery(source: string, model: string): Promise<string> {
+      const appState = getDefaultAppState()
+      const toolUseContext = {
+        options: {
+          commands: [], debug: false, mainLoopModel: model, tools: [], verbose: false,
+          thinkingConfig: { type: 'disabled' }, mcpClients: [], mcpResources: {},
+          isNonInteractiveSession: true,
+          agentDefinitions: { activeAgents: [], allAgents: [] },
+        },
+        abortController: createAbortController(),
+        readFileState: createFileStateCacheWithSizeLimit(10),
+        getAppState: () => appState,
+        setAppState: () => {}, messages: [], setInProgressToolUseIDs: () => {},
+        setResponseLength: () => {}, updateFileHistoryState: () => {},
+        updateAttributionState: () => {},
+      } as unknown as import('../src/Tool.ts').ToolUseContext
+      let request = ''
+      const deps = {
+        callModel: async function* (args: { messages: unknown }) {
+          request = JSON.stringify(args.messages)
+          yield createAssistantMessage({ content: 'AUX_DONE' })
+        },
+        microcompact: async (messages: unknown) => ({ messages }),
+        autocompact: async () => ({}),
+        uuid: () => crypto.randomUUID(),
+      } as unknown as import('../src/query/deps.ts').QueryDeps
+      for await (const _message of query({
+        messages: [createUserMessage({ content: 'source gate' })],
+        systemPrompt: asSystemPrompt(['base']), userContext: {}, systemContext: {},
+        canUseTool: async () => { throw new Error('no tools expected') },
+        toolUseContext,
+        querySource: source as import('../src/query.ts').QueryParams['querySource'],
+        deps,
+      })) {
+        // Drain the real query loop.
+      }
+      return request
+    }
+
+    queue.schedulePostModelSwitch(fields('model-b'), {
+      execute: () => output([{ additionalContexts: ['MAIN_PENDING_ONLY'] }]),
+    })
+    for (const source of ['compact', 'agent:subagent', 'model_validation']) {
+      const request = await runRealQuery(source, `aux-${source}`)
+      expect(request).not.toContain('MAIN_PENDING_ONLY')
+    }
+    const mainRequest = await runRealQuery('sdk', 'model-b')
+    expect(mainRequest).toContain('MAIN_PENDING_ONLY')
+  })
 })
 ```
 
@@ -1195,7 +1504,7 @@ describe('WP2-C PostModelSwitch queue', () => {
 
 Run: `bun test tests/wp2PostModelSwitchHooks.test.ts`
 
-Expected: exit 1，找不到 `postModelSwitchQueue.ts`；现有 Post executor 默认 5s 且结果在入口被 drain 丢弃。
+Expected: exit 1；初次脚手架 RED 是找不到 `postModelSwitchQueue.ts`，现有 Post executor 默认 5s 且结果在入口被 drain 丢弃。最终 RED 必须来自行为：旧模型名过滤在 A→B→A 错交 `OLD_A`，仅 abort 的 30s 在迟到 yield 后错交 `LATE_AFTER_DEADLINE`/`ABORTED_YIELD`，每个 outer iteration 观察会偷走主 pending 并把 fallback tool 续轮当 auto；Task 5 的真实 dist 对应用例也必须在基线失败。
 
 - [ ] **Step 3: 实现队列、Query attachment 与 owner cleanup**
 
@@ -1224,13 +1533,15 @@ export type PostModelSwitchExecutor = (
   timeoutMs?: number,
 ) => AsyncGenerator<AggregatedHookResult>
 
-type Pending = { toModel: string; text: string }
+type Pending = { generation: number; toModel: string; text: string }
 type Flight = {
+  generation: number
   toModel: string
   controller: AbortController
   promise: Promise<void>
 }
 type QueueState = {
+  generation: number
   landedOn: string | undefined
   lastObserved: string | undefined
   pending: Pending[]
@@ -1242,7 +1553,7 @@ type QueueHolder = { value: QueueState | undefined }
 const queueKey = Symbol('wp2-post-model-switch-queue')
 const queueHolder = () => getScopedStore(queueKey, (): QueueHolder => ({ value: undefined }))
 const fresh = (): QueueState => ({
-  landedOn: undefined, lastObserved: undefined,
+  generation: 0, landedOn: undefined, lastObserved: undefined,
   pending: [], inFlight: new Set(), closed: false,
 })
 function state(): QueueState {
@@ -1250,12 +1561,17 @@ function state(): QueueState {
   holder.value ??= fresh()
   return holder.value
 }
-function addPending(target: string, values: Array<string | undefined>): void {
-  const current = state()
-  if (current.closed) return
+function addPending(
+  current: QueueState,
+  generation: number,
+  target: string,
+  signal: AbortSignal,
+  values: Array<string | undefined>,
+): void {
+  if (current.closed || signal.aborted || current.generation !== generation) return
   for (const value of values) {
     if (value !== undefined && value.length > 0) {
-      current.pending.push({ toModel: target, text: value })
+      current.pending.push({ generation, toModel: target, text: value })
     }
   }
 }
@@ -1266,32 +1582,44 @@ export function schedulePostModelSwitch(
 ): void {
   const current = state()
   if (current.closed) return
+  if (
+    canonicalizeModelForMatch(fields.from_model) ===
+    canonicalizeModelForMatch(fields.to_model)
+  ) return
+  const generation = ++current.generation
   const toModel = canonicalizeModelForMatch(fields.to_model)
   current.landedOn = toModel
   current.lastObserved = toModel
+  current.pending = current.pending.filter(entry => entry.generation >= generation)
   const controller = new AbortController()
   const timeoutMs = options.timeoutMs ?? POST_MODEL_SWITCH_EXECUTION_TIMEOUT_MS
   const execute = options.execute ?? executePostModelSwitchHooks
-  const flight = {} as Flight
-  flight.toModel = toModel
-  flight.controller = controller
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  flight.promise = (async () => {
-    try {
-      for await (const result of execute(fields, controller.signal, timeoutMs)) {
-        if (current.closed) return
-        addPending(toModel, [
-          ...(result.additionalContexts ?? []),
-          result.plainTextOutput,
-        ])
-      }
-    } catch {
-      // PostModelSwitch is diagnostic-only and can never cancel a landed switch.
-    } finally {
-      clearTimeout(timer)
-      current.inFlight.delete(flight)
+  const flight = { generation, toModel, controller } as Flight
+  const execution = (async (): Promise<void> => {
+    for await (const result of execute(fields, controller.signal, timeoutMs)) {
+      addPending(current, generation, toModel, controller.signal, [
+        ...(result.additionalContexts ?? []),
+        result.plainTextOutput,
+      ])
     }
   })()
+  // Keep observing the original promise after the deadline so late rejection is
+  // handled, while the raced flight can settle and detach at exactly 30s.
+  const observedExecution = execution.catch(error => {
+    logError(error)
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      controller.abort()
+      current.inFlight.delete(flight)
+      resolve()
+    }, timeoutMs)
+  })
+  flight.promise = Promise.race([observedExecution, deadline]).finally(() => {
+    if (timer) clearTimeout(timer)
+    current.inFlight.delete(flight)
+  })
   current.inFlight.add(flight)
   void flight.promise
 }
@@ -1302,8 +1630,11 @@ export async function drainPostModelSwitch(
 ): Promise<string[]> {
   const current = state()
   const target = canonicalizeModelForMatch(toModel)
+  const generation = current.generation
   if (current.closed || current.landedOn !== target) return []
-  const waiting = [...current.inFlight].filter(flight => flight.toModel === target)
+  const waiting = [...current.inFlight].filter(
+    flight => flight.generation === generation && flight.toModel === target,
+  )
   if (waiting.length > 0) {
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
@@ -1314,10 +1645,17 @@ export async function drainPostModelSwitch(
     ])
     if (timer) clearTimeout(timer)
   }
-  if (current.closed || current.landedOn !== target) return []
-  if ([...current.inFlight].some(flight => flight.toModel === target)) return []
-  const latest = current.pending.filter(entry => entry.toModel === target)
-  current.pending = []
+  if (
+    current.closed || current.generation !== generation ||
+    current.landedOn !== target
+  ) return []
+  if ([...current.inFlight].some(
+    flight => flight.generation === generation && flight.toModel === target,
+  )) return []
+  const latest = current.pending.filter(
+    entry => entry.generation === generation && entry.toModel === target,
+  )
+  current.pending = current.pending.filter(entry => entry.generation > generation)
   const seen = new Set<string>()
   const output: string[] = []
   for (const entry of latest) {
@@ -1355,6 +1693,7 @@ export function observeModelForRequest(options: {
 export function closePostModelSwitchQueue(): void {
   const current = state()
   current.closed = true
+  current.generation++
   current.landedOn = undefined
   current.lastObserved = undefined
   current.pending = []
@@ -1382,24 +1721,35 @@ import {
 } from './utils/model/postModelSwitchQueue.js'
 ```
 
-将 `let attemptWithFallback = true` 前的位置精确替换为以下完整块。它位于单 turn fallback retry 之外，fallback 不更新观察模型，也不取走主模型 pending：
+在 `queryLoop()` 的 `const config = buildQueryConfig()` 后精确加入 turn-local guard；它属于一次用户 query turn，不随工具续轮重置：
 
 ```ts
-    observeModelForRequest({
-      toModel: currentModel,
-      getMessages: () => state.messages,
-    })
-    const postModelSwitchContexts = await drainPostModelSwitch(currentModel)
-    if (postModelSwitchContexts.length > 0) {
-      const contextMessage = createAttachmentMessage({
-        type: 'hook_additional_context',
-        content: postModelSwitchContexts,
-        hookName: 'PostModelSwitch',
-        toolUseID: `post-model-switch-${currentModel}`,
-        hookEvent: 'PostModelSwitch',
+  let postModelSwitchRequestObserved = false
+```
+
+将 `let attemptWithFallback = true` 前的位置精确替换为以下完整块。它在第一次真实主请求前运行一次；compact、subagent、model validation 等辅助 source 完全不触碰 owner 队列，retry 与 fallback/tool_use 后续 outer iteration 不重观察：
+
+```ts
+    const isPostModelSwitchMainThread =
+      querySource === 'sdk' || querySource.startsWith('repl_main_thread')
+    if (isPostModelSwitchMainThread && !postModelSwitchRequestObserved) {
+      postModelSwitchRequestObserved = true
+      observeModelForRequest({
+        toModel: currentModel,
+        getMessages: () => state.messages,
       })
-      yield contextMessage
-      messagesForQuery = [...messagesForQuery, contextMessage]
+      const postModelSwitchContexts = await drainPostModelSwitch(currentModel)
+      if (postModelSwitchContexts.length > 0) {
+        const contextMessage = createAttachmentMessage({
+          type: 'hook_additional_context',
+          content: postModelSwitchContexts,
+          hookName: 'PostModelSwitch',
+          toolUseID: `post-model-switch-${currentModel}`,
+          hookEvent: 'PostModelSwitch',
+        })
+        yield contextMessage
+        messagesForQuery = [...messagesForQuery, contextMessage]
+      }
     }
 
     let attemptWithFallback = true
@@ -1426,7 +1776,7 @@ bun test tests/wp2PostModelSwitchHooks.test.ts tests/wp2PreModelSwitchHooks.test
 bun run typecheck
 ```
 
-Expected: 全部 exit 0。独立 spec/code review 核对 30s 与 5s 不混用、5s 超时不取消/清 pending、旧目标不改写目标、去重、A/B ALS、close abort+清空，以及 drain 位于 fallback retry 外的真实 `callModel` 前。
+Expected: 全部 exit 0。独立 spec/code review 核对 30s race/detach 与 5s drain 不混用、原执行 Promise 的迟到 settle/rejection 被观察、addPending 同查 closed/aborted/generation、5s 超时不取消/清当前 pending、A→B→A 只交付当前 generation、旧 flight 不复活、去重、A/B ALS、close abort+清空；真实 query 只对 `sdk`/`repl_main_thread*` 的第一次主请求 observe/drain，compact/subagent/model validation 不偷输出，drain 位于 fallback retry 外的真实 `callModel` 前。
 
 - [ ] **Step 5: 提交 Task 3**
 
@@ -1442,16 +1792,20 @@ git commit -m "Deliver post model switch context" -m "Co-Authored-By: Kimi <nore
 - Modify: `src/commands/model/model.tsx`
 - Modify: `src/commands/fast/fast.tsx`
 - Modify: `src/components/Settings/Config.tsx:311-336,436-459`
-- Modify: `src/components/PromptInput/PromptInput.tsx:2608-2647`
+- Modify: `src/components/PromptInput/PromptInput.tsx:2608-2708`（含热键 `FastModePicker`）
 - Modify: `src/utils/sdkQuery.ts` 的 Task 2 控制调用与 resume 初始化
-- Modify: `src/cli/print.ts` 的 Task 2 控制调用与两处 resume restore
+- Modify: `src/cli/print.ts` 的 Task 2 控制调用、print bridge `onSetModel` 与两处 resume restore
 - Modify: `src/utils/sessionRestore.ts:99-150`
+- Modify: `src/bridge/bridgeMessaging.ts` 的 awaitable `set_model` verdict 与响应
+- Modify: `src/bridge/initReplBridge.ts`、`src/bridge/replBridge.ts`、`src/bridge/remoteBridgeCore.ts` 的 callback 类型和调用点
+- Modify: `src/hooks/useReplBridge.tsx` 的真实 REPL bridge `set_model`
+- Modify: `src/screens/REPL.tsx:6762-6774` 的真实模型 callout
 - Test: `tests/wp2PreModelSwitchHooks.test.ts`
 - Test: `tests/wp2PostModelSwitchHooks.test.ts`
 
 **Interfaces:**
 - Consumes: Tasks 1–3 全部接口；React/Ink `Dialog`、`Select`、现有 AppState store、command `context.messages`。
-- Produces: `scheduleModelSwitchPost(options): ModelSwitchFields|undefined`；`switchModelWithHooks(options): Promise<ModelSwitchResult>`；所有真实入口统一 Pre/apply/Post；resume `source:'resume'`、自动/plan `source:'auto'`、fallback 无 Post。
+- Produces: `scheduleModelSwitchPost(options): ModelSwitchFields|undefined`；`switchModelWithHooks(options): Promise<ModelSwitchResult>`；`createModelCalloutHandler(options)`；`BridgeSetModelResult = {ok:true}|{ok:false;error:string}` 与可 await 的 `onSetModel`；所有真实入口统一 Pre/apply/Post，bridge 使用 `source:'sdk'`、callout 使用 `source:'picker'`；resume `source:'resume'`、自动/plan `source:'auto'`、fallback 无 Post。
 
 - [ ] **Step 1: 追加统一 wrapper、resume、同值无 Post 与真实 command hook 失败测试**
 
@@ -1485,6 +1839,140 @@ test('switchModelWithHooks schedules real Post only after a real change', async 
   expect(await queue.drainPostModelSwitch('model-b')).toEqual([])
   queue.closePostModelSwitchQueue()
   bootstrap.clearRegisteredHooks()
+})
+
+test('wrapper revalidation to target does not emit a from-equals-to Post', async () => {
+  const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+  queue.resetPostModelSwitchQueueForTesting()
+  let current = 'model-a'
+  let hooks = 0
+  let applies = 0
+  const result = await coordinator.switchModelWithHooks(options({
+    getCurrentModel: () => current,
+    apply: () => { applies++; current = 'model-b' },
+    executePre: async function* () {
+      hooks++
+      current = 'model-b'
+    },
+  }))
+  expect(result.status).toBe('unchanged')
+  expect(hooks).toBe(1)
+  expect(applies).toBe(0)
+  expect(await queue.drainPostModelSwitch('model-b')).toEqual([])
+  queue.closePostModelSwitchQueue()
+})
+
+test('REPL callout handler runs picker Pre/Post and preserves deny reason', async () => {
+  const bootstrap = await import('../src/bootstrap/state.ts')
+  const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+  queue.resetPostModelSwitchQueueForTesting()
+  bootstrap.clearRegisteredHooks()
+  const preInputs: Array<{ source: string; to_model: string }> = []
+  let decision: 'allow' | 'deny' = 'allow'
+  bootstrap.registerHookCallbacks({
+    PreModelSwitch: [{ hooks: [{
+      type: 'callback',
+      callback: async input => {
+        preInputs.push(input)
+        return { hookSpecificOutput: {
+          hookEventName: 'PreModelSwitch', permissionDecision: decision,
+          permissionDecisionReason: 'CALLOUT_DENY_EXACT',
+        } }
+      },
+    }] }],
+    PostModelSwitch: [{ hooks: [{
+      type: 'command',
+      command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"CALLOUT_POST"}}'`,
+    }] }],
+  })
+  let current = 'model-a'
+  const denied: string[] = []
+  const handler = coordinator.createModelCalloutHandler({
+    getCurrentModel: () => current,
+    getMessages: () => [response()],
+    apply: model => { current = model },
+    onDenied: reason => { denied.push(reason) },
+  })
+  try {
+    await handler('switch', 'model-b')
+    expect(current).toBe('model-b')
+    expect(preInputs.at(-1)).toMatchObject({ source: 'picker', to_model: 'model-b' })
+    expect(await queue.drainPostModelSwitch('model-b')).toEqual(['CALLOUT_POST'])
+    decision = 'deny'
+    await handler('switch', 'model-c')
+    expect(current).toBe('model-b')
+    expect(denied).toEqual(['CALLOUT_DENY_EXACT'])
+  } finally {
+    queue.closePostModelSwitchQueue()
+    bootstrap.clearRegisteredHooks()
+  }
+})
+
+test('bridge set_model awaits deny/allow verdict and never reports unconditional success', async () => {
+  const { handleServerControlRequest } = await import('../src/bridge/bridgeMessaging.ts')
+  const bootstrap = await import('../src/bootstrap/state.ts')
+  const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+  queue.resetPostModelSwitchQueueForTesting()
+  bootstrap.clearRegisteredHooks()
+  let decision: 'allow' | 'deny' = 'deny'
+  const preInputs: Array<{ source: string }> = []
+  bootstrap.registerHookCallbacks({
+    PreModelSwitch: [{ hooks: [{
+      type: 'callback',
+      callback: async input => {
+        preInputs.push(input)
+        return { hookSpecificOutput: {
+          hookEventName: 'PreModelSwitch', permissionDecision: decision,
+          permissionDecisionReason: 'BRIDGE_DENY_EXACT',
+        } }
+      },
+    }] }],
+    PostModelSwitch: [{ hooks: [{
+      type: 'command',
+      command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"BRIDGE_POST"}}'`,
+    }] }],
+  })
+  const writes: Array<Record<string, unknown>> = []
+  const transport = { write: async (event: Record<string, unknown>) => { writes.push(event) } }
+  let current = 'model-a'
+  const onSetModel = async (model: string | undefined) => {
+    const result = await coordinator.switchModelWithHooks(options({
+      toModel: model ?? 'model-default', requestedModel: model ?? null,
+      getCurrentModel: () => current,
+      apply: () => { current = model ?? 'model-default' },
+    }))
+    return result.status === 'denied'
+      ? { ok: false as const, error: result.reason }
+      : { ok: true as const }
+  }
+  const request = {
+    type: 'control_request', request_id: 'bridge-model-1',
+    request: { subtype: 'set_model', model: 'model-b' },
+  }
+  try {
+    await handleServerControlRequest(request as never, {
+      transport: transport as never, sessionId: 'session-local', onSetModel,
+    })
+    expect(current).toBe('model-a')
+    expect(writes.at(-1)).toMatchObject({ response: {
+      subtype: 'error', request_id: 'bridge-model-1', error: 'BRIDGE_DENY_EXACT',
+    } })
+    expect(await queue.drainPostModelSwitch('model-b')).toEqual([])
+
+    decision = 'allow'
+    await handleServerControlRequest(request as never, {
+      transport: transport as never, sessionId: 'session-local', onSetModel,
+    })
+    expect(current).toBe('model-b')
+    expect(preInputs.at(-1)).toMatchObject({ source: 'sdk' })
+    expect(writes.at(-1)).toMatchObject({ response: {
+      subtype: 'success', request_id: 'bridge-model-1',
+    } })
+    expect(await queue.drainPostModelSwitch('model-b')).toEqual(['BRIDGE_POST'])
+  } finally {
+    queue.closePostModelSwitchQueue()
+    bootstrap.clearRegisteredHooks()
+  }
 })
 ```
 
@@ -1528,7 +2016,7 @@ test('resume emits source resume without Pre and repeated observation stays sile
 
 Run: `bun test tests/wp2PreModelSwitchHooks.test.ts tests/wp2PostModelSwitchHooks.test.ts`
 
-Expected: exit 1，`switchModelWithHooks`、`scheduleModelSwitchPost` 尚不存在；不得删除真实 command hook 断言。
+Expected: exit 1，`switchModelWithHooks`、`scheduleModelSwitchPost`、`createModelCalloutHandler` 尚不存在且 bridge 仍同步无条件 success；重验到目标会暴露二次 Pre/apply/假 Post 风险。不得删除真实 command hook、mock transport deny reason 或 callout/bridge source 断言。
 
 - [ ] **Step 2: 实现统一 Post wrapper 和 `/model` 两条交互路径**
 
@@ -1555,8 +2043,33 @@ export async function switchModelWithHooks(
   options: CoordinateModelSwitchOptions,
 ): Promise<ModelSwitchResult> {
   const result = await coordinateModelSwitch(options)
-  if (result.status === 'applied') schedulePostModelSwitch(result.fields)
+  if (
+    result.status === 'applied' &&
+    canonicalizeModelForMatch(result.fields.from_model) !==
+      canonicalizeModelForMatch(result.fields.to_model)
+  ) schedulePostModelSwitch(result.fields)
   return result
+}
+
+export function createModelCalloutHandler(options: {
+  getCurrentModel: () => string
+  getMessages: () => readonly Message[]
+  apply: (model: string) => void | Promise<void>
+  onDenied: (reason: string) => void
+}): (selection: string, modelAlias?: string) => Promise<void> {
+  return async (selection, modelAlias) => {
+    if (selection !== 'switch' || !modelAlias) return
+    const result = await switchModelWithHooks({
+      fromModel: options.getCurrentModel(),
+      toModel: modelAlias,
+      requestedModel: modelAlias,
+      source: 'picker',
+      getMessages: options.getMessages,
+      getCurrentModel: options.getCurrentModel,
+      apply: () => options.apply(modelAlias),
+    })
+    if (result.status === 'denied') options.onDenied(result.reason)
+  }
 }
 ```
 
@@ -2105,6 +2618,23 @@ import { switchModelWithHooks } from '../../utils/model/modelSwitch.js'
   )
 ```
 
+将 `PromptInput.tsx` 的热键 `fastModePickerElement` 整个 `useMemo` 替换为以下实现。这里也必须传真实 `messages`，不能只修改 `fast.tsx`；`store` 已由组件现有状态提供，`messages` 必须进入依赖数组：
+
+```tsx
+  const fastModePickerElement = useMemo(() => {
+    if (!showFastModePicker) return null
+    return (
+      <Box flexDirection="column" marginTop={1}>
+        <FastModePicker
+          onDone={handleFastModeSelect}
+          unavailableReason={getFastModeUnavailableReason()}
+          getMessages={() => messages}
+        />
+      </Box>
+    )
+  }, [showFastModePicker, handleFastModeSelect, messages])
+```
+
 在 `sdkQuery.ts` 与 `print.ts` 将 Task 2 的四个控制调用统一精确替换为 `const result = await switchModelWithHooks({`，不得保留 `coordinateModelSwitch` 控制调用；纯协调器单测仍直接测试它。两个文件的 imports 分别精确为：
 
 ```ts
@@ -2205,21 +2735,216 @@ export function restoreSessionStateFromLog(
         })
 ```
 
-REPL 调用保持无第三参数，从而恢复所选会话模型。Task 3 的 `observeModelForRequest()` 已在每个真实主请求前处理 auto/plan；retry 内不调用它，因此单 turn fallback 无 Post。
+REPL 调用保持无第三参数，从而恢复所选会话模型。Task 3 的 `observeModelForRequest()` 只在每个用户 query turn 的第一次 `sdk`/`repl_main_thread*` 主请求前处理 auto/plan；retry、工具续轮及单 turn fallback 的后续 outer iteration 均不重观察，因此 fallback 无 Post。
 
-- [ ] **Step 4: 运行全入口单元回归和 typecheck**
+- [ ] **Step 4: 接 awaitable bridge `set_model`、print/REPL bridge 与 REPL callout**
+
+在 `bridgeMessaging.ts` 增加以下导出，并将 `ServerControlRequestHandlers.onSetModel` 与 `handleServerControlRequest` 改为可 await 的决策链：
+
+```ts
+export type BridgeSetModelResult =
+  | { ok: true }
+  | { ok: false; error: string }
+
+// ServerControlRequestHandlers 中：
+onSetModel?: (
+  model: string | undefined,
+) => BridgeSetModelResult | Promise<BridgeSetModelResult>
+
+export async function handleServerControlRequest(
+  request: SDKControlRequest,
+  handlers: ServerControlRequestHandlers,
+): Promise<void> {
+```
+
+保留函数原有解构、outbound-only 和其他 subtype 分支，将 `case 'set_model'` 完整替换为：
+
+```ts
+    case 'set_model': {
+      let verdict: BridgeSetModelResult
+      try {
+        verdict = onSetModel
+          ? await onSetModel(request.request.model)
+          : { ok: false, error: 'set_model is not supported in this context' }
+      } catch (error) {
+        verdict = {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+      response = verdict.ok ? {
+        type: 'control_response',
+        response: { subtype: 'success', request_id: request.request_id },
+      } : {
+        type: 'control_response',
+        response: {
+          subtype: 'error', request_id: request.request_id, error: verdict.error,
+        },
+      }
+      break
+    }
+```
+
+将函数末尾及 outbound-only 早返的 `void transport.write(event)` 均改为 `await transport.write(event)`，因此 `await handleServerControlRequest()` 返回时决策与响应均已完成；deny 的 `error` 原样使用 `result.reason`，禁止无条件 success。
+
+在 `initReplBridge.ts`、`replBridge.ts`、`remoteBridgeCore.ts` 分别加入：
+
+```ts
+import type { BridgeSetModelResult } from './bridgeMessaging.js'
+```
+
+并把三处 `onSetModel` 类型统一替换为：
+
+```ts
+  onSetModel?: (
+    model: string | undefined,
+  ) => BridgeSetModelResult | Promise<BridgeSetModelResult>
+```
+
+`replBridge.ts` 的 `onServerControlRequest` 与 `remoteBridgeCore.ts` 的分发调用分别改为以下形式，保持原 transport/session/outboundOnly 参数不变并显式观察 Promise：
+
+```ts
+      const onServerControlRequest = (request: SDKControlRequest): void => {
+        void handleServerControlRequest(request, {
+          transport,
+          sessionId: currentSessionId,
+          onInterrupt,
+          onSetModel,
+          onSetMaxThinkingTokens,
+          onSetPermissionMode,
+        }).catch(error => {
+          logForDebugging(`[bridge:repl] Control response failed: ${String(error)}`)
+        })
+      }
+```
+
+```ts
+        req => {
+          if (onControlRequest?.(req)) return
+          void handleServerControlRequest(req, {
+            transport,
+            sessionId,
+            onInterrupt,
+            onSetModel,
+            onSetMaxThinkingTokens,
+            onSetPermissionMode,
+            outboundOnly,
+          }).catch(error => {
+            logForDebugging(`[bridge:repl] Control response failed: ${String(error)}`)
+          })
+        },
+```
+
+在 `useReplBridge.tsx` 增加 `getDefaultMainLoopModelSetting` 与 `switchModelWithHooks` imports，并在现有 `commandsRef` 后加入实时模型/messages refs：
+
+```tsx
+  const modelSwitchMessagesRef = useRef(messages)
+  modelSwitchMessagesRef.current = messages
+  const mainLoopModelRef = useRef(mainLoopModel)
+  mainLoopModelRef.current = mainLoopModel
+```
+
+将 `initReplBridge({ onSetModel })` 的整个回调替换为：
+
+```tsx
+            async onSetModel(model) {
+              const resolved = model === 'default' ? null : (model ?? null)
+              const readModel = () => store.getState().mainLoopModelForSession ??
+                mainLoopModelRef.current ?? getDefaultMainLoopModelSetting()
+              const result = await switchModelWithHooks({
+                fromModel: readModel(),
+                toModel: resolved ?? getDefaultMainLoopModelSetting(),
+                requestedModel: model ?? null,
+                source: 'sdk',
+                getMessages: () => modelSwitchMessagesRef.current,
+                getCurrentModel: readModel,
+                apply: () => {
+                  setMainLoopModelOverride(resolved)
+                  setAppState(prev => ({
+                    ...prev,
+                    mainLoopModelForSession: resolved,
+                  }))
+                },
+              })
+              return result.status === 'denied'
+                ? { ok: false as const, error: result.reason }
+                : { ok: true as const }
+            },
+```
+
+将 `print.ts` 的 `initReplBridge({ onSetModel })` 整个回调替换为以下真实 print bridge 入口；它复用 `mutableMessages`，并使用与 print `set_model` 相同的 notify/breadcrumb 副作用：
+
+```ts
+                  async onSetModel(model) {
+                    const resolved =
+                      model === 'default' ? getDefaultMainLoopModel() : model
+                    const target = resolved ?? getDefaultMainLoopModel()
+                    const result = await switchModelWithHooks({
+                      fromModel: getMainLoopModel(),
+                      toModel: target,
+                      requestedModel: model === 'default' ? null : (model ?? null),
+                      source: 'sdk',
+                      getMessages: () => mutableMessages,
+                      getCurrentModel: () => getMainLoopModel(),
+                      apply: () => {
+                        activeUserSpecifiedModel = resolved
+                        setMainLoopModelOverride(resolved)
+                        notifySessionMetadataChanged({ model: target })
+                        injectModelSwitchBreadcrumbs(model ?? 'default', target)
+                      },
+                    })
+                    return result.status === 'denied'
+                      ? { ok: false as const, error: result.reason }
+                      : { ok: true as const }
+                  },
+```
+
+在 `REPL.tsx` 增加 `createModelCalloutHandler` 与 `getDefaultMainLoopModelSetting` imports，并在组件现有 hooks 区加入：
+
+```tsx
+  const handleModelSwitchCallout = useMemo(
+    () => createModelCalloutHandler({
+      getCurrentModel: () => store.getState().mainLoopModel ??
+        getDefaultMainLoopModelSetting(),
+      getMessages: () => messagesRef.current,
+      apply: model => setAppState(prev => ({
+        ...prev,
+        mainLoopModel: model,
+        mainLoopModelForSession: null,
+      })),
+      onDenied: reason => addNotification({
+        key: 'model-callout-denied',
+        jsx: <Text>{reason}</Text>,
+        priority: 'immediate',
+        timeoutMs: 3000,
+      }),
+    }),
+    [store, setAppState, addNotification],
+  )
+```
+
+将 `AntModelSwitchCallout.onDone` 精确替换为以下入口，surface 是 picker，不得误标 auto/sdk：
+
+```tsx
+                      onDone={(selection: string, modelAlias?: string) => {
+                        setShowModelSwitchCallout(false)
+                        void handleModelSwitchCallout(selection, modelAlias)
+                      }}
+```
+
+- [ ] **Step 5: 运行全入口单元回归和 typecheck**
 
 ```bash
 bun test tests/wp2PreModelSwitchHooks.test.ts tests/wp2PostModelSwitchHooks.test.ts tests/wp2ModelSwitchPricing.test.ts tests/b1HookTriggers.test.ts tests/b1CanonicalModelMatch.test.ts tests/integration/sdk/query-lifecycle.test.ts
 bun run typecheck
 ```
 
-Expected: 全部 exit 0。独立 spec/code review 必须逐入口查看真实 diff：`/model` 两条路径、热键 picker、Config Model、Config/fast 两种 fast、SDK 两个 controls、resume、auto/plan；auto/resume 无 Pre，fallback 无 Post，同值无 Pre/Post，不能只审 SDK。
+Expected: 全部 exit 0。独立 spec/code review 必须逐入口查看真实 diff：`/model` 两条路径、热键 picker、Config Model、Config/fast 两种 fast、`fast.tsx` 与 `PromptInput.tsx` 两个 `FastModePicker` 的真实 messages、SDK 两个 controls、print/REPL bridge 的 awaitable sdk `set_model`、REPL picker callout、resume、auto/plan；auto/resume 无 Pre，fallback 无 Post，同值及重验到目标无二次 Pre/apply/Post，bridge deny 返回原 reason 而非 success，不能只审 SDK。
 
-- [ ] **Step 5: 提交 Task 4**
+- [ ] **Step 6: 提交 Task 4**
 
 ```bash
-git add src/utils/model/modelSwitch.ts src/commands/model/model.tsx src/commands/fast/fast.tsx src/components/Settings/Config.tsx src/components/PromptInput/PromptInput.tsx src/utils/sdkQuery.ts src/cli/print.ts src/utils/sessionRestore.ts tests/wp2PreModelSwitchHooks.test.ts tests/wp2PostModelSwitchHooks.test.ts
+git add src/utils/model/modelSwitch.ts src/commands/model/model.tsx src/commands/fast/fast.tsx src/components/Settings/Config.tsx src/components/PromptInput/PromptInput.tsx src/utils/sdkQuery.ts src/cli/print.ts src/utils/sessionRestore.ts src/bridge/bridgeMessaging.ts src/bridge/initReplBridge.ts src/bridge/replBridge.ts src/bridge/remoteBridgeCore.ts src/hooks/useReplBridge.tsx src/screens/REPL.tsx tests/wp2PreModelSwitchHooks.test.ts tests/wp2PostModelSwitchHooks.test.ts
 git commit -m "Wire model switch hooks across entrances" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
 ```
 
@@ -2228,15 +2953,16 @@ git commit -m "Wire model switch hooks across entrances" -m "Co-Authored-By: Kim
 **Files:**
 - Test: `tests/integration/sdk/wp2-model-switch.test.ts`
 - Test: `tests/integration/config-acceptance/wp2-model-switch.test.ts`
+- Modify: `tests/integration/config-acceptance/form/launcher.ts`（仅增加可选 print stream-json stdin 支持）
 - Review: `e67ffe45..HEAD` 全部分支变更
 - Modify（仅用户批准后）: `fixtures/upstream-config/2.1.311/compatibility.yaml`
 - Modify（仅用户批准后）: `fixtures/upstream-config/2.1.311/implementation-roadmap.yaml`
 
 **Interfaces:**
 - Consumes: Tasks 1–4 的生产接口与五个测试文件；现有 `createSdkHarness`、`createUserInput`、`createFormLauncher`、MockAnthropic writer/marker。
-- Produces: 真实 dist setModel/apply_flag_settings、下一请求、CLI `/model`、picker/config/fast/resume/plan PTY 证据；独立 whole-branch 0 Critical/0 Important；获批后精确 2 aligned、119/594/8/10、原始 620 IDs 不变；不 push。
+- Produces: 真实 dist setModel/apply_flag_settings（SDK 与 print 同模型其他 flag）、下一请求、30s Post detach、A→B→A generation、fallback tool_use 续轮、CLI `/model`、picker/config/fast/热键 fast-picker/resume/plan PTY 证据；独立 whole-branch 0 Critical/0 Important；获批后精确 2 aligned、119/594/8/10、原始 620 IDs 不变；不 push。
 
-- [ ] **Step 1: 创建真实 dist SDK 控制、下一请求、5s、A/B、close 与 fallback 验收**
+- [ ] **Step 1: 创建真实 dist SDK 控制、generation、30s/5s、A/B、close 与 fallback tool_use 验收**
 
 创建 `tests/integration/sdk/wp2-model-switch.test.ts`：
 
@@ -2287,20 +3013,27 @@ describe('WP2-C real dist SDK model switch', () => {
     const h = harness
     let decision: 'allow' | 'deny' | 'ask' = 'deny'
     let preCalls = 0
+    let postCalls = 0
     const input = createUserInput()
     const query = h.track(h.sdk.query({
       prompt: input.input,
       options: {
         ...base(h), model: 'model-a',
-        hooks: { PreModelSwitch: [{ hooks: [async () => {
-          preCalls++
-          return {
-            hookSpecificOutput: {
-              hookEventName: 'PreModelSwitch', permissionDecision: decision,
-              permissionDecisionReason: `REASON_${decision}`,
-            },
-          }
-        }] }] },
+        hooks: {
+          PreModelSwitch: [{ hooks: [async () => {
+            preCalls++
+            return {
+              hookSpecificOutput: {
+                hookEventName: 'PreModelSwitch', permissionDecision: decision,
+                permissionDecisionReason: `REASON_${decision}`,
+              },
+            }
+          }] }],
+          PostModelSwitch: [{ hooks: [async () => {
+            postCalls++
+            return {}
+          }] }],
+        },
       },
     }))
     await expect(query.applyFlagSettings({ model: 'model-b', verbose: true }))
@@ -2318,9 +3051,17 @@ describe('WP2-C real dist SDK model switch', () => {
     settings = await query.getSettings()
     expect(settings.applied.model).toBe('model-b')
     expect(JSON.stringify(settings.sources)).toContain('"verbose":true')
+    await h.waitFor(() => postCalls === 1, 1_000)
     const callsBeforeSameValue = preCalls
+    const postsBeforeSameValue = postCalls
     await query.setModel('model-b')
     expect(preCalls).toBe(callsBeforeSameValue)
+    await query.applyFlagSettings({ model: 'model-b', verbose: false })
+    settings = await query.getSettings()
+    expect(settings.applied.model).toBe('model-b')
+    expect(JSON.stringify(settings.sources)).toContain('"verbose":false')
+    expect(preCalls).toBe(callsBeforeSameValue)
+    expect(postCalls).toBe(postsBeforeSameValue)
     h.mock.enqueue({ type: 'text', text: 'FLAGS_ALLOWED' })
     input.push(userMessage('verify flags'))
     input.close()
@@ -2422,6 +3163,49 @@ describe('WP2-C real dist SDK model switch', () => {
     inputB.close()
   }, TIMEOUT)
 
+  test('A to B to A never delivers or revives an older A generation', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    const oldA = gate()
+    const input = createUserInput()
+    const query = h.track(h.sdk.query({
+      prompt: input.input,
+      options: {
+        ...base(h), model: 'model-initial',
+        hooks: { PostModelSwitch: [{ hooks: [async input => {
+          const isOldA = input.from_model === 'model-initial' && input.to_model === 'model-a'
+          if (isOldA) await oldA.promise
+          return { hookSpecificOutput: {
+            hookEventName: 'PostModelSwitch',
+            additionalContext: isOldA ? 'OLD_A' : input.to_model === 'model-a' ? 'NEW_A' : 'OLD_B',
+          } }
+        }] }] },
+      },
+    }))
+    h.mock.enqueue(
+      { type: 'text', text: 'GENERATION_FIRST' },
+      { type: 'text', text: 'GENERATION_SECOND' },
+      { type: 'text', text: 'GENERATION_THIRD' },
+    )
+    input.push(userMessage('generation first'))
+    await pauseAtResult(query)
+    await query.setModel('model-a')
+    await query.setModel('model-b')
+    await query.setModel('model-a')
+    input.push(userMessage('generation second'))
+    await pauseAtResult(query)
+    const second = modelRequests(h).at(-1)
+    expect(second?.body?.model).toBe('model-a')
+    expect(JSON.stringify(second?.body)).toContain('NEW_A')
+    expect(JSON.stringify(second?.body)).not.toContain('OLD_A')
+    expect(JSON.stringify(second?.body)).not.toContain('OLD_B')
+    oldA.release()
+    input.push(userMessage('generation third'))
+    await pauseAtResult(query)
+    expect(JSON.stringify(modelRequests(h).at(-1)?.body)).not.toContain('OLD_A')
+    input.close()
+  }, TIMEOUT)
+
   test('a Post longer than 5s is deferred to the following real request', async () => {
     harness = await createSdkHarness()
     const h = harness
@@ -2454,6 +3238,42 @@ describe('WP2-C real dist SDK model switch', () => {
     input.close()
   }, TIMEOUT)
 
+  test('non-cooperative Post is detached at 30s and late settlement never delivers', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    let settled = false
+    const input = createUserInput()
+    const query = h.track(h.sdk.query({
+      prompt: input.input,
+      options: {
+        ...base(h), model: 'model-a',
+        hooks: { PostModelSwitch: [{ hooks: [async () => {
+          await Bun.sleep(30_500)
+          settled = true
+          return { hookSpecificOutput: {
+            hookEventName: 'PostModelSwitch', additionalContext: 'LATE_AFTER_30S',
+          } }
+        }] }] },
+      },
+    }))
+    h.mock.enqueue(
+      { type: 'text', text: 'POST_FIRST' }, { type: 'text', text: 'POST_SECOND' },
+      { type: 'text', text: 'POST_THIRD' },
+    )
+    input.push(userMessage('post first'))
+    await pauseAtResult(query)
+    await query.setModel('model-b')
+    await Bun.sleep(30_200)
+    input.push(userMessage('post second'))
+    await pauseAtResult(query)
+    expect(JSON.stringify(modelRequests(h).at(-1)?.body)).not.toContain('LATE_AFTER_30S')
+    await h.waitFor(() => settled, 2_000)
+    input.push(userMessage('post third'))
+    await pauseAtResult(query)
+    expect(JSON.stringify(modelRequests(h).at(-1)?.body)).not.toContain('LATE_AFTER_30S')
+    input.close()
+  }, 45_000)
+
   test('single-turn 529 fallback does not emit PostModelSwitch', async () => {
     harness = await createSdkHarness()
     const h = harness
@@ -2462,12 +3282,18 @@ describe('WP2-C real dist SDK model switch', () => {
       { type: 'error', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } },
       { type: 'error', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } },
       { type: 'error', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } },
+      {
+        type: 'tool_use', id: 'fallback-tool-use', name: 'Bash',
+        input: { command: `printf FALLBACK_TOOL_RAN`, description: 'Prove the tool continuation stays in this turn' },
+      },
       { type: 'text', text: 'FALLBACK_DONE' },
     )
     const query = h.track(h.sdk.query({
       prompt: 'fallback negative',
       options: {
         ...base(h), model: 'claude-opus-4-6', fallbackModel: 'model-fallback',
+        tools: ['Bash'],
+        canUseTool: async (_name, input) => ({ behavior: 'allow', updatedInput: input }),
         env: {
           ...base(h).env,
           CLAUDE_CODE_MAX_RETRIES: '2',
@@ -2481,14 +3307,39 @@ describe('WP2-C real dist SDK model switch', () => {
     }))
     const result = await h.collect(query)
     expect(result.error).toBeUndefined()
+    expect(JSON.stringify(result.messages)).toContain('FALLBACK_TOOL_RAN')
     expect(JSON.stringify(result.messages)).toContain('FALLBACK_DONE')
+    expect(modelRequests(h)).toHaveLength(5)
+    expect(modelRequests(h).at(-2)?.body?.model).toBe('model-fallback')
     expect(modelRequests(h).at(-1)?.body?.model).toBe('model-fallback')
+    expect(modelRequests(h).at(-1)?.body?.messages?.some(
+      (message: { content?: unknown }) => JSON.stringify(message.content).includes('fallback-tool-use'),
+    )).toBe(true)
     expect(posts).toEqual([])
   }, TIMEOUT)
 })
 ```
 
-- [ ] **Step 2: 创建真实 dist CLI `/model`、picker/config/fast/resume/plan PTY 验收**
+- [ ] **Step 2: 创建真实 dist print、CLI `/model`、picker/config/fast/热键 fast-picker/resume/plan 验收**
+
+先给 `tests/integration/config-acceptance/form/launcher.ts` 的 `runPrint` 增加最后一个可选参数 `input?: string`，接口与实现签名同步为：
+
+```ts
+  runPrint(
+    args: string[],
+    sandbox: Sandbox,
+    mockUrl: string,
+    onStdout?: (chunk: string) => void | Promise<void>,
+    input?: string,
+  ): Promise<PrintResult>
+```
+
+实现中设置 `stdin: 'pipe'`，并在读取 stdout/stderr 前精确写入和关闭；既有调用不传 input 时只是收到 EOF，行为不变：
+
+```ts
+      if (input !== undefined) await proc.stdin.write(input)
+      await proc.stdin.end()
+```
 
 创建 `tests/integration/config-acceptance/wp2-model-switch.test.ts`：
 
@@ -2548,7 +3399,56 @@ function jsonLines(out: string): Array<Record<string, unknown>> {
     .map(line => JSON.parse(line) as Record<string, unknown>)
 }
 
+function occurrence(text: string, token: string): number {
+  return text.split(token).length - 1
+}
+
 describe('WP2-C real dist CLI and PTY', () => {
+  test('print same-model apply_flag_settings applies other flags without Pre/Post/model rewrite', async () => {
+    await setup({})
+    const h = sandbox!
+    const m = mock!
+    const pre = join(h.project, 'print-flags-pre.jsonl')
+    const post = join(h.project, 'print-flags-post.jsonl')
+    await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      PreModelSwitch: [{ hooks: [traceHook('PreModelSwitch', pre)] }],
+      PostModelSwitch: [{ hooks: [traceHook('PostModelSwitch', post)] }],
+    } }))
+    m.enqueue({ type: 'text', text: 'PRINT_FLAGS_DONE' })
+    const messages = [
+      { type: 'control_request', request_id: 'flags-allow', request: {
+        subtype: 'apply_flag_settings', settings: { model: 'claude-opus-4-6', verbose: true },
+      } },
+      { type: 'control_request', request_id: 'settings-allow', request: { subtype: 'get_settings' } },
+      { type: 'control_request', request_id: 'flags-same', request: {
+        subtype: 'apply_flag_settings', settings: { model: 'claude-opus-4-6', verbose: false },
+      } },
+      { type: 'control_request', request_id: 'settings-same', request: { subtype: 'get_settings' } },
+      { type: 'user', session_id: '', parent_tool_use_id: null, message: {
+        role: 'user', content: 'verify print flags',
+      } },
+    ]
+    const result = await createFormLauncher('dist').runPrint([
+      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    ], h, m.url, undefined, `${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
+    expect(result.code).toBe(0)
+    const output = jsonLines(result.out)
+    for (const id of ['flags-allow', 'flags-same']) {
+      expect(output.find(message => message.type === 'control_response' &&
+        (message.response as { request_id?: string })?.request_id === id)).toMatchObject({
+        response: { subtype: 'success', request_id: id },
+      })
+    }
+    const settings = output.find(message => message.type === 'control_response' &&
+      (message.response as { request_id?: string })?.request_id === 'settings-same')
+    expect(JSON.stringify(settings)).toContain('"verbose":false')
+    expect(JSON.stringify(settings)).toContain('"model":"claude-opus-4-6"')
+    expect(await inputs(pre)).toHaveLength(1)
+    expect(await inputs(post)).toHaveLength(1)
+    expect(m.requests.at(-1)?.body?.model).toBe('claude-opus-4-6')
+    expect(occurrence(JSON.stringify(m.requests.at(-1)?.body), 'Set model to')).toBe(1)
+  }, 60_000)
+
   test('/model ask accept/cancel, same-value no-op, cache fields and Post next request', async () => {
     await setup({})
     const h = sandbox!
@@ -2659,6 +3559,42 @@ describe('WP2-C real dist CLI and PTY', () => {
     } finally { await pty.kill().catch(() => {}) }
   }, 60_000)
 
+  test('meta+o fast picker passes real warm-cache messages to picker Pre', async () => {
+    await setup({})
+    const h = sandbox!
+    const m = mock!
+    const pre = join(h.project, 'fast-picker-pre.jsonl')
+    const post = join(h.project, 'fast-picker-post.jsonl')
+    await writeFile(join(h.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      PreModelSwitch: [{ hooks: [traceHook('PreModelSwitch', pre)] }],
+      PostModelSwitch: [{ hooks: [traceHook('PostModelSwitch', post)] }],
+    } }))
+    m.enqueue(
+      { type: 'text', text: 'FAST_PICKER_WARM' },
+      { type: 'text', text: 'FAST_PICKER_DONE' },
+    )
+    const pty = await createFormLauncher('dist').spawnRepl({ sandbox: h, mockUrl: m.url, cols: 140, rows: 40 })
+    try {
+      await pty.waitFor('/effort', 30_000)
+      pty.write('warm the real transcript\r')
+      await pty.waitFor('FAST_PICKER_WARM', 30_000)
+      pty.write('\x1bo')
+      await pty.waitFor('Fast mode (research preview)', 30_000)
+      pty.write('\t\r')
+      await pty.waitFor('Fast mode ON', 30_000)
+      expect((await inputs(pre)).at(-1)).toMatchObject({
+        source: 'picker', cache_ttl: '5m', prompt_cache_warm: true,
+      })
+      expect(Number((await inputs(pre)).at(-1)?.context_tokens)).toBeGreaterThan(0)
+      pty.write('fast picker next request\r')
+      await pty.waitFor('FAST_PICKER_DONE', 30_000)
+      expect(JSON.stringify(m.requests.at(-1)?.body)).toContain('CLI_POST')
+      expect((await inputs(post)).at(-1)).toMatchObject({ source: 'picker' })
+      pty.write('/exit\r')
+      await pty.exited()
+    } finally { await pty.kill().catch(() => {}) }
+  }, 60_000)
+
   test('resume restores the transcript model, skips Pre and emits resume Post', async () => {
     await setup({})
     const h = sandbox!
@@ -2754,7 +3690,7 @@ bun --cwd "$RED_ROOT" run build
 bun --cwd "$RED_ROOT" test tests/integration/sdk/wp2-model-switch.test.ts tests/integration/config-acceptance/wp2-model-switch.test.ts
 ```
 
-Expected baseline: exit 1，setModel 无 Pre、Post 不到下一请求、CLI fields 硬编码、resume/plan/fallback 断言失败；不得把当前分支 GREEN 结果倒写成 RED。随后：
+Expected baseline: exit 1，setModel/print flags 无 Pre、Post 不到下一请求、SDK 同模型其他 flag 不能证明原子契约、CLI fields 硬编码、resume/plan/generation/30s 正向消费者断言失败；不得把当前分支 GREEN 结果倒写成 RED。纯负例（fallback 无 Post、辅助 source 不偷输出）在远古基线可能因功能全缺而“假绿”，因此 P04–P08 的 RED 还必须分别在 Tasks 2–4 的修复前中间实现上运行并记录具体失败断言与 HEAD，不能用基线负例通过冒充回归 RED。随后：
 
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 worktree remove --force "$RED_ROOT"
@@ -2763,7 +3699,7 @@ bun test tests/integration/sdk/wp2-model-switch.test.ts
 bun test tests/integration/config-acceptance/wp2-model-switch.test.ts
 ```
 
-Expected current: 两个命令均 exit 0；30s 用例真实等待且有界，5s 用例第二请求无 marker、第三请求有 marker。测试只使用本地 mock、隔离 HOME/config 与临时命令，真实 provider/账号/远程 managed/live 未执行。
+Expected current: 两个命令均 exit 0；Pre/Post 30s 用例真实等待且有界，Post 迟到 marker 永不进入后续请求；5s 用例第二请求无 marker、第三请求有 marker；A→B→A 只有 `NEW_A`，fallback tool_use 后共 5 个真实请求且 Post 仍为零，SDK/print 同模型其他 flag 生效而 Pre/Post 不增加。测试只使用本地 mock、隔离 HOME/config 与临时命令，真实 provider/账号/远程 managed/live 未执行。
 
 - [ ] **Step 4: 冻结 diff 并独立 whole-branch review**
 
@@ -2777,11 +3713,12 @@ git diff --name-only e67ffe45..HEAD
 Expected: 只有 WP2-C spec 允许的既有文件、三个新辅助模块、五个测试文件与本计划；四个 token fixture 保持未跟踪，无 whitespace error。用 `superpowers:requesting-code-review` 交给未参与实施的独立 reviewer，输入 spec、全部 diff 与 checklist：
 
 ```text
-1. context 是最后主线程响应，warm/TTL 属旧会话，to_model 估算、四位小数、configured/catalog/default、remote 未确认/确认、host fallback、非法 managed 和原型键均有真实断言。
-2. Pre deny>ask>allow、非协作 30s、managed 不可用 fail-closed、canonical、状态只重验一次、latestPick、真实 apply、SDK 原 reason 和 flags 原子性。
-3. Post owner-local landedOn/inFlight/pending、30s/5s 分离、超时顺延、latest-only、去重、A/B、close 后无迟到；真实 callModel attachment 顺序不被破坏。
-4. /model 与 picker、Config、fast、auto、fallback、resume/plan 全入口；auto/resume 无 Pre、单 turn fallback 无 Post、同值无 Pre/Post；不能只覆盖 SDK。
-5. dist SDK/CLI/PTY 的真实模型写入、下一请求、writer/marker 证据；无 skip、假断言、真实 provider/账号/远程 managed/live 通过声明；setting:modelPricing* 未转 aligned，四 token fixture 未改。
+1. context 是最后主线程响应，warm/TTL 属旧会话，to_model 估算、四位小数、configured/catalog/default、remote 未确认/确认、rate 0..10000、exact custom ID 大小写/斜杠、独立 builtin map、原型键均有真实断言；host 必须 managed-by-host truthy 且有效 managed policy 无 own modelPricing，admin 其他 key 不阻塞、admin pricing 优先。
+2. Pre deny>ask>allow、非协作 30s、真实 executor managed/matcher fail-closed 且普通非 0/2 非阻塞、canonical、重验到目标不二次 Pre/apply、latestPick、真实 apply、SDK/print 原 reason；同模型 flags 原子应用其他设置但不重写 model、不发 Pre/Post。
+3. Post owner-local landedOn/generation/inFlight/pending、30s race/detach+观察迟到 settle/rejection、5s 仅 drain、addPending closed/aborted/generation 三重检查、A→B→A 不复活、去重、A/B、close 后无迟到；真实 callModel attachment 顺序不被破坏。
+4. 仅 sdk/repl_main_thread* 的每用户 turn 第一次主请求 observe/drain；compact/subagent/model validation 不偷输出；fallback tool_use 续轮不重观察。
+5. /model 与 picker、Config、两个 FastModePicker 调用点、fast、auto、fallback、resume/plan、useReplBridge/print bridge/REPL callout 全入口；bridge 可 await deny reason 且 sdk/picker surface 正确，auto/resume 无 Pre、同值无 Pre/Post；不能只覆盖 SDK。
+6. dist SDK/print/CLI/PTY 的真实模型写入、其他 flag、下一请求、writer/marker 证据；无 skip、假断言、真实 provider/账号/远程 managed/live 通过声明；setting:modelPricing* 未转 aligned，四 token fixture 未改。
 ```
 
 Expected: 0 Critical/0 Important。发现必须登记 Finding ID、主责 spec、行号、复现和整改 commit；回到对应任务 RED→GREEN 后重审全分支。
@@ -2842,14 +3779,17 @@ const tests = [
 ]
 const implementation = {
   "hook:PreModelSwitch": [
-    "src/utils/model/modelSwitch.ts", "src/utils/model/modelSwitchPricing.ts",
+    "src/utils/model/modelSwitch.ts", "src/utils/model/modelSwitchPricing.ts", "src/utils/hooks.ts",
     "src/commands/model/model.tsx", "src/commands/fast/fast.tsx",
     "src/components/Settings/Config.tsx", "src/components/PromptInput/PromptInput.tsx",
-    "src/utils/sdkQuery.ts", "src/cli/print.ts",
+    "src/utils/sdkQuery.ts", "src/cli/print.ts", "src/hooks/useReplBridge.tsx", "src/screens/REPL.tsx",
+    "src/bridge/bridgeMessaging.ts", "src/bridge/initReplBridge.ts",
+    "src/bridge/replBridge.ts", "src/bridge/remoteBridgeCore.ts",
   ],
   "hook:PostModelSwitch": [
-    "src/utils/model/postModelSwitchQueue.ts", "src/utils/model/modelSwitchPricing.ts",
+    "src/utils/model/postModelSwitchQueue.ts", "src/utils/model/modelSwitchPricing.ts", "src/utils/hooks.ts",
     "src/query.ts", "src/utils/sessionRestore.ts", "src/utils/sdkQuery.ts", "src/cli/print.ts",
+    "src/hooks/useReplBridge.tsx", "src/screens/REPL.tsx", "src/bridge/bridgeMessaging.ts",
   ],
 }
 const path = "fixtures/upstream-config/2.1.311/compatibility.yaml"
@@ -2930,7 +3870,7 @@ bun scripts/check-design-docs.ts
 bun scripts/checkUpstreamConfigCompatibility.ts --mode final
 bun scripts/checkUpstreamConfigImplementationRoadmap.ts
 git diff --check e67ffe45..HEAD
-git add tests/integration/sdk/wp2-model-switch.test.ts tests/integration/config-acceptance/wp2-model-switch.test.ts fixtures/upstream-config/2.1.311/compatibility.yaml fixtures/upstream-config/2.1.311/implementation-roadmap.yaml
+git add tests/integration/sdk/wp2-model-switch.test.ts tests/integration/config-acceptance/wp2-model-switch.test.ts tests/integration/config-acceptance/form/launcher.ts fixtures/upstream-config/2.1.311/compatibility.yaml fixtures/upstream-config/2.1.311/implementation-roadmap.yaml
 git commit -m "Align WP2 model switch hooks" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
 git status --short
 ```
@@ -2940,7 +3880,7 @@ Expected: 所有命令 exit 0；design 0 errors、final/roadmap 0 diagnostics；
 ## Self-Review
 
 - Spec §1/§3/§4 的 Pre fields、决策、canonical、stale/latestPick、真实 apply 由 Task 2 实现；cache/TTL/pricing 由 Task 1 实现；Post owner 生命周期和下一请求由 Task 3 实现；全入口、auto/resume/plan/fallback 由 Task 4 实现；§6 的 dist、全量、独立 review 与矩阵由 Task 5 验收。
-- 类型一致性：`ModelSwitchFields.source` 覆盖 command/picker/sdk/auto/resume；Pre executor 通过交集收窄为 command/picker/sdk；`switchModelWithHooks()` 与 `coordinateModelSwitch()` 共用 `CoordinateModelSwitchOptions`；queue drain 返回 `string[]`，Query 以单个 `hook_additional_context` attachment 保持顺序。
-- 失败语义：普通非 0/2 不阻断由 executor result 聚合保持，executor/管理基础设施异常与 timeout fail-closed；Post 异常只诊断；主业务错误优先于 cleanup 次异常。
-- 证据边界：单测的 executor injection 只验证状态机，dist 测试才作为真实消费者证据；没有真实 provider、账号、远程 managed 或 live-required 通过声明，三个 `setting:modelPricing*` 永不转 aligned。
-- 占位符、代码 fence、命令、文件清单和五任务数量已检查；四个 token fixture 未触碰，未安排 spec 改动或 push。
+- 类型一致性：`ModelSwitchFields.source` 覆盖 command/picker/sdk/auto/resume；Pre executor 通过交集收窄为 command/picker/sdk；`switchModelWithHooks()` 与 `coordinateModelSwitch()` 共用 `CoordinateModelSwitchOptions.apply/applyOnUnchanged`；Pending/Flight/addPending/drain 共用 `generation:number`；bridge 四层 `onSetModel` 共用 `BridgeSetModelResult|Promise<BridgeSetModelResult>`；`createModelCalloutHandler` 固定 picker source；queue drain 返回 `string[]`，Query 以单个 `hook_additional_context` attachment 保持顺序。
+- 失败语义：普通非 0/2 不阻断由真实 executor 验证，Pre 的 match/managed catch 显式 `blockingError` fail-closed；重验到目标 unchanged 且无二次 Pre/apply/Post；Post 30s race/detach 后仍观察迟到 settle/rejection，异常只诊断；bridge deny reason 可 await 且不 success；主业务错误优先于 cleanup 次异常。
+- 证据边界：单测的 executor injection 只验证状态机，真实 executor/query/dist 测试才作为消费者证据；P01–P10、M01–M02 均有行为 RED→GREEN，负例不以远古基线功能全缺的假绿代替修复前中间实现 RED；没有真实 provider、账号、远程 managed 或 live-required 通过声明，三个 `setting:modelPricing*` 永不转 aligned。
+- 占位符、代码 fence、命令、文件清单和五任务数量已检查；M03 按用户明确选择保留 Kimi trailer；四个 token fixture 未触碰，未安排 spec 改动或 push。
