@@ -1,0 +1,238 @@
+---
+id: upstream-integration-hooks
+batch: 2
+title: WP2-D：工作区、子代理、MCP 与 Worktree Hooks
+date: 2026-12-21
+status: draft
+---
+
+# WP2-D：工作区、子代理、MCP 与 Worktree Hooks
+
+## 1. 问题与约束
+
+WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`DirectoryAdded`、`FileChanged`、`InstructionsLoaded`、`SubagentStart`、`SubagentStop`、`TaskCreated`、`TaskCompleted`、`TeammateIdle`、`Elicitation`、`ElicitationResult`、`WorktreeCreate`、`WorktreeRemove`。目标是在真实 CLI、SDK、Query、MCP 和文件系统消费者上对齐上游 2.1.311，而不是只保留 schema、executor 或合成矩阵证据。
+
+现状并非完全缺失：多数事件已有输入工厂和调用点，但三层对照发现若干真实缺口：`register_repo_root` 没有消费者；Elicitation hook 应答后仍错误执行 Result hooks；SubagentStart resume 会重复注入 attachment；Stop/SubagentStop 缺少 background/cron payload；ConfigChange 缺少慢 hook 后的代际重验；DirectoryAdded 丢弃 slash 主动反馈；WorktreeCreate/Remove 的 stdout、路径安全和失败清理语义不完整。既有 `tests/integration/sdk/mcp.test.ts` 还把 Elicitation hook 应答后由 Result 改写当作合法预期，必须按基线修正。
+
+约束：复用 WP2-A/B/C 的 owner context、ALS、统一 executor、matcher、错误边界与 cleanup，不新建第二套 hook 协议。所有行为必须由真实消费者和副作用验收；不得用 callback 被调用、屏幕成功文案、skip、假断言或矩阵状态冒充完成。真实 provider、账号、远程 managed 服务、live SSH/tmux、桌面通知和外部认证页面未执行就不得写成通过。
+
+## 2. 设计理由与备选方案
+
+| 方案 | 内容 | 取舍 | 决策 |
+|---|---|---|---|
+| A：事件适配器 + owner 协调器 | 统一 executor 下增加各事件归并器；watcher/config 代际、Subagent resume、MCP 响应和 worktree 清理由真实消费者旁的 owner-local 状态机负责 | 符合上游结构，能验收竞态与副作用；新增少量明确边界的辅助模块 | **采用，用户已批准** |
+| B：调用点最小修补 | 直接在当前 watcher、Agent、MCP、worktree 分支逐项打补丁 | 初期文件少，但 generation、resume 去重、Elicitation 早退和 cleanup 容易继续分叉 | 不采用 |
+| C：统一声明式策略层 | 用策略表描述全部 matcher、输出和阻断 | 普通事件可复用，但 watcher、MCP 和 worktree 的 I/O 与生命周期会迫使策略层过度膨胀 | 不采用 |
+
+### 三层证据与决策表
+
+| 决策 | 官方文档/冻结 inventory | 2.1.311 本机二进制 | 本仓库真实契约与结论 |
+|---|---|---|---|
+| 范围是 14 个转换项 | 冻结 inventory 的 33 个 hook 中，当前恰有这 14 个 ignored | 二进制事件表与输入 schema 含全部 14 项 | 只转换这 14 项；Stop 是同步守卫，不重复计数 |
+| InstructionsLoaded | eager/lazy 加载，matcher 为 load reason；异步审计、无 decision | schema 含 `file_path/memory_type/load_reason/globs/trigger_file_path/parent_file_path` | 保留现有 claudemd/attachments 入口并验证 compact；较新文档的 AGENTS.md 行为不引入 |
+| ConfigChange | user/project/local/policy/skills；block 跳过 reload，policy 不可阻断 | 有 blocked reload、skills reload 及“hook 运行期间 proposal 再变化则不应用”诊断 | 当前缺代际/内容重验；必须防止慢 hook 的旧结果覆盖新文件 |
+| CwdChanged/FileChanged | Cwd 无 matcher；File matcher 同时提供字面 watch list 与 basename 过滤；watchPaths 动态替换 | schema 为 old/new cwd、file path 与 change/add/unlink；输出含 watchPaths | 必须区分未返回与显式 `[]`，旧 watcher 迟到事件不得修改新状态 |
+| DirectoryAdded | `/add-dir` 与 `register_repo_root`；权限/sandbox 更新后后台执行，不能撤销 | schema 的 source 两个枚举及重复目录不执行的诊断均存在 | 当前只有 slash；需接真实 SDK control 与 slash 主动反馈，启动/Permissions/重复目录为负例 |
+| SubagentStart | spawn/resume/in-process teammate 新消息；additionalContext 在首 prompt 前，resume 去重 | 输入为 agent id/type；schema 与 managed-only WebFetch 分支存在 | 当前 resumedMessages 已含 attachment 时仍追加新副本；按 transcript 去重而非全局布尔值 |
+| Stop/SubagentStop | SubagentStop block/additionalContext 让子代理继续；两者有 background/cron 数组 | `D0/V0` 定义 `background_tasks` 与 `session_crons`，字段含 id/type/status/description 及 id/schedule/recurring/prompt | 当前两个 schema 都缺数组；共用父 session 只读快照，Stop 仅守卫不新增矩阵条目 |
+| TaskCreated/Completed | Created block 删除任务并反馈；Completed block 保持打开；`continue:false` 只在 teammate 回合末生效 | 输入含 task/team 字段，通用 agent_id 可标识创建/完成者 | 现有调用顺序基本可复用，需补真实工具结果、任务文件、idle 优先级与 owner 验收 |
+| TeammateIdle | 无 matcher；block 反馈并继续，`continue:false` 可覆盖其他 block 后 idle | 输入为 teammate/team，通用 agent_id 可标识 teammate | 当前 executor 未显式提供 agent 身份；由真实 ToolUseContext/owner 补齐 |
+| Elicitation | form/URL；hook accept/decline/cancel 早退，decline 优先；hook 应答后不跑 Result | 处理器 `if (hookResponse) return hookResponse`，明确绕过 dialog 与 Result | 当前 `registerElicitationHandler` 在 hookResponse 后仍跑 Result；必须改测试与实现 |
+| ElicitationResult | 只处理用户响应，可改 action/content；最终 accept content 受 requested schema 校验 | MCP SDK `elicitInput` 对 accept content 执行 validator，错误为协议错误 | 不回退原值、不伪报 accept；decline 不泄露用户值，Result 异常才保留原响应 |
+| WorktreeCreate | hook 替代 git；command 最后非空行，HTTP/callback 为 worktreePath；路径校验失败即创建失败 | 有空 path、dot segment、symlink、非目录和 hook 未运行等固定诊断 | 当前取整个 trim stdout 且缺路径安全；必须 fail-closed，不运行 `.worktreeinclude`，不静默 git fallback |
+| WorktreeRemove | 只清理允许清理的 hook-created session worktree；非零且目录仍存在为失败；agent/workflow 保留 | 有 nonzero/directory-exists、无 git fallback、不删 hook 分支的诊断 | 当前失败仍返回 true 并清 session，agent 也错误调用 Remove；需保留恢复状态 |
+| owner 与释放 | hook 失败不能跨会话污染后续请求 | 二进制按 session 构造输入并处理控制流关闭 | watcher、配置代际、pending elicitation、cron 元数据和 cleanup 必须按 owner 隔离且幂等 |
+
+证据锚点：公开 `https://code.claude.com/docs/en/hooks` 的事件、matcher、输入输出与失败小节；冻结 `fixtures/upstream-config/2.1.311/inventory.json`；本机 2.1.311 二进制 `/tmp/wp1-upstream/package/claude`（SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）中的事件 schema、`D0/V0/IA/PA`、Elicitation 早退分支和 worktree 诊断；本仓库 `src/utils/hooks.ts`、`fileChangedWatcher.ts`、`settings/changeDetector.ts`、`claudemd.ts`、`AgentTool/*`、`query/stopHooks.ts`、`services/mcp/elicitationHandler.ts`、`utils/worktree.ts` 与现有 SDK/config 测试。当前证据不含真实远程、账号或 live-required 验证。
+
+## 3. 目标与非目标
+
+### 目标
+
+- 14 个事件在真实消费者上具备完整 2.1.311 输入、matcher、输出、阻断、副作用与清理语义。
+- Stop/SubagentStop 共用真实父 session background/cron 快照；Stop 只作回归守卫。
+- 修复上述既有错误预期与竞态，不以“已有部分实现”为由降低完整基线。
+- 独立 whole-branch 终审和用户明确批准后，矩阵由 **119 aligned / 594 ignored** 变为 **133 aligned / 580 ignored**；8 blocked / 10 excluded 与原始 620 个 gap IDs 不变。
+
+### 非目标
+
+- 不转换其他 setting/env 条目，不为 Stop 新增矩阵 ID 或重复计数。
+- 不引入较新文档才出现的 AGENTS.md、Interrupt 或其他超出冻结 33-hook 基线的事件。
+- 不处理 WP3 的 Query result usage/cost 并发归因，不重写任务系统、MCP 或 worktree 的非 hook 功能。
+- 不执行真实 provider、账号、远程 managed 服务、live SSH/tmux、桌面通知或外部 URL 认证。
+
+## 4. 架构、模块与数据流
+
+### 4.1 架构与资源边界图
+
+```text
+Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
+                              │
+                              ▼
+               各事件输入工厂（owner + agent 身份）
+                              │
+                              ▼
+             既有 executeHooks / executeHooksOutsideREPL
+                              │
+                              ▼
+                  各事件专用结果归并器
+                              │
+          ┌───────────────────┼────────────────────┐
+          ▼                   ▼                    ▼
+   owner-local 状态机     单次请求响应管线      有界副作用协调
+   watcher/generation     Elicitation           worktree/removal
+   Subagent resume        Task/Teammate         DirectoryAdded
+          └───────────────────┼────────────────────┘
+                              ▼
+             真实设置、transcript、MCP、文件系统消费者
+```
+
+模块边界：
+
+- `src/utils/hooks/workspaceEventState.ts`（计划新增）：纯 watchPaths 三态归并与 watcher generation 判定；实际 chokidar 生命周期仍由既有 `fileChangedWatcher.ts` 负责。
+- `src/utils/settings/configChangeGate.ts`（计划新增）：按 owner/path 管理 generation 与文件状态摘要，决定 hook 后 reload 是否仍为最新；不读取或记录原始 secret 内容。
+- `src/tools/AgentTool/subagentStartContext.ts`（计划新增）：从 resumed transcript 判断既有 SubagentStart attachment，只追加当前缺失的 context；compact 后 attachment 不存在时允许重新注入。
+- `src/utils/hooks/stopHookPayload.ts`（计划新增）：把父 session 的 AppState background tasks 与 owner cron 记录转换为上游数组，过滤终态任务并裁剪文本。不得直接遍历另一 query 的全局状态。
+- `src/services/mcp/elicitationResponse.ts`（计划新增）：Elicitation 早退、用户响应、Result 改写与最终响应归并；MCP SDK 继续负责 requested-schema 协议校验。
+- `src/utils/worktreeHookPath.ts`（计划新增）：command 最后非空行/ANSI 处理、HTTP/callback path 提取、dot/symlink/目录安全校验；不擅自删除校验失败的目录。
+- 既有 `sdkControl.ts` 增加真实 `register_repo_root` 消费；`fileChangedWatcher.ts`、`changeDetector.ts`、`runAgent.ts`、`stopHooks.ts`、Task tools、`elicitationHandler.ts`、`worktree.ts` 接上述辅助模块，仍由原 coverage 主责。
+
+### 4.2 关键流程与失败路径
+
+**Workspace 与 DirectoryAdded**
+
+```text
+文件/cwd 事件 → 捕获 owner + generation + 文件状态
+→ 执行对应 hooks → 归并 watchPaths/systemMessage/block
+→ 重新确认 generation 与文件状态 → 提交 watcher/reload/通知
+→ 旧 generation 或 owner 已关闭则只完成清理，不提交副作用
+```
+
+- ConfigChange 普通非阻断失败允许 reload；exit 2/JSON block 跳过，policy 忽略 block。内部写入、远程 managed 刷新不触发，慢 hook 后旧结果不得覆盖新文件。
+- watchPaths 字段未出现表示保持，显式 `[]` 表示清空；静态 matcher 路径始终保留。旧 watcher 关闭期间的迟到事件按 generation 丢弃。
+- `register_repo_root` 先验证目录并更新权限、additionalDirectories 与 sandbox，再后台触发 DirectoryAdded；slash systemMessage/失败进入专用主动回复，SDK 仅写 debug。
+
+**Subagent、Stop 与 Task/Teammate**
+
+```text
+Agent spawn/resume → SubagentStart → transcript 去重 → 首 prompt
+→ Agent 回合结束 → Stop/SubagentStop（父 session 快照）
+→ TaskCreated/Completed/TeammateIdle 决策
+→ 真实任务文件、工具结果或 idle 状态提交
+```
+
+- SubagentStart 失败不阻止启动；resume 仅在 transcript 不含对应 hook attachment 时注入，compact 后可重新注入。
+- Stop/SubagentStop 快照只含父 session 在途 background work 和将唤醒该 session 的 cron；终态 background task 不进入数组。新 session-cron 元数据记录 owner session，旧无 owner 记录仅宿主 main session 可见。
+- TaskCreated block/abort/未 finalize 异常删除暂存任务；Completed block 保持打开；TaskUpdate 忽略 `continue:false`，teammate 回合末则允许其覆盖 block 并 idle。
+
+**Elicitation**
+
+```text
+MCP request → Elicitation hooks
+   ├─ 有响应/decline → 直接返回 MCP，不开 dialog、不跑 Result
+   └─ 无响应 → 用户或 onElicitation → ElicitationResult hooks
+                                      → 最终 action/content
+                                      → MCP requested-schema 校验
+```
+
+- Elicitation hook 异常回退用户；Result 异常保留用户原响应。abort 为 cancel，并移除 pending queue/listener。
+- built-in plugin 的 hook accept 不得替代人工确认；decline 优先于 accept/cancel，decline 不回传用户 content。
+
+**Worktree**
+
+```text
+Create hook → 解析路径 → 安全与目录校验 → 提交 session/config
+Remove hook → 观察退出与目录状态 → 成功才清 session；失败保留恢复信息
+```
+
+- Create hook 取代 git 与 `.worktreeinclude`，任何失败均不静默 git fallback。agent/workflow 的 hook-created worktree 保留，不自动执行 Remove。
+- Remove 非零且目录仍存在为失败；hook 已删除目录可完成。退出 0 不补删、不 fallback、不删 hook 分支，目录仍存在时不得声称已删除。
+
+### 4.3 核心对象生命周期七列表
+
+| 对象 | 创建 | 首次激活 | 正常运行 | 更新/刷新 | 失败 | 释放/清理 |
+|---|---|---|---|---|---|---|
+| WatchState | owner 初始化 watcher | 首个静态/动态路径 | 分发文件事件 | cwd/watchPaths 更新递增 generation | hook 错误保留有效状态 | dispose 使 generation 失效并关闭 |
+| ConfigChangeGate | scope/path 首个变更 | hook 前快照 | 决定可否 reload | 新事件递增 generation | 旧代际/内容变化不应用 | Promise 收尾删除无监听状态 |
+| SubagentStartContext | spawn/resume | Start hooks 完成 | 首 prompt 前注入 | resume 按 transcript 重算 | 失败则无 context 继续 | 随 initialMessages 释放，不写全局标记 |
+| StopPayloadSnapshot | Stop/SubagentStop 开始 | 构造输入前 | 父 session 在途快照 | 每次停止重新读取 | 无任务为空数组 | 请求结束释放，不写 task registry |
+| ElicitationPending | MCP request | 无 hook 早退后 | 等待用户/Result | abort/响应更新 | 异常按阶段回退或协议失败 | 移除 queue/listener，恰好一次 respond |
+| Task/TeammateDecision | 工具调用/回合末 | hooks 执行 | block/continue 归并 | 每次调用独立 | Created 回滚，Completed 保持打开 | 工具结果/idle 提交后释放 |
+| WorktreeSession | Create 路径校验通过 | session/config 提交 | cwd 与恢复信息可用 | Remove/keep 决策 | 创建失败不提交；删除失败保留 | 成功清理或显式 keep 后释放 |
+| Owner cleanup lease | query/watcher/MCP 注册 | 首次资源持有 | 记录幂等清理 | owner close | 次异常不覆盖主错误 | 恰好一次释放，不跨 owner |
+
+## 5. 失败语义与工程取舍
+
+### 5.1 统一边界与 owner 隔离
+
+- 复用统一 executor 的有界、无 secret 诊断与 exactly-once finalization；取消后不得提交配置、任务、MCP 或 worktree 副作用。
+- 所有 watcher callback、异步主动回复、MCP pending 和 hook Promise 都捕获 owner/generation；迟到 settle/rejection 必须被观察但不能修改新 owner 状态。
+- 不新增跨 query 全局 payload、async registry、动态 watch list、cron 快照或 pending output。
+
+### 5.2 Workspace 与配置竞态
+
+- ConfigChange 使用 generation + 文件状态摘要重验；原始设置内容只用于内存比较，不写日志或测试产物。
+- policy_settings 始终应用；其他来源 block 仅写 debug，不向用户或模型伪造阻断消息。普通非 0/2 错误不阻断。
+- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。关闭后不再触发通知或 env 写入。
+
+### 5.3 Agent、Task 与 MCP
+
+- SubagentStart 不能 block 创建；SubagentStop 的继续受既有 stop cap 限制，不能形成无限循环。
+- TaskCreated 只有已 finalize 的成功创建才保留任务；TaskCompleted/TeammateIdle 失败不得误提交 completed/idle。
+- Elicitation hook 已应答即终止管线；Result 只处理真实用户/onElicitation 响应。无效 accept content 由 MCP SDK 产生协议错误，不偷偷改回原值。
+- URL mode 的浏览器打开、completion notification 与 abandonWaiting 必须和最终 action 一致；测试只使用本地假 opener/服务。
+
+### 5.4 Worktree 与恢复
+
+- Create 的 command 输出取 strip ANSI 后最后非空行；相对路径按上游规则解析，绝对路径 dot segment、repo 内 symlink escape 与非目录均拒绝。
+- 路径校验失败不擅自删除未知目录；配置 hook 后不再静默回退 git，也不执行 `.worktreeinclude`。
+- Remove 非零且目录存在时向调用方返回失败并保留 session/config，修正当前“只写日志仍清空”的行为。退出 0 不做 git fallback；agent/workflow 保留 hook-created worktree。
+
+## 6. 现状验收标准
+
+1. 14 个事件的 schema、matcher、输出与阻断均由真实消费者验证，不能只调用 executor 或检查矩阵文本。
+2. ConfigChange 慢 hook + 连续写入不会 reload 旧内容；FileChanged/CwdChanged 的显式空列表、迟到事件和 A/B owner 行为正确。
+3. `register_repo_root` 真实更新权限/sandbox 并后台触发；启动、Permissions、重复/嵌套目录不触发。
+4. SubagentStart spawn/resume/compact 的 context 次数正确；Stop/SubagentStop 数组来自父 session 真实在途任务，A/B 不串值。
+5. TaskCreated/Completed/TeammateIdle 的工具错误、任务文件、反馈与 idle 优先级符合基线。
+6. Elicitation hook 早退不执行 Result；用户响应可改写，decline/cancel、schema 错误、abort 和 built-in plugin 人工确认边界可观察。
+7. WorktreeCreate 的路径解析与安全失败无 git fallback；Remove 失败保留恢复状态，agent/workflow 不错误清理。
+8. 全量 test/build/typecheck/design/integration/CLI/SDK smoke 和 PR CI 全绿；独立 whole-branch 0 Critical/0 Important，用户批准后才转换精确 14 项。
+
+## 7. 代码与测试证据
+
+以下为计划新增测试，真实创建并通过后才登记完成：
+
+| 文件 | 计划覆盖 |
+|---|---|
+| `tests/wp2WorkspaceHooks.test.ts` | Instructions/Config/Cwd/File/Directory 的归并、generation、watchPaths、真实 watcher 与权限顺序 |
+| `tests/wp2AgentTaskHooks.test.ts` | Subagent/Stop/Task/Teammate 输入、resume 去重、快照、block/continue 与 A/B owner |
+| `tests/wp2ElicitationHooks.test.ts` | form/URL 早退、Result 改写、decline 优先级、abort、schema 与 plugin 边界 |
+| `tests/wp2WorktreeHooks.test.ts` | stdout/path、安全校验、Create/Remove 失败与恢复状态 |
+| `tests/integration/sdk/wp2-integration-hooks.test.ts` | 真实 dist SDK register_repo_root、Agent/Task、MCP form/URL、owner 隔离 |
+| `tests/integration/config-acceptance/wp2-integration-hooks.test.ts` | 真实 dist CLI/PTY workspace、Task、MCP、临时 git/非 git worktree 副作用 |
+
+测试顺序：每组先写能证明当前缺口的 RED，再做最小 GREEN 与相邻回归；不得增加 skip、提高超时来掩盖缺陷或只断言 hook fired。真实 MCP 使用 in-process/local server，URL 使用本地假 opener；真实 worktree 使用临时目录和本地 git，不访问外部服务。
+
+实施顺序：workspace → agent/team/task 与 Stop 守卫 → MCP elicitation → worktree → 全入口 dist → 独立 whole-branch → 用户矩阵批准。每步独立 spec/code review并提交。
+
+## 8. 文件覆盖与相关子系统
+
+Coverage：[`upstream-integration-hooks.yaml`](../../architecture/coverage/upstream-integration-hooks.yaml)。
+
+本 coverage 只拥有上述计划新增辅助模块与 WP2-D 测试。既有 `fileChangedWatcher.ts`、`settings/changeDetector.ts`、`claudemd.ts`、Agent/Task、`stopHooks.ts`、`elicitationHandler.ts`、`sdkControl.ts`、`worktree.ts` 继续分别由 file-tools、settings、context/memory、agent-swarms、task-system、query-core、mcp、sdk-query-sessions、plan-worktree 等原 spec 主责；本 spec 是这些行为整改的关联 spec，不重复登记文件所有权。
+
+## 9. 改进建议
+
+| 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
+|---|---|---|---|---|---|---|
+| P1 | 当前 MCP 测试把 hook 后 Result 改写当成合法行为，和二进制早退冲突 | 先修基线预期并保留真实 server 最终响应断言 | 高 | form/URL × hook/user 两阶段 A/B | M | 已证实（二进制与源码） |
+| P1 | Stop/SubagentStop 缺 background/cron，进程全局 cron 不能直接用于并发 query | 新注册记录 owner session，旧记录仅宿主 fallback | 高 | 父/子 session 与 A/B query 快照 | M | 已证实（schema 与源码） |
+| P1 | WorktreeRemove 失败仍清 session，可能丢失恢复信息 | 让清理结果可观察，失败保留状态 | 高 | 非零 + 目录存在/不存在组合 | M | 已证实（源码） |
+| P2 | live SSH/tmux、真实账号、远程 managed 与桌面通知未执行 | 获授权后在独立环境记录 head/run URL/真实标记 | 高 | live-only 验证 | M | 已证实未执行 |
+
+## 10. 终态验收
+
+当前状态为 **draft，等待用户书面 spec 审阅**。四节设计（架构、事件语义、失败路径、测试设计）已获用户分节批准；这不等于书面 spec 已 approved，也不授权实施或矩阵转换。
+
+后续只有在实现、真实 dist、全量门禁、独立 whole-branch 终审和 PR CI 均完成，且用户明确批准最终 spec 与精确 14 项转换后，才可登记最终 head、终审证据、CI run、**133 aligned / 580 ignored-by-design / 8 blocked / 10 excluded** 和离线证据边界。原始 620 个 gap IDs、四个既有 token-count fixture 与未执行的 live 范围不得被改写或冒充通过。
