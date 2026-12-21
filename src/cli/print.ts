@@ -283,6 +283,7 @@ import {
   modelDisplayString,
   parseUserSpecifiedModel,
 } from 'src/utils/model/model.js'
+import { coordinateModelSwitch } from 'src/utils/model/modelSwitch.js'
 import { getModelOptions } from 'src/utils/model/modelOptions.js'
 import {
   modelSupportsEffort,
@@ -2952,17 +2953,29 @@ function runHeadlessStreaming(
           // notifySessionMetadataChanged that used to follow here is
           // now fired by onChangeAppState (with externalized mode name).
         } else if (message.request.subtype === 'set_model') {
-          const requestedModel = message.request.model ?? 'default'
-          const model =
-            requestedModel === 'default'
-              ? getDefaultMainLoopModel()
-              : requestedModel
-          activeUserSpecifiedModel = model
-          setMainLoopModelOverride(model)
-          notifySessionMetadataChanged({ model })
-          injectModelSwitchBreadcrumbs(requestedModel, model)
-
-          sendControlResponseSuccess(message)
+          const requested = message.request.model ?? 'default'
+          const target = requested === 'default'
+            ? getDefaultMainLoopModel()
+            : requested
+          const result = await coordinateModelSwitch({
+            fromModel: getMainLoopModel(),
+            toModel: target,
+            requestedModel: requested === 'default' ? null : requested,
+            source: 'sdk',
+            getMessages: () => mutableMessages,
+            getCurrentModel: () => getMainLoopModel(),
+            apply: () => {
+              activeUserSpecifiedModel = target
+              setMainLoopModelOverride(target)
+              notifySessionMetadataChanged({ model: target })
+              injectModelSwitchBreadcrumbs(requested, target)
+            },
+          })
+          if (result.status === 'denied') {
+            sendControlResponseError(message, result.reason)
+          } else {
+            sendControlResponseSuccess(message)
+          }
         } else if (message.request.subtype === 'set_max_thinking_tokens') {
           if (message.request.max_thinking_tokens === null) {
             options.thinkingConfig = undefined
@@ -3722,62 +3735,56 @@ function runHeadlessStreaming(
             sendControlResponseSuccess(message, {})
           }
         } else if (message.request.subtype === 'apply_flag_settings') {
-          // Snapshot the current model before applying — we need to detect
-          // model switches so we can inject breadcrumbs and notify listeners.
-          const prevModel = getMainLoopModel()
-
-          // Merge the provided settings into the in-memory flag settings
-          const existing = getFlagSettingsInline() ?? {}
           const incoming = message.request.settings
-          // Shallow-merge top-level keys; getSettingsForSource handles
-          // the deep merge with file-based flag settings via mergeWith.
-          // JSON serialization drops `undefined`, so callers use `null`
-          // to signal "clear this key". Convert nulls to deletions so
-          // SettingsSchema().safeParse() doesn't reject the whole object
-          // (z.string().optional() accepts string | undefined, not null).
-          const merged = { ...existing, ...incoming }
-          for (const key of Object.keys(merged)) {
-            if (merged[key as keyof typeof merged] === null) {
-              delete merged[key as keyof typeof merged]
+          const apply = (includeModel: boolean) => {
+            const prevModel = getMainLoopModel()
+            const existing = getFlagSettingsInline() ?? {}
+            const effectiveIncoming = { ...incoming }
+            if (!includeModel) delete effectiveIncoming.model
+            const merged = { ...existing, ...effectiveIncoming }
+            for (const key of Object.keys(merged)) {
+              if (merged[key as keyof typeof merged] === null) {
+                delete merged[key as keyof typeof merged]
+              }
+            }
+            setFlagSettingsInline(merged)
+            settingsChangeDetector.notifyChange('flagSettings')
+            if (includeModel && 'model' in incoming) {
+              setMainLoopModelOverride(
+                incoming.model == null ? undefined : String(incoming.model),
+              )
+            }
+            const newModel = getMainLoopModel()
+            if (includeModel && newModel !== prevModel) {
+              activeUserSpecifiedModel = newModel
+              const modelArg = incoming.model ? String(incoming.model) : 'default'
+              notifySessionMetadataChanged({ model: newModel })
+              injectModelSwitchBreadcrumbs(modelArg, newModel)
             }
           }
-          setFlagSettingsInline(merged)
-          // Route through notifyChange so fanOut() resets the settings cache
-          // before listeners run. The subscriber at :392 calls
-          // applySettingsChange for us. Pre-#20625 this was a direct
-          // applySettingsChange() call that relied on its own internal reset —
-          // now that the reset is centralized in fanOut, a direct call here
-          // would read stale cached settings and silently drop the update.
-          // Bonus: going through notifyChange also tells the other subscribers
-          // (loadPluginHooks, sandbox-adapter) about the change, which the
-          // previous direct call skipped.
-          settingsChangeDetector.notifyChange('flagSettings')
-
-          // If the incoming settings include a model change, update the
-          // override so getMainLoopModel() reflects it. The override has
-          // higher priority than the settings cascade in
-          // getUserSpecifiedModelSetting(), so without this update,
-          // getMainLoopModel() returns the stale override and the model
-          // change is silently ignored (matching set_model at :2811).
-          if ('model' in incoming) {
-            if (incoming.model != null) {
-              setMainLoopModelOverride(String(incoming.model))
-            } else {
-              setMainLoopModelOverride(undefined)
-            }
+          if (!('model' in incoming)) {
+            apply(false)
+            sendControlResponseSuccess(message)
+            continue
           }
-
-          // If the model changed, inject breadcrumbs so the model sees the
-          // mid-conversation switch, and notify metadata listeners (CCR).
-          const newModel = getMainLoopModel()
-          if (newModel !== prevModel) {
-            activeUserSpecifiedModel = newModel
-            const modelArg = incoming.model ? String(incoming.model) : 'default'
-            notifySessionMetadataChanged({ model: newModel })
-            injectModelSwitchBreadcrumbs(modelArg, newModel)
+          const target = incoming.model == null
+            ? getDefaultMainLoopModel()
+            : String(incoming.model)
+          const result = await coordinateModelSwitch({
+            fromModel: getMainLoopModel(),
+            toModel: target,
+            requestedModel: incoming.model == null ? null : String(incoming.model),
+            source: 'sdk',
+            getMessages: () => mutableMessages,
+            getCurrentModel: () => getMainLoopModel(),
+            apply: () => apply(true),
+            applyOnUnchanged: () => apply(false),
+          })
+          if (result.status === 'denied') {
+            sendControlResponseError(message, result.reason)
+          } else {
+            sendControlResponseSuccess(message)
           }
-
-          sendControlResponseSuccess(message)
         } else if (message.request.subtype === 'get_settings') {
           const currentAppState = getAppState()
           const model = getMainLoopModel()

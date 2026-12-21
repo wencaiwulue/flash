@@ -115,7 +115,12 @@ import {
 } from './sdkQuerySession.js'
 import { FileCheckpointing } from './fileCheckpointing.js'
 import { getModelOptions } from './model/modelOptions.js'
-import { getMainLoopModel } from './model/model.js'
+import {
+  getDefaultMainLoopModel,
+  getMainLoopModel,
+  parseUserSpecifiedModel,
+} from './model/model.js'
+import { coordinateModelSwitch } from './model/modelSwitch.js'
 import {
   applySdkFlagSettings,
   getSdkContextUsage,
@@ -1675,9 +1680,23 @@ export function createSdkQuery({
       })
     },
     setModel: async (model?: string) => {
-      return withQueryControl(setup => {
-        setup.userSpecifiedModel = model
-        Object.assign(setup.appState, { mainLoopModel: model ?? null })
+      return withQueryControl(async setup => {
+        const readModel = () => setup.userSpecifiedModel
+          ? parseUserSpecifiedModel(setup.userSpecifiedModel)
+          : getMainLoopModel()
+        const result = await coordinateModelSwitch({
+          fromModel: readModel(),
+          toModel: model ? parseUserSpecifiedModel(model) : getDefaultMainLoopModel(),
+          requestedModel: model ?? null,
+          source: 'sdk',
+          getMessages: () => setup.mutableMessages ?? [],
+          getCurrentModel: readModel,
+          apply: () => {
+            setup.userSpecifiedModel = model
+            Object.assign(setup.appState, { mainLoopModel: model ?? null })
+          },
+        })
+        if (result.status === 'denied') throw new Error(result.reason)
       })
     },
     setMaxThinkingTokens: async (maxThinkingTokens: number | null) => {
@@ -1846,15 +1865,40 @@ export function createSdkQuery({
       }))
     },
     applyFlagSettings: async (settings: Record<string, unknown>) => {
-      return withQueryControl(setup => {
-        applySdkFlagSettings(settings)
-        if ('model' in settings) {
-          setup.userSpecifiedModel =
-            settings.model == null ? undefined : String(settings.model)
-          Object.assign(setup.appState, {
-            mainLoopModel: setup.userSpecifiedModel ?? null,
-          })
+      return withQueryControl(async setup => {
+        const apply = (includeModel: boolean) => {
+          const incoming = { ...settings }
+          if (!includeModel) delete incoming.model
+          applySdkFlagSettings(incoming)
+          if (includeModel && 'model' in settings) {
+            setup.userSpecifiedModel = settings.model == null
+              ? undefined
+              : String(settings.model)
+            Object.assign(setup.appState, {
+              mainLoopModel: setup.userSpecifiedModel ?? null,
+            })
+          }
         }
+        if (!('model' in settings)) {
+          apply(false)
+          return
+        }
+        const readModel = () => setup.userSpecifiedModel
+          ? parseUserSpecifiedModel(setup.userSpecifiedModel)
+          : getMainLoopModel()
+        const result = await coordinateModelSwitch({
+          fromModel: readModel(),
+          toModel: settings.model == null
+            ? getDefaultMainLoopModel()
+            : parseUserSpecifiedModel(String(settings.model)),
+          requestedModel: settings.model == null ? null : String(settings.model),
+          source: 'sdk',
+          getMessages: () => setup.mutableMessages ?? [],
+          getCurrentModel: readModel,
+          apply: () => apply(true),
+          applyOnUnchanged: () => apply(false),
+        })
+        if (result.status === 'denied') throw new Error(result.reason)
       })
     },
     getSettings: async () => {

@@ -2182,7 +2182,25 @@ async function* executeHooks({
   toolInputSummary?: string | null
   skipModelHooks?: boolean
 }): AsyncGenerator<AggregatedHookResult> {
-  if (shouldDisableAllHooksIncludingManaged()) {
+  try {
+    if (shouldDisableAllHooksIncludingManaged()) return
+  } catch (error) {
+    if (hookInput.hook_event_name !== 'PreModelSwitch') throw error
+    yield {
+      message: createAttachmentMessage({
+        type: 'hook_error_during_execution',
+        hookName: 'PreModelSwitch',
+        toolUseID,
+        hookEvent: 'PreModelSwitch',
+        content: 'Failed to match hooks for PreModelSwitch',
+      }),
+      blockingError: {
+        blockingError: 'Failed to match hooks for PreModelSwitch',
+        command: 'PreModelSwitch',
+      },
+      outcome: 'blocking',
+      hook: { type: 'callback', callback: async () => ({}) },
+    } as AggregatedHookResult
     return
   }
 
@@ -2245,7 +2263,13 @@ async function* executeHooks({
         hookEvent,
         content: `Failed to match hooks for ${hookEvent}`,
       }),
-      outcome: 'non_blocking_error',
+      ...(hookEvent === 'PreModelSwitch' ? {
+        blockingError: {
+          blockingError: `Failed to match hooks for ${hookEvent}`,
+          command: 'PreModelSwitch',
+        },
+      } : {}),
+      outcome: hookEvent === 'PreModelSwitch' ? 'blocking' : 'non_blocking_error',
       hook: { type: 'callback', callback: async () => ({}) },
     } as AggregatedHookResult
     return
