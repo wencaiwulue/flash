@@ -41,6 +41,8 @@
 | M01 | Task 1 四种 managed rate 均限定 0..10000，覆盖 0、10000、10001、负数、Infinity、NaN。 |
 | M02 | Task 1 exact 保留大小写、`/` 与 custom ID，仅拒绝空键/原型污染键；canonical builtin 使用独立 map。 |
 | M03 | 按用户本次明确决定，不改既有选择：所有计划提交及本次修复提交继续使用 `Co-Authored-By: Kimi <noreply@anthropic.com>`，不改成 Claude。 |
+| R01 | Task 5 基线 RED 同时复制修改后的 `tests/integration/config-acceptance/form/launcher.ts`，保证第五个 `input` 参数与 stdin 写入/关闭在基线可用；print RED 必须落到 `settings-same` 的 P01 消费者断言，不接受支架超时/EOF。 |
+| R02 | Tasks 4–5 的 hook 测试按 `hook_event_name` 收窄到 `PreModelSwitchHookInput`/`PostModelSwitchHookInput` 后保存或读取模型字段；command matcher 补齐 `pluginRoot/pluginName/pluginId`，以 TypeScript 诊断而非转译结果验收。 |
 
 所有新增边界均先取得行为 RED：单元测试先对旧行为/缺失接口失败，真实 executor 与 query 测试不得仅靠模块缺失充当最终 RED；Task 5 在 `e67ffe45` dist 上重跑同一消费者测试并记录各项失败，再在当前分支取得 GREEN。
 
@@ -569,6 +571,7 @@ git commit -m "Derive model switch cache and pricing fields" -m "Co-Authored-By:
 ```ts
 import { beforeAll, describe, expect, test } from 'bun:test'
 import type { Message } from '../src/types/message.ts'
+import type { PreModelSwitchHookInput } from '../src/entrypoints/sdk/coreTypes.generated.ts'
 import type { AggregatedHookResult } from '../src/utils/hooks.ts'
 
 let coordinator: typeof import('../src/utils/model/modelSwitch.ts')
@@ -1867,12 +1870,13 @@ test('REPL callout handler runs picker Pre/Post and preserves deny reason', asyn
   const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
   queue.resetPostModelSwitchQueueForTesting()
   bootstrap.clearRegisteredHooks()
-  const preInputs: Array<{ source: string; to_model: string }> = []
+  const preInputs: PreModelSwitchHookInput[] = []
   let decision: 'allow' | 'deny' = 'allow'
   bootstrap.registerHookCallbacks({
     PreModelSwitch: [{ hooks: [{
       type: 'callback',
       callback: async input => {
+        if (input.hook_event_name !== 'PreModelSwitch') return {}
         preInputs.push(input)
         return { hookSpecificOutput: {
           hookEventName: 'PreModelSwitch', permissionDecision: decision,
@@ -1883,7 +1887,7 @@ test('REPL callout handler runs picker Pre/Post and preserves deny reason', asyn
     PostModelSwitch: [{ hooks: [{
       type: 'command',
       command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"CALLOUT_POST"}}'`,
-    }] }],
+    }], pluginRoot: process.cwd(), pluginName: 'wp2c-callout', pluginId: 'wp2c-callout@local' }],
   })
   let current = 'model-a'
   const denied: string[] = []
@@ -1915,11 +1919,12 @@ test('bridge set_model awaits deny/allow verdict and never reports unconditional
   queue.resetPostModelSwitchQueueForTesting()
   bootstrap.clearRegisteredHooks()
   let decision: 'allow' | 'deny' = 'deny'
-  const preInputs: Array<{ source: string }> = []
+  const preInputs: PreModelSwitchHookInput[] = []
   bootstrap.registerHookCallbacks({
     PreModelSwitch: [{ hooks: [{
       type: 'callback',
       callback: async input => {
+        if (input.hook_event_name !== 'PreModelSwitch') return {}
         preInputs.push(input)
         return { hookSpecificOutput: {
           hookEventName: 'PreModelSwitch', permissionDecision: decision,
@@ -1930,7 +1935,7 @@ test('bridge set_model awaits deny/allow verdict and never reports unconditional
     PostModelSwitch: [{ hooks: [{
       type: 'command',
       command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"BRIDGE_POST"}}'`,
-    }] }],
+    }], pluginRoot: process.cwd(), pluginName: 'wp2c-bridge', pluginId: 'wp2c-bridge@local' }],
   })
   const writes: Array<Record<string, unknown>> = []
   const transport = { write: async (event: Record<string, unknown>) => { writes.push(event) } }
@@ -2969,6 +2974,7 @@ git commit -m "Wire model switch hooks across entrances" -m "Co-Authored-By: Kim
 ```ts
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
+import type { PostModelSwitchHookInput } from '../../../src/entrypoints/sdk/coreTypes.generated.ts'
 import {
   createSdkHarness,
   createUserInput,
@@ -3106,6 +3112,7 @@ describe('WP2-C real dist SDK model switch', () => {
     const makeOptions = (label: 'A' | 'B'): Options => ({
       ...base(h), model: 'model-a',
       hooks: { PostModelSwitch: [{ hooks: [async input => {
+        if (input.hook_event_name !== 'PostModelSwitch') return {}
         if (input.to_model === 'model-late') await late.promise
         return { hookSpecificOutput: {
           hookEventName: 'PostModelSwitch',
@@ -3173,6 +3180,7 @@ describe('WP2-C real dist SDK model switch', () => {
       options: {
         ...base(h), model: 'model-initial',
         hooks: { PostModelSwitch: [{ hooks: [async input => {
+          if (input.hook_event_name !== 'PostModelSwitch') return {}
           const isOldA = input.from_model === 'model-initial' && input.to_model === 'model-a'
           if (isOldA) await oldA.promise
           return { hookSpecificOutput: {
@@ -3277,7 +3285,7 @@ describe('WP2-C real dist SDK model switch', () => {
   test('single-turn 529 fallback does not emit PostModelSwitch', async () => {
     harness = await createSdkHarness()
     const h = harness
-    const posts: unknown[] = []
+    const posts: PostModelSwitchHookInput[] = []
     h.mock.enqueue(
       { type: 'error', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } },
       { type: 'error', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } },
@@ -3300,6 +3308,7 @@ describe('WP2-C real dist SDK model switch', () => {
           FALLBACK_FOR_ALL_PRIMARY_MODELS: '1',
         },
         hooks: { PostModelSwitch: [{ hooks: [async input => {
+          if (input.hook_event_name !== 'PostModelSwitch') return {}
           posts.push(input)
           return {}
         }] }] },
@@ -3677,7 +3686,7 @@ describe('WP2-C real dist CLI and PTY', () => {
 
 - [ ] **Step 3: 在基线取得 dist RED，再在当前分支取得 GREEN**
 
-先把两个新测试复制到基线独立 worktree；四个 token fixture 不复制、不修改：
+先把两个新测试与修改后的 `tests/integration/config-acceptance/form/launcher.ts` 一起复制到基线独立 worktree，确保基线 `runPrint` 同样接收第五个 `input` 参数并写入/关闭 stdin；四个 token fixture 不复制、不修改：
 
 ```bash
 RED_PARENT=$(mktemp -d /tmp/wp2c-red.XXXXXX)
@@ -3685,12 +3694,13 @@ RED_ROOT="$RED_PARENT/checkout"
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 worktree add "$RED_ROOT" e67ffe45
 cp /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0/tests/integration/sdk/wp2-model-switch.test.ts "$RED_ROOT/tests/integration/sdk/wp2-model-switch.test.ts"
 cp /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0/tests/integration/config-acceptance/wp2-model-switch.test.ts "$RED_ROOT/tests/integration/config-acceptance/wp2-model-switch.test.ts"
+cp /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0/tests/integration/config-acceptance/form/launcher.ts "$RED_ROOT/tests/integration/config-acceptance/form/launcher.ts"
 bun --cwd "$RED_ROOT" install --frozen-lockfile
 bun --cwd "$RED_ROOT" run build
 bun --cwd "$RED_ROOT" test tests/integration/sdk/wp2-model-switch.test.ts tests/integration/config-acceptance/wp2-model-switch.test.ts
 ```
 
-Expected baseline: exit 1，setModel/print flags 无 Pre、Post 不到下一请求、SDK 同模型其他 flag 不能证明原子契约、CLI fields 硬编码、resume/plan/generation/30s 正向消费者断言失败；不得把当前分支 GREEN 结果倒写成 RED。纯负例（fallback 无 Post、辅助 source 不偷输出）在远古基线可能因功能全缺而“假绿”，因此 P04–P08 的 RED 还必须分别在 Tasks 2–4 的修复前中间实现上运行并记录具体失败断言与 HEAD，不能用基线负例通过冒充回归 RED。随后：
+Expected baseline: exit 1，setModel/print flags 无 Pre、Post 不到下一请求、SDK 同模型其他 flag 不能证明原子契约、CLI fields 硬编码、resume/plan/generation/30s 正向消费者断言失败；不得把当前分支 GREEN 结果倒写成 RED。P01 的真实 print RED 必须观察到四条 control request 与 user 消息已通过修改后的 launcher 写入基线 CLI，并落到 `settings-same` 响应不含 `"verbose":false` 的消费者断言失败（同时记录该断言与基线 HEAD）；若失败是第五个实参被忽略、stdin 未写入/关闭导致的超时、EOF 或其他支架不兼容，则证据无效，必须修正支架后重跑，不能记为 P01 行为 RED。纯负例（fallback 无 Post、辅助 source 不偷输出）在远古基线可能因功能全缺而“假绿”，因此 P04–P08 的 RED 还必须分别在 Tasks 2–4 的修复前中间实现上运行并记录具体失败断言与 HEAD，不能用基线负例通过冒充回归 RED。随后：
 
 ```bash
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 worktree remove --force "$RED_ROOT"
@@ -3880,7 +3890,7 @@ Expected: 所有命令 exit 0；design 0 errors、final/roadmap 0 diagnostics；
 ## Self-Review
 
 - Spec §1/§3/§4 的 Pre fields、决策、canonical、stale/latestPick、真实 apply 由 Task 2 实现；cache/TTL/pricing 由 Task 1 实现；Post owner 生命周期和下一请求由 Task 3 实现；全入口、auto/resume/plan/fallback 由 Task 4 实现；§6 的 dist、全量、独立 review 与矩阵由 Task 5 验收。
-- 类型一致性：`ModelSwitchFields.source` 覆盖 command/picker/sdk/auto/resume；Pre executor 通过交集收窄为 command/picker/sdk；`switchModelWithHooks()` 与 `coordinateModelSwitch()` 共用 `CoordinateModelSwitchOptions.apply/applyOnUnchanged`；Pending/Flight/addPending/drain 共用 `generation:number`；bridge 四层 `onSetModel` 共用 `BridgeSetModelResult|Promise<BridgeSetModelResult>`；`createModelCalloutHandler` 固定 picker source；queue drain 返回 `string[]`，Query 以单个 `hook_additional_context` attachment 保持顺序。
+- 类型一致性：`ModelSwitchFields.source` 覆盖 command/picker/sdk/auto/resume；Pre executor 通过交集收窄为 command/picker/sdk；新增 hook 测试先按 `hook_event_name` 收窄为 `PreModelSwitchHookInput`/`PostModelSwitchHookInput` 再保存或读取 `from_model`/`to_model`，command matcher 与本文件真实 command 测试一样显式携带 `pluginRoot/pluginName/pluginId`；`switchModelWithHooks()` 与 `coordinateModelSwitch()` 共用 `CoordinateModelSwitchOptions.apply/applyOnUnchanged`；Pending/Flight/addPending/drain 共用 `generation:number`；bridge 四层 `onSetModel` 共用 `BridgeSetModelResult|Promise<BridgeSetModelResult>`；`createModelCalloutHandler` 固定 picker source；queue drain 返回 `string[]`，Query 以单个 `hook_additional_context` attachment 保持顺序。
 - 失败语义：普通非 0/2 不阻断由真实 executor 验证，Pre 的 match/managed catch 显式 `blockingError` fail-closed；重验到目标 unchanged 且无二次 Pre/apply/Post；Post 30s race/detach 后仍观察迟到 settle/rejection，异常只诊断；bridge deny reason 可 await 且不 success；主业务错误优先于 cleanup 次异常。
-- 证据边界：单测的 executor injection 只验证状态机，真实 executor/query/dist 测试才作为消费者证据；P01–P10、M01–M02 均有行为 RED→GREEN，负例不以远古基线功能全缺的假绿代替修复前中间实现 RED；没有真实 provider、账号、远程 managed 或 live-required 通过声明，三个 `setting:modelPricing*` 永不转 aligned。
+- 证据边界：单测的 executor injection 只验证状态机，真实 executor/query/dist 测试才作为消费者证据；P01 基线 RED 同时复制新 launcher，必须真实发送 control/user stream 并落到 `settings-same` 的 `"verbose":false` 消费者断言，支架超时/EOF 不算行为 RED；P01–P10、M01–M02 均有行为 RED→GREEN，负例不以远古基线功能全缺的假绿代替修复前中间实现 RED；没有真实 provider、账号、远程 managed 或 live-required 通过声明，三个 `setting:modelPricing*` 永不转 aligned。
 - 占位符、代码 fence、命令、文件清单和五任务数量已检查；M03 按用户明确选择保留 Kimi trailer；四个 token fixture 未触碰，未安排 spec 改动或 push。
