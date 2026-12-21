@@ -185,27 +185,27 @@ describe('WP2-C real dist CLI and PTY', () => {
       offset = pty.rawOutput().length
       pty.write('\r')
       await waitForOutput(pty, 'Set model', 30_000, offset)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       pty.write('/model opus\r')
       await Bun.sleep(200)
       offset = pty.rawOutput().length
       pty.write('first real request\r')
       await waitForOutput(pty, 'CLI_FIRST', 30_000, offset)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       const firstRequest = mainRequestWithPrompt(m, 'first real request')
       expect(JSON.stringify(firstRequest?.body)).toContain('CLI_POST')
       offset = pty.rawOutput().length
       pty.write('second real request\r')
       await waitForOutput(pty, 'CLI_SECOND', 30_000, offset)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       offset = pty.rawOutput().length
       pty.write('/model haiku\r')
       await waitForOutput(pty, 'Set model', 30_000, offset)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       offset = pty.rawOutput().length
       pty.write('third real request\r')
       await waitForOutput(pty, 'CLI_THIRD', 30_000, offset)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       const preInputs = await inputs(pre)
       expect(preInputs.length).toBe(3)
       expect(preInputs[0]).toMatchObject({
@@ -256,30 +256,27 @@ describe('WP2-C real dist CLI and PTY', () => {
         await Bun.sleep(50)
         pty.write('\r')
         await waitForInputCount(pre, 1)
-        await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+        await waitForInputCount(post, 1)
       } else if (name === 'config') {
         pty.write('/config\r')
         await waitForOutput(pty, 'Search settings', 30_000, offset)
         pty.write('model')
         await Bun.sleep(200)
-        pty.write('\r')
+        pty.write('\x1b[B')
         await Bun.sleep(50)
-        offset = pty.rawOutput().length
         pty.write(' ')
         await waitForOutput(pty, 'Select m', 30_000, offset)
-        pty.write('\x1b[B')
-        await Bun.sleep(50)
-        pty.write('\x1b[B')
+        pty.write('\x1b[A')
         await Bun.sleep(50)
         pty.write('\r')
         await waitForInputCount(pre, 1)
         await Bun.sleep(200)
         pty.write('\r')
-        await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+        await waitForInputCount(post, 1)
       } else {
         pty.write('/fast on\r')
         await waitForInputCount(pre, 1)
-        await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+        await waitForInputCount(post, 1)
       }
       const deadline = Date.now() + 10_000
       while ((await inputs(pre)).length === 0 && Date.now() < deadline) await Bun.sleep(20)
@@ -316,13 +313,13 @@ describe('WP2-C real dist CLI and PTY', () => {
       }
       return { type: 'text', text: 'FAST_PICKER_AUX' }
     })
-    const pty = await createFormLauncher('dist').spawnRepl({ sandbox: h, mockUrl: m.url, cols: 140, rows: 40 })
+    const pty = await createFormLauncher('dist').spawnRepl({ sandbox: h, mockUrl: m.url, cols: 140, rows: 40, extraArgs: ['--model', 'claude-sonnet-4-6'] })
     try {
       await waitForOutput(pty, '/effort', 30_000)
       let offset = pty.rawOutput().length
       pty.write('warm the real transcript\r')
       await waitForMainRequest(m, 'warm the real transcript')
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForOutput(pty, 'FAST_PICKER_WARM', 30_000, offset)
       offset = pty.rawOutput().length
       pty.write('\x1bo')
       await waitForOutput(pty, 'Fast mode (research preview)', 30_000, offset)
@@ -331,7 +328,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       await Bun.sleep(50)
       pty.write('\r')
       await waitForInputCount(pre, 1)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       expect((await inputs(pre)).at(-1)).toMatchObject({
         source: 'picker', cache_ttl: '1h', prompt_cache_warm: true,
       })
@@ -339,7 +336,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       offset = pty.rawOutput().length
       pty.write('fast picker next request\r')
       await waitForMainRequest(m, 'fast picker next request')
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       const nextRequest = mainRequestWithPrompt(m, 'fast picker next request')
       expect(JSON.stringify(nextRequest?.body)).toContain('CLI_POST')
       pty.write('/exit\r')
