@@ -32,7 +32,7 @@ WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`
 | InstructionsLoaded | eager/lazy 加载，matcher 为 load reason；异步审计、无 decision | schema 含 `file_path/memory_type/load_reason/globs/trigger_file_path/parent_file_path` | 保留现有 claudemd/attachments 入口并验证 compact；较新文档的 AGENTS.md 行为不引入 |
 | ConfigChange | user/project/local/policy/skills；block 跳过 reload，policy 不可阻断 | 有 blocked reload、skills reload 及“hook 运行期间 proposal 再变化则不应用”诊断 | 当前缺代际/内容重验；必须防止慢 hook 的旧结果覆盖新文件 |
 | CwdChanged/FileChanged | Cwd 无 matcher；File matcher 同时提供字面 watch list 与 basename 过滤；watchPaths 动态替换 | schema 为 old/new cwd、file path 与 change/add/unlink；输出含 watchPaths | 必须区分未返回与显式 `[]`，旧 watcher 迟到事件不得修改新状态 |
-| DirectoryAdded | `/add-dir` 与 `register_repo_root`；权限/sandbox 更新后后台执行，不能撤销 | schema 的 source 两个枚举及重复目录不执行的诊断均存在 | 当前只有 slash；需接真实 SDK control 与 slash 主动反馈，启动/Permissions/重复目录为负例 |
+| DirectoryAdded | `/add-dir` 与 `register_repo_root`；权限/sandbox 更新后后台执行，不能撤销 | schema 的 source 两个枚举及重复目录不执行的诊断均存在；control 另有严格子目录、路径拼写/ancestry 检查与三个可选 reload 标志 | 当前只有 slash；需接真实 SDK control、严格子目录与重复拒绝、可选 CLAUDE.md/plugins/skills reload 和 slash 主动反馈，启动/Permissions/重复目录为负例 |
 | SubagentStart | spawn/resume/in-process teammate 新消息；additionalContext 在首 prompt 前，resume 去重 | 输入为 agent id/type；schema 与 managed-only WebFetch 分支存在 | 当前 resumedMessages 已含 attachment 时仍追加新副本；按 transcript 去重而非全局布尔值 |
 | Stop/SubagentStop | SubagentStop block/additionalContext 让子代理继续；两者有 background/cron 数组 | `D0/V0` 定义 `background_tasks` 与 `session_crons`，字段含 id/type/status/description 及 id/schedule/recurring/prompt | 当前两个 schema 都缺数组；共用父 session 只读快照，Stop 仅守卫不新增矩阵条目 |
 | TaskCreated/Completed | Created block 删除任务并反馈；Completed block 保持打开；`continue:false` 只在 teammate 回合末生效 | 输入含 task/team 字段，通用 agent_id 可标识创建/完成者 | 现有调用顺序基本可复用，需补真实工具结果、任务文件、idle 优先级与 owner 验收 |
@@ -110,7 +110,7 @@ Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
 
 - ConfigChange 普通非阻断失败允许 reload；exit 2/JSON block 跳过，policy 忽略 block。内部写入、远程 managed 刷新不触发，慢 hook 后旧结果不得覆盖新文件。
 - watchPaths 字段未出现表示保持，显式 `[]` 表示清空；静态 matcher 路径始终保留。旧 watcher 关闭期间的迟到事件按 generation 丢弃。
-- `register_repo_root` 先验证目录并更新权限、additionalDirectories 与 sandbox，再后台触发 DirectoryAdded；slash systemMessage/失败进入专用主动回复，SDK 仅写 debug。
+- `register_repo_root` 的请求含 `directory/reload_claude_md/reload_plugins/reload_skills`；目标 realpath 必须是 launch cwd 或 launch additionalDirectories 的严格子目录，重复/嵌套目录、NT namespace、UNC、可疑拼写和不可审查 symlink ancestry 均 fail-closed。先更新权限、additionalDirectories 与 sandbox，再后台触发 DirectoryAdded；reload 选项分别使用真实 memory/plugin/skill 消费者，成功响应返回 resolved absolute directory。slash systemMessage/失败进入专用主动回复，SDK 仅写 debug。
 
 **Subagent、Stop 与 Task/Teammate**
 
@@ -167,26 +167,28 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 
 - 复用统一 executor 的有界、无 secret 诊断与 exactly-once finalization；取消后不得提交配置、任务、MCP 或 worktree 副作用。
 - 所有 watcher callback、异步主动回复、MCP pending 和 hook Promise 都捕获 owner/generation；迟到 settle/rejection 必须被观察但不能修改新 owner 状态。
-- 不新增跨 query 全局 payload、async registry、动态 watch list、cron 快照或 pending output。
+- 不新增跨 query 全局 payload、async registry、动态 watch list、cron 快照或 pending output；owner close 仅移除自己的 session-cron 记录并阻止其继续调度，其他 owner 与 legacy 宿主记录不受影响。
 
 ### 5.2 Workspace 与配置竞态
 
-- ConfigChange 使用 generation + 文件状态摘要重验；原始设置内容只用于内存比较，不写日志或测试产物。
+- ConfigChange 使用 consumer lease + generation + 文件状态摘要重验；settings 与 skills 的 dispose 不得互相取消 ticket，原始设置内容只用于内存比较，不写日志或测试产物。
 - policy_settings 始终应用；其他来源 block 仅写 debug，不向用户或模型伪造阻断消息。普通非 0/2 错误不阻断。
-- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。关闭后不再触发通知或 env 写入。
+- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。Cwd/File hook 的 `CLAUDE_ENV_FILE` 指向 operation staging，Cwd 开始使旧发布代际失效，只有当前 generation 能原子 replace/merge 发布；迟到命令只写自己的 staging，关闭后不得改变 session env。
 
 ### 5.3 Agent、Task 与 MCP
 
 - SubagentStart 不能 block 创建；SubagentStop 的继续受既有 stop cap 限制，不能形成无限循环。
 - TaskCreated 只有已 finalize 的成功创建才保留任务；TaskCompleted/TeammateIdle 失败不得误提交 completed/idle。
 - Elicitation hook 已应答即终止管线；Result 只处理真实用户/onElicitation 响应。无效 accept content 由 MCP SDK 产生协议错误，不偷偷改回原值。
-- URL mode 的浏览器打开、completion notification 与 abandonWaiting 必须和最终 action 一致；测试只使用本地假 opener/服务。
+- 内建 person-only 精确身份为 `serverName='plugin:claude-test:browser'` 且 `pluginSource='cc-plugin-claude-test@builtin'`；同名其他来源和普通 plugin 不适用。其 hook accept 必须继续人工流程，decline/cancel 映射 cancel；Result 只能把人工 accept 改为 cancel，其他改写返回人工原结果。顶层 `password` 字符串字段（无 format/enum/oneOf）在 Result 输入中以 `[masked]` 替代，response debug 日志、hook 输入和异常诊断均不得含原值；普通 plugin 不套此规则。
+- direct URL mode 必须在 UI 提交不可逆等待状态前完成 Result 归并；print external-MCP 与 interactive handler 共用同一阶段归并器和 pluginSource/mask。`-32042` 保留 consent→completion/retry 两阶段：phase-1 accept 不提前 retry 或执行 Result，onWaitingDismiss 后才归并最终响应，最终非 accept 清 waiting 且不 retry。浏览器、completion notification、queue、abandonWaiting 与重试次数均按最终 action 验收，测试只使用本地假 opener/服务。
 
 ### 5.4 Worktree 与恢复
 
-- Create 的 command 输出取 strip ANSI 后最后非空行；相对路径按上游规则解析，绝对路径 dot segment、repo 内 symlink escape 与非目录均拒绝。
+- Create 的 command 输出取 strip ANSI 后最后非空行；相对路径按上游规则解析，绝对路径 dot segment、repo 内 symlink escape 与非目录均拒绝。非 git 以 launch baseCwd 为 ancestry 检查边界，受信任 hook 的外部绝对目录仍须通过 stat/realpath，不得传空 root 跳过检查。
 - 路径校验失败不擅自删除未知目录；配置 hook 后不再静默回退 git，也不执行 `.worktreeinclude`。
-- Remove 非零且目录存在时向调用方返回失败并保留 session/config，修正当前“只写日志仍清空”的行为。退出 0 不做 git fallback；agent/workflow 保留 hook-created worktree。
+- Remove 非零且目录存在时向调用方返回失败并保留 session/config，修正当前“只写日志仍清空”的行为。Remove hook 已运行后不做 git fallback；未配置 Remove hook 时，只有交互 session cleanup 可按官方文档尝试 `git worktree remove --force`，git 不认识或非 git 路径保留，且绝不删除 hook 分支。agent/workflow 始终保留 hook-created worktree。
+- `ExitWorktreeTool` 与 `WorktreeExitDialog` 在失败时不得记录退出成功或显示 exiting anyway；恢复 active worktree cwd 与可重试 session/config，重试成功恰好一次提交。
 
 ## 6. 现状验收标准
 
