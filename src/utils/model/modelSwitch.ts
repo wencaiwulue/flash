@@ -142,6 +142,7 @@ export async function coordinateModelSwitch(
   if (!isCurrent()) return { status: 'denied', reason: SUPERSEDED_REASON, fields }
   const observed = options.getCurrentModel()
   if (canonicalizeModelForMatch(observed) === canonicalizeModelForMatch(options.toModel)) {
+    await options.applyOnUnchanged?.()
     return { status: 'unchanged', fields }
   }
   if (observed !== options.fromModel) {

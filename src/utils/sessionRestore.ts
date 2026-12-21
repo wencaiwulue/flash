@@ -95,6 +95,35 @@ function extractTodosFromTranscript(messages: Message[]): TodoList {
 }
 
 /**
+ * Restore the last response model and schedule its resume Post. Shared by
+ * cold-start CLI/chooser and the other interactive/SDK resume paths.
+ */
+export function restoreSessionModelFromLog(
+  messages: readonly Message[],
+  setAppState: (f: (prev: AppState) => AppState) => void,
+  options: { preserveModel?: boolean } = {},
+): void {
+  const restoredModel = getLastResponseModel(messages)
+  if (!restoredModel) return
+  const fromModel = getMainLoopModel()
+  if (!options.preserveModel) {
+    setMainLoopModelOverride(restoredModel)
+    setAppState(prev => ({
+      ...prev,
+      mainLoopModel: restoredModel,
+      mainLoopModelForSession: null,
+    }))
+  }
+  scheduleModelSwitchPost({
+    fromModel,
+    toModel: options.preserveModel ? fromModel : restoredModel,
+    requestedModel: restoredModel,
+    source: 'resume',
+    getMessages: () => messages,
+  })
+}
+
+/**
  * Restore session state (file history, attribution, todos) from log on resume.
  * Used by both SDK (print.ts) and interactive (REPL.tsx, main.tsx) resume paths.
  */
@@ -103,25 +132,7 @@ export function restoreSessionStateFromLog(
   setAppState: (f: (prev: AppState) => AppState) => void,
   options: { preserveModel?: boolean } = {},
 ): void {
-  const restoredModel = getLastResponseModel(result.messages ?? [])
-  if (restoredModel) {
-    const fromModel = getMainLoopModel()
-    if (!options.preserveModel) {
-      setMainLoopModelOverride(restoredModel)
-      setAppState(prev => ({
-        ...prev,
-        mainLoopModel: restoredModel,
-        mainLoopModelForSession: null,
-      }))
-    }
-    scheduleModelSwitchPost({
-      fromModel,
-      toModel: options.preserveModel ? fromModel : restoredModel,
-      requestedModel: restoredModel,
-      source: 'resume',
-      getMessages: () => result.messages ?? [],
-    })
-  }
+  restoreSessionModelFromLog(result.messages ?? [], setAppState, options)
 
   // Restore file history state
   if (result.fileHistorySnapshots && result.fileHistorySnapshots.length > 0) {
@@ -532,6 +543,10 @@ export async function processResumedConversation(
       context.mainThreadAgentDefinition,
       context.agentDefinitions,
     )
+  let restoredInitialState = context.initialState
+  restoreSessionModelFromLog(result.messages, update => {
+    restoredInitialState = update(restoredInitialState)
+  })
 
   // Persist the current mode so future resumes know what mode this session was in
   if (feature('COORDINATOR_MODE')) {
@@ -564,7 +579,7 @@ export async function processResumedConversation(
       : result.agentColor) as AgentColorName | undefined,
     restoredAgentDef: restoredAgent,
     initialState: {
-      ...context.initialState,
+      ...restoredInitialState,
       ...(resumedAgentType && { agent: resumedAgentType }),
       ...(restoredAttribution && { attribution: restoredAttribution }),
       ...(standaloneAgentContext && { standaloneAgentContext }),

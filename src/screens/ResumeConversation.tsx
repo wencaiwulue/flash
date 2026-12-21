@@ -36,6 +36,7 @@ import { createSystemMessage } from '../utils/messages.js'
 import {
   computeStandaloneAgentContext,
   restoreAgentFromSession,
+  restoreSessionModelFromLog,
   restoreWorktreeForResume,
 } from '../utils/sessionRestore.js'
 import {
@@ -285,6 +286,7 @@ export function ResumeConversation({
         mainThreadAgentDefinition,
         agentDefinitions,
       )
+      restoreSessionModelFromLog(result.messages, setAppState)
       setAppState(prev => ({ ...prev, agent: resolvedAgentDef?.agentType }))
 
       if (feature('COORDINATOR_MODE')) {

@@ -45,7 +45,9 @@ export async function applyFastMode(
 ): Promise<string | undefined> {
   const previous = getAppState().mainLoopModel
   const needsModelSwitch = enable && !isFastModeSupportedByModel(previous)
-  const target = getFastModeModel()
+  const fastTarget = getFastModeModel()
+  const fromModel = previous ?? getDefaultMainLoopModelSetting()
+  const target = needsModelSwitch ? fastTarget : fromModel
   const commit = (switchModel: boolean) => {
     clearFastModeCooldown()
     updateSettingsForSource('userSettings', {
@@ -59,18 +61,15 @@ export async function applyFastMode(
       fastMode: enable,
     }))
   }
-  if (!needsModelSwitch) {
-    commit(false)
-    return undefined
-  }
   const result = await switchModelWithHooks({
-    fromModel: previous ?? getDefaultMainLoopModelSetting(),
+    fromModel,
     toModel: target,
-    requestedModel: target,
+    requestedModel: needsModelSwitch ? fastTarget : null,
     source,
     getMessages,
     getCurrentModel: () => getAppState().mainLoopModel ?? getDefaultMainLoopModelSetting(),
-    apply: () => commit(true),
+    apply: () => commit(needsModelSwitch),
+    applyOnUnchanged: () => commit(false),
   })
   return result.status === 'denied' ? result.reason : undefined
 }

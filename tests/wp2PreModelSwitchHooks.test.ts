@@ -221,7 +221,7 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     expect(applied).toBe(false)
   })
 
-  test('revalidation that reaches the target is unchanged without a second Pre or apply', async () => {
+  test('revalidation that reaches the target commits only unchanged flags', async () => {
     let current = 'model-a'
     let hooks = 0
     let applies = 0
@@ -238,7 +238,7 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     expect(result.status).toBe('unchanged')
     expect(hooks).toBe(1)
     expect(applies).toBe(0)
-    expect(unchangedApplies).toBe(0)
+    expect(unchangedApplies).toBe(1)
   })
 
   test('latestPick prevents an older async decision from overwriting a newer selection', async () => {
@@ -526,6 +526,363 @@ describe('WP2-C PreModelSwitch coordinator', () => {
       expect(await queue.drainPostModelSwitch('model-b')).toEqual(['BRIDGE_POST'])
     } finally {
       queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+    }
+  })
+
+  test('fast commits flags without a model rewrite or Post when Pre reaches the target', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'wp2c-fast-unchanged-'))
+    const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = dir
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+    const settingsCache = await import('../src/utils/settings/settingsCache.ts')
+    const settings = await import('../src/utils/settings/settings.ts')
+    const { applyFastMode } = await import('../src/commands/fast/fast.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    const { getFastModeModel } = await import('../src/utils/fastMode.ts')
+    bootstrap.clearRegisteredHooks()
+    queue.resetPostModelSwitchQueueForTesting()
+    settingsCache.resetSettingsCache()
+    let state = {
+      ...getDefaultAppState(),
+      mainLoopModel: 'claude-haiku-4-5',
+      fastMode: false,
+    }
+    const preInputs: PreModelSwitchHookInput[] = []
+    const postInputs: unknown[] = []
+    bootstrap.registerHookCallbacks({
+      PreModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          if (input.hook_event_name !== 'PreModelSwitch') return {}
+          preInputs.push(input)
+          state = { ...state, mainLoopModel: getFastModeModel() }
+          return {}
+        },
+      }] }],
+      PostModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          postInputs.push(input)
+          return { hookSpecificOutput: {
+            hookEventName: 'PostModelSwitch', additionalContext: 'UNEXPECTED_FAST_POST',
+          } }
+        },
+      }] }],
+    })
+    try {
+      const denied = await applyFastMode(
+        true,
+        () => state,
+        update => { state = update(state) },
+        () => [response()],
+        'command',
+      )
+      expect(denied).toBeUndefined()
+      expect(preInputs).toHaveLength(1)
+      expect(preInputs[0]).toMatchObject({ source: 'command' })
+      expect(state.fastMode).toBe(true)
+      expect(state.mainLoopModel).toBe(getFastModeModel())
+      expect(settings.getSettingsForSource('userSettings')?.fastMode).toBe(true)
+      expect(postInputs).toHaveLength(0)
+      expect(await queue.drainPostModelSwitch('claude-opus-4-6')).toEqual([])
+    } finally {
+      queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+      settingsCache.resetSettingsCache()
+      if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('fast off without a model switch supersedes an older pending enable', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'wp2c-fast-race-'))
+    const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = dir
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const settingsCache = await import('../src/utils/settings/settingsCache.ts')
+    const { applyFastMode } = await import('../src/commands/fast/fast.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    bootstrap.clearRegisteredHooks()
+    settingsCache.resetSettingsCache()
+    let state = {
+      ...getDefaultAppState(),
+      mainLoopModel: 'claude-haiku-4-5',
+      fastMode: false,
+    }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let preCalls = 0
+    bootstrap.registerHookCallbacks({ PreModelSwitch: [{ hooks: [{
+      type: 'callback',
+      callback: async () => {
+        preCalls++
+        if (preCalls === 1) await gate
+        return {}
+      },
+    }] }] })
+    const getState = () => state
+    const setState = (update: (prev: typeof state) => typeof state) => {
+      state = update(state)
+    }
+    try {
+      const olderOn = applyFastMode(true, getState, setState, () => [response()], 'command')
+      await Bun.sleep(0)
+      expect(preCalls).toBe(1)
+      const offResult = await applyFastMode(false, getState, setState, () => [response()], 'command')
+      expect(offResult).toBeUndefined()
+      expect(state.fastMode).toBe(false)
+      release()
+      const oldResult = await olderOn
+      expect(oldResult).toContain('superseded')
+      expect(state.fastMode).toBe(false)
+      expect(state.mainLoopModel).toBe('claude-haiku-4-5')
+    } finally {
+      release()
+      bootstrap.clearRegisteredHooks()
+      settingsCache.resetSettingsCache()
+      if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  async function mountConfigForModelSwitchTest(model: string | null) {
+    const React = await import('react')
+    const { PassThrough } = await import('node:stream')
+    const stripAnsi = (await import('strip-ansi')).default
+    const { Settings } = await import('../src/components/Settings/Settings.tsx')
+    const { createRoot } = await import('../src/ink.ts')
+    const { KeybindingSetup } = await import('../src/keybindings/KeybindingProviderSetup.tsx')
+    const { AppStateProvider, getDefaultAppState } = await import('../src/state/AppState.tsx')
+    const { getModelOptions } = await import('../src/utils/model/modelOptions.ts')
+    const selectedModel = getModelOptions(false)[2]?.value
+    if (!selectedModel) throw new Error('Expected a non-default model option')
+    const stdout = new PassThrough() as NodeJS.WriteStream
+    Object.assign(stdout, { columns: 120, rows: 40, isTTY: false })
+    let output = ''
+    stdout.on('data', chunk => { output += chunk.toString() })
+    const stdin = new PassThrough() as NodeJS.ReadStream
+    Object.assign(stdin, {
+      isTTY: true,
+      isRaw: false,
+      setRawMode: (mode: boolean) => {
+        Object.assign(stdin, { isRaw: mode })
+        return stdin
+      },
+      ref: () => stdin,
+      unref: () => stdin,
+    })
+    let state = { ...getDefaultAppState(), mainLoopModel: model, fastMode: false }
+    const closes: Array<string | undefined> = []
+    const notifications: unknown[] = []
+    const context = {
+      messages: [response()],
+      options: { mcpClients: [] },
+      addNotification: (notification: unknown) => { notifications.push(notification) },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const root = await createRoot({
+      stdin, stdout, stderr: stdout, exitOnCtrlC: false, patchConsole: false,
+    })
+    root.render(React.createElement(
+      AppStateProvider,
+      {
+        initialState: state,
+        onChangeAppState: ({ newState }) => { state = newState },
+      },
+      React.createElement(
+        KeybindingSetup,
+        null,
+        React.createElement(
+          React.Suspense,
+          { fallback: null },
+          React.createElement(Settings, {
+            context,
+            defaultTab: 'Config',
+            onClose: result => { closes.push(result) },
+          }),
+        ),
+      ),
+    ))
+    const text = () => stripAnsi(output)
+    const waitFor = async (predicate: () => boolean, label: string) => {
+      const deadline = Date.now() + 1_000
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`Config timeout: ${label}; model=${String(state.mainLoopModel)} fast=${String(state.fastMode)} closes=${JSON.stringify(closes)}\n${text()}`)
+        await Bun.sleep(10)
+      }
+    }
+    await waitFor(() => text().includes('Search settings'), 'initial render')
+    await Bun.sleep(100)
+    return {
+      stdin,
+      text,
+      closes,
+      notifications,
+      selectedModel,
+      state: () => state,
+      waitFor,
+      unmount: () => root.unmount(),
+    }
+  }
+
+  async function selectNextConfigModel(
+    mounted: Awaited<ReturnType<typeof mountConfigForModelSwitchTest>>,
+  ): Promise<void> {
+    mounted.stdin.write('model')
+    await mounted.waitFor(() => mounted.text().includes('⌕ model'), 'model search')
+    mounted.stdin.write('\r')
+    await mounted.waitFor(() => mounted.text().includes('Space to change'), 'model row')
+    mounted.stdin.write(' ')
+    await mounted.waitFor(() => mounted.text().includes('Select model'), 'model picker')
+    mounted.stdin.write('\x1b[B')
+    await Bun.sleep(30)
+    mounted.stdin.write('\x1b[B')
+    await Bun.sleep(30)
+    mounted.stdin.write('\r')
+  }
+
+  test('Config Escape revert runs command Pre/Post and does not become auto on the next request', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+    const { getDefaultMainLoopModel } = await import('../src/utils/model/model.ts')
+    bootstrap.clearRegisteredHooks()
+    queue.resetPostModelSwitchQueueForTesting()
+    const preInputs: PreModelSwitchHookInput[] = []
+    const postInputs: Array<import('../src/entrypoints/agentSdkTypes.ts').PostModelSwitchHookInput> = []
+    bootstrap.registerHookCallbacks({
+      PreModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          if (input.hook_event_name !== 'PreModelSwitch') return {}
+          preInputs.push(input)
+          return {}
+        },
+      }] }],
+      PostModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          if (input.hook_event_name !== 'PostModelSwitch') return {}
+          postInputs.push(input)
+          return { hookSpecificOutput: {
+            hookEventName: 'PostModelSwitch',
+            additionalContext: input.source === 'command' ? 'CONFIG_REVERT_POST' : 'CONFIG_SELECT_POST',
+          } }
+        },
+      }] }],
+    })
+    const mounted = await mountConfigForModelSwitchTest(null)
+    try {
+      await selectNextConfigModel(mounted)
+      await mounted.waitFor(() => mounted.state().mainLoopModel === mounted.selectedModel, 'picker apply')
+      mounted.stdin.write('\x1b')
+      await mounted.waitFor(() => mounted.closes.length === 1, 'Escape close')
+      await mounted.waitFor(() => mounted.state().mainLoopModel === null, 'model revert')
+      expect(preInputs.map(input => input.source)).toEqual(['picker', 'command'])
+      expect(postInputs.map(input => input.source)).toEqual(['picker', 'command'])
+      expect(await queue.drainPostModelSwitch(getDefaultMainLoopModel())).toEqual(['CONFIG_REVERT_POST'])
+      queue.observeModelForRequest({
+        toModel: getDefaultMainLoopModel(), getMessages: () => [response()],
+      })
+      expect(postInputs).toHaveLength(2)
+      expect(await queue.drainPostModelSwitch(getDefaultMainLoopModel())).toEqual([])
+    } finally {
+      mounted.unmount()
+      queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+    }
+  })
+
+  test('Config Escape preserves the selected model when command Pre denies the revert', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    bootstrap.clearRegisteredHooks()
+    const preInputs: PreModelSwitchHookInput[] = []
+    bootstrap.registerHookCallbacks({ PreModelSwitch: [{ hooks: [{
+      type: 'callback',
+      callback: async input => {
+        if (input.hook_event_name !== 'PreModelSwitch') return {}
+        preInputs.push(input)
+        return { hookSpecificOutput: {
+          hookEventName: 'PreModelSwitch',
+          permissionDecision: input.source === 'command' ? 'deny' : 'allow',
+          permissionDecisionReason: 'CONFIG_REVERT_DENY_EXACT',
+        } }
+      },
+    }] }] })
+    const mounted = await mountConfigForModelSwitchTest(null)
+    try {
+      await selectNextConfigModel(mounted)
+      await mounted.waitFor(() => mounted.state().mainLoopModel === mounted.selectedModel, 'picker apply')
+      mounted.stdin.write('\x1b')
+      await mounted.waitFor(() => mounted.closes.length === 1, 'denied revert close')
+      expect(mounted.closes[0]).toBe('CONFIG_REVERT_DENY_EXACT')
+      expect(mounted.state().mainLoopModel).toBe(mounted.selectedModel)
+      expect(preInputs.map(input => input.source)).toEqual(['picker', 'command'])
+    } finally {
+      mounted.unmount()
+      bootstrap.clearRegisteredHooks()
+    }
+  })
+
+  test('Config Escape invalidates an older pending model selection', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    bootstrap.clearRegisteredHooks()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let preCalls = 0
+    bootstrap.registerHookCallbacks({ PreModelSwitch: [{ hooks: [{
+      type: 'callback',
+      callback: async () => {
+        preCalls++
+        if (preCalls === 1) await gate
+        return {}
+      },
+    }] }] })
+    const mounted = await mountConfigForModelSwitchTest(null)
+    try {
+      await selectNextConfigModel(mounted)
+      await mounted.waitFor(() => preCalls === 1, 'pending picker Pre')
+      await Bun.sleep(30)
+      expect(mounted.state().mainLoopModel).toBeNull()
+      mounted.stdin.write('\x1b')
+      await mounted.waitFor(() => mounted.closes.length === 1, 'pending revert close')
+      release()
+      await Bun.sleep(100)
+      expect(mounted.state().mainLoopModel).toBeNull()
+      expect(preCalls).toBe(1)
+    } finally {
+      release()
+      mounted.unmount()
+      bootstrap.clearRegisteredHooks()
+    }
+  })
+
+  test('Config fast summary omits model when a supported model stays unchanged', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    bootstrap.setIsInteractive(true)
+    bootstrap.clearRegisteredHooks()
+    const mounted = await mountConfigForModelSwitchTest('claude-opus-4-6-20251001')
+    try {
+      mounted.stdin.write('fast')
+      await mounted.waitFor(() => mounted.text().includes('⌕ fast'), 'fast search')
+      mounted.stdin.write('\r')
+      await mounted.waitFor(() => mounted.text().includes('Space to change'), 'fast row')
+      mounted.stdin.write(' ')
+      await mounted.waitFor(() => mounted.state().fastMode === true, 'fast enable')
+      expect(mounted.state().mainLoopModel).toBe('claude-opus-4-6-20251001')
+      mounted.stdin.write('\r')
+      await mounted.waitFor(() => mounted.closes.length === 1, 'summary close')
+      expect(mounted.closes[0]).toBe('Set Fast mode to ON')
+    } finally {
+      mounted.unmount()
       bootstrap.clearRegisteredHooks()
     }
   })

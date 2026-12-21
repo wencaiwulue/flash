@@ -320,4 +320,90 @@ describe('WP2-C PostModelSwitch queue', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('processResumedConversation restores the selected response model and emits one resume Post', async () => {
+    const modelRestore = await import('../src/utils/sessionRestore.ts')
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    bootstrap.resetStateForTests()
+    queue.resetPostModelSwitchQueueForTesting()
+    bootstrap.setMainLoopModelOverride('model-before')
+    const preInputs: unknown[] = []
+    const postInputs: Array<import('../src/entrypoints/agentSdkTypes.ts').PostModelSwitchHookInput> = []
+    bootstrap.registerHookCallbacks({
+      PreModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          preInputs.push(input)
+          return {}
+        },
+      }] }],
+      PostModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          if (input.hook_event_name !== 'PostModelSwitch') return {}
+          postInputs.push(input)
+          return { hookSpecificOutput: {
+            hookEventName: 'PostModelSwitch', additionalContext: 'PROCESS_RESUME_CTX',
+          } }
+        },
+      }] }],
+    })
+    const resumedMessage = {
+      type: 'assistant', uuid: 'resume-last', timestamp: '2026-12-20T00:00:00.000Z',
+      message: {
+        id: 'msg-resume', type: 'message', role: 'assistant', model: 'model-restored',
+        content: [{ type: 'text', text: 'restored' }], stop_reason: 'end_turn', stop_sequence: null,
+        usage: {
+          input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3,
+          cache_creation_input_tokens: 4,
+          cache_creation: { ephemeral_5m_input_tokens: 4, ephemeral_1h_input_tokens: 0 },
+        },
+      },
+    } as unknown as import('../src/types/message.ts').Message
+    const initialState = {
+      ...getDefaultAppState(),
+      mainLoopModel: 'model-before',
+    }
+    try {
+      const processed = await modelRestore.processResumedConversation(
+        {
+          messages: [resumedMessage],
+          sessionId: undefined,
+          agentName: undefined,
+          agentColor: undefined,
+          agentSetting: undefined,
+        },
+        { forkSession: true },
+        {
+          modeApi: null,
+          mainThreadAgentDefinition: undefined,
+          agentDefinitions: { activeAgents: [], allAgents: [] },
+          currentCwd: process.cwd(),
+          cliAgents: [],
+          initialState,
+        },
+      )
+      expect(processed.initialState.mainLoopModel).toBe('model-restored')
+      expect(processed.initialState.mainLoopModelForSession).toBeNull()
+      expect(bootstrap.getMainLoopModelOverride()).toBe('model-restored')
+      expect(preInputs).toHaveLength(0)
+      expect(await queue.drainPostModelSwitch('model-restored')).toEqual(['PROCESS_RESUME_CTX'])
+      expect(postInputs).toHaveLength(1)
+      expect(postInputs[0]).toMatchObject({
+        from_model: 'model-before', to_model: 'model-restored',
+        requested_model: 'model-restored', source: 'resume',
+      })
+      queue.observeModelForRequest({
+        toModel: 'model-restored', getMessages: () => [resumedMessage],
+      })
+      await Bun.sleep(0)
+      expect(postInputs).toHaveLength(1)
+      expect(await queue.drainPostModelSwitch('model-restored')).toEqual([])
+    } finally {
+      queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+      bootstrap.resetStateForTests()
+    }
+  })
 })

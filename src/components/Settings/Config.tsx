@@ -62,6 +62,7 @@ import { ModelPicker } from '../ModelPicker.js'
 import {
   modelDisplayString,
   isOpus1mMergeEnabled,
+  canonicalizeModelForMatch,
   getDefaultMainLoopModelSetting,
 } from '../../utils/model/model.js'
 import { switchModelWithHooks } from '../../utils/model/modelSwitch.js'
@@ -288,10 +289,10 @@ export function Config({
     passthroughCtrlKeys: ['c', 'd'],
   })
 
-  // Tell the parent when Config's own Esc handler is active so Settings cedes
-  // confirm:no. Only true when search mode owns the keyboard — not when the
-  // tab header is focused (then Settings must handle Esc-to-close).
-  const ownsEsc = isSearchMode && !headerFocused
+  // Tell the parent to cede confirm:no whenever Config content owns Escape.
+  // Search mode clears/exits search in handleKeyDown; list mode reverts and
+  // closes here. Header focus remains the parent's close path.
+  const ownsEsc = !headerFocused
   React.useEffect(() => {
     onIsSearchModeChange?.(ownsEsc)
   }, [ownsEsc, onIsSearchModeChange])
@@ -451,6 +452,8 @@ export function Config({
             type: 'boolean' as const,
             onChange(enabled: boolean) {
               void (async () => {
+                const previousModel = store.getState().mainLoopModel ??
+                  getDefaultMainLoopModelSetting()
                 const denied = await applyFastMode(
                   enabled,
                   () => store.getState(),
@@ -467,8 +470,16 @@ export function Config({
                   })
                   return
                 }
+                const currentModel = store.getState().mainLoopModel ??
+                  getDefaultMainLoopModelSetting()
+                const modelChanged = canonicalizeModelForMatch(previousModel) !==
+                  canonicalizeModelForMatch(currentModel)
                 setChanges(prev => enabled
-                  ? { ...prev, model: getFastModeModel(), 'Fast mode': 'ON' }
+                  ? {
+                      ...prev,
+                      ...(modelChanged && { model: getFastModeModel() }),
+                      'Fast mode': 'ON',
+                    }
                   : { ...prev, 'Fast mode': 'OFF' })
               })()
             },
@@ -1486,7 +1497,26 @@ export function Config({
   // Restore all state stores to their mount-time snapshots. Changes are
   // applied to disk/AppState immediately on toggle, so "cancel" means
   // actively writing the old values back.
-  const revertChanges = useCallback(() => {
+  const revertChanges = useCallback(async (): Promise<string | undefined> => {
+    const ia = initialAppState
+    const currentModel = store.getState().mainLoopModel ??
+      getDefaultMainLoopModelSetting()
+    const initialModel = ia.mainLoopModel ?? getDefaultMainLoopModelSetting()
+    const restoreModel = () => setAppState(prev => ({
+      ...prev,
+      mainLoopModel: ia.mainLoopModel,
+      mainLoopModelForSession: ia.mainLoopModelForSession,
+    }))
+    const modelResult = await switchModelWithHooks({
+      fromModel: currentModel,
+      toModel: initialModel,
+      requestedModel: ia.mainLoopModel,
+      source: 'command',
+      getMessages: () => context.messages,
+      getCurrentModel: () => store.getState().mainLoopModel ?? getDefaultMainLoopModelSetting(),
+      apply: restoreModel,
+      applyOnUnchanged: restoreModel,
+    })
     // Theme: restores ThemeProvider React state. Must run before the global
     // config overwrite since setTheme internally calls saveGlobalConfig with
     // a partial update — we want the full snapshot to be the last write.
@@ -1535,12 +1565,10 @@ export function Config({
           ? undefined
           : { ...iu.permissions, defaultMode: iu.permissions.defaultMode },
     })
-    // AppState: batch-restore all possibly-touched fields.
-    const ia = initialAppState
+    // AppState: batch-restore all possibly-touched fields except the model,
+    // whose write and Post scheduling belong to the coordinator above.
     setAppState(prev => ({
       ...prev,
-      mainLoopModel: ia.mainLoopModel,
-      mainLoopModelForSession: ia.mainLoopModelForSession,
       verbose: ia.verbose,
       thinkingEnabled: ia.thinkingEnabled,
       fastMode: ia.fastMode,
@@ -1559,6 +1587,7 @@ export function Config({
     if (getUserMsgOptIn() !== initialUserMsgOptIn) {
       setUserMsgOptIn(initialUserMsgOptIn)
     }
+    return modelResult.status === 'denied' ? modelResult.reason : undefined
   }, [
     themeSetting,
     setTheme,
@@ -1567,6 +1596,8 @@ export function Config({
     initialAppState,
     initialUserMsgOptIn,
     setAppState,
+    store,
+    context,
   ])
 
   // Escape: revert all changes (if any) and close.
@@ -1574,11 +1605,21 @@ export function Config({
     if (showSubmenu !== null) {
       return
     }
-    if (isDirty.current) {
-      revertChanges()
-    }
-    onClose('Config dialog dismissed', { display: 'system' })
-  }, [showSubmenu, revertChanges, onClose])
+    void (async () => {
+      const denied = isDirty.current ? await revertChanges() : undefined
+      if (denied) {
+        context.addNotification?.({
+          key: 'model-revert-denied',
+          jsx: <Text>{denied}</Text>,
+          priority: 'immediate',
+          timeoutMs: 3000,
+        })
+        onClose(denied, { display: 'system' })
+        return
+      }
+      onClose('Config dialog dismissed', { display: 'system' })
+    })()
+  }, [showSubmenu, revertChanges, onClose, context])
 
   // Disable when submenu is open so the submenu's Dialog handles ESC, and in
   // search mode so the onKeyDown handler (which clears-then-exits search)

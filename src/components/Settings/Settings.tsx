@@ -35,8 +35,8 @@ export function Settings({
 }: Props): React.ReactNode {
   const [selectedTab, setSelectedTab] = useState<string>(defaultTab)
   const [tabsHidden, setTabsHidden] = useState(false)
-  // True while Config's own Esc handler is active (search mode with content
-  // focused). Settings must cede Esc so search can clear/exit first.
+  // True while Config content owns Escape. Settings cedes search-mode
+  // clear/exit and list-mode revert/close to Config.
   const [configOwnsEsc, setConfigOwnsEsc] = useState(false)
   const [gatesOwnsEsc, setGatesOwnsEsc] = useState(false)
   // Fixed content height so switching tabs doesn't shift the pane height.
