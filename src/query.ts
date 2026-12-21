@@ -82,6 +82,10 @@ import {
   renderModelName,
 } from './utils/model/model.js'
 import {
+  drainPostModelSwitch,
+  observeModelForRequest,
+} from './utils/model/postModelSwitchQueue.js'
+import {
   doesMostRecentAssistantMessageExceed200k,
   finalContextTokensFromLastResponse,
   tokenCountWithEstimation,
@@ -296,6 +300,7 @@ async function* queryLoop(
   // Snapshot immutable env/statsig/session state once at entry. See QueryConfig
   // for what's included and why feature() gates are intentionally excluded.
   const config = buildQueryConfig()
+  let postModelSwitchRequestObserved = false
 
   // Fired once per user turn — the prompt is invariant across loop iterations,
   // so per-iteration firing would ask sideQuery the same question N times.
@@ -660,6 +665,28 @@ async function* queryLoop(
           error: 'invalid_request',
         })
         return { reason: 'blocking_limit' }
+      }
+    }
+
+    const isPostModelSwitchMainThread =
+      querySource === 'sdk' || querySource.startsWith('repl_main_thread')
+    if (isPostModelSwitchMainThread && !postModelSwitchRequestObserved) {
+      postModelSwitchRequestObserved = true
+      observeModelForRequest({
+        toModel: currentModel,
+        getMessages: () => state.messages,
+      })
+      const postModelSwitchContexts = await drainPostModelSwitch(currentModel)
+      if (postModelSwitchContexts.length > 0) {
+        const contextMessage = createAttachmentMessage({
+          type: 'hook_additional_context',
+          content: postModelSwitchContexts,
+          hookName: 'PostModelSwitch',
+          toolUseID: `post-model-switch-${currentModel}`,
+          hookEvent: 'PostModelSwitch',
+        })
+        yield contextMessage
+        messagesForQuery = [...messagesForQuery, contextMessage]
       }
     }
 

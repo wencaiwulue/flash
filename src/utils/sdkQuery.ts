@@ -121,6 +121,7 @@ import {
   parseUserSpecifiedModel,
 } from './model/model.js'
 import { coordinateModelSwitch } from './model/modelSwitch.js'
+import { closePostModelSwitchQueue } from './model/postModelSwitchQueue.js'
 import {
   applySdkFlagSettings,
   getSdkContextUsage,
@@ -1400,6 +1401,7 @@ export function createSdkQuery({
   const cleanupOwnedSnapshot = async () => {
     channel.sealInternal()
     cleanupRequested = true
+    closePostModelSwitchQueue()
     let cleanupFailed = false
     const pending = cleanupPromise ??= (async () => {
       let setup: Awaited<typeof setupPromise>

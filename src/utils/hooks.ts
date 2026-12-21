@@ -4215,7 +4215,7 @@ export async function* executePreModelSwitchHooks(
 export async function* executePostModelSwitchHooks(
   fields: Omit<PostModelSwitchHookInput, BaseHookFields | 'hook_event_name'>,
   signal?: AbortSignal,
-  timeoutMs: number = 5_000,
+  timeoutMs: number = 30_000,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: PostModelSwitchHookInput = {
     ...createBaseHookInput(undefined),
