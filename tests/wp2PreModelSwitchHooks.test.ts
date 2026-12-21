@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from 'bun:test'
+import { getEventListeners } from 'node:events'
 import type { Message } from '../src/types/message.ts'
 import type { AggregatedHookResult } from '../src/utils/hooks.ts'
 
@@ -146,6 +147,46 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     }
   })
 
+  test.each(['command', 'callback'] as const)(
+    'real %s Pre hook inner timeout is fail-closed without applying',
+    async kind => {
+      const bootstrap = await import('../src/bootstrap/state.ts')
+      bootstrap.clearRegisteredHooks()
+      bootstrap.setIsInteractive(false)
+      const release = bootstrap.registerHookCallbacks({ PreModelSwitch: [{
+        hooks: [kind === 'command'
+          ? { type: 'command', command: 'sleep 1', timeout: 0.02 }
+          : {
+              type: 'callback', timeout: 0.02,
+              callback: async (_input, _id, signal) => {
+                await new Promise<void>(resolve => {
+                  const timer = setTimeout(resolve, 5_000)
+                  signal?.addEventListener('abort', () => {
+                    clearTimeout(timer)
+                    resolve()
+                  }, { once: true })
+                })
+                return {}
+              },
+            }],
+        pluginRoot: process.cwd(), pluginName: `wp2c-${kind}-timeout`,
+        pluginId: `wp2c-${kind}-timeout@local`,
+      }] })
+      try {
+        let applied = 0
+        const result = await coordinator.coordinateModelSwitch(options({
+          timeoutMs: 200,
+          apply: () => { applied++ },
+        }))
+        expect(result.status).toBe('denied')
+        expect(applied).toBe(0)
+      } finally {
+        release()
+        bootstrap.clearRegisteredHooks()
+      }
+    },
+  )
+
   test('revalidates one changed model and rejects a second change', async () => {
     let current = 'model-a'
     let calls = 0
@@ -220,6 +261,81 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     release()
     expect((await first).status).toBe('denied')
     expect(current).toBe('model-c')
+  })
+
+  test('same-target newer request supersedes an older unchanged result without applying its flags', async () => {
+    let current = 'model-a'
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let olderApplies = 0
+    let olderFlagApplies = 0
+    let olderHooks = 0
+    const older = coordinator.coordinateModelSwitch(options({
+      getCurrentModel: () => current,
+      apply: () => { olderApplies++ },
+      applyOnUnchanged: () => { olderFlagApplies++ },
+      executePre: async function* () {
+        olderHooks++
+        await gate
+      },
+    }))
+    const newer = await coordinator.coordinateModelSwitch(options({
+      getCurrentModel: () => current,
+      apply: () => { current = 'model-b' },
+      executePre: async function* () {},
+    }))
+    expect(newer.status).toBe('applied')
+    release()
+    expect(await older).toMatchObject({
+      status: 'denied', reason: 'Model switch superseded by a newer request',
+    })
+    expect(olderHooks).toBe(1)
+    expect(olderApplies).toBe(0)
+    expect(olderFlagApplies).toBe(0)
+    expect(current).toBe('model-b')
+  })
+
+  test('normal, revalidated and aborted decisions remove all shared abort listeners', async () => {
+    const parent = new AbortController()
+    const baseline = getEventListeners(parent.signal, 'abort').length
+    let current = 'model-a'
+    const normal = await coordinator.coordinateModelSwitch(options({
+      signal: parent.signal,
+      getCurrentModel: () => current,
+      apply: () => { current = 'model-b' },
+      executePre: async function* () {},
+    }))
+    expect(normal.status).toBe('applied')
+    expect(getEventListeners(parent.signal, 'abort')).toHaveLength(baseline)
+
+    current = 'model-a'
+    let calls = 0
+    const revalidated = await coordinator.coordinateModelSwitch(options({
+      signal: parent.signal,
+      getCurrentModel: () => current,
+      apply: () => { current = 'model-b' },
+      executePre: async function* () {
+        calls++
+        if (calls === 1) current = 'model-external'
+      },
+    }))
+    expect(revalidated.status).toBe('applied')
+    expect(calls).toBe(2)
+    expect(getEventListeners(parent.signal, 'abort')).toHaveLength(baseline)
+
+    current = 'model-a'
+    const aborted = coordinator.coordinateModelSwitch(options({
+      signal: parent.signal,
+      getCurrentModel: () => current,
+      executePre: async function* (_fields, signal) {
+        await new Promise<void>(resolve => {
+          signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+    }))
+    parent.abort()
+    expect(await aborted).toMatchObject({ status: 'denied', reason: 'PreModelSwitch aborted' })
+    expect(getEventListeners(parent.signal, 'abort')).toHaveLength(baseline)
   })
 
   test('same-value model skips Pre/model write but atomically applies other flags', async () => {

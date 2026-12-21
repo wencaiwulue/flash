@@ -57,7 +57,11 @@ async function decide(
 ): Promise<string | undefined> {
   if (options.signal?.aborted) return 'PreModelSwitch aborted'
   const controller = new AbortController()
-  const abort = () => controller.abort(options.signal?.reason)
+  let resolveAbort: (() => void) | undefined
+  const abort = () => {
+    controller.abort(options.signal?.reason)
+    resolveAbort?.()
+  }
   options.signal?.addEventListener('abort', abort, { once: true })
   const timeoutMs = options.timeoutMs ?? 30_000
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -82,7 +86,7 @@ async function decide(
           resolve('timeout')
         }, timeoutMs)
         if (options.signal) {
-          options.signal.addEventListener('abort', () => resolve('abort'), { once: true })
+          resolveAbort = () => resolve('abort')
         }
       }),
     ])
@@ -133,6 +137,7 @@ export async function coordinateModelSwitch(
 
   let reason = await decide(fields, options)
   if (reason !== undefined) return { status: 'denied', reason, fields }
+  if (!isCurrent()) return { status: 'denied', reason: SUPERSEDED_REASON, fields }
   const observed = options.getCurrentModel()
   if (canonicalizeModelForMatch(observed) === canonicalizeModelForMatch(options.toModel)) {
     return { status: 'unchanged', fields }

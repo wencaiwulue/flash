@@ -3067,6 +3067,16 @@ async function* executeHooks({
       }
     }
 
+    // PreModelSwitch timeouts and cancellation must prevent the model write.
+    if (result.outcome === 'cancelled' && hookEvent === 'PreModelSwitch') {
+      yield {
+        blockingError: {
+          blockingError: 'PreModelSwitch hook timed out or was cancelled',
+          command: 'PreModelSwitch',
+        },
+      }
+    }
+
     // Handle different result types
     if (result.blockingError) {
       yield {
