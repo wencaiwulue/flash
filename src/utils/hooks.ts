@@ -4210,7 +4210,7 @@ export async function* executePreModelSwitchHooks(
 /**
  * PostModelSwitch (upstream 2.1.311): fires after a model switch. Async,
  * non-cancellable; additionalContext is delivered with the next request. Waits
- * at most 5s. source adds auto/resume beyond PreModelSwitch.
+ * Executor default 30s; next-request drain waits at most 5s. source adds auto/resume beyond PreModelSwitch.
  */
 export async function* executePostModelSwitchHooks(
   fields: Omit<PostModelSwitchHookInput, BaseHookFields | 'hook_event_name'>,
