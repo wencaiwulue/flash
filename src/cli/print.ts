@@ -283,7 +283,7 @@ import {
   modelDisplayString,
   parseUserSpecifiedModel,
 } from 'src/utils/model/model.js'
-import { coordinateModelSwitch } from 'src/utils/model/modelSwitch.js'
+import { switchModelWithHooks } from '../utils/model/modelSwitch.js'
 import { getModelOptions } from 'src/utils/model/modelOptions.js'
 import {
   modelSupportsEffort,
@@ -676,6 +676,7 @@ export async function runHeadless(
     outputFormat: options.outputFormat,
     sessionStartHooksPromise: options.sessionStartHooksPromise,
     restoredWorkerState: structuredIO.restoredWorkerState,
+    model: options.userSpecifiedModel,
   })
 
   // SessionStart hooks can emit initialUserMessage — the first user turn for
@@ -2957,7 +2958,7 @@ function runHeadlessStreaming(
           const target = requested === 'default'
             ? getDefaultMainLoopModel()
             : requested
-          const result = await coordinateModelSwitch({
+          const result = await switchModelWithHooks({
             fromModel: getMainLoopModel(),
             toModel: target,
             requestedModel: requested === 'default' ? null : requested,
@@ -3770,7 +3771,7 @@ function runHeadlessStreaming(
           const target = incoming.model == null
             ? getDefaultMainLoopModel()
             : String(incoming.model)
-          const result = await coordinateModelSwitch({
+          const result = await switchModelWithHooks({
             fromModel: getMainLoopModel(),
             toModel: target,
             requestedModel: incoming.model == null ? null : String(incoming.model),
@@ -3986,11 +3987,27 @@ function runHeadlessStreaming(
                   onInterrupt() {
                     abortController?.abort()
                   },
-                  onSetModel(model) {
+                  async onSetModel(model) {
                     const resolved =
                       model === 'default' ? getDefaultMainLoopModel() : model
-                    activeUserSpecifiedModel = resolved
-                    setMainLoopModelOverride(resolved)
+                    const target = resolved ?? getDefaultMainLoopModel()
+                    const result = await switchModelWithHooks({
+                      fromModel: getMainLoopModel(),
+                      toModel: target,
+                      requestedModel: model === 'default' ? null : (model ?? null),
+                      source: 'sdk',
+                      getMessages: () => mutableMessages,
+                      getCurrentModel: () => getMainLoopModel(),
+                      apply: () => {
+                        activeUserSpecifiedModel = resolved
+                        setMainLoopModelOverride(resolved)
+                        notifySessionMetadataChanged({ model: target })
+                        injectModelSwitchBreadcrumbs(model ?? 'default', target)
+                      },
+                    })
+                    return result.status === 'denied'
+                      ? { ok: false as const, error: result.reason }
+                      : { ok: true as const }
                   },
                   onSetMaxThinkingTokens(maxTokens) {
                     if (maxTokens === null) {
@@ -4939,6 +4956,7 @@ async function loadInitialMessages(
     outputFormat: string | undefined
     sessionStartHooksPromise?: ReturnType<typeof processSessionStartHooks>
     restoredWorkerState: Promise<SessionExternalMetadata | null>
+    model: string | undefined
   },
 ): Promise<LoadInitialMessagesResult> {
   const persistSession = !isSessionPersistenceDisabled()
@@ -4993,7 +5011,9 @@ async function loadInitialMessages(
             }
           }
         }
-        restoreSessionStateFromLog(result, setAppState)
+        restoreSessionStateFromLog(result, setAppState, {
+          preserveModel: options.model !== undefined,
+        })
 
         // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
         restoreSessionMetadata(
@@ -5194,7 +5214,9 @@ async function loadInitialMessages(
           await resetSessionFilePointer()
         }
       }
-      restoreSessionStateFromLog(result, setAppState)
+      restoreSessionStateFromLog(result, setAppState, {
+        preserveModel: options.model !== undefined,
+      })
 
       // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
       restoreSessionMetadata(

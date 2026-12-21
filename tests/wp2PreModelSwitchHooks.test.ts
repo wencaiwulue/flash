@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { getEventListeners } from 'node:events'
 import type { Message } from '../src/types/message.ts'
 import type { AggregatedHookResult } from '../src/utils/hooks.ts'
+import type { PreModelSwitchHookInput } from '../src/entrypoints/agentSdkTypes.ts'
 
 let coordinator: typeof import('../src/utils/model/modelSwitch.ts')
 
@@ -362,5 +363,170 @@ describe('WP2-C PreModelSwitch coordinator', () => {
     expect(hooks).toBe(0)
     expect(modelApplies).toBe(0)
     expect(otherFlagApplies).toBe(1)
+  })
+
+  test('switchModelWithHooks schedules real Post only after a real change', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+    bootstrap.clearRegisteredHooks()
+    queue.resetPostModelSwitchQueueForTesting()
+    bootstrap.registerHookCallbacks({ PostModelSwitch: [{
+      hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"WRAPPER_POST"}}'`,
+      }],
+      pluginRoot: process.cwd(), pluginName: 'wp2c', pluginId: 'wp2c@local',
+    }] })
+    let current = 'model-a'
+    const applied = await coordinator.switchModelWithHooks(options({
+      getCurrentModel: () => current,
+      apply: () => { current = 'model-b' },
+    }))
+    expect(applied.status).toBe('applied')
+    expect(await queue.drainPostModelSwitch('model-b')).toEqual(['WRAPPER_POST'])
+    const unchanged = await coordinator.switchModelWithHooks(options({
+      fromModel: 'model-b', toModel: 'model-b', getCurrentModel: () => current,
+      executePre: async function* () { throw new Error('same value must skip Pre') },
+    }))
+    expect(unchanged.status).toBe('unchanged')
+    expect(await queue.drainPostModelSwitch('model-b')).toEqual([])
+    queue.closePostModelSwitchQueue()
+    bootstrap.clearRegisteredHooks()
+  })
+
+  test('wrapper revalidation to target does not emit a from-equals-to Post', async () => {
+    const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+    queue.resetPostModelSwitchQueueForTesting()
+    let current = 'model-a'
+    let hooks = 0
+    let applies = 0
+    const result = await coordinator.switchModelWithHooks(options({
+      getCurrentModel: () => current,
+      apply: () => { applies++; current = 'model-b' },
+      executePre: async function* () {
+        hooks++
+        current = 'model-b'
+      },
+    }))
+    expect(result.status).toBe('unchanged')
+    expect(hooks).toBe(1)
+    expect(applies).toBe(0)
+    expect(await queue.drainPostModelSwitch('model-b')).toEqual([])
+    queue.closePostModelSwitchQueue()
+  })
+
+  test('REPL callout handler runs picker Pre/Post and preserves deny reason', async () => {
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+    queue.resetPostModelSwitchQueueForTesting()
+    bootstrap.clearRegisteredHooks()
+    const preInputs: PreModelSwitchHookInput[] = []
+    let decision: 'allow' | 'deny' = 'allow'
+    bootstrap.registerHookCallbacks({
+      PreModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          if (input.hook_event_name !== 'PreModelSwitch') return {}
+          preInputs.push(input)
+          return { hookSpecificOutput: {
+            hookEventName: 'PreModelSwitch', permissionDecision: decision,
+            permissionDecisionReason: 'CALLOUT_DENY_EXACT',
+          } }
+        },
+      }] }],
+      PostModelSwitch: [{ hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"CALLOUT_POST"}}'`,
+      }], pluginRoot: process.cwd(), pluginName: 'wp2c-callout', pluginId: 'wp2c-callout@local' }],
+    })
+    let current = 'model-a'
+    const denied: string[] = []
+    const handler = coordinator.createModelCalloutHandler({
+      getCurrentModel: () => current,
+      getMessages: () => [response()],
+      apply: model => { current = model },
+      onDenied: reason => { denied.push(reason) },
+    })
+    try {
+      await handler('switch', 'model-b')
+      expect(current).toBe('model-b')
+      expect(preInputs.at(-1)).toMatchObject({ source: 'picker', to_model: 'model-b' })
+      expect(await queue.drainPostModelSwitch('model-b')).toEqual(['CALLOUT_POST'])
+      decision = 'deny'
+      await handler('switch', 'model-c')
+      expect(current).toBe('model-b')
+      expect(denied).toEqual(['CALLOUT_DENY_EXACT'])
+    } finally {
+      queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+    }
+  })
+
+  test('bridge set_model awaits deny/allow verdict and never reports unconditional success', async () => {
+    const { handleServerControlRequest } = await import('../src/bridge/bridgeMessaging.ts')
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const queue = await import('../src/utils/model/postModelSwitchQueue.ts')
+    queue.resetPostModelSwitchQueueForTesting()
+    bootstrap.clearRegisteredHooks()
+    let decision: 'allow' | 'deny' = 'deny'
+    const preInputs: PreModelSwitchHookInput[] = []
+    bootstrap.registerHookCallbacks({
+      PreModelSwitch: [{ hooks: [{
+        type: 'callback',
+        callback: async input => {
+          if (input.hook_event_name !== 'PreModelSwitch') return {}
+          preInputs.push(input)
+          return { hookSpecificOutput: {
+            hookEventName: 'PreModelSwitch', permissionDecision: decision,
+            permissionDecisionReason: 'BRIDGE_DENY_EXACT',
+          } }
+        },
+      }] }],
+      PostModelSwitch: [{ hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"BRIDGE_POST"}}'`,
+      }], pluginRoot: process.cwd(), pluginName: 'wp2c-bridge', pluginId: 'wp2c-bridge@local' }],
+    })
+    const writes: Array<Record<string, unknown>> = []
+    const transport = { write: async (event: Record<string, unknown>) => { writes.push(event) } }
+    let current = 'model-a'
+    const onSetModel = async (model: string | undefined) => {
+      const result = await coordinator.switchModelWithHooks(options({
+        toModel: model ?? 'model-default', requestedModel: model ?? null,
+        getCurrentModel: () => current,
+        apply: () => { current = model ?? 'model-default' },
+      }))
+      return result.status === 'denied'
+        ? { ok: false as const, error: result.reason }
+        : { ok: true as const }
+    }
+    const request = {
+      type: 'control_request', request_id: 'bridge-model-1',
+      request: { subtype: 'set_model', model: 'model-b' },
+    }
+    try {
+      await handleServerControlRequest(request as never, {
+        transport: transport as never, sessionId: 'session-local', onSetModel,
+      })
+      expect(current).toBe('model-a')
+      expect(writes.at(-1)).toMatchObject({ response: {
+        subtype: 'error', request_id: 'bridge-model-1', error: 'BRIDGE_DENY_EXACT',
+      } })
+      expect(await queue.drainPostModelSwitch('model-b')).toEqual([])
+
+      decision = 'allow'
+      await handleServerControlRequest(request as never, {
+        transport: transport as never, sessionId: 'session-local', onSetModel,
+      })
+      expect(current).toBe('model-b')
+      expect(preInputs.at(-1)).toMatchObject({ source: 'sdk' })
+      expect(writes.at(-1)).toMatchObject({ response: {
+        subtype: 'success', request_id: 'bridge-model-1',
+      } })
+      expect(await queue.drainPostModelSwitch('model-b')).toEqual(['BRIDGE_POST'])
+    } finally {
+      queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+    }
   })
 })

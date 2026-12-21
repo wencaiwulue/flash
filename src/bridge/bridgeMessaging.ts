@@ -237,6 +237,10 @@ export function handleIngressMessage(
 
 // ─── Server-initiated control requests ───────────────────────────────────────
 
+export type BridgeSetModelResult =
+  | { ok: true }
+  | { ok: false; error: string }
+
 export type ServerControlRequestHandlers = {
   transport: ReplBridgeTransport | null
   sessionId: string
@@ -249,7 +253,9 @@ export type ServerControlRequestHandlers = {
    */
   outboundOnly?: boolean
   onInterrupt?: () => void
-  onSetModel?: (model: string | undefined) => void
+  onSetModel?: (
+    model: string | undefined,
+  ) => BridgeSetModelResult | Promise<BridgeSetModelResult>
   onSetMaxThinkingTokens?: (maxTokens: number | null) => void
   onSetPermissionMode?: (
     mode: PermissionMode,
@@ -268,10 +274,10 @@ const OUTBOUND_ONLY_ERROR =
  * Previously a closure inside initBridgeCore's onWorkReceived; now takes
  * collaborators as params so both cores can use it.
  */
-export function handleServerControlRequest(
+export async function handleServerControlRequest(
   request: SDKControlRequest,
   handlers: ServerControlRequestHandlers,
-): void {
+): Promise<void> {
   const {
     transport,
     sessionId,
@@ -303,7 +309,7 @@ export function handleServerControlRequest(
       },
     }
     const event = { ...response, session_id: sessionId }
-    void transport.write(event)
+    await transport.write(event)
     logForDebugging(
       `[bridge:repl] Rejected ${request.request.subtype} (outbound-only) request_id=${request.request_id}`,
     )
@@ -331,16 +337,29 @@ export function handleServerControlRequest(
       }
       break
 
-    case 'set_model':
-      onSetModel?.(request.request.model)
-      response = {
+    case 'set_model': {
+      let verdict: BridgeSetModelResult
+      try {
+        verdict = onSetModel
+          ? await onSetModel(request.request.model)
+          : { ok: false, error: 'set_model is not supported in this context' }
+      } catch (error) {
+        verdict = {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+      response = verdict.ok ? {
+        type: 'control_response',
+        response: { subtype: 'success', request_id: request.request_id },
+      } : {
         type: 'control_response',
         response: {
-          subtype: 'success',
-          request_id: request.request_id,
+          subtype: 'error', request_id: request.request_id, error: verdict.error,
         },
       }
       break
+    }
 
     case 'set_max_thinking_tokens':
       onSetMaxThinkingTokens?.(request.request.max_thinking_tokens)
@@ -412,7 +431,7 @@ export function handleServerControlRequest(
   }
 
   const event = { ...response, session_id: sessionId }
-  void transport.write(event)
+  await transport.write(event)
   logForDebugging(
     `[bridge:repl] Sent control_response for ${request.request.subtype} request_id=${request.request_id} result=${response.response.subtype}`,
   )

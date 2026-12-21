@@ -120,7 +120,11 @@ import {
   getMainLoopModel,
   parseUserSpecifiedModel,
 } from './model/model.js'
-import { coordinateModelSwitch } from './model/modelSwitch.js'
+import {
+  scheduleModelSwitchPost,
+  switchModelWithHooks,
+} from './model/modelSwitch.js'
+import { getLastResponseModel } from './model/modelSwitchPricing.js'
 import { closePostModelSwitchQueue } from './model/postModelSwitchQueue.js'
 import {
   applySdkFlagSettings,
@@ -1015,14 +1019,42 @@ export function createSdkQuery({
       debug('permissions:done')
 
       const resumedMessages = (await resolvedInitialMessages) ?? []
-      const sessionStartSource = options.continue || options.resume
+      let userSpecifiedModel = options.model
+      const isResume = resumedMessages.length > 0 && (
+        options.continue || options.resume || session !== undefined || initialMessages !== undefined
+      )
+      if (isResume) {
+        const restoredModel = getLastResponseModel(resumedMessages)
+        const fromModel = userSpecifiedModel
+          ? parseUserSpecifiedModel(userSpecifiedModel)
+          : getMainLoopModel()
+        if (!userSpecifiedModel && restoredModel) {
+          userSpecifiedModel = restoredModel
+          Object.assign(appState, {
+            mainLoopModel: restoredModel,
+            mainLoopModelForSession: null,
+          })
+        }
+        const toModel = userSpecifiedModel
+          ? parseUserSpecifiedModel(userSpecifiedModel)
+          : getMainLoopModel()
+        scheduleModelSwitchPost({
+          fromModel,
+          toModel,
+          requestedModel: restoredModel ?? toModel,
+          source: 'resume',
+          getMessages: () => resumedMessages,
+        })
+      }
+      const sessionStartSource = options.continue || options.resume ||
+        session !== undefined || initialMessages !== undefined
         ? (options.forkSession ? 'fork' : 'resume')
         : 'startup'
       initializeFileChangedWatcher(cwd)
       const sessionStartMessages = await processSessionStartHooks(sessionStartSource, {
         sessionId: ownerSessionId,
         agentType: options.agent,
-        model: options.model ?? getMainLoopModel(),
+        model: userSpecifiedModel ?? getMainLoopModel(),
         sessionTitle: getCurrentSessionTitle(ownerSessionId),
         resumedMessages,
       })
@@ -1075,7 +1107,7 @@ export function createSdkQuery({
         commands,
         tools,
         thinkingConfig,
-        userSpecifiedModel: options.model,
+        userSpecifiedModel,
         readFileCache: createFileStateCacheWithSizeLimit(100),
         mutableMessages,
         fileCheckpointing,
@@ -1686,7 +1718,7 @@ export function createSdkQuery({
         const readModel = () => setup.userSpecifiedModel
           ? parseUserSpecifiedModel(setup.userSpecifiedModel)
           : getMainLoopModel()
-        const result = await coordinateModelSwitch({
+        const result = await switchModelWithHooks({
           fromModel: readModel(),
           toModel: model ? parseUserSpecifiedModel(model) : getDefaultMainLoopModel(),
           requestedModel: model ?? null,
@@ -1888,7 +1920,7 @@ export function createSdkQuery({
         const readModel = () => setup.userSpecifiedModel
           ? parseUserSpecifiedModel(setup.userSpecifiedModel)
           : getMainLoopModel()
-        const result = await coordinateModelSwitch({
+        const result = await switchModelWithHooks({
           fromModel: readModel(),
           toModel: settings.model == null
             ? getDefaultMainLoopModel()

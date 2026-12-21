@@ -34,6 +34,8 @@ import type { Message } from '../types/message.js'
 import { getCwd } from '../utils/cwd.js'
 import { logForDebugging } from '../utils/debug.js'
 import { errorMessage } from '../utils/errors.js'
+import { getDefaultMainLoopModelSetting } from '../utils/model/model.js'
+import { switchModelWithHooks } from '../utils/model/modelSwitch.js'
 import { enqueue } from '../utils/messageQueueManager.js'
 import { buildSystemInitMessage } from '../utils/messages/systemInit.js'
 import {
@@ -472,13 +474,28 @@ export function useReplBridge(
             onInterrupt() {
               abortControllerRef.current?.abort()
             },
-            onSetModel(model) {
+            async onSetModel(model) {
               const resolved = model === 'default' ? null : (model ?? null)
-              setMainLoopModelOverride(resolved)
-              setAppState(prev => {
-                if (prev.mainLoopModelForSession === resolved) return prev
-                return { ...prev, mainLoopModelForSession: resolved }
+              const readModel = () => store.getState().mainLoopModelForSession ??
+                mainLoopModelRef.current ?? getDefaultMainLoopModelSetting()
+              const result = await switchModelWithHooks({
+                fromModel: readModel(),
+                toModel: resolved ?? getDefaultMainLoopModelSetting(),
+                requestedModel: model ?? null,
+                source: 'sdk',
+                getMessages: () => messagesRef.current,
+                getCurrentModel: readModel,
+                apply: () => {
+                  setMainLoopModelOverride(resolved)
+                  setAppState(prev => ({
+                    ...prev,
+                    mainLoopModelForSession: resolved,
+                  }))
+                },
               })
+              return result.status === 'denied'
+                ? { ok: false as const, error: result.reason }
+                : { ok: true as const }
             },
             onSetMaxThinkingTokens(maxTokens) {
               const enabled = maxTokens !== null

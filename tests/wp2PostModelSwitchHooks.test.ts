@@ -286,4 +286,38 @@ describe('WP2-C PostModelSwitch queue', () => {
     const mainRequest = await runRealQuery('sdk', 'model-b')
     expect(mainRequest).toContain('MAIN_PENDING_ONLY')
   })
+
+  test('resume emits source resume without Pre and repeated observation stays silent', async () => {
+    const modelSwitch = await import('../src/utils/model/modelSwitch.ts')
+    const bootstrap = await import('../src/bootstrap/state.ts')
+    const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'wp2c-resume-'))
+    const trace = join(dir, 'input.json')
+    bootstrap.clearRegisteredHooks()
+    bootstrap.registerHookCallbacks({ PostModelSwitch: [{
+      hooks: [{
+        type: 'command',
+        command: `input=$(cat); printf '%s' "$input" > '${trace}'; printf '{"hookSpecificOutput":{"hookEventName":"PostModelSwitch","additionalContext":"RESUME_CTX"}}'`,
+      }],
+      pluginRoot: process.cwd(), pluginName: 'wp2c-resume', pluginId: 'wp2c-resume@local',
+    }] })
+    try {
+      modelSwitch.scheduleModelSwitchPost({
+        fromModel: 'model-before', toModel: 'model-restored', requestedModel: 'model-restored',
+        source: 'resume', getMessages: () => [],
+      })
+      expect(await queue.drainPostModelSwitch('model-restored')).toEqual(['RESUME_CTX'])
+      expect(JSON.parse(readFileSync(trace, 'utf8'))).toMatchObject({
+        from_model: 'model-before', to_model: 'model-restored', source: 'resume',
+      })
+      queue.observeModelForRequest({ toModel: 'model-restored', getMessages: () => [] })
+      expect(await queue.drainPostModelSwitch('model-restored')).toEqual([])
+    } finally {
+      queue.closePostModelSwitchQueue()
+      bootstrap.clearRegisteredHooks()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

@@ -7,8 +7,10 @@ import { getScopedStore } from '../sdkQueryScope.js'
 import {
   buildModelSwitchFields,
   type ModelSwitchFields,
+  type ModelSwitchSource,
 } from './modelSwitchPricing.js'
 import { canonicalizeModelForMatch } from './model.js'
+import { schedulePostModelSwitch } from './postModelSwitchQueue.js'
 
 export type PreModelSwitchSource = 'command' | 'picker' | 'sdk'
 export type ModelSwitchResult =
@@ -161,4 +163,50 @@ export async function coordinateModelSwitch(
   if (!isCurrent()) return { status: 'denied', reason: SUPERSEDED_REASON, fields }
   await options.apply()
   return { status: 'applied', fields }
+}
+
+export function scheduleModelSwitchPost(options: {
+  fromModel: string
+  toModel: string
+  requestedModel: string | null
+  source: ModelSwitchSource
+  getMessages: () => readonly Message[]
+}): ModelSwitchFields | undefined {
+  if (canonicalizeModelForMatch(options.fromModel) === canonicalizeModelForMatch(options.toModel)) return undefined
+  const fields = buildModelSwitchFields(options)
+  schedulePostModelSwitch(fields)
+  return fields
+}
+
+export async function switchModelWithHooks(
+  options: CoordinateModelSwitchOptions,
+): Promise<ModelSwitchResult> {
+  const result = await coordinateModelSwitch(options)
+  if (
+    result.status === 'applied' &&
+    canonicalizeModelForMatch(result.fields.from_model) !==
+      canonicalizeModelForMatch(result.fields.to_model)
+  ) schedulePostModelSwitch(result.fields)
+  return result
+}
+
+export function createModelCalloutHandler(options: {
+  getCurrentModel: () => string
+  getMessages: () => readonly Message[]
+  apply: (model: string) => void | Promise<void>
+  onDenied: (reason: string) => void
+}): (selection: string, modelAlias?: string) => Promise<void> {
+  return async (selection, modelAlias) => {
+    if (selection !== 'switch' || !modelAlias) return
+    const result = await switchModelWithHooks({
+      fromModel: options.getCurrentModel(),
+      toModel: modelAlias,
+      requestedModel: modelAlias,
+      source: 'picker',
+      getMessages: options.getMessages,
+      getCurrentModel: options.getCurrentModel,
+      apply: () => options.apply(modelAlias),
+    })
+    if (result.status === 'denied') options.onDenied(result.reason)
+  }
 }

@@ -62,7 +62,10 @@ import { ModelPicker } from '../ModelPicker.js'
 import {
   modelDisplayString,
   isOpus1mMergeEnabled,
+  getDefaultMainLoopModelSetting,
 } from '../../utils/model/model.js'
+import { switchModelWithHooks } from '../../utils/model/modelSwitch.js'
+import { applyFastMode } from '../../commands/fast/fast.js'
 import { isBilledAsExtraUsage } from '../../utils/extraUsage.js'
 import { ClaudeMdExternalIncludesDialog } from '../ClaudeMdExternalIncludesDialog.js'
 import {
@@ -110,7 +113,6 @@ import { getHardcodedTeammateModelFallback } from '../../utils/swarm/teammateMod
 import { useSearchInput } from '../../hooks/useSearchInput.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import {
-  clearFastModeCooldown,
   FAST_MODE_MODEL_DISPLAY,
   isFastModeAvailable,
   isFastModeEnabled,
@@ -311,28 +313,42 @@ export function Config({
   function onChangeMainModelConfig(value: string | null): void {
     const previousModel = mainLoopModel
     logEvent('tengu_config_model_changed', {
-      from_model:
-        previousModel as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      to_model:
-        value as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      from_model: previousModel as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      to_model: value as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    setAppState(prev => ({
-      ...prev,
-      mainLoopModel: value,
-      mainLoopModelForSession: null,
-    }))
-    setChanges(prev => {
-      const valStr =
-        modelDisplayString(value) +
-        (isBilledAsExtraUsage(value, false, isOpus1mMergeEnabled())
-          ? ' · Billed as extra usage'
-          : '')
-      if ('model' in prev) {
-        const { model, ...rest } = prev
-        return { ...rest, model: valStr }
+    void (async () => {
+      const result = await switchModelWithHooks({
+        fromModel: previousModel ?? getDefaultMainLoopModelSetting(),
+        toModel: value ?? getDefaultMainLoopModelSetting(),
+        requestedModel: value,
+        source: 'picker',
+        getMessages: () => context.messages,
+        getCurrentModel: () => store.getState().mainLoopModel ?? getDefaultMainLoopModelSetting(),
+        apply: () => setAppState(prev => ({
+          ...prev, mainLoopModel: value, mainLoopModelForSession: null,
+        })),
+      })
+      if (result.status === 'denied') {
+        context.addNotification?.({
+          key: 'model-switch-denied',
+          jsx: <Text>{result.reason}</Text>,
+          priority: 'immediate',
+          timeoutMs: 3000,
+        })
+        return
       }
-      return { ...prev, model: valStr }
-    })
+      setChanges(prev => {
+        const valStr = modelDisplayString(value) +
+          (isBilledAsExtraUsage(value, false, isOpus1mMergeEnabled())
+            ? ' · Billed as extra usage'
+            : '')
+        if ('model' in prev) {
+          const { model, ...rest } = prev
+          return { ...rest, model: valStr }
+        }
+        return { ...prev, model: valStr }
+      })
+    })()
   }
 
   function onChangeVerbose(value: boolean): void {
@@ -434,29 +450,27 @@ export function Config({
             value: !!isFastMode,
             type: 'boolean' as const,
             onChange(enabled: boolean) {
-              clearFastModeCooldown()
-              updateSettingsForSource('userSettings', {
-                fastMode: enabled ? true : undefined,
-              })
-              if (enabled) {
-                setAppState(prev => ({
-                  ...prev,
-                  mainLoopModel: getFastModeModel(),
-                  mainLoopModelForSession: null,
-                  fastMode: true,
-                }))
-                setChanges(prev => ({
-                  ...prev,
-                  model: getFastModeModel(),
-                  'Fast mode': 'ON',
-                }))
-              } else {
-                setAppState(prev => ({
-                  ...prev,
-                  fastMode: false,
-                }))
-                setChanges(prev => ({ ...prev, 'Fast mode': 'OFF' }))
-              }
+              void (async () => {
+                const denied = await applyFastMode(
+                  enabled,
+                  () => store.getState(),
+                  setAppState,
+                  () => context.messages,
+                  'picker',
+                )
+                if (denied) {
+                  context.addNotification?.({
+                    key: 'fast-model-switch-denied',
+                    jsx: <Text>{denied}</Text>,
+                    priority: 'immediate',
+                    timeoutMs: 3000,
+                  })
+                  return
+                }
+                setChanges(prev => enabled
+                  ? { ...prev, model: getFastModeModel(), 'Fast mode': 'ON' }
+                  : { ...prev, 'Fast mode': 'OFF' })
+              })()
             },
           },
         ]

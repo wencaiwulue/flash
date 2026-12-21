@@ -85,6 +85,8 @@ import { QueryGuard } from '../utils/QueryGuard.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
 import { formatTokens, truncateToWidth } from '../utils/format.js'
 import { consumeEarlyInput } from '../utils/earlyInput.js'
+import { getDefaultMainLoopModelSetting } from '../utils/model/model.js'
+import { createModelCalloutHandler } from '../utils/model/modelSwitch.js'
 
 import { setMemberActive } from '../utils/swarm/teamHelpers.js'
 import {
@@ -1664,6 +1666,25 @@ export function REPL({
     initialMessages ?? [],
   )
   const messagesRef = useRef(messages)
+  const handleModelSwitchCallout = useMemo(
+    () => createModelCalloutHandler({
+      getCurrentModel: () => store.getState().mainLoopModel ??
+        getDefaultMainLoopModelSetting(),
+      getMessages: () => messagesRef.current,
+      apply: model => setAppState(prev => ({
+        ...prev,
+        mainLoopModel: model,
+        mainLoopModelForSession: null,
+      })),
+      onDenied: reason => addNotification({
+        key: 'model-callout-denied',
+        jsx: <Text>{reason}</Text>,
+        priority: 'immediate',
+        timeoutMs: 3000,
+      }),
+    }),
+    [store, setAppState, addNotification],
+  )
   // Stores the willowMode variant that was shown (or false if no hint shown).
   // Captured at hint_shown time so hint_converted telemetry reports the same
   // variant — the GrowthBook value shouldn't change mid-session, but reading
@@ -6765,13 +6786,7 @@ export function REPL({
                     <AntModelSwitchCallout
                       onDone={(selection: string, modelAlias?: string) => {
                         setShowModelSwitchCallout(false)
-                        if (selection === 'switch' && modelAlias) {
-                          setAppState(prev => ({
-                            ...prev,
-                            mainLoopModel: modelAlias,
-                            mainLoopModelForSession: null,
-                          }))
-                        }
+                        void handleModelSwitchCallout(selection, modelAlias)
                       }}
                     />
                   )}

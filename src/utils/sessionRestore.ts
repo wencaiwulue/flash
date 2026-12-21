@@ -41,7 +41,9 @@ import { logForDebugging } from './debug.js'
 import type { FileHistorySnapshot } from './fileHistory.js'
 import { fileHistoryRestoreStateFromLog } from './fileHistory.js'
 import { createSystemMessage } from './messages.js'
-import { parseUserSpecifiedModel } from './model/model.js'
+import { getMainLoopModel, parseUserSpecifiedModel } from './model/model.js'
+import { getLastResponseModel } from './model/modelSwitchPricing.js'
+import { scheduleModelSwitchPost } from './model/modelSwitch.js'
 import { getPlansDirectory } from './plans.js'
 import { setCwd } from './Shell.js'
 import {
@@ -99,7 +101,28 @@ function extractTodosFromTranscript(messages: Message[]): TodoList {
 export function restoreSessionStateFromLog(
   result: ResumeResult,
   setAppState: (f: (prev: AppState) => AppState) => void,
+  options: { preserveModel?: boolean } = {},
 ): void {
+  const restoredModel = getLastResponseModel(result.messages ?? [])
+  if (restoredModel) {
+    const fromModel = getMainLoopModel()
+    if (!options.preserveModel) {
+      setMainLoopModelOverride(restoredModel)
+      setAppState(prev => ({
+        ...prev,
+        mainLoopModel: restoredModel,
+        mainLoopModelForSession: null,
+      }))
+    }
+    scheduleModelSwitchPost({
+      fromModel,
+      toModel: options.preserveModel ? fromModel : restoredModel,
+      requestedModel: restoredModel,
+      source: 'resume',
+      getMessages: () => result.messages ?? [],
+    })
+  }
+
   // Restore file history state
   if (result.fileHistorySnapshots && result.fileHistorySnapshots.length > 0) {
     fileHistoryRestoreStateFromLog(result.fileHistorySnapshots, newState => {
