@@ -1,10 +1,22 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { beforeAll, beforeEach, afterEach, describe, expect, test } from 'bun:test'
 import { getEventListeners } from 'node:events'
 import type { Message } from '../src/types/message.ts'
 import type { AggregatedHookResult } from '../src/utils/hooks.ts'
 import type { PreModelSwitchHookInput } from '../src/entrypoints/agentSdkTypes.ts'
 
 let coordinator: typeof import('../src/utils/model/modelSwitch.ts')
+const originalApiKey = process.env.ANTHROPIC_API_KEY
+const originalOauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN
+beforeEach(() => {
+  process.env.ANTHROPIC_API_KEY = 'mock-key'
+  delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+})
+afterEach(() => {
+  if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+  else process.env.ANTHROPIC_API_KEY = originalApiKey
+  if (originalOauthToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+  else process.env.CLAUDE_CODE_OAUTH_TOKEN = originalOauthToken
+})
 
 beforeAll(async () => {
   Object.assign(globalThis, { MACRO: {
