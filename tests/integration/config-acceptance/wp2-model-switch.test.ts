@@ -257,7 +257,7 @@ describe('WP2-C real dist CLI and PTY', () => {
         pty.write('\x1b[B')
         await Bun.sleep(50)
         pty.write('\r')
-        await waitForOutput(pty, 'Set model', 30_000, offset)
+        await waitForInputCount(pre, 1)
         await waitForOutput(pty, '? for shortcuts', 30_000, offset)
       } else if (name === 'config') {
         pty.write('/config\r')
