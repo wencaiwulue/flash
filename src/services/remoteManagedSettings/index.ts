@@ -560,7 +560,7 @@ async function fetchAndLoadRemoteManagedSettings(
     if (!isRemoteManagedSettingsFetchCurrent(generation)) return null
     if (!handleSecurityCheckResult(securityResult)) return cachedSettings
     if (!beginRemoteSettingsResponse(generation, responseSequence)) return null
-    setSessionCache(cachedSettings)
+    setSessionCache(cachedSettings, true)
     await publishRemotePolicyDecision({
       settings: cachedSettings,
       verified: true,
@@ -590,7 +590,7 @@ async function fetchAndLoadRemoteManagedSettings(
     }
 
     if (!beginRemoteSettingsResponse(generation, responseSequence)) return null
-    setSessionCache(newSettings)
+    setSessionCache(newSettings, true)
     await publishRemotePolicyDecision({
       settings: newSettings,
       verified: true,
@@ -608,7 +608,7 @@ async function fetchAndLoadRemoteManagedSettings(
   // Empty settings (404 response) - delete cached file if it exists
   // This ensures stale settings don't persist when a user's remote settings are removed
   if (!beginRemoteSettingsResponse(generation, responseSequence)) return null
-  setSessionCache(newSettings)
+  setSessionCache(newSettings, true)
   await publishRemotePolicyDecision({
     settings: newSettings,
     verified: true,

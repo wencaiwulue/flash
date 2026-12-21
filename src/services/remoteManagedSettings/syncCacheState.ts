@@ -33,19 +33,29 @@ const SETTINGS_FILENAME = 'remote-settings.json'
 
 let sessionCache: SettingsJson | null = null
 let eligible: boolean | undefined
+let remoteConfirmed = false
 
-export function setSessionCache(value: SettingsJson | null): void {
+export function setSessionCache(
+  value: SettingsJson | null,
+  confirmed = false,
+): void {
   sessionCache = value
+  remoteConfirmed = confirmed
 }
 
 export function resetSyncCache(): void {
   sessionCache = null
   eligible = undefined
+  remoteConfirmed = false
 }
 
 export function setEligibility(v: boolean): boolean {
   eligible = v
   return v
+}
+
+export function isRemoteManagedSettingsConfirmed(): boolean {
+  return sessionCache !== null && remoteConfirmed
 }
 
 export function getSettingsPath(): string {
@@ -72,6 +82,7 @@ export function getRemoteManagedSettingsSyncFromCache(): SettingsJson | null {
   if (sessionCache) return sessionCache
   const cachedSettings = loadSettings()
   if (cachedSettings) {
+    remoteConfirmed = false
     sessionCache = cachedSettings
     // Remote settings just became available for the first time. Any merged
     // getSettings_DEPRECATED() result cached before this moment is missing
