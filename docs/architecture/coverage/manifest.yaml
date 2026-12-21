@@ -403,7 +403,7 @@ specs:
     spec: docs/superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md
     coverage: docs/architecture/coverage/upstream-model-switch-hooks.yaml
     batch: 2
-    status: draft
+    status: approved
   - id: upstream-config-b3-security-filesystem
     spec: docs/superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md
     coverage: docs/architecture/coverage/upstream-config-b3-security-filesystem.yaml

@@ -10054,44 +10054,52 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:PostModelSwitch
-    status: ignored-by-design
-    spec: upstream-config-b1-hooks-env
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-21
+      baseline: 2.1.311
+    spec: upstream-model-switch-hooks
     implementation:
       - src/utils/hooks.ts
-      - src/commands/model/model.tsx
+      - src/utils/model/modelSwitch.ts
+      - src/utils/model/postModelSwitchQueue.ts
+      - src/utils/model/modelSwitchPricing.ts
+      - src/query.ts
+      - src/utils/sdkQuery.ts
+      - src/utils/sessionRestore.ts
       - src/entrypoints/sdk/coreSchemas.ts
     tests:
-      - tests/b1HookEvents.test.ts
-      - tests/b1HookTriggers.test.ts
-      - tests/b1CanonicalModelMatch.test.ts
+      - tests/wp2PreModelSwitchHooks.test.ts
+      - tests/wp2PostModelSwitchHooks.test.ts
+      - tests/wp2ModelSwitchPricing.test.ts
+      - tests/integration/sdk/wp2-model-switch.test.ts
+      - tests/integration/config-acceptance/wp2-model-switch.test.ts
     evidence:
-      - fixtures/upstream-config/2.1.311/probes/b1-PostModelSwitch.json
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: "PostModelSwitch in HOOK_EVENTS; executePostModelSwitchHooks wired after /model switch"
+        evidence: "PostModelSwitch 在 HOOK_EVENTS 与 coreSchemas 登记；真实模型变化经 schedulePostModelSwitch 进入 owner-local queue，query 在下一真实模型请求前 drain"
       type:
-        status: partial
-        evidence: "from/to/requested/source real; context_tokens/cache fields use UI-layer defaults (query-layer gap)"
+        status: aligned
+        evidence: "输入含 from/to/requested/source、最后响应 context_tokens、warm/cache_ttl 与 estimated_cache_write_usd/pricing；输出 additionalContext/plain stdout 形成下一请求 hook attachment"
       default:
         status: aligned
-        evidence: "async, non-cancellable, waits at most 5s"
+        evidence: "仅真实 canonical 模型变化触发，同值与单 turn fallback 不触发；hook 执行默认 30s，下一请求最多等待 5s，超时顺延且不取消 inFlight"
       source:
-        status: partial
-        evidence: "command wired; auto/resume/picker/sdk sources not wired (gap)"
+        status: aligned
+        evidence: "command、picker、SDK 的真实切换与 auto/resume 路径统一提供字段；auto/resume 跳过 Pre 但发送 Post，plan 进出按实际 from/to"
       precedence:
         status: aligned
-        evidence: "canonical to_model matcher implemented: canonicalizeModelForMatch (model.ts) strips [1m] + alias/date/provider normalized; getMatchingHooks Pre/PostModelSwitch case + filter canonicalize both to_model and matcher (tests/b1CanonicalModelMatch 8 + b1HookTriggers matcher 5)"
+        evidence: "to_model matcher 使用 canonical 匹配；generation/landedOn 实现 latest-only，重复 context 去重，旧目标与 close 后迟到输出均不交付"
       runtime:
-        status: partial
-        evidence: "fires async after switch; additionalContext next-request delivery not wired (gap)"
-    notes: "additionalContext delivery, auto/resume sources, and cache/token fields need query-layer integration."
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测及真实 dist SDK/CLI/PTY 验证下一请求交付、5s 顺延、latest-only、去重、A/B owner 隔离、cleanup 与 fallback 负例"
+    notes: "独立终审 Spec PASS / Code APPROVED、0 findings，用户批准；真实 provider、真实账号、远程 managed 服务和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PostToolBatch
     status: aligned
@@ -10259,44 +10267,55 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:PreModelSwitch
-    status: ignored-by-design
-    spec: upstream-config-b1-hooks-env
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-21
+      baseline: 2.1.311
+    spec: upstream-model-switch-hooks
     implementation:
       - src/utils/hooks.ts
+      - src/utils/model/modelSwitch.ts
+      - src/utils/model/modelSwitchPricing.ts
       - src/commands/model/model.tsx
+      - src/components/PromptInput/PromptInput.tsx
+      - src/components/Settings/Config.tsx
+      - src/commands/fast/fast.tsx
+      - src/cli/print.ts
+      - src/utils/sdkQuery.ts
+      - src/utils/sdkControl.ts
       - src/entrypoints/sdk/coreSchemas.ts
     tests:
-      - tests/b1HookEvents.test.ts
-      - tests/b1HookTriggers.test.ts
-      - tests/b1CanonicalModelMatch.test.ts
+      - tests/wp2PreModelSwitchHooks.test.ts
+      - tests/wp2PostModelSwitchHooks.test.ts
+      - tests/wp2ModelSwitchPricing.test.ts
+      - tests/integration/sdk/wp2-model-switch.test.ts
+      - tests/integration/config-acceptance/wp2-model-switch.test.ts
     evidence:
-      - fixtures/upstream-config/2.1.311/probes/b1-PreModelSwitch.json
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: "PreModelSwitch in HOOK_EVENTS; executePreModelSwitchHooks wired before /model switch"
+        evidence: "PreModelSwitch 在 HOOK_EVENTS 与 coreSchemas 登记；/model、picker、Config、fast、print 与 SDK 控制入口在真实写入前复用 switchModelWithHooks/coordinateModelSwitch"
       type:
-        status: partial
-        evidence: "from/to/requested/source real; context_tokens/cache fields use UI-layer defaults (query-layer gap)"
+        status: aligned
+        evidence: "fields 含 from/to/requested/source、最后主线程响应 context_tokens、prompt_cache_warm/cache_ttl，以及按 to_model/TTL 推导的 estimated_cache_write_usd 与 configured/catalog/default"
       default:
         status: aligned
-        evidence: "default 30s; deny/block/timeout cancels switch (fail-closed)"
+        evidence: "默认 30s 总上限，deny > ask > allow；deny/block/timeout/managed 不可用 fail-closed，非交互 ask 拒绝，交互 /model 可确认或取消"
       source:
-        status: partial
-        evidence: "command wired; picker/sdk sources not wired (gap)"
+        status: aligned
+        evidence: "command、picker、Config、fast 与 SDK set_model/apply_flag_settings 均提供真实 source；同值不执行 Pre，auto/resume 按上游契约跳过 Pre"
       precedence:
         status: aligned
-        evidence: "canonical to_model matcher implemented: canonicalizeModelForMatch (model.ts) strips [1m] + alias/date/provider normalized; getMatchingHooks Pre/PostModelSwitch case + filter canonicalize both to_model and matcher (tests/b1CanonicalModelMatch 8 + b1HookTriggers matcher 5)"
+        evidence: "to_model matcher canonical 化；决策后重读模型并最多重验一次，latestPick 防止旧请求覆盖新选择，SDK 含 model 的设置请求原子成功或失败"
       runtime:
-        status: partial
-        evidence: "deny cancels switch (wired); ask interactive prompt not implemented (gap)"
-    notes: "ask-prompt, picker/sdk sources, and cache/token fields need query-layer integration."
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测及真实 dist SDK/CLI/PTY 验证 allow/deny/ask/timeout、非协作 callback、deny reason、stale/latestPick、原子性与真实 cache/pricing 字段"
+    notes: "独立终审 Spec PASS / Code APPROVED、0 findings，用户批准；真实 provider、真实账号、远程 managed 服务和 live-required 未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:PreToolUse
     status: aligned

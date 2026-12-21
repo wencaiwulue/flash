@@ -1,7 +1,7 @@
 schema_version: 1
 spec_id: upstream-model-switch-hooks
 spec: ../../superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md
-status: draft
+status: approved
 groups:
   - id: wp2-model-switch-runtime
     kind: source

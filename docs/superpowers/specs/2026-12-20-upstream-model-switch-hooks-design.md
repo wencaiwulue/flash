@@ -3,7 +3,7 @@ id: upstream-model-switch-hooks
 batch: 2
 title: WP2-C：PreModelSwitch、PostModelSwitch 与 Cache/Token 契约
 date: 2026-12-20
-status: draft
+status: approved
 ---
 
 # WP2-C：PreModelSwitch、PostModelSwitch 与 Cache/Token 契约
@@ -215,3 +215,11 @@ Coverage：[`upstream-model-switch-hooks.yaml`](../../architecture/coverage/upst
 | P1 | WP2-D 的 watcher/agent/team/task/MCP/worktree 跨多个子系统 | 另写 WP2-D spec，按垂直切片独立验收 | 高 | 离线 fixture 与真实消费者 | L | 已证实范围 |
 | P1 | WP3 的 result usage/cost 全局归因与 cache/token 不同源 | 另设 owner result 归因，不把累计值用于 Pre fields | 高 | 固定 usage response + A/B query | M | 已证实范围 |
 | P2 | 真实 provider、远程 managed、账号和 live-required 未执行 | 获授权后单独记录 head、环境、run URL 与真实标记 | 高 | 隔离 live 环境 | M | 已证实未执行 |
+
+## 10. 终态验收
+
+- 用户已明确批准 WP2-C 最终 spec，并授权仅将 `hook:PreModelSwitch`、`hook:PostModelSwitch` 两条矩阵记录转为 aligned；最终验收 HEAD 为 `73c3add398d746d8c59d4a2e1f4a2fc64f325e24`。
+- 独立终审 `.superpowers/sdd/wp2c/final-rereview.md` 结论为 **Spec PASS / Code APPROVED**，WP2C-FINAL-01/02 均为 0 findings；Critical / Important / Minor 均为 0。
+- 已登记的全量顺序测试证据为 **175 files / 1669 pass / 0 fail / 1 skip**；真实 dist SDK 验收 **7 pass / 0 fail**，真实 dist CLI/PTY 验收 **8 pass / 0 fail**。
+- 矩阵终态为 **119 aligned / 594 ignored-by-design / 8 blocked / 10 excluded**，原始 620 个 gap IDs 不变；`setting:modelPricing*` 三条保持 ignored-by-design。
+- 真实 provider、真实账号、远程 managed 服务及 live-required 验证均未执行，不声明这些范围通过。
