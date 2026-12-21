@@ -252,9 +252,7 @@ describe('WP2-C real dist CLI and PTY', () => {
         pty.write('/model\r')
         await waitForOutput(pty, 'Select m', 30_000, offset)
         offset = pty.rawOutput().length
-        pty.write('\x1b[B')
-        await Bun.sleep(50)
-        pty.write('\x1b[B')
+        pty.write('\x1b[A')
         await Bun.sleep(50)
         pty.write('\r')
         await waitForInputCount(pre, 1)
@@ -289,7 +287,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       offset = pty.rawOutput().length
       pty.write(`${name} next request\r`)
       await waitForMainRequest(m, `${name} next request`)
-      await waitForOutput(pty, '? for shortcuts', 30_000, offset)
+      await waitForInputCount(post, 1)
       const nextRequest = mainRequestWithPrompt(m, `${name} next request`)
       expect(JSON.stringify(nextRequest?.body)).toContain('CLI_POST')
       pty.write('/exit\r')
