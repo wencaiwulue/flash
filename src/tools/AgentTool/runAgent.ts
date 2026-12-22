@@ -64,6 +64,9 @@ import { getAgentModel } from '../../utils/model/agent.js'
 import type { ModelAlias } from '../../utils/model/aliases.js'
 import {
   clearAgentTranscriptSubdir,
+  flushSessionStorage,
+  getAgentTranscript,
+  isChainParticipant,
   recordSidechainTranscript,
   setAgentTranscriptSubdir,
   writeAgentMetadata,
@@ -289,6 +292,8 @@ export async function* runAgent({
     systemPrompt?: SystemPrompt
     abortController?: AbortController
     agentId?: AgentId
+    /** Whether forkContextMessages were already recorded for this agentId. */
+    resumeTranscript?: boolean
   }
   model?: ModelAlias
   maxTurns?: number
@@ -740,7 +745,27 @@ export async function* runAgent({
   // Record initial messages before the query loop starts, plus the agentType
   // so resume can route correctly when subagent_type is omitted. Metadata is
   // fire-and-forget; the transcript parent must reflect the persisted chain.
-  const initialRecordedUuid = recordSidechainTranscript(initialMessages, agentId).catch(_err => {
+  // A stable agent ID can carry context already persisted by an earlier turn.
+  // Only append the new messages and chain them to the existing sidechain tail.
+  if (override?.resumeTranscript) await flushSessionStorage()
+  const existingTranscript = override?.resumeTranscript
+    ? await getAgentTranscript(agentId)
+    : null
+  const recordedUuids = new Set(
+    existingTranscript?.messages.map(message => message.uuid),
+  )
+  const initialMessagesToRecord = existingTranscript
+    ? initialMessages.filter(message => !recordedUuids.has(message.uuid))
+    : initialMessages
+  const initialParentUuid =
+    (existingTranscript?.messages.findLast(isChainParticipant)?.uuid as
+      | UUID
+      | undefined) ?? null
+  const initialRecordedUuid = recordSidechainTranscript(
+    initialMessagesToRecord,
+    agentId,
+    initialParentUuid,
+  ).catch(_err => {
     logForDebugging(`Failed to record sidechain transcript: ${_err}`)
     return null
   })

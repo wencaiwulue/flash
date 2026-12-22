@@ -669,3 +669,124 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
     expect(JSON.stringify(events[1])).not.toContain('A_SESSION_CRON')
   }, 40_000)
 })
+
+describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
+  test('real subagent Task tools preserve identity, roll back exit 2, and ignore continue:false', async () => {
+    harness = await createSdkHarness({}, { isolateDist: true })
+    const h = harness
+    const createdTrace = join(h.sandbox.project, 'task-created-trace.jsonl')
+    const completedTrace = join(h.sandbox.project, 'task-completed-trace.jsonl')
+    const completedMarker = join(h.sandbox.project, 'task-completed-blocked')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      TaskCreated: [{ hooks: [directoryTraceHook(createdTrace, `
+        case "$input" in
+          *WP2_DIST_BLOCK_CREATED*)
+            printf 'WP2_DIST_CREATED_BLOCK_REASON' >&2
+            exit 2
+            ;;
+          *)
+            printf 'WP2_DIST_CREATED_NON_BLOCKING' >&2
+            exit 1
+            ;;
+        esac
+      `)] }],
+      TaskCompleted: [{ hooks: [directoryTraceHook(completedTrace, `
+        if [ ! -f '${completedMarker}' ]; then
+          : > '${completedMarker}'
+          printf 'WP2_DIST_COMPLETED_BLOCK_REASON' >&2
+          exit 2
+        fi
+        printf '{"continue":false,"stopReason":"WP2_DIST_TASK_CONTINUE_FALSE"}'
+      `)] }],
+    } }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      const messages = request.body?.messages
+      const latest = JSON.stringify(
+        Array.isArray(messages) ? (messages.at(-1) as { content?: unknown })?.content : undefined,
+      )
+      const respond = (id: string, name: string, input: Record<string, unknown>) => ({
+        type: 'tool_use' as const, id, name, input,
+      })
+      if (latest.includes('"tool_use_id":"agent-task"')) {
+        return respond('main-get-missing', 'TaskGet', { taskId: '2' })
+      }
+      if (latest.includes('"tool_use_id":"main-get-missing"')) return { type: 'text', text: 'WP2_DIST_MAIN_DONE' }
+      if (latest.includes('"tool_use_id":"create-keep"')) {
+        return respond('set-progress', 'TaskUpdate', { taskId: '1', status: 'in_progress' })
+      }
+      if (latest.includes('"tool_use_id":"set-progress"')) {
+        return respond('complete-blocked', 'TaskUpdate', { taskId: '1', status: 'completed' })
+      }
+      if (latest.includes('"tool_use_id":"complete-blocked"')) {
+        return respond('complete-continue', 'TaskUpdate', { taskId: '1', status: 'completed' })
+      }
+      if (latest.includes('"tool_use_id":"complete-continue"')) {
+        return respond('get-final', 'TaskGet', { taskId: '1' })
+      }
+      if (latest.includes('"tool_use_id":"get-final"')) {
+        return respond('create-blocked', 'TaskCreate', {
+          subject: 'WP2_DIST_BLOCK_CREATED', description: 'must be rolled back',
+        })
+      }
+      if (latest.includes('"tool_use_id":"create-blocked"')) return { type: 'text', text: 'WP2_DIST_SUBAGENT_DONE' }
+      if (latest.includes('WP2_DIST_TASK_MAIN')) return respond('agent-task', 'Agent', {
+        description: 'WP2 dist tasks', prompt: 'WP2_DIST_TASK_AGENT', subagent_type: 'wp2-task-agent',
+      })
+      if (latest.includes('WP2_DIST_TASK_AGENT')) return respond('create-keep', 'TaskCreate', {
+        subject: 'WP2_DIST_KEEP_CREATED', description: 'survives ordinary exit 1',
+      })
+      throw new Error(`Unexpected dist Task request: ${body}`)
+    })
+    let subagentId = ''
+    const query = h.track(h.sdk.query({
+      prompt: 'WP2_DIST_TASK_MAIN',
+      options: {
+        ...base(h),
+        tools: ['Agent', 'TaskCreate', 'TaskUpdate', 'TaskGet'],
+        allowedTools: ['Agent', 'TaskCreate', 'TaskUpdate', 'TaskGet'],
+        env: { ...base(h).env, CLAUDE_CODE_ENABLE_TASKS: '1' },
+        agents: {
+          'wp2-task-agent': {
+            description: 'WP2 task agent', prompt: 'WP2 task agent',
+            tools: ['TaskCreate', 'TaskUpdate', 'TaskGet'],
+          },
+        },
+        hooks: {
+          SubagentStart: [{ hooks: [async rawInput => {
+            subagentId = String((rawInput as unknown as Record<string, unknown>).agent_id)
+            return {}
+          }] }],
+        },
+      },
+    }))
+    const collected = await h.collect(query, 30_000)
+    expect(collected.error).toBeUndefined()
+    expect(subagentId).not.toBe('')
+    const created = await traceInputs(createdTrace)
+    const completed = await traceInputs(completedTrace)
+    expect(created).toHaveLength(2)
+    expect(completed).toHaveLength(2)
+    for (const input of [...created, ...completed]) {
+      expect(input).toMatchObject({ agent_id: subagentId })
+      expect(input.session_id).toEqual(expect.any(String))
+    }
+    const requests = h.mock.requests.filter(request => request.path === '/v1/messages')
+    const afterCreatedBlock = requests.find(request =>
+      JSON.stringify(request.body).includes('"tool_use_id":"create-blocked"') &&
+      JSON.stringify(request.body).includes('WP2_DIST_CREATED_BLOCK_REASON'))
+    expect(afterCreatedBlock).toBeDefined()
+    expect(JSON.stringify(afterCreatedBlock?.body)).toContain('"is_error":true')
+    const afterCompletedBlock = requests.find(request =>
+      JSON.stringify(request.body).includes('"tool_use_id":"complete-blocked"') &&
+      JSON.stringify(request.body).includes('WP2_DIST_COMPLETED_BLOCK_REASON'))
+    expect(afterCompletedBlock).toBeDefined()
+    const finalSubagentRequest = requests.find(request =>
+      JSON.stringify(request.body).includes('"tool_use_id":"get-final"'))
+    expect(JSON.stringify(finalSubagentRequest?.body)).toContain('Status: completed')
+    const finalMainRequest = requests.find(request =>
+      JSON.stringify(request.body).includes('"tool_use_id":"main-get-missing"'))
+    expect(JSON.stringify(finalMainRequest?.body)).toContain('Task not found')
+    expect(collected.messages.at(-1)).toMatchObject({ type: 'result', subtype: 'success', result: 'WP2_DIST_MAIN_DONE' })
+  }, 40_000)
+})

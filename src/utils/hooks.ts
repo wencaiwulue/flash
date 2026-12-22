@@ -4640,9 +4640,10 @@ export async function* executeTeammateIdleHooks(
   permissionMode?: string,
   signal?: AbortSignal,
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
+  toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: TeammateIdleHookInput = {
-    ...createBaseHookInput(permissionMode),
+    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext),
     hook_event_name: 'TeammateIdle',
     teammate_name: teammateName,
     team_name: teamName,
@@ -4653,6 +4654,7 @@ export async function* executeTeammateIdleHooks(
     toolUseID: randomUUID(),
     signal,
     timeoutMs,
+    toolUseContext,
   })
 }
 
@@ -4682,7 +4684,7 @@ export async function* executeTaskCreatedHooks(
   toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: TaskCreatedHookInput = {
-    ...createBaseHookInput(permissionMode),
+    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext),
     hook_event_name: 'TaskCreated',
     task_id: taskId,
     task_subject: taskSubject,
@@ -4726,7 +4728,7 @@ export async function* executeTaskCompletedHooks(
   toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: TaskCompletedHookInput = {
-    ...createBaseHookInput(permissionMode),
+    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext),
     hook_event_name: 'TaskCompleted',
     task_id: taskId,
     task_subject: taskSubject,
