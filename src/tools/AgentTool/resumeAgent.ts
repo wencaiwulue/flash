@@ -1,4 +1,5 @@
 import { promises as fsp } from 'fs'
+import type { UUID } from 'crypto'
 import { getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
 import { isCoordinatorMode } from '../../coordinator/coordinatorMode.js'
@@ -20,6 +21,7 @@ import { getQuerySourceForAgent } from '../../utils/promptCategory.js'
 import {
   flushSessionStorage,
   getAgentTranscript,
+  isChainParticipant,
   readAgentMetadata,
 } from '../../utils/sessionStorage.js'
 import { buildEffectiveSystemPrompt } from '../../utils/systemPrompt.js'
@@ -39,19 +41,57 @@ export type ResumeAgentResult = {
   description: string
   outputFile: string
 }
-export async function resumeAgentBackground({
-  agentId,
-  prompt,
-  toolUseContext,
-  canUseTool,
-  invokingRequestId,
-}: {
+
+type ResumeAgentBackgroundParams = {
   agentId: string
   prompt: string
   toolUseContext: ToolUseContext
   canUseTool: CanUseToolFn
   invokingRequestId?: string
-}): Promise<ResumeAgentResult> {
+}
+
+// A resumed agent must finish before another stopped-agent resume rereads its
+// transcript. Register the flight synchronously, before the first await, so two
+// callers cannot both snapshot the same durable tail.
+const resumeAgentFlights = new Map<string, Promise<void>>()
+
+export async function resumeAgentBackground(
+  params: ResumeAgentBackgroundParams,
+): Promise<ResumeAgentResult> {
+  const { agentId } = params
+  const previous = resumeAgentFlights.get(agentId) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const current = previous.then(() => gate)
+  resumeAgentFlights.set(agentId, current)
+  const finish = () => {
+    release()
+    if (resumeAgentFlights.get(agentId) === current) {
+      resumeAgentFlights.delete(agentId)
+    }
+  }
+
+  await previous
+  try {
+    const { result, completion } = await resumeAgentBackgroundUnsafe(params)
+    void completion.then(finish, finish)
+    return result
+  } catch (error) {
+    finish()
+    throw error
+  }
+}
+
+async function resumeAgentBackgroundUnsafe({
+  agentId,
+  prompt,
+  toolUseContext,
+  canUseTool,
+  invokingRequestId,
+}: ResumeAgentBackgroundParams): Promise<{
+  result: ResumeAgentResult
+  completion: Promise<void>
+}> {
   const startTime = Date.now()
   const appState = toolUseContext.getAppState()
   // In-process teammates get a no-op setAppState; setAppStateForTasks
@@ -164,13 +204,17 @@ export async function resumeAgentBackground({
     ? toolUseContext.options.tools
     : assembleToolPool(workerPermissionContext, appState.mcp.tools)
 
+  const newPrompt = createUserMessage({ content: prompt })
+  const recordedParentUuid = transcript.messages.findLast(isChainParticipant)
+    ?.uuid as UUID | undefined ?? null
   const runAgentParams: Parameters<typeof runAgent>[0] = {
     agentDefinition: selectedAgent,
-    promptMessages: [
-      ...resumedMessages,
-      createUserMessage({ content: prompt }),
-    ],
-    recordedContext: { promptMessages: resumedMessages.length },
+    // Provider context may be filtered/merged; persistence always uses the raw
+    // transcript tail and only the genuinely new prompt.
+    promptMessages: [...resumedMessages, newPrompt],
+    recordMessages: [newPrompt],
+    recordedParentUuid,
+    recordSeedMessages: [...transcript.messages, newPrompt],
     toolUseContext,
     canUseTool,
     isAsync: true,
@@ -229,7 +273,7 @@ export async function resumeAgentBackground({
   const wrapWithCwd = <T>(fn: () => T): T =>
     resumedWorktreePath ? runWithCwdOverride(resumedWorktreePath, fn) : fn()
 
-  void runWithAgentContext(asyncAgentContext, () =>
+  const completion = runWithAgentContext(asyncAgentContext, () =>
     wrapWithCwd(() =>
       runAsyncAgentLifecycle({
         taskId: agentBackgroundTask.agentId,
@@ -260,8 +304,11 @@ export async function resumeAgentBackground({
   )
 
   return {
-    agentId,
-    description: uiDescription,
-    outputFile: getTaskOutputPath(agentId),
+    result: {
+      agentId,
+      description: uiDescription,
+      outputFile: getTaskOutputPath(agentId),
+    },
+    completion,
   }
 }

@@ -10,6 +10,7 @@
  */
 
 import { randomBytes } from 'crypto'
+import { getSessionId } from '../bootstrap/state.js'
 import {
   OUTPUT_FILE_TAG,
   STATUS_TAG,
@@ -373,6 +374,8 @@ export function startBackgroundSession({
       // Persist the inherited context before starting the model, then advance
       // the parent only after each corresponding append is durable.
       let lastRecordedUuid = await recordSidechainTranscript(messages, taskId)
+      let pendingRecordMessages: Message[] = []
+      let transcriptSessionId = getSessionId()
 
       for await (const event of query({
         messages: bgMessages,
@@ -404,15 +407,20 @@ export function startBackgroundSession({
 
         bgMessages.push(event)
 
-        // Per-message write (matches runAgent.ts pattern) — gives live
-        // TaskOutput progress and keeps the transcript file current even if
-        // /clear re-links the symlink mid-run.
+        // Retry a failed interval before the current event. The complete live
+        // context is a seed only when a post-clear target has no real chain.
+        pendingRecordMessages.push(event)
+        const currentSessionId = getSessionId()
+        const sessionChanged = currentSessionId !== transcriptSessionId
         try {
           lastRecordedUuid = await recordSidechainTranscript(
-            [event],
+            pendingRecordMessages,
             taskId,
-            lastRecordedUuid,
+            sessionChanged ? undefined : lastRecordedUuid,
+            bgMessages,
           )
+          pendingRecordMessages = []
+          transcriptSessionId = currentSessionId
         } catch (err) {
           logForDebugging(`bg-session transcript write failed: ${err}`)
         }

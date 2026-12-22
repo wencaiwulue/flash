@@ -257,7 +257,11 @@ export async function* runAgent({
   isAsync,
   canShowPermissionPrompts,
   forkContextMessages,
-  recordedContext,
+  recordMessages,
+  recordedParentUuid,
+  recordedSessionId,
+  recordSeedMessages,
+  onRecordingStateChange,
   querySource,
   override,
   model,
@@ -282,13 +286,22 @@ export async function* runAgent({
    * Set to true for in-process teammates that run async but share the terminal. */
   canShowPermissionPrompts?: boolean
   forkContextMessages?: Message[]
-  /** Prefix already present in the agent transcript. forkContextMessages is
-   * measured before incomplete-tool filtering; promptMessages is an exact
-   * prefix of promptMessages (used by external resume). */
-  recordedContext?: {
-    forkContextMessages?: number
-    promptMessages?: number
-  }
+  /** Exact new messages to record, including any previously failed interval.
+   * Defaults to initialMessages for a new agent. */
+  recordMessages?: Message[]
+  /** Last durable chain UUID supplied by the producer. Undefined asks storage
+   * to inspect the target; null is a known empty chain. */
+  recordedParentUuid?: UUID | null
+  /** Session containing recordedParentUuid, retained across producer turns. */
+  recordedSessionId?: UUID
+  /** Complete retained context used only if the target has no agent chain. */
+  recordSeedMessages?: Message[]
+  /** Reports the durable tail and still-unrecorded interval after each attempt. */
+  onRecordingStateChange?: (state: {
+    parentUuid: UUID | null | undefined
+    sessionId: UUID
+    pendingMessages: Message[]
+  }) => void
   querySource: QuerySource
   override?: {
     userContext?: { [k: string]: string }
@@ -383,15 +396,6 @@ export async function* runAgent({
     ? filterIncompleteToolCalls(forkContextMessages)
     : []
   const initialMessages: Message[] = [...contextMessages, ...promptMessages]
-  const hasRecordedForkContext =
-    recordedContext?.forkContextMessages !== undefined &&
-    recordedContext.forkContextMessages === (forkContextMessages?.length ?? 0)
-  const recordedPrefixLength =
-    (hasRecordedForkContext ? contextMessages.length : 0) +
-    Math.min(recordedContext?.promptMessages ?? 0, promptMessages.length)
-  const recordedParentUuid = initialMessages
-    .slice(0, recordedPrefixLength)
-    .findLast(message => message.type !== 'progress')?.uuid as UUID | null ?? null
 
   const agentReadFileState =
     forkContextMessages !== undefined
@@ -755,17 +759,42 @@ export async function* runAgent({
 
   let releaseSubagentSlot: (() => void) | undefined
   const transcriptMessages = [...initialMessages]
-  let transcriptSessionId = getSessionId()
-  let lastRecordedUuid: UUID | null = null
+  const retainedSeedMessages = recordSeedMessages ?? transcriptMessages
+  let pendingRecordMessages = [...(recordMessages ?? initialMessages)]
+  let transcriptSessionId = recordedSessionId ?? (getSessionId() as UUID)
+  let lastRecordedUuid = recordedParentUuid
+  const publishRecordingState = () => {
+    onRecordingStateChange?.({
+      parentUuid: lastRecordedUuid,
+      sessionId: transcriptSessionId,
+      pendingMessages: [...pendingRecordMessages],
+    })
+  }
+  const recordPendingMessages = async (initial: boolean = false) => {
+    const currentSessionId = getSessionId() as UUID
+    const sessionChanged = currentSessionId !== transcriptSessionId
+    const batch = [...pendingRecordMessages]
+    try {
+      lastRecordedUuid = await recordSidechainTranscript(
+        batch,
+        agentId,
+        sessionChanged ? undefined : lastRecordedUuid,
+        retainedSeedMessages,
+      )
+      pendingRecordMessages = []
+      transcriptSessionId = currentSessionId
+    } catch (err) {
+      publishRecordingState()
+      if (initial) throw err
+      logForDebugging(`Failed to record sidechain transcript: ${err}`)
+      return
+    }
+    publishRecordingState()
+  }
   try {
     // Initial persistence is a query precondition. Swallowing this failure and
     // continuing would create assistant branches beside an unrecorded prompt.
-    lastRecordedUuid = await recordSidechainTranscript(
-      initialMessages,
-      agentId,
-      recordedParentUuid,
-      recordedPrefixLength,
-    )
+    await recordPendingMessages(true)
     void writeAgentMetadata(agentId, {
       agentType: agentDefinition.agentType,
       ...(worktreePath && { worktreePath }),
@@ -821,21 +850,13 @@ export async function* runAgent({
 
       if (isRecordableMessage(message)) {
         transcriptMessages.push(message)
-        const currentSessionId = getSessionId()
-        const sessionChanged = currentSessionId !== transcriptSessionId
-        try {
-          lastRecordedUuid = await recordSidechainTranscript(
-            sessionChanged ? transcriptMessages : [message],
-            agentId,
-            lastRecordedUuid,
-            // A post-clear file needs the full live context, including messages
-            // whose old-session writes failed. Otherwise write only this suffix.
-            sessionChanged ? transcriptMessages.length - 1 : 0,
-          )
-          transcriptSessionId = currentSessionId
-        } catch (err) {
-          logForDebugging(`Failed to record sidechain transcript: ${err}`)
+        if (retainedSeedMessages !== transcriptMessages) {
+          retainedSeedMessages.push(message)
         }
+        // Keep failures at the front of the next batch. This preserves the
+        // original order and repairs tool_use/tool_result parent references.
+        pendingRecordMessages.push(message)
+        await recordPendingMessages()
         yield message
       }
     }

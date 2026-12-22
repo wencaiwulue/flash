@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import type { UUID } from 'node:crypto'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as fsPromises from 'node:fs/promises'
@@ -180,12 +181,21 @@ async function runAgentTurn({
   agentId,
   promptMessages,
   forkContextMessages,
-  recordedForkContextLength,
+  recordMessages,
+  recordedParentUuid,
+  recordSeedMessages,
+  onRecordingStateChange,
 }: {
   agentId: string
   promptMessages: Message[]
   forkContextMessages?: Message[]
-  recordedForkContextLength?: number
+  recordMessages?: Message[]
+  recordedParentUuid?: UUID | null
+  recordSeedMessages?: Message[]
+  onRecordingStateChange?: (state: {
+    parentUuid: UUID | null | undefined
+    pendingMessages: Message[]
+  }) => void
 }) {
   const { context } = await createContext()
   const { GENERAL_PURPOSE_AGENT } = await import('../src/tools/AgentTool/built-in/generalPurposeAgent.ts')
@@ -201,9 +211,10 @@ async function runAgentTurn({
     override: { agentId: asAgentId(agentId), abortController: context.abortController },
     availableTools: [],
     forkContextMessages,
-    ...(recordedForkContextLength !== undefined && {
-      recordedContext: { forkContextMessages: recordedForkContextLength },
-    }),
+    recordMessages,
+    recordedParentUuid,
+    recordSeedMessages,
+    onRecordingStateChange,
   })) {
     // Consume the real initial/streaming persistence lifecycle.
   }
@@ -410,43 +421,45 @@ describe('WP2-D Task 4 external sidechain resume', () => {
     expect(entries.some(entry => entry.uuid === response.uuid)).toBe(false)
   }, 15_000)
 
-  test('M-4: a real failed increment followed by a known response cannot reorder the next turn', async () => {
+  test('M-4: the next turn replays a failed interval in original order without losing its parent', async () => {
     const agentId = 'wp2-interleaved-known-new'
     const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
     const storage = await import('../src/utils/sessionStorage.ts')
     const seed = createUserMessage({ content: 'WP2_INTERLEAVED_SEED' })
-    const olderUnknown = createUserMessage({ content: 'WP2_INTERLEAVED_OLDER_UNKNOWN' })
-    const known = createAssistantMessage({ content: 'WP2_INTERLEAVED_KNOWN' })
-    const newerUnknown = createUserMessage({ content: 'WP2_INTERLEAVED_NEWER_UNKNOWN' })
+    const olderUnknown = createAssistantMessage({
+      content: [{ type: 'tool_use', id: 'wp2-replayed-tool', name: 'Read', input: {} }],
+    })
+    const newerUnknown = createUserMessage({
+      content: [{ type: 'tool_result', tool_use_id: 'wp2-replayed-tool', content: 'WP2_REPLAYED_RESULT' }],
+    })
+    Object.assign(newerUnknown, { sourceToolAssistantUUID: olderUnknown.uuid })
     const newestResponse = createAssistantMessage({ content: 'WP2_INTERLEAVED_NEWEST_RESPONSE' })
 
-    queryHandler = async function* () {
-      yield olderUnknown
-      yield known
-    }
-    appendFailureMarker = 'WP2_INTERLEAVED_OLDER_UNKNOWN'
+    queryHandler = async function* () { yield olderUnknown }
+    appendFailureMarker = 'wp2-replayed-tool'
     await runAgentTurn({ agentId, promptMessages: [seed] })
     appendFailureMarker = undefined
     await storage.flushSessionStorage().catch(() => {})
+    expect((await readRawEntries(agentId)).map(entry => entry.uuid)).toEqual([seed.uuid])
 
-    queryHandler = async function* () {
-      yield newestResponse
-    }
+    queryHandler = async function* () { yield newestResponse }
     await runAgentTurn({
       agentId,
       promptMessages: [newerUnknown],
-      forkContextMessages: [seed, olderUnknown, known],
-      recordedForkContextLength: 3,
+      forkContextMessages: [seed, olderUnknown],
+      recordMessages: [olderUnknown, newerUnknown],
+      recordedParentUuid: seed.uuid,
     })
     await storage.flushSessionStorage()
 
     const entries = await readRawEntries(agentId)
     expect(entries.map(entry => entry.uuid)).toEqual([
-      seed.uuid, known.uuid, newerUnknown.uuid, newestResponse.uuid,
+      seed.uuid, olderUnknown.uuid, newerUnknown.uuid, newestResponse.uuid,
     ])
+    expect(entries.find(entry => entry.uuid === newerUnknown.uuid)?.parentUuid).toBe(olderUnknown.uuid)
     const transcript = await storage.getAgentTranscript((await import('../src/types/ids.ts')).asAgentId(agentId))
     expect(transcript?.messages.map(message => message.uuid)).toEqual([
-      seed.uuid, known.uuid, newerUnknown.uuid, newestResponse.uuid,
+      seed.uuid, olderUnknown.uuid, newerUnknown.uuid, newestResponse.uuid,
     ])
   }, 15_000)
 
@@ -494,7 +507,8 @@ describe('WP2-D Task 4 external sidechain resume', () => {
       agentId,
       promptMessages: [secondPrompt],
       forkContextMessages: [seed, firstResponse, progress],
-      recordedForkContextLength: 3,
+      recordMessages: [secondPrompt],
+      recordedParentUuid: firstResponse.uuid,
     })
     expect(transcriptReadCount).toBe(0)
     expect((await readRawEntries(agentId)).map(entry => entry.uuid)).toEqual([
@@ -513,6 +527,250 @@ describe('WP2-D Task 4 external sidechain resume', () => {
       getSidechainTranscriptCacheSizeForTesting?: (agent: string) => number | undefined
     }
     expect(legacy.getSidechainTranscriptCacheSizeForTesting?.(agentId)).toBeUndefined()
+  }, 15_000)
+
+  test('I-10: an unlogged streaming attachment never becomes the next durable parent', async () => {
+    const agentId = 'wp2-unlogged-attachment-tail'
+    const { createAttachmentMessage } = await import('../src/utils/attachments.ts')
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const seed = createUserMessage({ content: 'WP2_ATTACHMENT_SEED' })
+    const firstResponse = createAssistantMessage({ content: 'WP2_ATTACHMENT_FIRST_RESPONSE' })
+    const attachment = createAttachmentMessage({
+      type: 'hook_stopped_continuation', message: 'WP2_UNLOGGED_STOP_ATTACHMENT',
+      hookName: 'Stop', toolUseID: 'wp2-stop-attachment', hookEvent: 'Stop',
+    })
+    const secondPrompt = createUserMessage({ content: 'WP2_ATTACHMENT_SECOND_PROMPT' })
+    const secondResponse = createAssistantMessage({ content: 'WP2_ATTACHMENT_SECOND_RESPONSE' })
+    let durableParent: UUID | null | undefined
+    queryHandler = async function* () {
+      yield firstResponse
+      yield attachment
+    }
+    await runAgentTurn({
+      agentId, promptMessages: [seed],
+      onRecordingStateChange: state => { durableParent = state.parentUuid },
+    })
+    expect(durableParent).toBe(firstResponse.uuid)
+
+    queryHandler = async function* () { yield secondResponse }
+    await runAgentTurn({
+      agentId,
+      promptMessages: [secondPrompt],
+      forkContextMessages: [seed, firstResponse, attachment],
+      recordMessages: [secondPrompt],
+      recordedParentUuid: durableParent,
+    })
+    const entries = await readRawEntries(agentId)
+    expect(entries.map(entry => entry.uuid)).toEqual([
+      seed.uuid, firstResponse.uuid, secondPrompt.uuid, secondResponse.uuid,
+    ])
+    expect(entries.find(entry => entry.uuid === secondPrompt.uuid)?.parentUuid).toBe(firstResponse.uuid)
+  }, 15_000)
+
+  test('I-11: filtered and merged external resume context keeps the raw disk tail', async () => {
+    const agentId = 'wp2-filtered-resume-tail'
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const storage = await import('../src/utils/sessionStorage.ts')
+    const { asAgentId } = await import('../src/types/ids.ts')
+    const first = createUserMessage({ content: 'WP2_FILTER_FIRST' })
+    const whitespace = createAssistantMessage({ content: '   ' })
+    const rawTail = createUserMessage({ content: 'WP2_FILTER_RAW_TAIL' })
+    await storage.recordSidechainTranscript([first, whitespace, rawTail], agentId)
+    await storage.writeAgentMetadata(asAgentId(agentId), { agentType: 'general-purpose' })
+    await storage.flushSessionStorage()
+
+    queryHandler = async function* () {
+      yield createAssistantMessage({ content: 'WP2_FILTER_RESUMED_RESPONSE' })
+    }
+    const { context, getAppState } = await createContext()
+    const { resumeAgentBackground } = await import('../src/tools/AgentTool/resumeAgent.ts')
+    await resumeAgentBackground({
+      agentId, prompt: 'WP2_FILTER_NEW_PROMPT', toolUseContext: context,
+      canUseTool: (async () => ({ behavior: 'allow' })) as never,
+    })
+    await waitForResume(getAppState, agentId)
+    await storage.flushSessionStorage()
+
+    const entries = await readRawEntries(agentId)
+    const newPrompt = entries.find(entry => JSON.stringify(entry).includes('WP2_FILTER_NEW_PROMPT'))
+    expect(newPrompt?.parentUuid).toBe(rawTail.uuid)
+    expect(entries).toHaveLength(5)
+    const transcript = await storage.getAgentTranscript(asAgentId(agentId))
+    expect(transcript?.messages.map(message => message.uuid)).toEqual([
+      first.uuid, whitespace.uuid, rawTail.uuid, newPrompt!.uuid,
+      entries.at(-1)!.uuid,
+    ])
+  }, 15_000)
+
+  test('I-12: foreground-to-background handoff records only the pending event', async () => {
+    const agentId = 'wp2-foreground-background-handoff'
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const prompt = createUserMessage({ content: 'WP2_HANDOFF_PROMPT' })
+    const foregroundResponse = createAssistantMessage({ content: 'WP2_FOREGROUND_RESPONSE' })
+    const backgroundResponse = createAssistantMessage({ content: 'WP2_BACKGROUND_RESPONSE' })
+    queryHandler = async function* () { yield foregroundResponse }
+    await runAgentTurn({ agentId, promptMessages: [prompt] })
+
+    queryHandler = async function* () { yield backgroundResponse }
+    await runAgentTurn({
+      agentId,
+      promptMessages: [prompt],
+      recordMessages: [],
+      recordedParentUuid: foregroundResponse.uuid,
+      recordSeedMessages: [prompt, foregroundResponse],
+    })
+    const entries = await readRawEntries(agentId)
+    expect(entries.map(entry => entry.uuid)).toEqual([
+      prompt.uuid, foregroundResponse.uuid, backgroundResponse.uuid,
+    ])
+    expect(entries.at(-1)?.parentUuid).toBe(foregroundResponse.uuid)
+  }, 15_000)
+
+  test('I-13: background main-session reseeds retained context after clear', async () => {
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const storage = await import('../src/utils/sessionStorage.ts')
+    const { asAgentId } = await import('../src/types/ids.ts')
+    const { asSystemPrompt } = await import('../src/utils/systemPromptType.ts')
+    const { context, getAppState } = await createContext()
+    const seed = createUserMessage({ content: 'WP2_BG_CLEAR_SEED' })
+    const event = createAssistantMessage({ content: 'WP2_BG_CLEAR_EVENT' })
+    const queryEntered = createGate()
+    const releaseQuery = createGate()
+    queryHandler = async function* () {
+      queryEntered.release()
+      await releaseQuery.promise
+      yield event
+    }
+    const { startBackgroundSession } = await import('../src/tasks/LocalMainSessionTask.ts')
+    const taskId = startBackgroundSession({
+      messages: [seed],
+      queryParams: {
+        systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
+        toolUseContext: context, canUseTool: (async () => ({ behavior: 'allow' })) as never,
+        querySource: 'agent:custom',
+      } as never,
+      description: 'WP2 background clear', setAppState: context.setAppState,
+    })
+    const oldPath = storage.getAgentTranscriptPath(asAgentId(taskId))
+    await queryEntered.promise
+    const { regenerateSessionId } = await import('../src/bootstrap/state.ts')
+    regenerateSessionId({ setCurrentAsParent: true })
+    await storage.resetSessionFilePointer()
+    const newPath = storage.getAgentTranscriptPath(asAgentId(taskId))
+    releaseQuery.release()
+    await waitForResume(getAppState, taskId)
+    await storage.flushSessionStorage()
+
+    expect((await readRawEntries(taskId, oldPath)).map(entry => entry.uuid)).toEqual([seed.uuid])
+    expect((await readRawEntries(taskId, newPath)).map(entry => entry.uuid)).toEqual([
+      seed.uuid, event.uuid,
+    ])
+  }, 15_000)
+
+  test('I-13: forkedAgent reseeds retained context after clear', async () => {
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const storage = await import('../src/utils/sessionStorage.ts')
+    const { asAgentId } = await import('../src/types/ids.ts')
+    const { asSystemPrompt } = await import('../src/utils/systemPromptType.ts')
+    const { context } = await createContext()
+    const seed = createUserMessage({ content: 'WP2_FORK_CLEAR_SEED' })
+    const prompt = createUserMessage({ content: 'WP2_FORK_CLEAR_PROMPT' })
+    const event = createAssistantMessage({ content: 'WP2_FORK_CLEAR_EVENT' })
+    const queryEntered = createGate()
+    const releaseQuery = createGate()
+    queryHandler = async function* () {
+      queryEntered.release()
+      await releaseQuery.promise
+      yield event
+    }
+    const { runForkedAgent } = await import('../src/utils/forkedAgent.ts')
+    const running = runForkedAgent({
+      promptMessages: [prompt],
+      cacheSafeParams: {
+        systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
+        toolUseContext: context, forkContextMessages: [seed],
+      },
+      canUseTool: (async () => ({ behavior: 'allow' })) as never,
+      querySource: 'session_memory', forkLabel: 'fork-clear',
+    })
+    await queryEntered.promise
+    const { regenerateSessionId } = await import('../src/bootstrap/state.ts')
+    regenerateSessionId({ setCurrentAsParent: true })
+    await storage.resetSessionFilePointer()
+    releaseQuery.release()
+    await running
+    await storage.flushSessionStorage()
+
+    const directory = dirname(storage.getAgentTranscriptPath(asAgentId('placeholder')))
+    const filename = (await readdir(directory)).find(name =>
+      name.startsWith('agent-afork-clear-') && name.endsWith('.jsonl'),
+    )
+    expect(filename).toBeDefined()
+    const entries = await readRawEntries('fork-clear', join(directory, filename!))
+    expect(entries.map(entry => entry.uuid)).toEqual([seed.uuid, prompt.uuid, event.uuid])
+  }, 15_000)
+
+  test('I-14: concurrent external resumes are single-flight and share one recovered chain', async () => {
+    const agentId = 'wp2-concurrent-external-resume'
+    const { createAssistantMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const storage = await import('../src/utils/sessionStorage.ts')
+    const { asAgentId } = await import('../src/types/ids.ts')
+    const seed = createUserMessage({ content: 'WP2_CONCURRENT_RESUME_SEED' })
+    await storage.recordSidechainTranscript([seed], agentId)
+    await storage.writeAgentMetadata(asAgentId(agentId), { agentType: 'general-purpose' })
+    await storage.flushSessionStorage()
+
+    const prompts: string[] = []
+    queryHandler = async function* (params) {
+      const prompt = params.messages.at(-1)
+      const text = prompt?.type === 'user' ? String(prompt.message.content) : ''
+      prompts.push(text)
+      yield createAssistantMessage({ content: `RESPONSE_TO_${text}` })
+    }
+    const { context, getAppState } = await createContext()
+    const { resumeAgentBackground } = await import('../src/tools/AgentTool/resumeAgent.ts')
+    await Promise.all([
+      resumeAgentBackground({
+        agentId, prompt: 'WP2_CONCURRENT_PROMPT_ONE', toolUseContext: context,
+        canUseTool: (async () => ({ behavior: 'allow' })) as never,
+      }),
+      resumeAgentBackground({
+        agentId, prompt: 'WP2_CONCURRENT_PROMPT_TWO', toolUseContext: context,
+        canUseTool: (async () => ({ behavior: 'allow' })) as never,
+      }),
+    ])
+    await waitForResume(getAppState, agentId)
+    await storage.flushSessionStorage()
+
+    const entries = await readRawEntries(agentId)
+    expect(prompts).toEqual(['WP2_CONCURRENT_PROMPT_ONE', 'WP2_CONCURRENT_PROMPT_TWO'])
+    expect(entries).toHaveLength(5)
+    const uuids = new Set(entries.map(entry => entry.uuid))
+    for (const entry of entries) {
+      if (entry.parentUuid) expect(uuids.has(entry.parentUuid)).toBe(true)
+    }
+    const transcript = await storage.getAgentTranscript(asAgentId(agentId))
+    expect(transcript?.messages).toHaveLength(5)
+    expect(JSON.stringify(transcript?.messages)).toContain('WP2_CONCURRENT_PROMPT_ONE')
+    expect(JSON.stringify(transcript?.messages)).toContain('WP2_CONCURRENT_PROMPT_TWO')
+  }, 15_000)
+
+  test('M-8: flush performs a stable drain after a tracked main-session write queues more data', async () => {
+    const { createUserMessage } = await import('../src/utils/messages.ts')
+    const storage = await import('../src/utils/sessionStorage.ts')
+    const message = createUserMessage({ content: 'WP2_FLUSH_STABLE_DRAIN' })
+    const gate = { entered: createGate(), release: createGate() }
+    branchGate = gate
+    const writing = storage.recordTranscript([message])
+    await gate.entered.promise
+    const flushed = storage.flushSessionStorage()
+    gate.release.release()
+    await writing
+    await flushed
+
+    const content = await readFile(storage.getTranscriptPath(), 'utf8')
+    expect(content).toContain(message.uuid)
+    expect(content).toContain('WP2_FLUSH_STABLE_DRAIN')
   }, 15_000)
 
   test('I-7: a session switch during recording cannot retarget the write or its parent', async () => {

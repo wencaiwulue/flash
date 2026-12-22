@@ -871,6 +871,14 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       regenerateSessionId({ setCurrentAsParent: true })
       await resetSessionFilePointer()
       expect(getSessionId()).not.toBe(previousSessionId)
+      // I-15: content replacement may materialize the new agent file before the
+      // first chain message. A metadata-only file is not a durable transcript.
+      const { recordContentReplacement, recordTranscript } = await import('../src/utils/sessionStorage.ts')
+      await recordTranscript([createUserMessage({ content: 'WP2_POST_CLEAR_MAIN_SESSION', isMeta: true })])
+      await recordContentReplacement([{
+        kind: 'tool-result', toolUseId: 'wp2-metadata-only', replacement: 'WP2_METADATA_ONLY',
+      }], identity.agentId as import('../src/types/ids.ts').AgentId)
+      await flushSessionStorage()
       setAppState(previous => {
         const task = previous.tasks[taskId]
         if (task?.type !== 'in_process_teammate') return previous

@@ -540,7 +540,7 @@ const REMOTE_FLUSH_INTERVAL_MS = 10
 type SidechainWriteTarget = {
   sessionId: UUID
   path: string
-  recordedPrefixLength: number
+  seedMessages: Transcript
 }
 
 class Project {
@@ -884,16 +884,20 @@ class Project {
   }
 
   async flush(): Promise<void> {
-    await this.drainNow()
-
-    // Wait for non-queue tracked operations (e.g. removeMessageByUuid), including
-    // sidechain writers that registered before waiting for their agent lock.
-    if (this.pendingWriteCount === 0) {
-      return
+    // A tracked main-session writer can enqueue fire-and-forget entries just
+    // before its pending count reaches zero. Alternate waiting and draining
+    // until both are stable; the final checks are synchronous, so no new writer
+    // can slip between them and the return.
+    while (true) {
+      await this.drainNow()
+      if (this.pendingWriteCount > 0) {
+        await new Promise<void>(resolve => {
+          this.flushResolvers.push(resolve)
+        })
+        continue
+      }
+      if (this.writeQueues.size === 0 && this.activeDrain === null) return
     }
-    return new Promise<void>(resolve => {
-      this.flushResolvers.push(resolve)
-    })
   }
 
   /**
@@ -1032,7 +1036,7 @@ class Project {
     agentId?: string,
     startingParentUuid?: UUID | null,
     teamInfo?: { teamName?: string; agentName?: string },
-    recordedPrefixLength: number = 0,
+    seedMessages: Transcript = messages,
   ): Promise<UUID | null> {
     if (isSidechain && agentId) {
       // Capture the destination before any await. A concurrent /clear must not
@@ -1040,7 +1044,7 @@ class Project {
       const target: SidechainWriteTarget = {
         sessionId: getSessionId() as UUID,
         path: getAgentTranscriptPath(asAgentId(agentId)),
-        recordedPrefixLength,
+        seedMessages,
       }
       return this.withSidechainWriteLock(agentId, () =>
         this.insertMessageChainUnsafe(
@@ -1087,22 +1091,27 @@ class Project {
   private async loadSidechainTail(
     agentId: string,
     path: string,
-  ): Promise<UUID | null> {
+  ): Promise<{ parentUuid: UUID | null; hasTranscript: boolean }> {
     const { messages } = await loadTranscriptFile(path)
     const agentMessages = Array.from(messages.values()).filter(
       message => message.agentId === agentId && message.isSidechain,
     )
-    if (agentMessages.length === 0) return null
+    if (!agentMessages.some(isChainParticipant)) {
+      return { parentUuid: null, hasTranscript: false }
+    }
     const parentUuids = new Set(agentMessages.map(message => message.parentUuid))
     const leaf = findLatestMessage(
       agentMessages,
       message => !parentUuids.has(message.uuid),
     )
-    if (!leaf) return null
+    if (!leaf) return { parentUuid: null, hasTranscript: false }
     const chain = buildConversationChain(messages, leaf).filter(
       message => message.agentId === agentId,
     )
-    return chain.at(-1)?.uuid ?? null
+    return {
+      parentUuid: chain.at(-1)?.uuid ?? null,
+      hasTranscript: chain.some(isChainParticipant),
+    }
   }
 
   private async insertMessageChainUnsafe(
@@ -1117,28 +1126,28 @@ class Project {
       let parentUuid = startingParentUuid ?? null
       let messagesToWrite = messages
       if (sidechainTarget && agentId) {
-        let transcriptExists = true
+        let fileExists = true
         try {
           await stat(sidechainTarget.path)
         } catch (error) {
           if (!isFsInaccessible(error)) throw error
-          transcriptExists = false
+          fileExists = false
         }
-        if (transcriptExists) {
-          const prefixLength = Math.min(
-            Math.max(0, sidechainTarget.recordedPrefixLength),
-            messages.length,
+        let hasTranscript = fileExists
+        if (fileExists && startingParentUuid === undefined) {
+          // An unknown/new-session tail must be verified against real chain
+          // entries. A content-replacement record alone is not a transcript.
+          const durable = await this.loadSidechainTail(
+            agentId,
+            sidechainTarget.path,
           )
-          messagesToWrite = messages.slice(prefixLength)
-          if (startingParentUuid === undefined) {
-            parentUuid = await this.loadSidechainTail(
-              agentId,
-              sidechainTarget.path,
-            )
-          }
-        } else {
-          // A retained prefix belongs to the old session's file. Seed the new
-          // session with the complete retained context instead of old parents.
+          parentUuid = durable.parentUuid
+          hasTranscript = durable.hasTranscript
+        }
+        if (!hasTranscript) {
+          // Only an absent chain receives the complete retained context. The
+          // normal existing-transcript path writes exactly the producer suffix.
+          messagesToWrite = sidechainTarget.seedMessages
           parentUuid = null
         }
         if (messagesToWrite.length === 0) return parentUuid
@@ -1607,20 +1616,15 @@ export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
-  recordedPrefixLength: number = 0,
+  seedMessages: Message[] = messages,
 ): Promise<UUID | null> {
-  // Cleaning retains the complete context for REPL tool pairing. The caller's
-  // prefix length, not a global UUID cache, identifies the durable portion.
-  const cleanedMessages = cleanMessagesForLogging(messages, messages)
-  // Progress and other non-loggable retained messages do not appear in the
-  // cleaned array. Measure the prefix after the same cleaning so it cannot
-  // consume the first new suffix message by mistake.
-  const cleanedPrefixLength = recordedPrefixLength > 0
-    ? cleanMessagesForLogging(
-        messages.slice(0, recordedPrefixLength),
-        messages,
-      ).length
-    : 0
+  // `messages` is the producer's exact new/failed suffix. `seedMessages` is
+  // consulted only when the immutable target has no real agent chain (new
+  // session, missing file, or metadata-only file).
+  const cleanedMessages = cleanMessagesForLogging(messages, seedMessages)
+  const cleanedSeedMessages = seedMessages === messages
+    ? cleanedMessages
+    : cleanMessagesForLogging(seedMessages, seedMessages)
   if (!agentId) {
     await getProject().insertMessageChain(
       cleanedMessages,
@@ -1636,7 +1640,7 @@ export async function recordSidechainTranscript(
     agentId,
     startingParentUuid,
     undefined,
-    cleanedPrefixLength,
+    cleanedSeedMessages,
   )
 }
 

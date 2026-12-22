@@ -29,7 +29,7 @@ status: draft
 | 维度 | 当前可验证机制 | 调用方可见影响 |
 |-----|--------------|--------------|
 | JSONL 格式与 UUID/parentUuid | 每条消息携带 `uuid`、`parentUuid`、`sessionId`；`uuid` 唯一，`parentUuid` 指向前驱，`sessionId` 每条重复 | Fork 时重新生成所有 UUID；并行分支通过 API message ID 关联恢复 |
-| 写入等待与队列 | 主会话 `appendEntry()` 仍在队列化后、刷盘前返回，100ms 定时器批量 flush；agent sidechain 整批 enqueue 后立即 drain 并等待 durable Promise；`flush()` 等待队列、active drain 和已登记的 lock waiter | 主会话未 flush 的队列数据可在崩溃时丢失；sidechain 返回后对应批次已持久化，初始失败会阻止模型调用 |
+| 写入等待与队列 | 主会话 `appendEntry()` 仍在队列化后、刷盘前返回，100ms 定时器批量 flush；agent sidechain 整批 enqueue 后立即 drain 并等待 durable Promise；`flush()` 在等待 pending 后稳定 drain 队列、active drain 和已登记的 lock waiter | 主会话未 flush 的队列数据可在崩溃时丢失；sidechain 返回后对应批次已持久化，初始失败会阻止模型调用 |
 | 跨进程并发写入 | **无锁机制**；SDK 与 CLI 可同时写入同一 JSONL；最后写入获胜；元数据通过 `reAppendSessionMetadata` 先读后追加刷新 | 同时写入可能出现交错元数据；加载时取最后一个有效；没有原子性保证的批量操作 |
 | 原子性与锁 | 单条 JSONL 行追加（≤ PIPE_BUF）在大多数文件系统上原子；批量多行追加不原子；没有文件锁；没有事务 | 崩溃时可能出现部分写入的行；`loadTranscriptFile()` 跳过无效 JSON；多条消息可能部分写入 |
 | 恢复机制 | 加载时通过 `extractLastJsonStringField` 取最后一个元数据；通过 `recoverOrphanedParallelToolResults` 恢复并行分支；通过 `progress bridge` 兼容旧会话 | 截断历史通过 `compact_boundary`；部分崩溃场景需手动干预 |
@@ -49,11 +49,11 @@ status: draft
 | compact_boundary 截断历史，但保留 preservedSegment | 加载时定位最后一个 compact_boundary，截断到之后；有 preservedSegment 时恢复并重新链接 | 控制上下文长度，避免每次加载全量历史；同时保留用户明确保留的片段 | 永远保留全量：大文件启动慢；fork 时创建新文件：磁盘占用高 | 实现复杂度高；需处理 preservedSegment 的 parentUuid 重链接 | `src/utils/sessionStorage.ts:1840-2039` |
 | removeMessageByUuid 对不在末尾的消息，仅在文件 ≤ 50MB 时才重写 | `MAX_TOMBSTONE_REWRITE_BYTES = 50 * 1024 * 1024`，超过该大小只标记 tombstone 不重写 | 大文件重写慢且占用 I/O；通过 tombstone 标记在加载时过滤 | 总是重写整个文件：大文件卡顿；永不重写只 tombstone：需解析器支持过滤，文件会越来越大 | 大文件删除非末尾消息后，文件不会立即变小 | `src/utils/sessionStorage.ts:124` |
 | 文件历史快照按 messageId 关联，不是按 UUID | fileHistoryMakeSnapshot(messageId) 关联到 messageId；fork 时不复制文件历史快照 | fork 时重新 UUID 导致快照孤立；按 messageId 关联可以在 fork 后继续访问 | 按 UUID 关联：fork 时快照孤立；按时间戳关联：难以与会话历史对齐 | 需要消息同时携带 UUID 和 messageId | `src/utils/fileHistory.ts` |
-| **队列化写入与 flush 时机** | 主会话 `appendEntry()` 队列化后返回，100ms 定时器批量 flush；agent sidechain 整批 enqueue 后立即 drain 并等待 durable barrier；`flush()` 等待 active drain、pending writes 和 lock waiter | 主会话不阻塞 UI；sidechain 在 resume/后续模型调用前建立持久化顺序，批量减少 I/O | 所有写入都立即刷盘：主会话 UI 与 I/O 成本不可接受；sidechain 逐条等待 timer：500 条上下文产生秒级延迟 | sidechain 调用方等待真实写入；主会话仍需 `flush()` 确保持久化 | `src/utils/sessionStorage.ts` 的 `enqueueWrite`、`drainNow`、`insertMessageChain`、`withSidechainWriteLock`；`tests/wp2SidechainResume.test.ts` [B2-session-persistence-03] |
-| **WP2-D I-7/M-3/M-4：sidechain 只写增量，不重放 retained prefix** | `runAgent`/`resumeAgent` 显式给出已持久化的 resumed/fork prefix 长度；目标文件已存在时只写 hook attachment、新 prompt、新 assistant 等 suffix；新 session 文件不存在时写完整保留上下文；初始写入失败直接终止，不进入 query | 调用方最清楚哪些消息来自 durable transcript；从协议上消除 known/new 交错重排和失败后重放旁支 | 通用 UUID 去重：需要全量 known-state，无法保持任意 known/new 交错顺序；失败后续跑再重放：会产生旁支 | 调用方必须准确传递 prefix；流式失败消息不在后续回合自动重写 | 官方 [sub-agents](https://code.claude.com/docs/en/sub-agents.md) 要求 resume 保留完整历史；本机上游 2.1.212 `Gwe(e,t,r)` 仅把消息与调用方 parent 交给 `insertMessageChain`，无 known-UUID 协议；本仓库 WP2-D I-7/M-3/M-4 复审 |
-| **WP2-D I-7：写入目标在调用开始固定** | 每次写入同步固定 `sessionId`、`transcriptPath`；锁内确定文件是否已存在及 durable tail；新 boundary 的 `parentUuid=null`，普通 suffix 接 durable tail；写中 `/clear` 不改变本次目标 | 消除跨 session 悬空 parent 和错误 state 提交 | 每次 append 重读全局 session：写中 clear 会串链 | 锁仍需覆盖同 agent 写者 | 官方文档说明 transcript 位于 `{sessionId}/subagents/agent-{agentId}.jsonl` 且独立持久化；上游 `insertMessageChain` 从调用方 parent 接链；本仓库 `getAgentTranscriptPath()` 与 WP2-D I-7 复审 |
-| **WP2-D I-8/I-9：批量 durable barrier 与锁等待者 flush** | 整批 enqueue 后立即 drain 并等待对应 Promise；`withSidechainWriteLock` 在等待 previous 之前登记 pending write，`flush()` 覆盖 holder 与 waiter | 500 条上下文只做一次实际 append，避免逐条 100ms；首次 resume 读前不漏已发起写入 | 逐条 await 队列 Promise：形成串行 timer；只统计已进入 critical section 的写者：waiter 对 flush 不可见 | sidechain 等待真实文件写入；主会话既有 fire-and-forget 路径不变 | 上游 `recordSidechainTranscript` 直接 await `insertMessageChain`；本仓库既有 `writeQueues`/`flush()` 契约及 WP2-D I-8/I-9 复审；external-stubs 无另一套 sidechain 队列契约 |
-| **WP2-D M-6/M-7：不保留全局 sidechain UUID cache** | durable tail 由当前调用的 retained prefix/前次返回值提供；只有缺少 parent hint 的兼容调用才从文件恢复 tail，不建立 agent→UUID 集缓存 | 消除 compact 索引、per-turn 全量解析和非 runAgent producer 的释放责任 | 全局 known-state：需要所有 producer 精确释放，且 teammate 每轮释放会重复解析 | 无 parent hint 的兼容调用需读取 transcript；真实 runAgent/teammate 主路径不走该回退 | 上游 2.1.212 sidechain 函数签名只有 messages、agentId、parent，无全局 UUID cache；官方 resume 完整历史约束；本仓库 WP2-D M-6/M-7 复审 |
+| **队列化写入与 flush 时机** | 主会话 `appendEntry()` 队列化后返回，100ms 定时器批量 flush；agent sidechain 整批 enqueue 后立即 drain 并等待 durable barrier；`flush()` 在等待 pending 后再次稳定 drain，覆盖 active drain、lock waiter 与等待期间新入队的主会话条目 | 主会话不阻塞 UI；sidechain 在 resume/后续模型调用前建立持久化顺序，批量减少 I/O；flush 返回时调用前已发起的写全部 durable | 所有写入都立即刷盘：主会话 UI 与 I/O 成本不可接受；sidechain 逐条等待 timer：500 条上下文产生秒级延迟；只额外 drain 一次：仍可能遗漏 lock waiter | sidechain 调用方等待真实写入；主会话仍需 `flush()` 确保持久化 | `src/utils/sessionStorage.ts` 的 `enqueueWrite`、`drainNow`、`insertMessageChain`、`withSidechainWriteLock`；`tests/wp2SidechainResume.test.ts` 的 I-8/I-9/M-8 [B2-session-persistence-03] |
+| **WP2-D M-4/I-10…I-13/I-15：producer 提供新消息与重种子上下文** | `runAgent` 接收 `recordMessages`、真实 durable parent/session 和完整 `recordSeedMessages`；正常目标只写调用方给出的新 attachment/prompt/response 与失败区间，目标缺失或新 session 无实际 agent 链时才写完整 retained context；外部 resume 用原始磁盘 tail，不用过滤/合并后的数组推断；background main-session/forkedAgent 同样跨 clear 重种子 | producer 最清楚本轮真正新消息与上次成功 tail；存储无需按长度、类型或 UUID 猜 durable prefix；失败区间按原顺序补写，不漏真实消息，metadata-only 文件不再冒充 transcript | retained prefix 长度：过滤合并、未记录 attachment 和失败区间都会错裁；通用 UUID 去重：需要全量 known-state 且无法保持任意 known/new 顺序 | producer 必须保存 pending 区间、durable tail/session；新 session 首次写需核验实际链，普通回合不重复解析 | 官方 [sub-agents](https://code.claude.com/docs/en/sub-agents.md) 要求 resume 保留完整历史；本机上游 2.1.212 `Gwe(e,t,r)` 仅把消息与调用方 parent 交给 `insertMessageChain`，无 known-UUID 协议；本仓库 WP2-D M-4/I-10…I-15 增量复审与真实 producer RED/GREEN |
+| **WP2-D I-7：写入目标在调用开始固定** | 每次写入同步固定 `sessionId`、`transcriptPath`；锁内确定目标是否存在及需要时的 durable tail；新 boundary 的 `parentUuid=null`，普通 suffix 接真实 durable tail；写中 `/clear` 不改变本次目标 | 消除跨 session 悬空 parent 和错误 state 提交 | 每次 append 重读全局 session：写中 clear 会串链 | 锁仍需覆盖同 agent 写者 | 官方文档说明 transcript 位于 `{sessionId}/subagents/agent-{agentId}.jsonl` 且独立持久化；上游 `insertMessageChain` 从调用方 parent 接链；本仓库 `getAgentTranscriptPath()` 与 WP2-D I-7 复审 |
+| **WP2-D I-14：同 agent external resume single-flight** | `resumeAgentBackground` 在首个 await 前登记 per-agent flight；后续 resume 等前一完整生命周期结束，再 flush/reread transcript 并只写新 prompt | 防止两个并发调用读取同一旧 tail，随后虽被写锁串行却形成互相隐藏的 sibling 分支 | 仅依赖 sidechain write lock：只序列化 append，不修正已经过期的 parent/provider context | 直接并发 resume 会等待前一 agent 完成；running task 的正常 mailbox 路径不变 | 官方 sub-agents resume 完整历史约束；上游无本仓库跨 query stopped-agent 任务注册契约；本仓库 SendMessage→resumeAgentBackground 调用链与 I-14 并发恢复链回归 |
+| **WP2-D M-6/M-7：不保留全局 sidechain UUID cache** | durable tail/session 由 producer 跨回合传递；只有 parent 未知的兼容调用或新 session 首次写才从文件恢复 tail，不建立 agent→UUID 集缓存 | 消除 compact 索引、per-turn 全量解析和非 runAgent producer 的释放责任 | 全局 known-state：需要所有 producer 精确释放，且 teammate 每轮释放会重复解析 | 新 session/未知 parent 需读取 transcript；真实 runAgent/teammate 普通回合不走该回退 | 上游 2.1.212 sidechain 函数签名只有 messages、agentId、parent，无全局 UUID cache；官方 resume 完整历史约束；本仓库 WP2-D M-6/M-7 复审 |
 | **WP2-D I-6：TaskCreated 回滚使用单调 revision CAS** | 每次任务更新递增 revision；创建者只能用 hook 前 staged revision 删除仍为 pending/unowned 的任务；claim→release 后 revision 已前进，creator abort 不得删除 | 文件锁只序列化最终比较，不能检测 ownership ABA；单调 revision 能检测中间代次 | 仅比较 JSON 快照：claim/release 后可再次等于 staged snapshot | 旧任务文件无 revision 时按 0 兼容；任务 JSON 增加可选字段 | 官方 [agent-teams](https://code.claude.com/docs/en/agent-teams.md) 描述 teammate self-claim 与 shutdown，未定义存储 revision；上游二进制有 `TaskCreated`/claim 相关实现但未提供可依赖的 revision 契约；本仓库 `TaskSchema`、task-file lock 与 WP2-D I-6 复审，属本仓库防 ABA 加固 |
 
 ## 3. 目标与非目标
@@ -284,7 +284,7 @@ export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
-  recordedPrefixLength?: number
+  seedMessages?: Message[]
 ): Promise<UUID | null>
 
 export async function flushSessionStorage(): Promise<void>
@@ -295,8 +295,9 @@ class Project {
     isSidechain: boolean = false,
     agentId?: string,
     startingParentUuid?: UUID | null,
-    teamInfo?: { teamName?: string; agentName?: string }
-  ): Promise<void>
+    teamInfo?: { teamName?: string; agentName?: string },
+    seedMessages?: Transcript
+  ): Promise<UUID | null>
 
   async flush(): Promise<void>
   reAppendSessionMetadata(skipTitleRefresh = false): void
@@ -312,8 +313,8 @@ type TeamInfo = { teamName?: string; agentName?: string }
 - `teamInfo`：团队/agent信息，用于sidechain标记
 - `startingParentUuidHint`：父链提示，避免O(n)扫描
 - `allMessages`：完整消息数组，用于cleanMessagesForLogging
-- `recordedPrefixLength`：agent transcript 中已经 durable 的 prefix 长度；只在目标文件已存在时跳过，不能用来丢弃新 session 的保留上下文
-- `startingParentUuid`：普通 suffix 的 durable tail；缺省且文件已存在时才从 JSONL 恢复，避免真实 producer 每回合全量解析
+- `seedMessages`：仅在目标文件缺失或新 session 没有实际 agent 链时使用的完整 retained context；正常已有链只写 `messages` 给出的 producer suffix
+- `startingParentUuid`：普通 suffix 的真实 durable tail；缺省且文件已存在时才从 JSONL 恢复，避免真实 producer 每回合全量解析
 
 **输出**：
 - `Promise<UUID | null>`：最后实际记录的chain-participant消息UUID，或prefix-tracked UUID
@@ -349,11 +350,11 @@ JSONL文件尾部：
 显式调用flush() 或 cleanup时自动flush
   ↓
 flush()
-  ├─ [flushTimer存在] → clearTimeout取消定时器
-  ├─ [activeDrain存在] → await activeDrain等待完成
-  ├─ drainWriteQueue() → 排空队列中所有剩余条目
-  └─ [pendingWriteCount > 0]
-      └─ 返回Promise，等待pendingWriteCount归零
+  ↓ 循环直到队列与 pending 同时稳定
+  ├─ drainNow() → 取消 timer、等待 activeDrain、排空当前队列
+  ├─ [pendingWriteCount > 0] → 等待归零后再次 drainNow()
+  │    └─ 覆盖等待期间由主会话 fire-and-forget 路径新入队的条目
+  └─ [pending=0 且 queue=empty 且 activeDrain=null] → 返回
            ↓
 cleanup handler（退出时）
   ↓
@@ -369,17 +370,20 @@ reAppendSessionMetadata()
 **agent sidechain 增量与 durable barrier**：
 
 ```text
-runAgent / resumeAgent / inProcessRunner
-  ↓ 明确 retained prefix 长度与 parent tail
+runAgent / resumeAgent / inProcessRunner / background / forkedAgent
+  ↓ 明确 recordMessages（新消息 + 失败区间）、真实 tail/session、完整 seedMessages
 recordSidechainTranscript
   ↓ 调用开始同步固定 sessionId + transcriptPath
 withSidechainWriteLock（等待 previous 前登记 pendingWriteCount）
   ↓
 stat(固定 path)
-  ├─ 文件不存在 → 写完整 retained context，parent=null
-  └─ 文件存在 → messages.slice(recordedPrefixLength)
+  ├─ 文件不存在 → 写完整 seedMessages，parent=null
+  ├─ 新 session/parent 未知 → 读取实际 agent 链
+  │    ├─ 无链或 metadata-only → 写完整 seedMessages，parent=null
+  │    └─ 有链 → 仅 recordMessages，接实际 durable tail
+  └─ 已有链且 producer tail/session 有效 → 仅 recordMessages，接 producer tail
        ├─ 首条是 compact_boundary → 该条 parent=null
-       └─ 普通 suffix → 接调用方 tail（无 hint 才从文件恢复）
+       └─ 普通 suffix → 保持给定消息顺序
   ↓
 整批 enqueueWrite（不在循环内 await）
   ↓
@@ -388,7 +392,7 @@ drainNow → 一次或按 MAX_CHUNK_BYTES 分块 append
 await 本批所有 durable Promise → 返回最后 chain-participant UUID
 ```
 
-失败时本批 Promise reject，调用方 tail 不前进；`runAgent` 初始记录失败进入清理并抛出，不调用 query。流式记录失败保留旧 tail；若随后 `/clear` 创建新 session 文件，`runAgent` 用完整 live retained context 重种子，因此不会把旧 session parent 带入新文件。
+失败时本批 Promise reject，调用方 tail/session 不前进，失败消息保留在 producer 的 pending 区间；下一条或下一回合把该区间与新消息按原顺序一起写入。`runAgent` 初始记录失败进入清理并抛出，不调用 query。若随后 `/clear` 创建新 session 文件，producer 以完整 live retained context 重种子，因此不会把旧 session parent 带入新文件；未落盘的 attachment 不会被选作 durable tail。
 
 **preservedSegment tail flush**：
 - compaction时调用reAppendSessionMetadata → 元数据写在compact boundary之前
@@ -400,7 +404,8 @@ await 本批所有 durable Promise → 返回最后 chain-participant UUID
 **并发场景**：
 - SDK与CLI同时修改custom-title/tag：通过tail refresh解决 — reAppendSessionMetadata先读tail，吸收SDK写入后再追加
 - 多 Agent sidechain 写入：不同 agent 使用独立文件；同 agent 由 `withSidechainWriteLock` 串行，lock waiter 从等待前计入 `pendingWriteCount`，`flush()` 不会在 waiter 未完成时提前返回
-- 写中 `/clear`：已开始的写入使用固定旧目标；之后发现新 session 文件不存在的写入从 null 建新链，并按 retained context 重种子
+- 同 agent 并发 external resume：`resumeAgentFlights` 串行完整 resume 生命周期，后一调用在前者结束后重新读取 tail；write lock 不代替 single-flight
+- 写中 `/clear`：已开始的写入使用固定旧目标；之后的新 session 首次写核验实际 agent 链，文件不存在或 metadata-only 都从 null 按完整 retained context 重种子
 - insertMessageChain与removeMessageByUuid并发：后者只处理已flush的内容
 
 **崩溃边界**：
@@ -427,8 +432,8 @@ await 本批所有 durable Promise → 返回最后 chain-participant UUID
 
 **测试覆盖**：
 - `tests/sessionStorage.test.ts`：flush基本测试
-- `tests/wp2SidechainResume.test.ts`：外部 resume suffix、写中 clear、lock waiter flush、真实失败增量后的恢复顺序、500 条批量 append/timer、teammate 不重读、无全局 UUID cache
-- `tests/wp2AgentTaskHooks.test.ts`：teammate 普通/compact/clear 生命周期与 TaskCreated claim/release/abort revision CAS
+- `tests/wp2SidechainResume.test.ts`：外部/并发 resume、过滤合并 raw tail、失败区间补写、未记录 attachment tail、前台转后台、background/forkedAgent clear、稳定 flush、写中固定目标、lock waiter、500 条批量 append/timer、普通回合不重读、无全局 UUID cache
+- `tests/wp2AgentTaskHooks.test.ts`：teammate 普通/compact/clear 生命周期、跨回合 metadata-only 重种子与 TaskCreated claim/release/abort revision CAS
 - 证据边界：cleanup钩子的SIGTERM行为在测试中难以触发；以上为离线文件系统与真实 producer 测试，不是多进程崩溃/live 模型证据
 
 ---
@@ -1189,12 +1194,12 @@ flush() → reAppendSessionMetadata()
 #### sidechain 增量写入与失败路径
 ```text
 固定 sessionId/path → 登记 lock waiter → 等待同 agent previous
-  ├─ 新文件 → 完整 retained context，根 parent=null
-  └─ 旧文件 → 仅 suffix，接 durable tail
+  ├─ 新文件/metadata-only/新 session 无链 → 完整 seedMessages，根 parent=null
+  └─ 已有链 → 仅 producer recordMessages，接真实 durable tail
 整批 enqueue → drainNow → await durable Promise
   ├─ 初始批次失败 → runAgent 清理并抛出，不进入 query
-  ├─ 流式批次失败 → tail 不前进，后续普通写仍接旧 durable tail
-  └─ flush 并发 → 等 holder + waiter + file queue 全部完成
+  ├─ 流式批次失败 → tail/session 不前进，pending 区间与下一消息按原顺序重试
+  └─ flush 并发 → 等 holder + waiter + pending 后稳定 drain file queue
 ```
 
 #### 加载-恢复流程 (大文件)
@@ -1253,7 +1258,7 @@ findLatestMessage() (有可见用户内容)
 | writeQueues | Project | Map 初始化空，按需添加 path | 全局唯一 | 不持久化 (内存队列) | drainWriteQueue() 后清空 path 队列 | flush() 强制 drain 所有队列 |
 | pendingEntries | Project | 空数组初始化 | 全局唯一 | 不持久化 (惰性缓存) | materializeSessionFile() 后清空 | 无取消操作，直接写入 |
 | sessionFile | Project | materializeSessionFile() 创建目录和文件 | 全局唯一 | JSONL 持久化到磁盘 | removeMessageByUuid() 可能 truncate 或标记 tombstone | 无取消操作 |
-| SidechainWriteTarget | 单次 recordSidechainTranscript | 调用开始固定 sessionId/path/prefix | 单次写入隔离，不全局缓存 | path 指向 agent JSONL | 每次调用重新创建；写中 clear 不修改 | 批次成功/失败均结束，无残留 UUID 集 |
+| SidechainWriteTarget | 单次 recordSidechainTranscript | 调用开始固定 sessionId/path/seedMessages | 单次写入隔离，不全局缓存 | path 指向 agent JSONL；seed 仅无链时使用 | 每次调用重新创建；写中 clear 不修改 | 批次成功/失败均结束，无残留 UUID 集 |
 | sidechainWriteLocks | Project | 同 agent 写入登记 gate | 同 agent 串行，不同 agent 隔离 | 不持久化 | 最后一个 waiter 完成后删除 map entry | holder/waiter 均计入 pendingWriteCount，flush 等待 |
 | FileHistoryState | 工具调用上下文 | 首次 fileHistoryMakeSnapshot 初始化 | 会话内共享 | 备份文件持久化，状态不持久化 | snapshots > 100 时 slice(-100) 裁剪 | 无取消操作 |
 | DenialTrackingState (临时) | 加载会话 | createDenialTrackingState() 初始化 | 会话内共享 | 不持久化 | recordSuccess() 重置连续计数 | 无取消操作 |
@@ -1276,7 +1281,8 @@ findLatestMessage() (有可见用户内容)
 | removeMessageByUuid 的 truncate 进行中崩溃 | 进程终止 | 无（文件可能处于截断状态） | 否 | 下次启动从有效 JSON 行重建 | 下一次启动正常重建，可能保留部分截断行但被跳过 |
 | 文件历史快照创建失败 | fileHistoryMakeSnapshot | 记录日志，不抛出 | 否 | 无，保留之前的快照 | 调用方无感知，rewind 时使用之前的快照 |
 | runAgent 初始 sidechain append 失败 | durable batch Promise | ENOSPC/EACCES 等异常向 runAgent 调用方传播，不折成 null | 不自动重放整段历史；修复存储后重新启动/resume | finally 清理 MCP/hooks/file cache，tail 未前进 | 不进入 query，不产生无 prompt 的 assistant 旁支 |
-| sidechain 写中 `/clear` | 固定 SidechainWriteTarget | 已开始批次仍写旧 session；后续写使用新 session | 新文件写完整 retained context | 无全局 UUID cache 可失效 | 不把旧 parent 写入新文件 |
+| runAgent 流式 sidechain append 失败 | durable batch Promise | 记录错误并继续 yield；真实 tail/session 不前进 | producer 保留下一消息/下一回合要补写的失败区间，无固定次数上限 | pending 保留原顺序；compact boundary 可显式丢弃 pre-compact pending | 后续补写包含失败消息，不产生漏记或悬空 tool_result parent |
+| sidechain 写中 `/clear` | 固定 SidechainWriteTarget + producer durable session | 已开始批次仍写旧 session；后续写使用新 session | 新 session 无实际链时写完整 retained context | 无全局 UUID cache 可失效 | metadata-only 不当完整 transcript，不把旧 parent 写入新文件 |
 
 ### 工程取舍
 
@@ -1302,9 +1308,12 @@ findLatestMessage() (有可见用户内容)
 | rewind 到某个 messageId | 调用 fileHistoryRewind() | 文件系统恢复到该 messageId 时的状态 | 不能自动 rewind（需显式调用） |
 | removeMessageByUuid 删除末尾消息 | 调用 removeMessageByUuid() | 文件被 truncate，立即变小 | 不能保留 tombstone |
 | removeMessageByUuid 删除大文件非末尾消息 | 调用 removeMessageByUuid() | 只标记 tombstone，不重写 | 不能阻塞用户操作 |
-| 外部 resume 已有 agent transcript | runAgent/resumeAgent 传入 retained prefix | 只追加新 hook/prompt/assistant，恢复链保留完整历史 | 不重写 resumedMessages/forkContextMessages，不产生旁支 |
+| 外部 resume 已有 agent transcript | resumeAgent 只传新 prompt、原始磁盘 tail/session 与完整 seed | 只追加新 prompt/assistant，过滤合并不改变持久化 parent | 不重写 provider retained context，不产生旁支 |
+| 同 agent 两个并发 external resume | 两个调用在首个 await 前竞争同一 flight | 按调用顺序形成一条包含两次交互的恢复链 | 不能两个 prompt 都挂同一旧 tail |
 | sidechain 写入中执行 `/clear` | 在 git/append await 期间切换 session | 当前批次仍写固定旧 path，后续新文件从 null 建链 | 不把旧 parent/state 写入新 session |
-| 同 agent 两个写者与 flush 并发 | W1 持锁、W2 等锁时调用 flush | flush 返回前两人消息均 durable | 不能只等待 holder 后提前读取 |
+| teammate/background/forkedAgent 跨 `/clear` | 新 session 目标不存在或只有 content-replacement | 完整 retained context 与新事件按原顺序重种子 | 不能只写 clear 后 suffix，不能把 metadata-only 当 transcript |
+| 流式写失败后继续/下一回合 | append 故障注入后解除 | 失败区间与新消息全部存在且 parent 链完整 | 不能永久漏记失败消息或按 retained attachment 选 parent |
+| 同 agent 两个写者与 flush 并发 | W1 持锁、W2 等锁时调用 flush；或主会话 pending 等待期间新入队 | flush 返回前两人消息及等待期间入队条目均 durable | 不能只等待 holder/pending 后提前读取 |
 | 初始上下文 500 条 | 单次初始记录 | 同目录下有效 append 为 1，100ms timer 不触发 | 不能逐条 append/等待 timer |
 | TaskCreated hook 中 claim→release→creator abort | 单调 revision CAS 回滚 | 保留 pending/unowned 任务及更大 revision | 不能因 JSON 再次等于 staged snapshot 而删除 |
 
@@ -1332,7 +1341,7 @@ findLatestMessage() (有可见用户内容)
 | `tests/sessionChainRecovery.test.ts` | 测试用例 | 会话链恢复测试 |
 | `tests/sdkSessions.test.ts` | 测试用例 | SDK 会话测试，包括并行分支恢复 |
 | `tests/sdkQueryLifecycle.test.ts` | 测试用例 | SDK 查询生命周期测试，验证多次 return() 只执行一次清理 |
-| `tests/wp2SidechainResume.test.ts` | WP2-D sidechain 回归 | 只写增量、固定目标、批量 durable barrier、flush lock waiter、性能与无 cache 生命周期 |
+| `tests/wp2SidechainResume.test.ts` | WP2-D sidechain 回归 | producer 新消息/真实 tail、失败区间补写、无链重种子、并发 resume single-flight、固定目标、批量 durable barrier、稳定 flush 与无 cache 生命周期 |
 | `tests/wp2AgentTaskHooks.test.ts` | WP2-D producer/任务回归 | teammate compact/clear 与 TaskCreated revision CAS |
 
 ### 7.2 未覆盖行为（基于代码阅读）
