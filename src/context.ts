@@ -16,6 +16,10 @@ import { execFileNoThrow } from './utils/execFileNoThrow.js'
 import { getBranch, getDefaultBranch, getIsGit, gitExe } from './utils/git.js'
 import { shouldIncludeGitInstructions } from './utils/gitSettings.js'
 import { logError } from './utils/log.js'
+import {
+  getQueryScopeCacheKey,
+  memoizeWithQueryScope,
+} from './utils/sdkQueryScope.js'
 
 const MAX_STATUS_CHARS = 2000
 
@@ -156,7 +160,7 @@ export function clearUserContextCache(): void {
 /**
  * This context is prepended to each conversation, and cached for the duration of the conversation.
  */
-export const getUserContext = memoize(
+export const getUserContext = memoizeWithQueryScope(
   async (): Promise<{
     [k: string]: string
   }> => {
@@ -190,4 +194,5 @@ export const getUserContext = memoize(
       currentDate: `Today's date is ${getLocalISODate()}.`,
     }
   },
+  () => getQueryScopeCacheKey(),
 )

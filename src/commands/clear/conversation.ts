@@ -55,7 +55,6 @@ export async function clearConversation({
   getAppState,
   setAppState,
   setConversationId,
-  abortController,
 }: {
   setMessages: (updater: (prev: Message[]) => Message[]) => void
   readFileState: FileStateCache
@@ -64,9 +63,8 @@ export async function clearConversation({
   getAppState?: () => AppState
   setAppState?: (f: (prev: AppState) => AppState) => void
   setConversationId?: (id: UUID) => void
-  abortController?: AbortController
 }): Promise<void> {
-  if (abortController) invalidateAddDirOwner(abortController)
+  invalidateAddDirOwner()
 
   // Execute SessionEnd hooks before clearing (bounded by
   // CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS, default 1.5s)

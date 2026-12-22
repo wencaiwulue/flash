@@ -11,6 +11,6 @@ export function isCurrentAddDirOwner(
   return !owner.signal.aborted && addDirConversationGeneration === generation
 }
 
-export function invalidateAddDirOwner(_owner: AbortController): void {
+export function invalidateAddDirOwner(): void {
   addDirConversationGeneration++
 }

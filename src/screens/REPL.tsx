@@ -2430,9 +2430,7 @@ export function REPL({
     async (sessionId: UUID, log: LogOption, entrypoint: ResumeEntrypoint) => {
       const resumeStart = performance.now()
       try {
-        if (abortControllerRef.current) {
-          invalidateAddDirOwner(abortControllerRef.current)
-        }
+        invalidateAddDirOwner()
         // Deserialize messages to properly clean up the conversation
         // This filters unresolved tool uses and adds a synthetic assistant message if needed
         const messages = deserializeMessages(log.messages)

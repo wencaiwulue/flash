@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import chokidar, { type FSWatcher, type WatchOptions } from 'chokidar'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
@@ -2251,6 +2251,57 @@ describe('WP2-D register_repo_root and DirectoryAdded consumers', () => {
     expect(replies).toHaveLength(1)
   })
 
+  test('direct production clear invalidates gated add-dir feedback without an abort controller', async () => {
+    const { call } = await import('../src/commands/add-dir/add-dir.tsx')
+    const { clearConversation } = await import('../src/commands/clear/conversation.ts')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    const { setOriginalCwd } = await import('../src/bootstrap/state.ts')
+    let releaseHook!: () => void
+    let signalHookStarted!: () => void
+    const hookGate = new Promise<void>(resolve => { releaseHook = resolve })
+    const hookStarted = new Promise<void>(resolve => { signalHookStarted = resolve })
+    let appState = getDefaultAppState()
+    const messages: import('../src/types/message.ts').Message[] = []
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [async () => {
+      signalHookStarted()
+      await hookGate
+      return { systemMessage: 'WP2_PLAN_OR_IDLE_OLD_FEEDBACK' }
+    }] }] })
+    const context = {
+      abortController: new AbortController(),
+      getAppState: () => appState,
+      setAppState: (updater: (prev: typeof appState) => typeof appState) => { appState = updater(appState) },
+      setMessages: (updater: (prev: typeof messages) => typeof messages) => {
+        const next = updater(messages)
+        messages.splice(0, messages.length, ...next)
+      },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const directory = join(root, 'plan-or-idle-clear-target')
+    await mkdir(directory, { recursive: true })
+    const element = await call(() => {}, context, directory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    await element.props.onAddDirectory(directory, false)
+    await hookStarted
+    const coordinatorActual = await import('../src/coordinator/coordinatorMode.ts?actual')
+    mock.module('../src/coordinator/coordinatorMode.ts', () => ({
+      ...coordinatorActual,
+      isCoordinatorMode: () => false,
+    }))
+    setOriginalCwd(root)
+    try {
+      await clearConversation({
+        setMessages: context.setMessages,
+        readFileState: { clear: () => {} } as never,
+      })
+    } finally {
+      releaseHook()
+      mock.module('../src/coordinator/coordinatorMode.ts', () => coordinatorActual)
+    }
+    await Bun.sleep(100)
+    expect(messages).toEqual([])
+  })
+
   test('clear or resume invalidates gated add-dir feedback for the old conversation', async () => {
     const { call, invalidateAddDirOwner } = await import('../src/commands/add-dir/add-dir.tsx')
     const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
@@ -2283,7 +2334,7 @@ describe('WP2-D register_repo_root and DirectoryAdded consumers', () => {
     await element.props.onAddDirectory(directory, false)
     await hookStarted
     try {
-      invalidateAddDirOwner(abortController)
+      invalidateAddDirOwner()
       messages.splice(0, messages.length)
     } finally {
       releaseHook()

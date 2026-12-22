@@ -61,6 +61,7 @@ import { errorMessage } from '../errors.js'
 import { getClaudeTempDir } from '../permissions/filesystem.js'
 import type { PermissionRuleValue } from '../permissions/PermissionRule.js'
 import { ripgrepCommand } from '../ripgrep.js'
+import { getScopedStore } from '../sdkQueryScope.js'
 
 // Local copies to avoid circular dependency
 // (permissions.ts imports SandboxManager, bashPermissions.ts imports permissions.ts)
@@ -450,6 +451,54 @@ export function convertToSandboxRuntimeConfig(
 let initializationPromise: Promise<void> | undefined
 let settingsSubscriptionCleanup: (() => void) | undefined
 
+const sandboxRuntimeConfigKey = Symbol('sandbox-runtime-config')
+type ScopedSandboxRuntimeConfig = { config?: SandboxRuntimeConfig }
+
+function getCurrentRuntimeConfig(): SandboxRuntimeConfig {
+  const state = getScopedStore<ScopedSandboxRuntimeConfig>(
+    sandboxRuntimeConfigKey,
+    () => ({}),
+  )
+  state.config ??= convertToSandboxRuntimeConfig(getSettings_DEPRECATED())
+  return state.config
+}
+
+function setCurrentRuntimeConfig(config: SandboxRuntimeConfig): void {
+  getScopedStore<ScopedSandboxRuntimeConfig>(
+    sandboxRuntimeConfigKey,
+    () => ({}),
+  ).config = config
+}
+
+function readWithCurrentRuntimeConfig<T>(read: () => T): T {
+  // sandbox-runtime keeps process-global state. Select the current owner before
+  // every synchronous read; wrapWithSandbox also receives the full owner config
+  // so a concurrent owner switch cannot change the command's filesystem policy.
+  BaseSandboxManager.updateConfig(getCurrentRuntimeConfig())
+  return read()
+}
+
+function mergeCustomRuntimeConfig(
+  customConfig: Partial<SandboxRuntimeConfig> | undefined,
+): SandboxRuntimeConfig {
+  const config = getCurrentRuntimeConfig()
+  if (!customConfig) return config
+  return {
+    ...config,
+    ...customConfig,
+    network: { ...config.network, ...customConfig.network },
+    filesystem: { ...config.filesystem, ...customConfig.filesystem },
+    ...(config.credentials || customConfig.credentials
+      ? {
+          credentials: {
+            ...config.credentials,
+            ...customConfig.credentials,
+          },
+        }
+      : {}),
+  }
+}
+
 // Cached main repo path for git worktrees, resolved once during initialize().
 // In a worktree, .git is a file containing "gitdir: /path/to/main/repo/.git/worktrees/name".
 // undefined = not yet resolved; null = not a worktree or detection failed.
@@ -779,11 +828,13 @@ async function wrapWithSandbox(
     }
   }
 
-  return BaseSandboxManager.wrapWithSandbox(
-    command,
-    binShell,
-    customConfig,
-    abortSignal,
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.wrapWithSandbox(
+      command,
+      binShell,
+      mergeCustomRuntimeConfig(customConfig),
+      abortSignal,
+    ),
   )
 }
 
@@ -831,6 +882,7 @@ async function initialize(
 
       const settings = getSettings_DEPRECATED()
       const runtimeConfig = convertToSandboxRuntimeConfig(settings)
+      setCurrentRuntimeConfig(runtimeConfig)
 
       // Log monitor is automatically enabled for macOS
       await BaseSandboxManager.initialize(runtimeConfig, wrappedCallback)
@@ -839,6 +891,7 @@ async function initialize(
       settingsSubscriptionCleanup = settingsChangeDetector.subscribe(() => {
         const settings = getSettings_DEPRECATED()
         const newConfig = convertToSandboxRuntimeConfig(settings)
+        setCurrentRuntimeConfig(newConfig)
         BaseSandboxManager.updateConfig(newConfig)
         logForDebugging('Sandbox configuration updated from settings change')
       })
@@ -862,6 +915,7 @@ function refreshConfig(): void {
   if (!isSandboxingEnabled()) return
   const settings = getSettings_DEPRECATED()
   const newConfig = convertToSandboxRuntimeConfig(settings)
+  setCurrentRuntimeConfig(newConfig)
   BaseSandboxManager.updateConfig(newConfig)
 }
 
@@ -874,6 +928,10 @@ async function reset(): Promise<void> {
   settingsSubscriptionCleanup = undefined
   worktreeMainRepoPath = undefined
   bareGitRepoScrubPaths.length = 0
+  getScopedStore<ScopedSandboxRuntimeConfig>(
+    sandboxRuntimeConfigKey,
+    () => ({}),
+  ).config = undefined
 
   // Clear memoized caches
   checkDependencies.cache.clear?.()
@@ -934,6 +992,44 @@ export function addToExcludedCommands(
   }
 
   return commandPattern
+}
+
+function getFsReadConfig(): FsReadRestrictionConfig {
+  return readWithCurrentRuntimeConfig(() => BaseSandboxManager.getFsReadConfig())
+}
+
+function getFsWriteConfig(): FsWriteRestrictionConfig {
+  return readWithCurrentRuntimeConfig(() => BaseSandboxManager.getFsWriteConfig())
+}
+
+function getNetworkRestrictionConfig(): NetworkRestrictionConfig {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getNetworkRestrictionConfig(),
+  )
+}
+
+function getAllowUnixSockets(): string[] | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getAllowUnixSockets(),
+  )
+}
+
+function getAllowLocalBinding(): boolean | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getAllowLocalBinding(),
+  )
+}
+
+function getIgnoreViolations(): IgnoreViolationsConfig | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getIgnoreViolations(),
+  )
+}
+
+function getEnableWeakerNestedSandbox(): boolean | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getEnableWeakerNestedSandbox(),
+  )
 }
 
 // ============================================================================
@@ -1005,16 +1101,16 @@ export const SandboxManager: ISandboxManager = {
   reset,
   checkDependencies,
 
-  // Forward to base sandbox manager
-  getFsReadConfig: BaseSandboxManager.getFsReadConfig,
-  getFsWriteConfig: BaseSandboxManager.getFsWriteConfig,
-  getNetworkRestrictionConfig: BaseSandboxManager.getNetworkRestrictionConfig,
-  getIgnoreViolations: BaseSandboxManager.getIgnoreViolations,
+  // Select the current query owner before every config-derived runtime read.
+  getFsReadConfig,
+  getFsWriteConfig,
+  getNetworkRestrictionConfig,
+  getIgnoreViolations,
   getLinuxGlobPatternWarnings,
   isSupportedPlatform,
-  getAllowUnixSockets: BaseSandboxManager.getAllowUnixSockets,
-  getAllowLocalBinding: BaseSandboxManager.getAllowLocalBinding,
-  getEnableWeakerNestedSandbox: BaseSandboxManager.getEnableWeakerNestedSandbox,
+  getAllowUnixSockets,
+  getAllowLocalBinding,
+  getEnableWeakerNestedSandbox,
   getProxyPort: BaseSandboxManager.getProxyPort,
   getSocksProxyPort: BaseSandboxManager.getSocksProxyPort,
   getLinuxHttpSocketPath: BaseSandboxManager.getLinuxHttpSocketPath,

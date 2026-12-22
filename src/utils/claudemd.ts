@@ -27,7 +27,6 @@
 
 import { feature } from 'bun:bundle'
 import ignore from 'ignore'
-import memoize from 'lodash-es/memoize.js'
 import { Lexer } from 'marked'
 import {
   basename,
@@ -57,7 +56,9 @@ import {
 import { logForDebugging } from './debug.js'
 import {
   getAmbientParentScope,
+  getQueryScopeCacheKey,
   getScopedStore,
+  memoizeWithQueryScope,
 } from './sdkQueryScope.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
@@ -803,7 +804,7 @@ export function explicitlyReloadDirectoryClaudeMd(directory: string): void {
   getExplicitlyReloadedMemoryDirectories().add(directory)
 }
 
-export const getMemoryFiles = memoize(
+export const getMemoryFiles = memoizeWithQueryScope(
   async (forceIncludeExternal: boolean = false): Promise<MemoryFileInfo[]> => {
     const startTime = Date.now()
     logForDiagnosticsNoPII('info', 'memory_files_started')
@@ -1094,6 +1095,8 @@ export const getMemoryFiles = memoize(
 
     return result
   },
+  (forceIncludeExternal: boolean = false) =>
+    `${getQueryScopeCacheKey()}:${forceIncludeExternal}`,
 )
 
 function isInstructionsMemoryType(
