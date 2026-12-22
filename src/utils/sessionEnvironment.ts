@@ -2,10 +2,10 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { randomUUID } from 'crypto'
 import {
   copyFile,
+  cp,
   mkdir,
   readdir,
   readFile,
-  rename,
   rm,
   stat,
   writeFile,
@@ -74,11 +74,14 @@ const hookEnvFinalizer = new FinalizationRegistry<HookEnvFinalization>(state => 
   if (state.published) void removeOperationDirectory(state.published, state.owner)
   void sweepPendingRemovals(state.owner)
 })
-const pendingRemovals = new Map<string, {
+type PendingRemoval = {
   owner: number
   remaining: number
   timer: ReturnType<typeof setTimeout> | undefined
-}>()
+  active: Promise<boolean> | undefined
+}
+
+const pendingRemovals = new Map<string, PendingRemoval>()
 const operationStorage = new AsyncLocalStorage<HookEnvOperation>()
 
 function hookEnvState(scope: SdkQueryScope): HookEnvState {
@@ -112,33 +115,56 @@ function operationDirectory(scope: SdkQueryScope): string {
   )
 }
 
-async function removeOperationDirectory(path: string, owner: number): Promise<boolean> {
+function removeOperationDirectory(path: string, owner: number): Promise<boolean> {
   const existing = pendingRemovals.get(path)
-  if (existing?.timer) return false
-  try {
-    await rm(path, { recursive: true, force: true })
-    pendingRemovals.delete(path)
-    return true
-  } catch (error: unknown) {
-    logForDebugging(`Failed to remove hook env staging ${path}: ${errorMessage(error)}`)
-    const pending = existing ?? { owner, remaining: 3, timer: undefined }
-    pendingRemovals.set(path, pending)
-    if (pending.remaining === 0) return false
-    pending.remaining--
-    pending.timer = setTimeout(() => {
-      pending.timer = undefined
-      void removeOperationDirectory(path, owner)
-    }, 25 * (3 - pending.remaining))
-    pending.timer.unref()
-    return false
+  if (existing?.active) return existing.active
+  if (existing?.timer) return Promise.resolve(false)
+  const pending: PendingRemoval = existing ?? {
+    owner, remaining: 3, timer: undefined, active: undefined,
   }
+  pendingRemovals.set(path, pending)
+  const active = (async () => {
+    try {
+      await rm(path, { recursive: true, force: true })
+      if (pendingRemovals.get(path) === pending) pendingRemovals.delete(path)
+      return true
+    } catch (error: unknown) {
+      logForDebugging(`Failed to remove hook env staging ${path}: ${errorMessage(error)}`)
+      if (pending.remaining === 0) return false
+      pending.remaining--
+      pending.timer = setTimeout(() => {
+        pending.timer = undefined
+        void removeOperationDirectory(path, owner)
+      }, 25 * (3 - pending.remaining))
+      pending.timer.unref()
+      return false
+    } finally {
+      pending.active = undefined
+    }
+  })()
+  pending.active = active
+  return active
 }
 
-async function sweepPendingRemovals(owner: number): Promise<void> {
-  const paths = [...pendingRemovals]
-    .filter(([, pending]) => pending.owner === owner && !pending.timer)
-    .map(([path]) => path)
-  await Promise.all(paths.map(path => removeOperationDirectory(path, owner)))
+async function sweepPendingRemovals(owner: number): Promise<string[]> {
+  const entries = [...pendingRemovals]
+    .filter(([, pending]) => pending.owner === owner)
+  for (const [, pending] of entries) {
+    if (pending.timer) clearTimeout(pending.timer)
+    pending.timer = undefined
+  }
+  // A discard may still be in its first rm, or an active retry may schedule
+  // its next timer while we await. Finish that work before the immediate sweep.
+  await Promise.all(entries.map(([, pending]) => pending.active))
+  const paths: string[] = []
+  for (const [path, pending] of entries) {
+    if (pendingRemovals.get(path) !== pending) continue
+    if (pending.timer) clearTimeout(pending.timer)
+    pending.timer = undefined
+    paths.push(path)
+  }
+  const removed = await Promise.all(paths.map(path => removeOperationDirectory(path, owner)))
+  return paths.filter((path, index) => !removed[index] && pendingRemovals.has(path))
 }
 
 async function cleanupRetiredPublished(current: HookEnvState): Promise<void> {
@@ -229,19 +255,22 @@ export function publishHookEnvOperation(
       return false
     }
 
+    const published = join(
+      getClaudeConfigHomeDir(),
+      'session-env',
+      getSessionId(),
+      `.published-${randomUUID()}`,
+    )
     try {
       await mkdir(operation.directory, { recursive: true })
       if (!operation.replaceAll && operation.basePublished) {
         await mergePublishedFiles(operation.basePublished, operation.directory)
       }
-      const published = join(
-        getClaudeConfigHomeDir(),
-        'session-env',
-        getSessionId(),
-        `.published-${randomUUID()}`,
-      )
       await mkdir(dirname(published), { recursive: true })
-      await rename(operation.directory, published)
+      // Copy to fresh inodes before publishing. A detached hook descendant can
+      // retain staging descriptors after its main stdio closes; later writes
+      // must affect only the invalidated staging inode, never this snapshot.
+      await cp(operation.directory, published, { recursive: true })
 
       if (
         current.generation !== operation.generation ||
@@ -250,6 +279,7 @@ export function publishHookEnvOperation(
         operation.settled = true
         current.operations.delete(operation)
         await removeOperationDirectory(published, current.owner)
+        await removeOperationDirectory(operation.directory, current.owner)
         await releaseOperationBase(operation)
         return false
       }
@@ -263,8 +293,10 @@ export function publishHookEnvOperation(
       invalidateSessionEnvCache()
       await releaseOperationBase(operation)
       await cleanupRetiredPublished(current)
+      await removeOperationDirectory(operation.directory, current.owner)
       return true
     } catch (error) {
+      await removeOperationDirectory(published, current.owner)
       if (
         current.generation === operation.generation &&
         hookEnvStates.get(operation.scope) === current
@@ -294,7 +326,10 @@ export async function disposeHookEnvOperations(
 ): Promise<void> {
   const current = hookEnvStates.get(scope)
   if (!current) {
-    await sweepPendingRemovals(scope.id)
+    const failed = await sweepPendingRemovals(scope.id)
+    if (failed.length > 0) {
+      throw new Error(`Failed to remove hook env staging: ${failed.join(', ')}`)
+    }
     return
   }
   current.generation++
@@ -307,7 +342,10 @@ export async function disposeHookEnvOperations(
     await Promise.all(operations.map(operation => removeOperationDirectory(operation.directory, current.owner)))
     await Promise.all(operations.map(releaseOperationBase))
     await cleanupRetiredPublished(current)
-    await sweepPendingRemovals(current.owner)
+    const failed = await sweepPendingRemovals(current.owner)
+    if (failed.length > 0) {
+      throw new Error(`Failed to remove hook env staging: ${failed.join(', ')}`)
+    }
   })
   current.publication = cleanup.then(() => undefined, () => undefined)
   await cleanup

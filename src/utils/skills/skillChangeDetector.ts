@@ -116,7 +116,13 @@ export async function initialize(): Promise<void> {
     })
   }
 
+  // Graceful shutdown can begin during the first asynchronous path scan.
+  // Register before that await so the cleanup snapshot includes this detector.
+  unregisterCleanup = registerCleanup(async () => {
+    await dispose()
+  })
   const paths = await getWatchablePaths()
+  if (disposed) return
   if (paths.length === 0) return
 
   logForDebugging(
@@ -147,10 +153,6 @@ export async function initialize(): Promise<void> {
   })
 
   const currentWatcher = watcher
-  // Graceful shutdown can start while the initial scan is still pending.
-  unregisterCleanup = registerCleanup(async () => {
-    await dispose()
-  })
   currentWatcher.on('add', handleChange)
   currentWatcher.on('change', handleChange)
   currentWatcher.on('unlink', handleChange)

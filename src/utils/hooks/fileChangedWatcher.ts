@@ -1,4 +1,5 @@
 import chokidar, { type FSWatcher } from 'chokidar'
+import { stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
@@ -24,11 +25,16 @@ import { getHooksConfigFromSnapshot } from './hooksConfigSnapshot.js'
 type PendingFileEvent = {
   path: string
   event: 'change' | 'add' | 'unlink'
+  signature: string
 }
 
 type PendingEventQueue = {
   events: PendingFileEvent[]
+  overflow: PendingFileEvent[]
+  overflowed: number
+  lost: number
   keys: Set<string>
+  unlinkKeys: Map<string, string>
 }
 
 type WatchTransition = {
@@ -48,44 +54,101 @@ type WatchState = {
   generation: number
   cwdPending: boolean
   pendingEvents: PendingEventQueue
+  eventTasks: Set<Promise<void>>
   notifier: ((text: string, isError: boolean) => void) | null
   readiness: Promise<void>
   resolveReady: () => void
 }
 
 const MAX_PENDING_EVENTS = 1024
+const MAX_OVERFLOW_EVENTS = 1024
 // Keep the old watcher alive through chokidar's complete awaitWriteFinish
 // window. Its late events and the replacement's events share one dedup queue.
 const OLD_WATCHER_DRAIN_MS = 800
 const states = new Map<SdkQueryScope, WatchState>()
 
 function emptyQueue(): PendingEventQueue {
-  return { events: [], keys: new Set() }
+  return {
+    events: [], overflow: [], overflowed: 0, lost: 0,
+    keys: new Set(), unlinkKeys: new Map(),
+  }
 }
 
 function clearQueue(queue: PendingEventQueue): void {
   queue.events = []
+  queue.overflow = []
+  queue.overflowed = 0
+  queue.lost = 0
   queue.keys.clear()
+  queue.unlinkKeys.clear()
+}
+
+function eventKey(event: PendingFileEvent): string {
+  return `${event.path}\0${event.event}\0${event.signature}`
 }
 
 function enqueue(
   queue: PendingEventQueue,
   path: string,
   event: PendingFileEvent['event'],
+  signature: string,
 ): void {
-  const key = `${path}\0${event}`
+  // A new add/change separates two real unlink notifications for one path.
+  // Without this rule their common "missing" stat signature would look alike.
+  if (event !== 'unlink') {
+    const previousUnlink = queue.unlinkKeys.get(path)
+    if (previousUnlink) queue.keys.delete(previousUnlink)
+    queue.unlinkKeys.delete(path)
+  }
+  const pending = { path, event, signature }
+  const key = eventKey(pending)
   if (queue.keys.has(key)) return
   if (queue.events.length === MAX_PENDING_EVENTS) {
     const dropped = queue.events.shift()!
-    queue.keys.delete(`${dropped.path}\0${dropped.event}`)
+    queue.overflow.push(dropped)
+    queue.overflowed++
+    if (queue.overflowed === 1) {
+      logForDebugging('FileChanged event overflow: buffering compensation records')
+    }
+    if (queue.overflow.length > MAX_OVERFLOW_EVENTS) {
+      const lost = queue.overflow.shift()!
+      queue.lost++
+      queue.keys.delete(eventKey(lost))
+      if (queue.unlinkKeys.get(lost.path) === eventKey(lost)) {
+        queue.unlinkKeys.delete(lost.path)
+      }
+      if (queue.lost === 1) {
+        logForDebugging('FileChanged event overflow exceeded compensation capacity; events were lost', { level: 'error' })
+      }
+    }
   }
   queue.keys.add(key)
-  queue.events.push({ path, event })
+  queue.events.push(pending)
+  if (event === 'unlink') queue.unlinkKeys.set(path, key)
 }
 
 function mergeQueue(target: PendingEventQueue, source: PendingEventQueue): void {
-  for (const event of source.events) enqueue(target, event.path, event.event)
+  target.overflowed += source.overflowed
+  target.lost += source.lost
+  for (const event of [...source.overflow, ...source.events]) {
+    enqueue(target, event.path, event.event, event.signature)
+  }
   clearQueue(source)
+}
+
+let unknownSignature = 0
+
+async function fileEventSignature(path: string): Promise<string> {
+  try {
+    const info = await stat(path, { bigint: true })
+    return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    // An unreadable signature must not merge distinct real events. Keep the
+    // notification and diagnose the stat failure instead of dropping it.
+    logForDebugging(`Failed to stat FileChanged event ${path}: ${errorMessage(error)}`)
+    return `unknown:${++unknownSignature}`
+  }
 }
 
 function cancelTransitionTimers(transition: WatchTransition | null): void {
@@ -100,7 +163,8 @@ function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
     value = {
       watcher: null, watchers: new Set(), transition: null,
       cwd, dynamicPaths: [], initialized: false,
-      generation: 0, cwdPending: false, pendingEvents: emptyQueue(), notifier: null,
+      generation: 0, cwdPending: false, pendingEvents: emptyQueue(),
+      eventTasks: new Set(), notifier: null,
       readiness: Promise.resolve(), resolveReady: () => {},
     }
     states.set(scope, value)
@@ -179,19 +243,35 @@ function finishTransition(
   transition: WatchTransition,
 ): void {
   if (current.transition !== transition) return
-  current.transition = null
-  cancelTransitionTimers(transition)
-  const currentGeneration = current.generation === transition.generation && !current.cwdPending
-  if (!currentGeneration) mergeQueue(current.pendingEvents, transition.queue)
-  const pending = transition.queue.events.splice(0)
-  transition.queue.keys.clear()
-  current.resolveReady()
-  current.resolveReady = () => {}
-  if (!currentGeneration) return
-  for (const { path, event } of pending) {
-    if (states.get(scope) !== current || current.generation !== transition.generation) return
-    dispatchFileEvent(scope, current, transition.generation, path, event)
-  }
+  void (async () => {
+    // Event signatures are async. Do not drain or close the gap before every
+    // already-observed notification has selected its current queue.
+    await Promise.all(current.eventTasks)
+    if (current.transition !== transition) return
+    current.transition = null
+    cancelTransitionTimers(transition)
+    const currentGeneration = current.generation === transition.generation && !current.cwdPending
+    if (!currentGeneration) mergeQueue(current.pendingEvents, transition.queue)
+    const overflowed = transition.queue.overflowed
+    const lost = transition.queue.lost
+    const pending = [...transition.queue.overflow, ...transition.queue.events]
+    clearQueue(transition.queue)
+    current.resolveReady()
+    current.resolveReady = () => {}
+    if (!currentGeneration) return
+    if (overflowed > 0) {
+      const text = lost > 0
+        ? `FileChanged event overflow: ${lost} events exceeded compensation capacity and were lost`
+        : `FileChanged event overflow: replaying ${overflowed} compensated events`
+      current.notifier?.(text, lost > 0)
+    }
+    for (const { path, event } of pending) {
+      if (states.get(scope) !== current || current.generation !== transition.generation) return
+      dispatchFileEvent(scope, current, transition.generation, path, event)
+    }
+  })().catch(error => {
+    logForDebugging(`FileChanged watcher transition failed: ${errorMessage(error)}`, { level: 'error' })
+  })
 }
 
 async function retireAndReplay(
@@ -261,16 +341,24 @@ function startWatching(scope: SdkQueryScope): void {
   current.watchers.add(watcher)
   const onEvent = (path: string, event: PendingFileEvent['event']) => {
     if (states.get(scope) !== current) return
-    if (current.cwdPending) {
-      enqueue(current.pendingEvents, path, event)
-      return
-    }
-    if (current.transition) {
-      enqueue(current.transition.queue, path, event)
-      return
-    }
-    if (current.watcher !== watcher || current.generation !== generation) return
-    dispatchFileEvent(scope, current, generation, path, event)
+    const task = (async () => {
+      const signature = await fileEventSignature(path)
+      if (states.get(scope) !== current) return
+      if (current.cwdPending) {
+        enqueue(current.pendingEvents, path, event, signature)
+        return
+      }
+      if (current.transition) {
+        enqueue(current.transition.queue, path, event, signature)
+        return
+      }
+      if (current.watcher !== watcher || current.generation !== generation) return
+      dispatchFileEvent(scope, current, generation, path, event)
+    })()
+    current.eventTasks.add(task)
+    void task.catch(error => {
+      logForDebugging(`FileChanged event signature failed: ${errorMessage(error)}`, { level: 'error' })
+    }).finally(() => current.eventTasks.delete(task))
   }
   watcher.on('change', path => onEvent(path, 'change'))
   watcher.on('add', path => onEvent(path, 'add'))
