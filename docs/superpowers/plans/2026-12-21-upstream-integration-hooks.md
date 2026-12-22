@@ -50,7 +50,7 @@
 | C6 aligned 字段不全 | Task 7 列出六维、verifiedVersion/currentReview/spec/exclusion:null 等完整字段 |
 | C7 print 与 -32042 绕过 | Task 5 纳入 print/client，共享 direct 归并和 mask，保留 error URL 两阶段 retry 并补真实测试 |
 | I1 settings/skills 互相 dispose | Task 1 改 consumer lease 与双向交错测试 |
-| I2 Cwd A→B→C 竞态 | Task 1 每次 cwd 操作递增 generation，env 使用 staging + 当前代际原子发布，反序真实写入验证 |
+| I2 Cwd A→B→C 竞态 | Task 1 每次 cwd 操作递增 generation；canonical env 与 close/restart 严格按上游，过期异步结果不得污染新 owner |
 | I3 response 形状错误 | Task 2 统一内层 `response.response.directory`，三 surface 协议断言 |
 | I4 漏 controlTypes | Task 2 Files/commit 纳入 controlTypes，Global Constraints 增加生成物 status 检查 |
 | I5 二次 onDone 无效 | Task 2 改 context.setMessages + createSystemMessage 的真实后续系统消息 |
@@ -79,7 +79,7 @@
 - Produces: `WatchPathsUpdate = { kind:'unchanged' } | { kind:'replace'; paths:string[] }`；`reduceWatchPaths(results)`。
 - Produces: `ConfigChangeGate.acquire(scope, consumer): ConfigChangeLease`；`begin(lease, paths): Promise<ConfigChangeTicket>`；`isCurrent(lease, ticket): Promise<boolean>`；`dispose(lease): void`；`disposeScope(scope): void`。settings 与 skills 使用不同 consumer lease，任何一个 detector reset 不得取消另一个 detector 的 ticket。paths 为单文件或 skills 批量路径，ticket 捕获排序后的路径、generation 与各文件 SHA-256/missing 状态。
 - Consumes: `SdkQueryScope`、`runWithQueryScope()`、`getQueryScope()`、`HookOutsideReplResult.watchPaths`。
-- Produces: `beginHookEnvOperation(scope, {replaceAll})`、per-operation staging env path、`publishHookEnvOperation()` 与 `discardHookEnvOperation()`。CwdChanged 在开始时让旧 cwd/file env 失效，hook 只写 staging；仅当前 generation 能原子发布，FileChanged 合并到当前发布快照。
+- Produces: `reduceWatchPaths()` 与 Cwd 操作 generation。严格按上游直接写 canonical env 并 close/restart watcher；不创建 lossless 队列、staging 或复制发布状态。
 
 - [ ] **Step 1: 写三态 watchPaths、文件摘要、代际与真实 watcher RED**
 
@@ -183,7 +183,7 @@ describe('WP2-D workspace state', () => {
 
 再追加 ConfigChange 消费者回归：注册一个 gated command hook，第一次变更后等待 hook 开始，再写第二份内容并释放 hook，断言只有第二份内容触发 `settingsChangeDetector.subscribe`。skills 批量以两文件 fixture 验证同一 ticket，不另写一套 gate。
 
-追加真实 env 代际测试：A→B 的 command hook 向 `$CLAUDE_ENV_FILE` 写 `export WP2_ENV=A` 后等待，B→C 写 `export WP2_ENV=C` 并完成；反序释放 A 后，再让 A 的迟到命令写 staging。最终 `getSessionEnvironmentVariables()` 只能得到 C，A 的 staging 不得出现在 session env 列表。再跑 dispose 后迟到写入，断言不改变已发布快照，且 A 的清理不影响其他 owner。
+追加上游 canonical env 回归：Cwd/File command 直接写 `$CLAUDE_ENV_FILE` 后由 `getSessionEnvironmentVariables()` 读取；A→B→C 过期异步结果的 watchPaths/systemMessage 不得提交到 C。不得以 lossless 缓冲、staging 不可变或后代 fd 隔离作为上游门禁。
 
 - [ ] **Step 2: 运行 RED，随后只实现两个纯辅助模块**
 
@@ -313,9 +313,9 @@ export const configChangeGate = new ConfigChangeGate()
 
 把 `executeEnvHooks()` 的返回字段从 `watchPaths: string[]` 改为 `watchPathsUpdate: WatchPathsUpdate`，返回 `reduceWatchPaths(results)`。`onEvent` 与 `onCwdChangedForHooks()` 仅在 `kind==='replace'` 时调用 `updateWatchPaths()`，使显式空数组生效、未返回保持不变。watcher 回调继续在通知和更新前检查 scope+generation。
 
-每次 `onCwdChangedForHooks()` 开始必须递增并捕获操作 generation，在 hook await 后、watchPaths/通知/startWatching/env 发布前验证 `states.get(scope)===current && current.generation===operation`。hook 异常 fallback 固定为 `watchPathsUpdate:{kind:'unchanged'}`。新增慢 A→B 与较快 B→C 交错测试，最终 cwd/watchPaths/systemMessage/session env 只能属于 C；补显式 `[]`、字段缺省、A/B scope 与 dispose 后迟到结果负例。
+每次 `onCwdChangedForHooks()` 开始必须递增并捕获操作 generation，在 hook await 后、watchPaths/通知/startWatching 提交前验证 `states.get(scope)===current && current.generation===operation`。hook 异常 fallback 固定为 `watchPathsUpdate:{kind:'unchanged'}`。新增慢 A→B 与较快 B→C 交错测试，最终 cwd/watchPaths/systemMessage 只能属于 C；补显式 `[]`、字段缺省、A/B scope 与 dispose 后迟到结果负例。
 
-`sessionEnvironment.ts` 不再让 `clearCwdEnvFiles()` 与 hook 共同写共享 canonical 文件：每个 Cwd/File 操作创建独立 staging 目录，`getHookEnvFilePath()` 在 operation ALS 中只返回 staging path。Cwd 开始立即使旧 cwd/file 发布代际失效，File 保留当前快照；完成时按 scope 串行重验 generation，当前操作才复制到新 inode并以原子指针发布（Cwd replace、File merge），脱离主进程的后代只能修改废弃 staging inode。跨 watcher 仅按事件内容签名去重，独立 AWF 周期不去重；缓冲溢出有界且必须诊断并补偿。Setup/SessionStart 的既有 canonical 路径不变，session env loader 只合并它们与当前已发布 Cwd/File 代际。
+`sessionEnvironment.ts` 保持上游 canonical 写入与清理；watcher 按上游 close 旧实例并以新路径重建，不实现 lossless 队列、staging、复制发布或后代 fd 不可变快照。Setup/SessionStart 的 canonical 路径与 session env loader 不变。
 
 `changeDetector.ts` 在 `initialize()` 捕获 `watcherScope=getQueryScope()` 并创建 `settingsLease=configChangeGate.acquire(watcherScope,'settings')`，每个 change/delete 先 `configChangeGate.begin(settingsLease,[path])`，再在 `runWithQueryScope(watcherScope, () => executeConfigChangeHooks(source,path))` 后调用 `isCurrent(settingsLease,ticket)`；仅当前 ticket 且无 blocking result 才 `fanOut()`。所有异步分支用 `try/catch/finally` 收尾，普通执行异常按非阻断失败处理，摘要读取异常只写固定路径诊断。`dispose()`、`resetForTesting()` 只调用 `configChangeGate.dispose(settingsLease)`，不能清理 skills lease。
 
@@ -738,7 +738,7 @@ SDK 至少覆盖 register_repo_root、Subagent spawn/resume/compact、Task tools
 | ID / 消费者 | 成功测试名与 scenarios | 四类失败测试共同前缀与最终断言 |
 |---|---|---|
 | ConfigChange / CLI | `reloads latest settings and applies ConfigChange stdout`（real-trigger、matcher、stdout） | `ConfigChange failure preserves coherent reload:`；非法输出不误阻断，exit 2 阻断，非 2 不阻断，timeout/abort/unregister 无迟到 reload |
-| CwdChanged / CLI | `updates cwd env and watch paths from CwdChanged`（real-trigger、event-payload、stdout） | `CwdChanged failure keeps latest cwd:`；A→B→C 反序释放真实 env 写入、timeout/abort/dispose 后只发布 C，无旧通知/env/staging |
+| CwdChanged / CLI | `updates cwd env and watch paths from CwdChanged`（real-trigger、event-payload、stdout） | `CwdChanged failure keeps latest cwd:`；A→B→C 过期结果不提交，timeout/abort/dispose 后无旧通知或跨 owner canonical env |
 | DirectoryAdded / SDK+CLI | `registers repo root and reports slash DirectoryAdded`（real-trigger、matcher、stdout） | `DirectoryAdded failure does not roll back directory:`；invalid/exit/timeout/abort/unregister 均不回滚权限，SDK 仅 debug，slash 至多一次主动回复 |
 | FileChanged / CLI | `watches literal and dynamic FileChanged paths`（real-trigger、matcher、stdout） | `FileChanged failure preserves current watcher:`；非法/exit/timeout/abort/unregister 无迟到清空、通知或跨 owner 事件 |
 | InstructionsLoaded / CLI | `emits eager lazy include and compact InstructionsLoaded`（real-trigger、matcher、stdout） | `InstructionsLoaded failure stays observational:`；invalid/exit/timeout/abort/unregister 不改变加载内容、不重复发事件 |

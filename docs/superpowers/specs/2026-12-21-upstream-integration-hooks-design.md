@@ -31,7 +31,7 @@ WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`
 | 范围是 14 个转换项 | 冻结 inventory 的 33 个 hook 中，当前恰有这 14 个 ignored | 二进制事件表与输入 schema 含全部 14 项 | 只转换这 14 项；Stop 是同步守卫，不重复计数 |
 | InstructionsLoaded | eager/lazy 加载，matcher 为 load reason；异步审计、无 decision | schema 含 `file_path/memory_type/load_reason/globs/trigger_file_path/parent_file_path` | 保留现有 claudemd/attachments 入口并验证 compact；较新文档的 AGENTS.md 行为不引入 |
 | ConfigChange | user/project/local/policy/skills；block 跳过 reload，policy 不可阻断 | 有 blocked reload、skills reload 及“hook 运行期间 proposal 再变化则不应用”诊断 | 当前缺代际/内容重验；必须防止慢 hook 的旧结果覆盖新文件 |
-| CwdChanged/FileChanged | Cwd 无 matcher；File matcher 同时提供字面 watch list 与 basename 过滤；watchPaths 动态替换 | schema 为 old/new cwd、file path 与 change/add/unlink；输出含 watchPaths | 必须区分未返回与显式 `[]`，旧 watcher 迟到事件不得修改新状态 |
+| CwdChanged/FileChanged | Cwd 无 matcher；File matcher 同时提供字面 watch list 与 basename 过滤；watchPaths 动态替换 | `FJo()` 直接 close/restart watcher，canonical env 直接清理/写入，无 lossless/staging 协议 | 必须区分未返回与显式 `[]`；owner/generation 只约束过期异步结果，不自创高于上游的丢失补偿和不可变快照 |
 | DirectoryAdded | `/add-dir` 与 `register_repo_root`；权限/sandbox 更新后后台执行，不能撤销 | schema 的 source 两个枚举及重复目录不执行的诊断均存在；control 另有严格子目录、路径拼写/ancestry 检查与三个可选 reload 标志 | 当前只有 slash；需接真实 SDK control、严格子目录与重复拒绝、可选 CLAUDE.md/plugins/skills reload 和 slash 主动反馈，启动/Permissions/重复目录为负例 |
 | SubagentStart | spawn/resume/in-process teammate 新消息；additionalContext 在首 prompt 前，resume 去重 | 输入为 agent id/type；schema 与 managed-only WebFetch 分支存在 | 当前 resumedMessages 已含 attachment 时仍追加新副本；按 transcript 去重而非全局布尔值 |
 | Stop/SubagentStop | SubagentStop block/additionalContext 让子代理继续；两者有 background/cron 数组 | `D0/V0` 定义 `background_tasks` 与 `session_crons`，字段含 id/type/status/description 及 id/schedule/recurring/prompt | 当前两个 schema 都缺数组；共用父 session 只读快照，Stop 仅守卫不新增矩阵条目 |
@@ -173,7 +173,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 
 - ConfigChange 使用 consumer lease + generation + 文件状态摘要重验；settings 与 skills 的 dispose 不得互相取消 ticket，原始设置内容只用于内存比较，不写日志或测试产物。
 - policy_settings 始终应用；其他来源 block 仅写 debug，不向用户或模型伪造阻断消息。普通非 0/2 错误不阻断。
-- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。Cwd/File hook 的 `CLAUDE_ENV_FILE` 指向 operation staging，Cwd 开始使旧发布代际失效，只有当前 generation 能原子 replace/merge 发布。发布复制到新的 inode 而非 rename，脱离主进程的后代写者只能修改废弃 staging inode；跨 watcher 仅按事件内容签名合并同一次通知，独立 AWF 周期不去重。缓冲溢出必须有界、显式诊断并补偿，不能静默丢事件。
+- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。严格按 2.1.311 的 `FJo()`：路径变化时 close 旧 watcher 并以新路径重建，File/Cwd hook 直接写 canonical `CLAUDE_ENV_FILE`，不引入自研 lossless 队列、staging、复制发布或不可变快照。owner/generation 只阻止过期异步结果污染新 owner；重启窗口与后代 fd 行为按上游，不作为 aligned 的增强保证。
 
 ### 5.3 Agent、Task 与 MCP
 
