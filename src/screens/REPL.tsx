@@ -479,6 +479,7 @@ const UndercoverAutoCallout =
 /* eslint-enable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
 import { activityManager } from '../utils/activityManager.js'
 import { createAbortController } from '../utils/abortController.js'
+import { invalidateAddDirOwner } from '../commands/add-dir/lifecycle.js'
 import { MCPConnectionManager } from 'src/services/mcp/MCPConnectionManager.js'
 import { useFeedbackSurvey } from 'src/components/FeedbackSurvey/useFeedbackSurvey.js'
 import { useMemorySurvey } from 'src/components/FeedbackSurvey/useMemorySurvey.js'
@@ -2429,6 +2430,9 @@ export function REPL({
     async (sessionId: UUID, log: LogOption, entrypoint: ResumeEntrypoint) => {
       const resumeStart = performance.now()
       try {
+        if (abortControllerRef.current) {
+          invalidateAddDirOwner(abortControllerRef.current)
+        }
         // Deserialize messages to properly clean up the conversation
         // This filters unresolved tool uses and adds a synthetic assistant message if needed
         const messages = deserializeMessages(log.messages)

@@ -1,5 +1,6 @@
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
 import { randomUUID, type UUID } from 'crypto'
+import { resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ask } from '../QueryEngine.js'
@@ -64,6 +65,7 @@ import type {
 } from '../types/hooks.js'
 import { getMcpToolsCommandsAndResources, fetchToolsForClient } from '../services/mcp/client.js'
 import { registerElicitationHandler } from '../services/mcp/elicitationHandler.js'
+import { getAllMcpConfigs } from '../services/mcp/config.js'
 import type {
   MCPServerConnection,
   ScopedMcpServerConfig,
@@ -128,6 +130,7 @@ import { getLastResponseModel } from './model/modelSwitchPricing.js'
 import { closePostModelSwitchQueue } from './model/postModelSwitchQueue.js'
 import {
   applySdkFlagSettings,
+  createSdkRepoRootRegistrationState,
   getSdkContextUsage,
   getSdkSettings,
   registerSdkRepoRoot,
@@ -153,7 +156,11 @@ import { disposePolicyHelper } from './settings/policyHelperRuntime.js'
 import { CompletedMessageDisplay } from './hooks/messageDisplay.js'
 import { applyPermissionUpdate } from './permissions/PermissionUpdate.js'
 import { SandboxManager } from './sandbox/sandbox-adapter.js'
-import { clearMemoryFileCaches } from './claudemd.js'
+import {
+  clearMemoryFileCaches,
+  explicitlyReloadDirectoryClaudeMd,
+} from './claudemd.js'
+import { clearUserContextCache } from '../context.js'
 import { executeDirectoryAddedHooks } from './hooks.js'
 
 export {
@@ -790,9 +797,20 @@ export function createSdkQuery({
   remoteControlFactory?: typeof connectDaemonBridge
   organizationUUID?: string
 }): InternalQuery {
-  const launchCwd = options.cwd ?? process.cwd()
+  const launchCwd = resolve(options.cwd ?? process.cwd())
   const launchAdditionalDirectories = [...(options.additionalDirectories ?? [])]
+  const registrationState = createSdkRepoRootRegistrationState(
+    launchCwd,
+    launchAdditionalDirectories,
+  )
   const abortController = options.abortController ?? new AbortController()
+  const directoryAddedOwner = new AbortController()
+  const directoryAddedTasks = new Set<Promise<void>>()
+  const abortDirectoryAdded = () => {
+    directoryAddedOwner.abort(abortController.signal.reason)
+  }
+  if (abortController.signal.aborted) abortDirectoryAdded()
+  else abortController.signal.addEventListener('abort', abortDirectoryAdded, { once: true })
   const queryCleanupScope = Symbol('sdk-query-cleanup')
   const channel = new UserMessageChannel()
   const hookMessages = new SdkHookMessageChannel()
@@ -1438,6 +1456,8 @@ export function createSdkQuery({
   let finalizeCleanupAfterRun = false
   let cleanupPromise: Promise<void> | undefined
   const cleanupOwnedSnapshot = async () => {
+    directoryAddedOwner.abort('cleanup')
+    void Promise.allSettled([...directoryAddedTasks])
     channel.sealInternal()
     cleanupRequested = true
     closePostModelSwitchQueue()
@@ -1526,6 +1546,7 @@ export function createSdkQuery({
             'abort',
             closeChannelOnExternalAbort,
           )
+          abortController.signal.removeEventListener('abort', abortDirectoryAdded)
         },
       )
       await attempt(
@@ -1695,6 +1716,68 @@ export function createSdkQuery({
   }
   const waitForControls = async () => {
     while (!controlsDrained) await controlsDrainPromise
+  }
+  const replaceMcpClients = async (
+    setup: NonNullable<Awaited<typeof setupPromise>>,
+    configs: Record<string, ScopedMcpServerConfig>,
+  ) => {
+    const previousNames = new Set(
+      setup.appState.mcp.clients.map(client => client.name),
+    )
+    await cleanupClients(setup.appState.mcp.clients)
+    for (const name of previousNames) fetchToolsForClient.cache.delete(name)
+    setup.appState.mcp = {
+      ...setup.appState.mcp,
+      clients: [],
+      tools: [],
+      commands: [],
+      resources: {},
+    }
+    await connectMcpConfigs({
+      configs,
+      onElicitation: options.onElicitation,
+      setAppState: updater =>
+        Object.assign(setup.appState, updater(setup.appState)),
+      onConnection: ({ client, tools, commands, resources }) => {
+        setup.appState.mcp = {
+          ...setup.appState.mcp,
+          clients: [...setup.appState.mcp.clients, client],
+          tools: [...setup.appState.mcp.tools, ...tools],
+          commands: [...setup.appState.mcp.commands, ...commands],
+          resources: toResourceMap(resources, setup.appState.mcp.resources),
+        }
+      },
+    })
+    if (cleanupRequested) {
+      await cleanupClients(setup.appState.mcp.clients)
+      setup.appState.mcp = {
+        ...setup.appState.mcp,
+        clients: [],
+        tools: [],
+        commands: [],
+        resources: {},
+      }
+      throw new Error('SDK query is closed')
+    }
+    setup.tools = assembleSdkToolPool(setup.appState, options.tools)
+  }
+  const reconcilePluginMcp = async (
+    setup: NonNullable<Awaited<typeof setupPromise>>,
+  ) => {
+    const { servers } = await getAllMcpConfigs()
+    const configs = Object.fromEntries(
+      Object.entries(servers).filter(([, config]) => {
+        const type = config.type
+        return type === undefined || type === 'stdio' || type === 'sse' ||
+          type === 'http' || type === 'sdk'
+      }),
+    )
+    for (const [name, config] of Object.entries(
+      toScopedConfigs(options.mcpServers),
+    )) {
+      if (!(name in configs)) configs[name] = config
+    }
+    await replaceMcpClients(setup, configs)
   }
   const originalReturn = query.return.bind(query)
   query.return = async (value: void | undefined) => {
@@ -1906,6 +1989,7 @@ export function createSdkQuery({
           directory,
           cwd,
           launchAdditionalDirectories,
+          registrationState,
           getAppState: () => setup.appState,
           setAppState,
           applyDirectories: async resolved => {
@@ -1924,31 +2008,43 @@ export function createSdkQuery({
           },
           refreshSandbox: () => SandboxManager.refreshConfig(),
           runDirectoryAdded: async resolved => {
-            for await (const result of executeDirectoryAddedHooks(
-              resolved,
-              'register_repo_root',
-              abortController.signal,
-            )) {
-              if (result.blockingError) {
-                debug(`directory-added:${result.blockingError.blockingError}`)
-              }
-              const message = result.message
-              if (message && 'attachment' in message && message.attachment) {
-                const attachment = message.attachment
-                if (attachment.type === 'hook_system_message') {
-                  debug(`directory-added:${attachment.content}`)
-                } else if (attachment.type === 'hook_non_blocking_error') {
-                  debug(`directory-added:${attachment.stderr}`)
-                } else if (attachment.type === 'hook_error_during_execution') {
-                  debug(`directory-added:${attachment.content}`)
-                } else if (attachment.type === 'hook_cancelled') {
-                  debug('directory-added:hook cancelled or timed out')
+            const task = (async () => {
+              for await (const result of executeDirectoryAddedHooks(
+                resolved,
+                'register_repo_root',
+                directoryAddedOwner.signal,
+              )) {
+                if (result.blockingError) {
+                  debug(`directory-added:${result.blockingError.blockingError}`)
+                }
+                const message = result.message
+                if (message && 'attachment' in message && message.attachment) {
+                  const attachment = message.attachment
+                  if (attachment.type === 'hook_system_message') {
+                    debug(`directory-added:${attachment.content}`)
+                  } else if (attachment.type === 'hook_non_blocking_error') {
+                    debug(`directory-added:${attachment.stderr}`)
+                  } else if (attachment.type === 'hook_error_during_execution') {
+                    debug(`directory-added:${attachment.content}`)
+                  } else if (attachment.type === 'hook_cancelled') {
+                    debug('directory-added:hook cancelled or timed out')
+                  }
                 }
               }
+            })()
+            directoryAddedTasks.add(task)
+            try {
+              await task
+            } finally {
+              directoryAddedTasks.delete(task)
             }
           },
           reloadClaudeMd: registerOptions?.reloadClaudeMd
-            ? () => clearMemoryFileCaches()
+            ? resolved => {
+                explicitlyReloadDirectoryClaudeMd(resolved)
+                clearMemoryFileCaches()
+                clearUserContextCache()
+              }
             : undefined,
           reloadPlugins: registerOptions?.reloadPlugins
             ? async () => {
@@ -1960,6 +2056,7 @@ export function createSdkQuery({
                   getAppState: () => setup.appState,
                   setAppState,
                 })
+                await reconcilePluginMcp(setup)
                 await refreshCommands()
               }
             : undefined,
@@ -1974,9 +2071,9 @@ export function createSdkQuery({
       })
     },
     reloadPlugins: async () => {
-      return withQueryControl(setup =>
-        reloadSdkPlugins({
-          cwd: options.cwd ?? process.cwd(),
+      return withQueryControl(async setup => {
+        const response = await reloadSdkPlugins({
+          cwd: launchCwd,
           loadCommands: getCommands,
           mcpServers: toMcpStatus(setup.appState.mcp.clients),
           agents: options.agents,
@@ -1984,8 +2081,22 @@ export function createSdkQuery({
           setAppState: f => {
             Object.assign(setup.appState, f(setup.appState))
           },
-        }),
-      )
+        })
+        await reconcilePluginMcp(setup)
+        setup.commands = [
+          ...await getCommands(launchCwd),
+          ...setup.appState.mcp.commands,
+        ]
+        return {
+          ...response,
+          commands: setup.commands.map(command => ({
+            name: command.name,
+            description: command.description,
+            argumentHint: command.argumentHint || '',
+          })),
+          mcpServers: toMcpStatus(setup.appState.mcp.clients),
+        }
+      })
     },
     stopTask: async (taskId: string) => {
       return withQueryControl(setup => stopSdkTask(taskId, {

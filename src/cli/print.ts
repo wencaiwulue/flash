@@ -332,7 +332,11 @@ import {
 import { asSessionId } from 'src/types/ids.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
-import { getCommands, clearCommandsCache } from '../commands.js'
+import {
+  clearCommandsCache,
+  createLatestGenerationCommitter,
+  getCommands,
+} from '../commands.js'
 import {
   isBareMode,
   isEnvTruthy,
@@ -362,9 +366,16 @@ import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
 import { isExtractModeActive } from '../memdir/paths.js'
-import { registerSdkRepoRoot } from '../utils/sdkControl.js'
+import {
+  createSdkRepoRootRegistrationState,
+  registerSdkRepoRoot,
+} from '../utils/sdkControl.js'
 import { applyPermissionUpdate } from '../utils/permissions/PermissionUpdate.js'
-import { clearMemoryFileCaches } from '../utils/claudemd.js'
+import {
+  clearMemoryFileCaches,
+  explicitlyReloadDirectoryClaudeMd,
+} from '../utils/claudemd.js'
+import { clearUserContextCache } from '../context.js'
 
 // Dead code elimination: conditional imports
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -1051,6 +1062,10 @@ function runHeadlessStreaming(
   let abortController: AbortController | undefined
   const launchCwd = getCwd()
   const launchAdditionalDirectories = [...getAdditionalDirectoriesForClaudeMd()]
+  const registrationState = createSdkRepoRootRegistrationState(
+    launchCwd,
+    launchAdditionalDirectories,
+  )
   const directoryAddedOwner = new AbortController()
   registerCleanup(async () => { directoryAddedOwner.abort() })
   // Same queue sendRequest() enqueues to — one FIFO for everything.
@@ -1777,6 +1792,11 @@ function runHeadlessStreaming(
 
   // Mutable commands and agents for hot reloading
   let currentCommands = commands
+  const commitLatestCommands = createLatestGenerationCommitter<Command[]>(
+    newCommands => { currentCommands = newCommands },
+  )
+  const reloadCurrentCommands = (directory: string) =>
+    commitLatestCommands(() => getCommands(directory))
   let currentAgents = agents
 
   // Clear all plugin-related caches, reload commands/agents/hooks.
@@ -1796,7 +1816,7 @@ function runHeadlessStreaming(
     // Headless-specific: currentCommands/currentAgents are local mutable refs
     // captured by the query loop (REPL uses AppState instead). getCommands is
     // fresh because refreshActivePlugins cleared its cache.
-    currentCommands = await getCommands(cwd())
+    await reloadCurrentCommands(cwd())
 
     // Preserve SDK-provided agents (--agents CLI flag or SDK initialize
     // control_request) — both inject via parseAgentsFromJson with
@@ -1852,9 +1872,7 @@ function runHeadlessStreaming(
   // Subscribe to skill changes for hot reloading
   const unsubscribeSkillChanges = skillChangeDetector.subscribe(() => {
     clearCommandsCache()
-    void getCommands(cwd()).then(newCommands => {
-      currentCommands = newCommands
-    })
+    void reloadCurrentCommands(cwd())
   })
 
   // Proactive mode: schedule a tick to keep the model looping autonomously.
@@ -3118,6 +3136,7 @@ function runHeadlessStreaming(
               directory: message.request.directory,
               cwd: launchCwd,
               launchAdditionalDirectories,
+              registrationState,
               getAppState,
               setAppState,
               applyDirectories: async resolved => {
@@ -3161,7 +3180,11 @@ function runHeadlessStreaming(
                 }
               },
               reloadClaudeMd: message.request.reload_claude_md
-                ? () => clearMemoryFileCaches()
+                ? resolved => {
+                    explicitlyReloadDirectoryClaudeMd(resolved)
+                    clearMemoryFileCaches()
+                    clearUserContextCache()
+                  }
                 : undefined,
               reloadPlugins: message.request.reload_plugins
                 ? async () => {
@@ -3172,7 +3195,7 @@ function runHeadlessStreaming(
               reloadSkills: message.request.reload_skills
                 ? async () => {
                     clearCommandsCache()
-                    currentCommands = await getCommands(launchCwd)
+                    await reloadCurrentCommands(launchCwd)
                   }
                 : undefined,
               signal: directoryAddedOwner.signal,
@@ -3207,13 +3230,11 @@ function runHeadlessStreaming(
             // allSettled so one failure doesn't discard the others.
             let plugins: SDKControlReloadPluginsResponse['plugins'] = []
             const [cmdsR, mcpR, pluginsR] = await Promise.allSettled([
-              getCommands(cwd()),
+              reloadCurrentCommands(cwd()),
               applyPluginMcpDiff(),
               loadAllPluginsCacheOnly(),
             ])
-            if (cmdsR.status === 'fulfilled') {
-              currentCommands = cmdsR.value
-            } else {
+            if (cmdsR.status === 'rejected') {
               logError(cmdsR.reason)
             }
             if (mcpR.status === 'rejected') {

@@ -149,6 +149,10 @@ export const getSystemContext = memoize(
   },
 )
 
+export function clearUserContextCache(): void {
+  getUserContext.cache.clear?.()
+}
+
 /**
  * This context is prepended to each conversation, and cached for the duration of the conversation.
  */

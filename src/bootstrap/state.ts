@@ -21,6 +21,7 @@ import type { ModelStrings } from 'src/utils/model/modelStrings.js'
 import type { SettingSource } from 'src/utils/settings/constants.js'
 import { resetSettingsCache } from 'src/utils/settings/settingsCache.js'
 import {
+  getAmbientParentScope,
   getQueryScope,
   getScopedStore,
   getScopedStoreForScope,
@@ -1713,13 +1714,28 @@ export function setLastEmittedDate(date: string | null): void {
   STATE.lastEmittedDate = date
 }
 
+const queryAdditionalDirectoriesKey = Symbol('query-additional-directories')
+type QueryAdditionalDirectories = { directories: string[] }
+
+function getQueryAdditionalDirectories(): QueryAdditionalDirectories | undefined {
+  if (!getAmbientParentScope()) return undefined
+  return getScopedStore(queryAdditionalDirectoriesKey, () => ({ directories: [] }))
+}
+
 export function getAdditionalDirectoriesForClaudeMd(): string[] {
-  return STATE.additionalDirectoriesForClaudeMd
+  const queryDirectories = getQueryAdditionalDirectories()?.directories
+  if (!queryDirectories) return STATE.additionalDirectoriesForClaudeMd
+  return [...new Set([...STATE.additionalDirectoriesForClaudeMd, ...queryDirectories])]
 }
 
 export function setAdditionalDirectoriesForClaudeMd(
   directories: string[],
 ): void {
+  const queryDirectories = getQueryAdditionalDirectories()
+  if (queryDirectories) {
+    queryDirectories.directories = [...new Set(directories)]
+    return
+  }
   STATE.additionalDirectoriesForClaudeMd = directories
 }
 

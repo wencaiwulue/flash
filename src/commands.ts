@@ -521,6 +521,18 @@ export async function getCommands(cwd: string): Promise<Command[]> {
   ]
 }
 
+export function createLatestGenerationCommitter<T>(
+  commit: (value: T) => void,
+): (read: () => Promise<T>) => Promise<T> {
+  let generation = 0
+  return async read => {
+    const current = ++generation
+    const value = await read()
+    if (current === generation) commit(value)
+    return value
+  }
+}
+
 /**
  * Clears only the memoization caches for commands, WITHOUT clearing skill caches.
  * Use this when dynamic skills are added to invalidate cached command lists.

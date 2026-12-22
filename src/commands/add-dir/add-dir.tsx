@@ -22,6 +22,12 @@ import {
   addDirHelpMessage,
   validateDirectoryForWorkspace,
 } from './validation.js'
+import {
+  getAddDirGeneration,
+  isCurrentAddDirOwner,
+} from './lifecycle.js'
+
+export { invalidateAddDirOwner } from './lifecycle.js'
 
 function AddDirError({
   message,
@@ -52,8 +58,6 @@ function AddDirError({
   )
 }
 
-const addDirGenerations = new WeakMap<AbortController, number>()
-
 export async function call(
   onDone: LocalJSXCommandOnDone,
   context: LocalJSXCommandContext,
@@ -63,7 +67,7 @@ export async function call(
   const appState = context.getAppState()
   const owner = context.abortController
   const isCurrentOwner = (generation: number) =>
-    !owner.signal.aborted && addDirGenerations.get(owner) === generation
+    isCurrentAddDirOwner(owner, generation)
   const appendHookMessage = (text: string, generation: number, isError = false) => {
     if (!isCurrentOwner(generation)) return
     context.setMessages(prev => {
@@ -76,11 +80,7 @@ export async function call(
   const handleAddDirectory = async (path: string, remember = false) => {
     // Generation marks the owner lifetime, not an individual addition. Every
     // committed addition keeps its own reply; only owner close invalidates it.
-    let generation = addDirGenerations.get(owner)
-    if (generation === undefined) {
-      generation = 1
-      addDirGenerations.set(owner, generation)
-    }
+    const generation = getAddDirGeneration(owner)
     const destination: PermissionUpdateDestination = remember
       ? 'localSettings'
       : 'session'
@@ -141,10 +141,17 @@ export async function call(
             appendHookMessage(result.blockingError.blockingError, generation, true)
           }
           const message = result.message
-          if (!message || !('attachment' in message) || !message.attachment) {
-            continue
+          const attachment = message && 'attachment' in message
+            ? message.attachment
+            : undefined
+          if (result.outcome === 'cancelled' && attachment?.type !== 'hook_cancelled') {
+            appendHookMessage(
+              'DirectoryAdded hook was cancelled or timed out',
+              generation,
+              true,
+            )
           }
-          const attachment = message.attachment
+          if (!attachment) continue
           if (attachment.type === 'hook_system_message') {
             appendHookMessage(attachment.content, generation)
           } else if (attachment.type === 'hook_non_blocking_error') {

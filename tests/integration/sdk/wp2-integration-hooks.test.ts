@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
-import { createSdkHarness, createUserInput, userMessage, type SdkHarness } from '../support/sdk.ts'
+import { createSdkHarness, createUserInput, pauseAtResult, userMessage, type SdkHarness } from '../support/sdk.ts'
 import { createFormLauncher } from '../config-acceptance/form/launcher.ts'
 import { stripAnsi } from '../support/ansi.ts'
 
@@ -20,7 +20,6 @@ function base(h: SdkHarness): Options {
     env: {
       ...h.baseOptions.env,
       CLAUDE_CODE_MAX_RETRIES: '0',
-      CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
     },
     settingSources: ['project'],
     tools: [],
@@ -49,6 +48,33 @@ async function writeWorkspaceConsumers(directory: string, home: string): Promise
   await writeFile(join(plugin, '.claude-plugin', 'plugin.json'), JSON.stringify({
     name: 'wp2-plugin', version: '1.0.0',
   }))
+  const mcpServer = join(plugin, 'mcp-server.mjs')
+  await writeFile(join(plugin, '.mcp.json'), JSON.stringify({
+    mcpServers: {
+      'wp2-plugin-mcp': { command: process.execPath, args: [mcpServer] },
+    },
+  }))
+  await writeFile(mcpServer, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin })
+rl.on('line', line => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  let result = {}
+  if (message.method === 'initialize') result = {
+    protocolVersion: '2024-11-05', capabilities: { tools: {} },
+    serverInfo: { name: 'wp2-plugin-mcp', version: '1.0.0' },
+  }
+  if (message.method === 'tools/list') result = { tools: [{
+    name: 'plugin_echo', description: 'WP2 plugin echo',
+    inputSchema: { type: 'object', properties: {} },
+  }] }
+  if (message.method === 'tools/call') result = {
+    content: [{ type: 'text', text: 'WP2_PLUGIN_MCP_CALLED' }],
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
+})
+`)
   await writeFile(join(plugin, 'commands', 'wp2-plugin-command.md'),
     '---\ndescription: WP2 plugin command\n---\nWP2_PLUGIN_BODY $ARGUMENTS\n')
   await writeFile(join(directory, '.claude', 'settings.json'), JSON.stringify({
@@ -149,6 +175,15 @@ describe('WP2-D dist register_repo_root consumers', () => {
     await query.getSettings()
     expect(await traceInputs(trace)).toEqual([])
 
+    h.mock.enqueue(
+      { type: 'text', text: 'CLASSIC_BEFORE_REGISTER_DONE' },
+      { type: 'text', text: 'CLASSIC_AFTER_REGISTER_DONE' },
+    )
+    input.push(userMessage('CLASSIC_BEFORE_REGISTER'))
+    const firstTurn = await pauseAtResult(query)
+    expect(firstTurn.result.result).toBe('CLASSIC_BEFORE_REGISTER_DONE')
+    expect(h.mock.requests.filter(value => value.path === '/v1/messages')).toHaveLength(1)
+
     const registered = await query.registerRepoRoot(directory, {
       reloadClaudeMd: true,
       reloadPlugins: true,
@@ -159,17 +194,27 @@ describe('WP2-D dist register_repo_root consumers', () => {
     expect(commands.map(command => command.name)).toEqual(expect.arrayContaining([
       'wp2-registered-skill', 'wp2-plugin:wp2-plugin-command',
     ]))
+    expect(await query.mcpServerStatus()).toMatchObject([{
+      name: 'plugin:wp2-plugin:wp2-plugin-mcp', status: 'connected',
+    }])
+    const reloaded = await query.reloadPlugins()
+    expect(reloaded.mcpServers).toMatchObject([{
+      name: 'plugin:wp2-plugin:wp2-plugin-mcp', status: 'connected',
+    }])
     await expect(query.registerRepoRoot(directory)).rejects.toThrow()
     expect(await waitForTraceCount(trace, 1)).toHaveLength(1)
 
-    h.mock.enqueue({ type: 'text', text: 'CLASSIC_REGISTER_DONE' })
     input.push(userMessage('CLASSIC_AFTER_REGISTER'))
     input.close()
     const collected = await h.collect(query)
     expect(collected.error).toBeUndefined()
-    const request = h.mock.requests.findLast(value => value.path === '/v1/messages')
+    const requests = h.mock.requests.filter(value => value.path === '/v1/messages')
+    expect(requests).toHaveLength(2)
+    expect(JSON.stringify(requests[0]?.body)).not.toContain('WP2_REGISTER_MEMORY_MARKER')
+    const request = requests[1]
     expect(JSON.stringify(request?.body)).toContain(registered.directory)
     expect(JSON.stringify(request?.body)).toContain('WP2_REGISTER_MEMORY_MARKER')
+    expect(JSON.stringify(request?.body?.tools)).toContain('plugin_echo')
     const events = await traceInputs(trace)
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({
@@ -184,7 +229,10 @@ describe('WP2-D dist register_repo_root consumers', () => {
     const h = harness
     const trace = join(h.sandbox.project, 'print-directory-trace.jsonl')
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
-      DirectoryAdded: [{ hooks: [directoryTraceHook(trace)] }],
+      DirectoryAdded: [{ hooks: [{
+        type: 'command',
+        command: `input=$(cat); (sleep 1; printf '%s\\n' "$input" > '${trace}') >/dev/null 2>&1 &`,
+      }] }],
     } }))
     const directory = join(h.sandbox.project, 'nested')
     await mkdir(directory, { recursive: true })
@@ -212,13 +260,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
     const result = await createFormLauncher('dist').runPrint([
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--setting-sources', 'project',
-    ], {
-      ...h.sandbox,
-      env: {
-        ...h.sandbox.env,
-        CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
-      },
-    }, h.mock.url, undefined, `${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
+    ], h.sandbox, h.mock.url, undefined, `${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
     expect(result.code).toBe(0)
     const output = jsonLines(result.out)
     const success = output.find(message => message.type === 'control_response' &&
@@ -246,7 +288,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
     expect(finalInit?.slash_commands).toEqual(expect.arrayContaining([
       'wp2-registered-skill', 'wp2-plugin:wp2-plugin-command',
     ]))
-    const events = await traceInputs(trace)
+    const events = await waitForTraceCount(trace, 1)
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({ source: 'register_repo_root', directory: await realpath(directory) })
   }, 60_000)
@@ -261,13 +303,28 @@ describe('WP2-D dist register_repo_root consumers', () => {
     const trace = join(h.sandbox.project, 'slash-directory-trace.jsonl')
     const started = join(h.sandbox.project, 'slash-hook-started')
     const release = join(h.sandbox.project, 'slash-hook-release')
+    const clearStarted = join(h.sandbox.project, 'slash-clear-hook-started')
+    const clearRelease = join(h.sandbox.project, 'slash-clear-hook-release')
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
-      DirectoryAdded: [{ hooks: [directoryTraceHook(trace,
-        `: > '${started}'; while [ ! -f '${release}' ]; do sleep 0.02; done; printf '{"systemMessage":"WP2_REPL_DIRECTORY_PROACTIVE"}'`,
-      )] }],
+      DirectoryAdded: [{ hooks: [directoryTraceHook(trace, `
+        case "$input" in
+          *slash-clear-target*)
+            : > '${clearStarted}'
+            while [ ! -f '${clearRelease}' ]; do sleep 0.02; done
+            printf '{"systemMessage":"WP2_REPL_OLD_CLEAR_FEEDBACK"}'
+            ;;
+          *)
+            : > '${started}'
+            while [ ! -f '${release}' ]; do sleep 0.02; done
+            printf '{"systemMessage":"WP2_REPL_DIRECTORY_PROACTIVE"}'
+            ;;
+        esac
+      `)] }],
     } }))
     const directory = join(h.sandbox.home, 'slash-directory')
+    const clearDirectory = join(h.sandbox.home, 'slash-clear-target')
     await mkdir(directory, { recursive: true })
+    await mkdir(clearDirectory, { recursive: true })
     h.mock.setRouter(() => ({ type: 'text', text: 'REPL_AUX_DONE' }))
     const pty = await createFormLauncher('dist').spawnRepl({
       sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
@@ -295,8 +352,22 @@ describe('WP2-D dist register_repo_root consumers', () => {
       await waitForOutput(pty, 'alreadyaccessible', offset)
       await Bun.sleep(100)
       expect(await traceInputs(trace)).toHaveLength(1)
+
+      const clearAddOffset = pty.rawOutput().length
+      pty.write(`/add-dir ${clearDirectory}\r`)
+      await waitForOutput(pty, 'Yes,forthissession', clearAddOffset)
+      pty.write('\r')
+      await waitForOutput(pty, 'Added', clearAddOffset)
+      await waitForFile(clearStarted)
+      pty.write('/clear\r')
+      await Bun.sleep(300)
+      const clearOffset = pty.rawOutput().length
+      await writeFile(clearRelease, 'release')
+      await Bun.sleep(300)
+      expect(stripAnsi(pty.rawOutput().slice(clearOffset))).not.toContain('WP2_REPL_OLD_CLEAR_FEEDBACK')
     } finally {
       await writeFile(release, 'release').catch(() => {})
+      await writeFile(clearRelease, 'release').catch(() => {})
       await pty.kill().catch(() => {})
     }
   }, 60_000)

@@ -1,7 +1,7 @@
 import { collectContextData } from '../commands/context/context-noninteractive.js'
 import type { AppState } from '../state/AppStateStore.js'
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   getAdditionalDirectoriesForClaudeMd,
   getFlagSettingsInline,
@@ -46,59 +46,125 @@ function validateRepoRootSpelling(directory: string): void {
   }
 }
 
-export async function registerSdkRepoRoot(options: SdkAppStateContext & {
+export type SdkRepoRootRegistrationState = {
+  cwd: string
+  launchRoots: Promise<{ requested: string[]; canonical: string[] }>
+  registeredCanonicalRoots: Map<string, string>
+  tail: Promise<void>
+}
+
+async function canonicalizeLaunchRoot(directory: string): Promise<string> {
+  try {
+    return await realpath(directory)
+  } catch {
+    // Canonicalize the nearest existing ancestor too: on macOS /tmp and /var
+    // are symlinks, and lexical fallback would miss a later ancestor request.
+    const parent = dirname(directory)
+    if (parent === directory) return directory
+    return join(await canonicalizeLaunchRoot(parent), basename(directory))
+  }
+}
+
+export function createSdkRepoRootRegistrationState(
+  cwd: string,
+  additionalDirectories: string[],
+): SdkRepoRootRegistrationState {
+  const launchCwd = resolve(cwd)
+  const requested = [
+    launchCwd,
+    ...additionalDirectories.map(directory => resolve(launchCwd, directory)),
+  ]
+  return {
+    cwd: launchCwd,
+    launchRoots: Promise.all(requested.map(canonicalizeLaunchRoot)).then(
+      canonical => ({ requested, canonical }),
+    ),
+    registeredCanonicalRoots: new Map(),
+    tail: Promise.resolve(),
+  }
+}
+
+type RegisterSdkRepoRootOptions = SdkAppStateContext & {
   directory: string
   cwd: string
   launchAdditionalDirectories: string[]
+  registrationState: SdkRepoRootRegistrationState
   applyDirectories: (resolved: string) => Promise<void>
   refreshSandbox: () => void
   runDirectoryAdded: (resolved: string) => Promise<void>
-  reloadClaudeMd?: () => void | Promise<void>
+  reloadClaudeMd?: (resolved: string) => void | Promise<void>
   reloadPlugins?: () => void | Promise<void>
   reloadSkills?: () => void | Promise<void>
   signal: AbortSignal
-}): Promise<{ directory: string }> {
+}
+
+async function registerSdkRepoRootLocked(
+  options: RegisterSdkRepoRootOptions,
+): Promise<{ directory: string }> {
   validateRepoRootSpelling(options.directory)
   options.signal.throwIfAborted()
 
-  const candidate = await realpath(resolve(options.cwd, options.directory))
+  const { registrationState } = options
+  const candidate = await realpath(resolve(registrationState.cwd, options.directory))
   if (!(await stat(candidate)).isDirectory()) {
     throw new Error(`Repository root is not a directory: ${candidate}`)
   }
-  const launchRoots = await Promise.all(
-    [options.cwd, ...options.launchAdditionalDirectories].map(directory =>
-      realpath(resolve(options.cwd, directory)),
-    ),
-  )
+  const { requested, canonical: launchRoots } =
+    await registrationState.launchRoots
   if (!launchRoots.some(root => isStrictChild(root, candidate))) {
     throw new Error('Repository root must be a strict child of the launch working directories')
   }
+  if (launchRoots.some(root => isStrictChild(candidate, root))) {
+    throw new Error(`Repository root overlaps a launch working directory: ${candidate}`)
+  }
 
-  const launchRootSet = new Set(launchRoots)
+  const launchRootSet = new Set([...requested, ...launchRoots])
   for (const registered of options.getAppState().toolPermissionContext
     .additionalWorkingDirectories.keys()) {
-    let existing: string
-    try {
-      existing = await realpath(registered)
-    } catch {
-      continue
+    if (launchRootSet.has(registered)) continue
+    let existing = registrationState.registeredCanonicalRoots.get(registered)
+    if (existing === undefined) {
+      try {
+        existing = await realpath(registered)
+      } catch {
+        throw new Error(`Registered repository root cannot be resolved: ${registered}`)
+      }
     }
     if (existing === candidate) {
       throw new Error(`Repository root is already registered: ${candidate}`)
     }
-    if (launchRootSet.has(existing) && isStrictChild(existing, candidate)) continue
     if (isStrictChild(existing, candidate) || isStrictChild(candidate, existing)) {
       throw new Error(`Repository root overlaps an existing registration: ${candidate}`)
     }
   }
 
   options.signal.throwIfAborted()
+  const previousPermissionContext =
+    options.getAppState().toolPermissionContext
+  const previousAdditionalDirectories = getAdditionalDirectoriesForClaudeMd()
   await options.applyDirectories(candidate)
   const additionalDirectories = getAdditionalDirectoriesForClaudeMd()
   if (!additionalDirectories.includes(candidate)) {
     setAdditionalDirectoriesForClaudeMd([...additionalDirectories, candidate])
   }
-  options.refreshSandbox()
+  try {
+    options.refreshSandbox()
+  } catch (error) {
+    options.setAppState(prev => ({
+      ...prev,
+      toolPermissionContext: previousPermissionContext,
+    }))
+    setAdditionalDirectoriesForClaudeMd(previousAdditionalDirectories)
+    try {
+      options.refreshSandbox()
+    } catch (rollbackError) {
+      logForDebugging(
+        `Directory registration sandbox rollback failed: ${String(rollbackError)}`,
+      )
+    }
+    throw error
+  }
+  registrationState.registeredCanonicalRoots.set(candidate, candidate)
 
   // Registration is committed. DirectoryAdded is observational and can neither
   // delay nor roll it back; SDK surfaces receive failures through debug only.
@@ -111,10 +177,24 @@ export async function registerSdkRepoRoot(options: SdkAppStateContext & {
     logForDebugging(`DirectoryAdded hook failed: ${String(error)}`)
   }
 
-  await options.reloadClaudeMd?.()
+  await options.reloadClaudeMd?.(candidate)
   await options.reloadPlugins?.()
   await options.reloadSkills?.()
   return { directory: candidate }
+}
+
+export async function registerSdkRepoRoot(
+  options: RegisterSdkRepoRootOptions,
+): Promise<{ directory: string }> {
+  const { registrationState } = options
+  const result = registrationState.tail.then(() =>
+    registerSdkRepoRootLocked(options),
+  )
+  registrationState.tail = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  return result
 }
 
 export async function getSdkContextUsage(

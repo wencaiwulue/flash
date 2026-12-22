@@ -424,6 +424,7 @@ export interface HookResult {
 
 export type AggregatedHookResult = {
   message?: HookResultMessage
+  outcome?: HookResult['outcome']
   blockingError?: HookBlockingError
   preventContinuation?: boolean
   stopReason?: string
@@ -3107,7 +3108,12 @@ async function* executeHooks({
     }
 
     if (result.message) {
-      yield { message: result.message }
+      yield hookEvent === 'DirectoryAdded'
+        ? { message: result.message, outcome: result.outcome }
+        : { message: result.message }
+    } else if (hookEvent === 'DirectoryAdded' && result.outcome === 'cancelled') {
+      // Callback cancellation has no attachment to carry its outcome.
+      yield { outcome: 'cancelled' }
     }
 
     // Yield system message separately if present

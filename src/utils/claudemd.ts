@@ -55,6 +55,10 @@ import {
   getUserClaudeRulesDir,
 } from './config.js'
 import { logForDebugging } from './debug.js'
+import {
+  getAmbientParentScope,
+  getScopedStore,
+} from './sdkQueryScope.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getErrnoCode } from './errors.js'
@@ -787,6 +791,18 @@ export async function processMdRules({
   }
 }
 
+const explicitlyReloadedMemoryKey = Symbol('explicitly-reloaded-memory')
+const hostExplicitlyReloadedMemory = new Set<string>()
+
+function getExplicitlyReloadedMemoryDirectories(): Set<string> {
+  if (!getAmbientParentScope()) return hostExplicitlyReloadedMemory
+  return getScopedStore(explicitlyReloadedMemoryKey, () => new Set<string>())
+}
+
+export function explicitlyReloadDirectoryClaudeMd(directory: string): void {
+  getExplicitlyReloadedMemoryDirectories().add(directory)
+}
+
 export const getMemoryFiles = memoize(
   async (forceIncludeExternal: boolean = false): Promise<MemoryFileInfo[]> => {
     const startTime = Date.now()
@@ -933,12 +949,18 @@ export const getMemoryFiles = memoize(
       }
     }
 
-    // Process CLAUDE.md from additional directories (--add-dir) if env var is enabled
-    // This is controlled by CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD and defaults to off
+    // The launch-time gate remains opt-in. register_repo_root with an explicit
+    // memory reload opts in only its own directory for this query scope.
     // Note: we don't check isSettingSourceEnabled('projectSettings') here because --add-dir
     // is an explicit user action and the SDK defaults settingSources to [] when not specified
-    if (isEnvTruthy(process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD)) {
-      const additionalDirs = getAdditionalDirectoriesForClaudeMd()
+    {
+      const loadAllAdditional = isEnvTruthy(
+        process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD,
+      )
+      const explicitlyReloaded = getExplicitlyReloadedMemoryDirectories()
+      const additionalDirs = getAdditionalDirectoriesForClaudeMd().filter(
+        dir => loadAllAdditional || explicitlyReloaded.has(dir),
+      )
       for (const dir of additionalDirs) {
         // Try reading CLAUDE.md from the additional directory
         const projectPath = join(dir, 'CLAUDE.md')
