@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { SandboxManager as BaseSandboxManager } from '@anthropic-ai/sandbox-runtime'
 import axios from 'axios'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
-import * as settings from '../src/utils/settings/settings.ts'
+import { createMockAnthropic } from './integration/support/mock-anthropic.ts'
 
 Object.assign(globalThis, {
   MACRO: {
@@ -28,6 +28,15 @@ spies.push(
   spyOn(BaseSandboxManager, 'isSupportedPlatform').mockReturnValue(true),
 )
 
+const coordinatorStub = {
+  isCoordinatorMode: () => false,
+  getCoordinatorUserContext: () => ({}),
+  matchSessionMode: () => undefined,
+}
+mock.module('../src/coordinator/coordinatorMode.ts', () => coordinatorStub)
+mock.module('../src/coordinator/coordinatorMode.js', () => coordinatorStub)
+
+const settings = await import('../src/utils/settings/settings.ts')
 const { createSdkQuery } = await import('../src/utils/sdkQuery.ts')
 const { execHttpHook } = await import('../src/utils/hooks/execHttpHook.ts')
 const { SandboxManager } = await import(
@@ -36,7 +45,7 @@ const { SandboxManager } = await import(
 const { runWithParentSnapshot } = await import('../src/utils/sdkQueryScope.ts')
 const { registerCleanup } = await import('../src/utils/cleanupRegistry.ts')
 
-type Owner = 'a' | 'b'
+type Owner = 'a' | 'b' | 'c'
 type WrapObservation = {
   allowedDomains: string[]
   allowWrite: string[]
@@ -102,6 +111,20 @@ afterEach(async () => {
 
 function settle(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 25))
+}
+
+async function within<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out: ${label}`)), 10_000)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 test('enabled B waits for A cleanup and HTTP hooks and async wraps keep their own runtime config', async () => {
@@ -546,11 +569,12 @@ test.each(['throw', 'abort'] as const)('%s before next releases a control-only q
   }
 })
 
-test('abort cancels a queued acquire without later initializing the cancelled query', async () => {
+test('abort cancels a queued acquire without releasing its successor past the active owner', async () => {
   const initialized: Owner[] = []
   spies.push(
     spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
-      initialized.push(config.network?.allowedDomains?.[0]?.startsWith('b.') ? 'b' : 'a')
+      const domain = config.network?.allowedDomains?.[0]
+      initialized.push(domain?.startsWith('c.') ? 'c' : domain?.startsWith('b.') ? 'b' : 'a')
       BaseSandboxManager.updateConfig(config)
     }),
   )
@@ -568,11 +592,18 @@ test('abort cancels a queued acquire without later initializing the cancelled qu
       abortController,
     },
   })
+  const c = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], sandbox: sandboxSettings('c').sandbox },
+  })
   let bSetup: ReturnType<typeof b.getSettings> | undefined
+  let cSetup: ReturnType<typeof c.getSettings> | undefined
   try {
     await a.getSettings()
     currentSettings = sandboxSettings('b')
     bSetup = b.getSettings()
+    currentSettings = sandboxSettings('c')
+    cSetup = c.getSettings()
     await settle()
     const reason = new Error('cancel queued query')
     abortController.abort(reason)
@@ -581,17 +612,112 @@ test('abort cancels a queued acquire without later initializing the cancelled qu
       settle().then(() => 'pending' as const),
     ])
     expect(outcome).toBe(reason)
-
-    await a.return(undefined)
     await settle()
     expect(initialized).toEqual(['a'])
+
+    await a.return(undefined)
+    await cSetup
+    expect(initialized).toEqual(['a', 'c'])
   } finally {
     abortController.abort('test-cleanup')
     await a.return(undefined).catch(() => {})
     await Promise.allSettled([bSetup ?? Promise.resolve()])
     await b.return(undefined).catch(() => {})
+    await cSetup?.catch(() => {})
+    await c.return(undefined).catch(() => {})
   }
 })
+
+test('external abort retains the lease until an active PreToolUse callback settles', async () => {
+  const initialized: Owner[] = []
+  spies.push(
+    spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+      initialized.push(config.network?.allowedDomains?.[0]?.startsWith('b.') ? 'b' : 'a')
+      BaseSandboxManager.updateConfig(config)
+    }),
+  )
+  const provider = await createMockAnthropic()
+  provider.enqueue(
+    { type: 'tool_use', id: 'active-pre-tool', name: 'Bash', input: {
+      command: 'printf should-not-run', description: 'active abort barrier',
+    } },
+    { type: 'text', text: 'DONE' },
+  )
+  const events: string[] = []
+  let markHookStarted!: () => void
+  const hookStarted = new Promise<void>(resolve => { markHookStarted = resolve })
+  let finishHook!: () => void
+  const hookGate = new Promise<void>(resolve => { finishHook = resolve })
+  const abortController = new AbortController()
+  currentSettings = sandboxSettings('a')
+  const a = createSdkQuery({
+    prompt: 'run the active hook',
+    options: {
+      cwd: root,
+      tools: ['Bash'],
+      allowedTools: ['Bash'],
+      persistSession: false,
+      sandbox: sandboxSettings('a').sandbox,
+      abortController,
+      env: {
+        ANTHROPIC_API_KEY: 'offline-test-placeholder',
+        ANTHROPIC_BASE_URL: provider.url,
+      },
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [async () => {
+        events.push('pre:start')
+        markHookStarted()
+        // A normal SDK callback can ignore or settle later than its abort signal.
+        await hookGate
+        events.push('pre:settled')
+        return {}
+      }] }] },
+    },
+  })
+  const b = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], sandbox: sandboxSettings('b').sandbox },
+  })
+  let bSetup: ReturnType<typeof b.getSettings> | undefined
+  let consumptionError: unknown
+  const consuming = (async () => {
+    for await (const _message of a) {
+      // Drive the real model → tool execution → PreToolUse callback chain.
+    }
+  })().catch(error => { consumptionError = error })
+  try {
+    await within(Promise.race([
+      hookStarted,
+      consuming.then(() => {
+        throw new Error(`Query ended before PreToolUse: ${String(consumptionError)}`)
+      }),
+    ]), 'PreToolUse callback start')
+    currentSettings = sandboxSettings('b')
+    bSetup = b.getSettings()
+    await settle()
+    expect(initialized).toEqual(['a'])
+
+    abortController.abort(new Error('abort active PreToolUse callback'))
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    expect(events).toEqual(['pre:start'])
+    expect(initialized).toEqual(['a'])
+
+    finishHook()
+    await within(consuming, 'aborted query consumption')
+    expect(consumptionError).toBeUndefined()
+    await a.return(undefined)
+    await bSetup
+    expect(initialized).toEqual(['a', 'b'])
+    expect(events).toEqual(['pre:start', 'pre:settled'])
+  } finally {
+    finishHook()
+    abortController.abort('test-cleanup')
+    await consuming
+    await a.return(undefined).catch(() => {})
+    await bSetup?.catch(() => {})
+    await b.return(undefined).catch(() => {})
+    await provider.stop()
+  }
+}, 30_000)
 
 test('sandbox-disabled queries do not serialize initialization', async () => {
   let releaseA!: () => void

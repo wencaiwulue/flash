@@ -27,14 +27,14 @@ export async function acquireSandboxLifecycleLease(
     signal?.addEventListener('abort', onAbort, { once: true })
   })
   try {
-    // Cancelling a predecessor wait also grants this queue entry immediately,
-    // so successors advance without an unowned initialization ever starting.
+    // Cancelling this acquisition must not cancel the predecessor barrier:
+    // successors still wait for the active owner before taking the runtime.
     await (signal ? Promise.race([predecessor, aborted]) : predecessor)
     if (signal?.aborted) {
       throw signal.reason ?? new Error('Sandbox lifecycle lease acquisition aborted')
     }
   } catch (error) {
-    grant()
+    void predecessor.then(grant)
     throw error
   } finally {
     if (onAbort) signal?.removeEventListener('abort', onAbort)

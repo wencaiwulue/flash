@@ -851,6 +851,17 @@ export function createSdkQuery({
   let sandboxLifecycleAcquisition: Promise<void> | undefined
   let runRequested = false
   let generatorRunning = false
+  let activeGeneratorStep: {
+    promise: Promise<void>
+    settle(): void
+    pending: number
+  } | undefined
+  const settleActiveGeneratorStep = () => {
+    const step = activeGeneratorStep
+    if (!step) return
+    activeGeneratorStep = undefined
+    step.settle()
+  }
   let setupAppState: AppState | undefined
   let sdkSessionId: string | undefined
   let activeControls = 0
@@ -1415,6 +1426,10 @@ export function createSdkQuery({
       clearInterval(latePollTimer)
       channel.sealInternal()
       await latePollInFlight
+      // The execution face is settled before cleanup starts. An external abort
+      // waiting on this barrier can therefore never deadlock this generator's
+      // own finally cleanup.
+      settleActiveGeneratorStep()
       let cleanupError: unknown
       try {
         await cleanup()
@@ -1438,6 +1453,7 @@ export function createSdkQuery({
       // The setup rejection also triggers fire-and-forget cleanup. Await the
       // shared attempt so next() cannot reject while owned globals are live.
       // A cleanup failure is retryable and must not replace the setup error.
+      settleActiveGeneratorStep()
       try {
         await cleanup()
       } catch {
@@ -1469,6 +1485,7 @@ export function createSdkQuery({
         owner.running = true
       }
       // markRunning can reject before run() installs its own finally cleanup.
+      settleActiveGeneratorStep()
       if (!runStarted) await cleanup()
       if (finalizeCleanupAfterRun) parentScope?.finalizeCleanup?.()
     }
@@ -1849,9 +1866,30 @@ export function createSdkQuery({
     await replaceMcpClients(setup, configs)
   }
   const cleanupOnExternalAbort = () => {
-    // Control-only and never-iterated queries have no generator finally to run.
-    // External abort is therefore an independent cleanup entry point.
-    void cleanup().catch(error => {
+    // Control-only and never-iterated queries have no active step and clean up
+    // independently. A running step owns the runtime until it actually settles;
+    // abort delivery alone is not that settlement barrier.
+    const activeStep = activeGeneratorStep?.promise
+    void (async () => {
+      if (activeStep) {
+        let timeout: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            activeStep,
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => {
+                reject(new Error(
+                  'Active generator step did not settle after abort; sandbox lease retained',
+                ))
+              }, 1000)
+            }),
+          ])
+        } finally {
+          if (timeout) clearTimeout(timeout)
+        }
+      }
+      await cleanup()
+    })().catch(error => {
       debug(`external-abort-cleanup:${String(error)}`)
     })
   }
@@ -1860,6 +1898,28 @@ export function createSdkQuery({
     abortController.signal.addEventListener('abort', cleanupOnExternalAbort, {
       once: true,
     })
+  }
+
+  const originalNext = query.next.bind(query)
+  query.next = async (value?: unknown) => {
+    let step = activeGeneratorStep
+    if (!step) {
+      let settle!: () => void
+      const promise = new Promise<void>(resolve => { settle = resolve })
+      step = { promise, settle, pending: 0 }
+      activeGeneratorStep = step
+    }
+    step.pending++
+    try {
+      return await originalNext(value)
+    } finally {
+      step.pending--
+      // Multiple callers may queue next() on one generator. Only the last
+      // pending result proves that none of them is still executing.
+      if (step.pending === 0 && activeGeneratorStep === step) {
+        settleActiveGeneratorStep()
+      }
+    }
   }
 
   const originalReturn = query.return.bind(query)
