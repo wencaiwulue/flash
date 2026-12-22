@@ -779,7 +779,10 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     const waitFor = async (predicate: () => boolean) => {
       const deadline = Date.now() + 5000
       while (!predicate()) {
-        if (Date.now() >= deadline) throw new Error('Timed out waiting for in-process runner')
+        if (Date.now() >= deadline) {
+          const outcome = await Promise.race([runner, Bun.sleep(0).then(() => null)])
+          throw new Error(`Timed out waiting for in-process runner: ${JSON.stringify({ requests: requests.length, task: appState.tasks[taskId], outcome })}`)
+        }
         await Bun.sleep(10)
       }
     }
@@ -818,9 +821,6 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
         (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
       expect(storageFlushes).toBe(0)
       expect(transcriptReads).toBe(0)
-      abortController.abort()
-      const result = await runner
-      expect(result.success).toBe(true)
       expect(startCalls).toBe(3)
       const startAttachments = requests.map(messages => messages.filter(message =>
         message.type === 'attachment' &&
@@ -863,6 +863,46 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       )
       const secondPrompt = entries.find(entry => entry.uuid === requests[1]?.at(-1)?.uuid)
       expect(secondPrompt?.parentUuid).toBe(firstResponse?.uuid)
+
+      compactThreshold = Number.POSITIVE_INFINITY
+      const { getSessionId, regenerateSessionId } = await import('../src/bootstrap/state.ts')
+      const { resetSessionFilePointer } = await import('../src/utils/sessionStorage.ts')
+      const previousSessionId = getSessionId()
+      regenerateSessionId({ setCurrentAsParent: true })
+      await resetSessionFilePointer()
+      expect(getSessionId()).not.toBe(previousSessionId)
+      setAppState(previous => {
+        const task = previous.tasks[taskId]
+        if (task?.type !== 'in_process_teammate') return previous
+        return { ...previous, tasks: { ...previous.tasks, [taskId]: {
+          ...task, isIdle: false, pendingUserMessages: ['FOURTH_PROMPT_AFTER_CLEAR'],
+        } } }
+      })
+      await waitFor(() => requests.length === 4 &&
+        (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
+      expect(storageFlushes).toBe(0)
+      expect(transcriptReads).toBe(0)
+      await flushSessionStorage()
+      const postClearPath = getAgentTranscriptPath(identity.agentId as import('../src/types/ids.ts').AgentId)
+      expect(postClearPath).not.toBe(transcriptPath)
+      const postClearEntries = (await readFile(postClearPath, 'utf8')).split('\n').filter(Boolean)
+        .map(line => JSON.parse(line) as { uuid: string; parentUuid?: string | null })
+      const postClearUuids = new Set(postClearEntries.map(entry => entry.uuid))
+      expect(postClearUuids.size).toBe(postClearEntries.length)
+      for (const entry of postClearEntries) {
+        if (entry.parentUuid) expect(postClearUuids.has(entry.parentUuid)).toBe(true)
+      }
+      const postClearResume = await getAgentTranscript(identity.agentId as import('../src/types/ids.ts').AgentId)
+      const postClearJson = JSON.stringify(postClearResume?.messages)
+      for (const expected of [
+        'WP2_COMPACT_SUMMARY', 'THIRD_PROMPT', 'TEAMMATE_RESPONSE_3',
+        'FOURTH_PROMPT_AFTER_CLEAR', 'TEAMMATE_RESPONSE_4',
+      ]) {
+        expect(postClearJson).toContain(expected)
+      }
+      abortController.abort()
+      const result = await runner
+      expect(result.success).toBe(true)
     } finally {
       release()
       abortController.abort()
@@ -953,6 +993,50 @@ describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
         getTaskListId(), String(input?.task_id),
       ))).toBeNull()
     } finally {
+      release()
+      restoreHome()
+    }
+  })
+
+  test('TaskCreate abort rollback preserves a version claimed during the hook', async () => {
+    const restoreHome = await useTemporarySdkHome('wp2-task-created-claim-abort-')
+    const { clearRegisteredHooks, registerHookCallbacks, setIsInteractive } = await import('../src/bootstrap/state.ts')
+    const { runWithTeammateContext } = await import('../src/utils/teammateContext.ts')
+    const { TaskCreateTool } = await import('../src/tools/TaskCreateTool/TaskCreateTool.ts')
+    const { claimTask, getTask, getTaskListId } = await import('../src/utils/tasks.ts')
+    clearRegisteredHooks()
+    setIsInteractive(false)
+    const teammate = await createTeammate()
+    const { context } = await createTaskToolContext(teammate.agentId)
+    const taskListId = await runWithTeammateContext(teammate, () => getTaskListId())
+    const enteredHook = createGate()
+    const finishHook = createGate()
+    let taskId = ''
+    const release = registerHookCallbacks({
+      TaskCreated: [{ hooks: [{ type: 'callback', callback: async input => {
+        taskId = String((input as unknown as Record<string, unknown>).task_id)
+        enteredHook.release()
+        await finishHook.promise
+        return {}
+      } }] }],
+    })
+    try {
+      const creating = runWithTeammateContext(teammate, () => TaskCreateTool.call({
+        subject: 'WP2_CLAIM_ABORT_TASK', description: 'claimed before creator aborts',
+      }, context))
+      await enteredHook.promise
+      expect(await claimTask(taskListId, taskId, 'worker-b')).toMatchObject({
+        success: true,
+        task: { id: taskId, owner: 'worker-b', status: 'pending' },
+      })
+      context.abortController.abort()
+      finishHook.release()
+      await expect(creating).rejects.toThrow('Task creation aborted')
+      expect(await getTask(taskListId, taskId)).toMatchObject({
+        id: taskId, subject: 'WP2_CLAIM_ABORT_TASK', owner: 'worker-b', status: 'pending',
+      })
+    } finally {
+      finishHook.release()
       release()
       restoreHome()
     }

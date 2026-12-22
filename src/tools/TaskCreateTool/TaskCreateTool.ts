@@ -8,7 +8,8 @@ import { lazySchema } from '../../utils/lazySchema.js'
 import { logForDebugging } from '../../utils/debug.js'
 import {
   createTask,
-  deleteTask,
+  deleteTaskIfPendingAndUnowned,
+  getTask,
   getTaskListId,
   isTodoV2Enabled,
 } from '../../utils/tasks.js'
@@ -92,7 +93,9 @@ export const TaskCreateTool = buildTool({
     })
 
     let finalized = false
+    let stagedTask: Awaited<ReturnType<typeof getTask>> = null
     try {
+      stagedTask = await getTask(taskListId, taskId)
       const blockingErrors: string[] = []
       const generator = executeTaskCreatedHooks(
         taskId,
@@ -136,10 +139,12 @@ export const TaskCreateTool = buildTool({
     } finally {
       if (!finalized) {
         try {
-          const deleted = await deleteTask(taskListId, taskId)
+          const deleted = stagedTask
+            ? await deleteTaskIfPendingAndUnowned(taskListId, taskId, stagedTask)
+            : false
           if (!deleted) {
             logForDebugging(
-              `[TaskCreate] Failed to roll back task #${taskId}: deletion returned false`,
+              `[TaskCreate] Task #${taskId} was not rolled back: staging snapshot missing, task changed, or deletion returned false`,
             )
           }
         } catch (cleanupError) {

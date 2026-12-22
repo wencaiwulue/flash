@@ -1,5 +1,4 @@
 import { feature } from 'bun:bundle'
-import type { UUID } from 'crypto'
 import { randomUUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { logForDebugging } from 'src/utils/debug.js'
@@ -64,11 +63,8 @@ import { getAgentModel } from '../../utils/model/agent.js'
 import type { ModelAlias } from '../../utils/model/aliases.js'
 import {
   clearAgentTranscriptSubdir,
-  flushSessionStorage,
-  getAgentTranscript,
-  isChainParticipant,
   recordSidechainTranscript,
-  type SidechainTranscriptState,
+  releaseSidechainTranscript,
   setAgentTranscriptSubdir,
   writeAgentMetadata,
 } from '../../utils/sessionStorage.js'
@@ -293,10 +289,6 @@ export async function* runAgent({
     systemPrompt?: SystemPrompt
     abortController?: AbortController
     agentId?: AgentId
-    /** Whether forkContextMessages were already recorded for this agentId. */
-    resumeTranscript?: boolean
-    /** Incremental writer state retained across turns of a stable agent ID. */
-    transcriptState?: SidechainTranscriptState
   }
   model?: ModelAlias
   maxTurns?: number
@@ -745,36 +737,12 @@ export async function* runAgent({
     })
   }
 
-  // Record initial messages before the query loop starts, plus the agentType
-  // so resume can route correctly when subagent_type is omitted. Metadata is
-  // fire-and-forget; the transcript parent must reflect the persisted chain.
-  // A stable agent ID can carry context already persisted by an earlier turn.
-  // Only append the new messages and chain them to the existing sidechain tail.
-  // A stable in-process teammate retains incremental writer state across turns.
-  // External resume without that state still rebuilds from the persisted chain.
-  const transcriptState = override?.transcriptState
-  if (override?.resumeTranscript && !transcriptState) await flushSessionStorage()
-  const existingTranscript =
-    override?.resumeTranscript && !transcriptState
-      ? await getAgentTranscript(agentId)
-      : null
-  const recordedUuids = new Set(
-    existingTranscript?.messages.map(message => message.uuid),
-  )
-  const initialMessagesToRecord = existingTranscript
-    ? initialMessages.filter(message => !recordedUuids.has(message.uuid))
-    : initialMessages
-  const initialParentUuid =
-    transcriptState?.tailUuid ??
-    (existingTranscript?.messages.findLast(isChainParticipant)?.uuid as
-      | UUID
-      | undefined) ??
-    null
+  // The storage layer owns UUID deduplication and the durable parent tail for
+  // stable agent IDs. Always supply the complete context so REPL cleanup keeps
+  // its old-prefix information; only unknown UUIDs are appended.
   const initialRecordedUuid = recordSidechainTranscript(
-    initialMessagesToRecord,
+    initialMessages,
     agentId,
-    initialParentUuid,
-    transcriptState,
   ).catch(_err => {
     logForDebugging(`Failed to record sidechain transcript: ${_err}`)
     return null
@@ -785,8 +753,7 @@ export async function* runAgent({
     ...(description && { description }),
   }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
 
-  // Track the last actually persisted message UUID for parent chain continuity.
-  let lastRecordedUuid: UUID | null = await initialRecordedUuid
+  await initialRecordedUuid
 
   let releaseSubagentSlot: (() => void) | undefined
   try {
@@ -838,19 +805,9 @@ export async function* runAgent({
       }
 
       if (isRecordableMessage(message)) {
-        // Record only the new message with correct parent (O(1) per message)
-        const recordedUuid = await recordSidechainTranscript(
-          [message],
-          agentId,
-          lastRecordedUuid,
-          transcriptState,
-        ).catch(err => {
+        await recordSidechainTranscript([message], agentId).catch(err => {
           logForDebugging(`Failed to record sidechain transcript: ${err}`)
-          return lastRecordedUuid
         })
-        if (message.type !== 'progress') {
-          lastRecordedUuid = recordedUuid
-        }
         yield message
       }
     }
@@ -882,8 +839,10 @@ export async function* runAgent({
     initialMessages.length = 0
     // Release perfetto agent registry entry
     unregisterPerfettoAgent(agentId)
-    // Release transcript subdir mapping
+    // Release transcript subdir mapping and the durable chain cache. Stable
+    // teammates keep the cache between turns, but not after their lifecycle.
     clearAgentTranscriptSubdir(agentId)
+    releaseSidechainTranscript(agentId)
     // Release this agent's todos entry. Without this, every subagent that
     // called TodoWrite leaves a key in AppState.todos forever (even after all
     // items complete, the value is [] but the key stays). Whale sessions

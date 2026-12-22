@@ -537,6 +537,12 @@ export function setRemoteIngressUrlForTesting(url: string): void {
 
 const REMOTE_FLUSH_INTERVAL_MS = 10
 
+type SidechainDurableState = {
+  path: string
+  knownUuids: Set<UUID>
+  tailUuid: UUID | null
+}
+
 class Project {
   // Minimal cache for current session only (not all sessions)
   currentSessionTag: string | undefined
@@ -568,8 +574,13 @@ class Project {
   // callers of enqueueWrite can optionally await their specific write.
   private writeQueues = new Map<
     string,
-    Array<{ entry: Entry; resolve: () => void }>
+    Array<{ entry: Entry; resolve: () => void; reject: (error: unknown) => void }>
   >()
+  private sidechainStates = new Map<
+    string,
+    { path: string; promise: Promise<SidechainDurableState>; state?: SidechainDurableState }
+  >()
+  private sidechainWriteLocks = new Map<string, Promise<void>>()
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private activeDrain: Promise<void> | null = null
   private FLUSH_INTERVAL_MS = 100
@@ -585,6 +596,8 @@ class Project {
     this.flushTimer = null
     this.activeDrain = null
     this.writeQueues = new Map()
+    this.sidechainStates.clear()
+    this.sidechainWriteLocks.clear()
   }
 
   private incrementPendingWrites(): void {
@@ -612,15 +625,20 @@ class Project {
   }
 
   private enqueueWrite(filePath: string, entry: Entry): Promise<void> {
-    return new Promise<void>(resolve => {
+    const promise = new Promise<void>((resolve, reject) => {
       let queue = this.writeQueues.get(filePath)
       if (!queue) {
         queue = []
         this.writeQueues.set(filePath, queue)
       }
-      queue.push({ entry, resolve })
+      queue.push({ entry, resolve, reject })
       this.scheduleDrain()
     })
+    // Most metadata writes are intentionally fire-and-forget. Keep their
+    // rejections observed while allowing durable sidechain callers to await
+    // the original promise and handle the same failure themselves.
+    void promise.catch(() => {})
+    return promise
   }
 
   private scheduleDrain(): void {
@@ -658,30 +676,39 @@ class Project {
       const batch = queue.splice(0)
 
       let content = ''
-      const resolvers: Array<() => void> = []
+      let completedCount = 0
+      const pending: Array<{
+        resolve: () => void
+        reject: (error: unknown) => void
+      }> = []
 
-      for (const { entry, resolve } of batch) {
-        const line = jsonStringify(entry) + '\n'
+      try {
+        for (const { entry, resolve, reject } of batch) {
+          const line = jsonStringify(entry) + '\n'
 
-        if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
-          // Flush chunk and resolve its entries before starting a new one
-          await this.appendToFile(filePath, content)
-          for (const r of resolvers) {
-            r()
+          if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
+            await this.appendToFile(filePath, content)
+            for (const item of pending) item.resolve()
+            completedCount += pending.length
+            pending.length = 0
+            content = ''
           }
-          resolvers.length = 0
-          content = ''
+
+          content += line
+          pending.push({ resolve, reject })
         }
 
-        content += line
-        resolvers.push(resolve)
-      }
-
-      if (content.length > 0) {
-        await this.appendToFile(filePath, content)
-        for (const r of resolvers) {
-          r()
+        if (content.length > 0) {
+          await this.appendToFile(filePath, content)
+          for (const item of pending) item.resolve()
+          completedCount += pending.length
+          pending.length = 0
         }
+      } catch (error) {
+        // A failed batch was removed from the queue but must not be committed
+        // to the sidechain index. Reject every entry that was not durably
+        // appended so its caller can retry with the last recoverable parent.
+        for (const { reject } of batch.slice(completedCount)) reject(error)
       }
     }
 
@@ -1004,9 +1031,134 @@ class Project {
     agentId?: string,
     startingParentUuid?: UUID | null,
     teamInfo?: { teamName?: string; agentName?: string },
+  ): Promise<UUID | null> {
+    if (isSidechain && agentId) {
+      return this.withSidechainWriteLock(agentId, () =>
+        this.insertMessageChainUnsafe(
+          messages,
+          isSidechain,
+          agentId,
+          startingParentUuid,
+          teamInfo,
+        ),
+      )
+    }
+    return this.insertMessageChainUnsafe(
+      messages,
+      isSidechain,
+      agentId,
+      startingParentUuid,
+      teamInfo,
+    )
+  }
+
+  private async withSidechainWriteLock<T>(
+    agentId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.sidechainWriteLocks.get(agentId) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const current = previous.catch(() => {}).then(() => gate)
+    this.sidechainWriteLocks.set(agentId, current)
+    await previous.catch(() => {})
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.sidechainWriteLocks.get(agentId) === current) {
+        this.sidechainWriteLocks.delete(agentId)
+      }
+    }
+  }
+
+  private async getSidechainState(
+    agentId: string,
+  ): Promise<SidechainDurableState> {
+    const path = getAgentTranscriptPath(asAgentId(agentId))
+    const cached = this.sidechainStates.get(agentId)
+    if (cached?.path === path) return cached.promise
+
+    const entry: {
+      path: string
+      promise: Promise<SidechainDurableState>
+      state?: SidechainDurableState
+    } = { path, promise: this.loadSidechainState(agentId, path) }
+    this.sidechainStates.set(agentId, entry)
+    try {
+      const state = await entry.promise
+      entry.state = state
+      return state
+    } catch (error) {
+      if (this.sidechainStates.get(agentId) === entry) {
+        this.sidechainStates.delete(agentId)
+      }
+      throw error
+    }
+  }
+
+  private async loadSidechainState(
+    agentId: string,
+    path: string,
+  ): Promise<SidechainDurableState> {
+    const empty = (): SidechainDurableState => ({
+      path,
+      knownUuids: new Set(),
+      tailUuid: null,
+    })
+    try {
+      const { messages } = await loadTranscriptFile(path)
+      const agentMessages = Array.from(messages.values()).filter(
+        message => message.agentId === agentId && message.isSidechain,
+      )
+      if (agentMessages.length === 0) return empty()
+      const parentUuids = new Set(agentMessages.map(message => message.parentUuid))
+      const leaf = findLatestMessage(
+        agentMessages,
+        message => !parentUuids.has(message.uuid),
+      )
+      if (!leaf) return empty()
+      const chain = buildConversationChain(messages, leaf).filter(
+        message => message.agentId === agentId,
+      )
+      return {
+        path,
+        // Only the recoverable post-compact chain stays in memory. Raw
+        // pre-compact entries remain on disk but are not live resume input.
+        knownUuids: new Set(chain.map(message => message.uuid)),
+        tailUuid: chain.at(-1)?.uuid ?? null,
+      }
+    } catch (error) {
+      if (isFsInaccessible(error)) return empty()
+      throw error
+    }
+  }
+
+  releaseSidechainState(agentId: string): void {
+    this.sidechainStates.delete(agentId)
+  }
+
+  getSidechainStateSizeForTesting(agentId: string): number | undefined {
+    return this.sidechainStates.get(agentId)?.state?.knownUuids.size
+  }
+
+  private async insertMessageChainUnsafe(
+    messages: Transcript,
+    isSidechain: boolean = false,
+    agentId?: string,
+    startingParentUuid?: UUID | null,
+    teamInfo?: { teamName?: string; agentName?: string },
   ) {
     return this.trackWrite(async () => {
-      let parentUuid: UUID | null = startingParentUuid ?? null
+      const sidechainState =
+        isSidechain && agentId ? await this.getSidechainState(agentId) : null
+      let parentUuid: UUID | null = sidechainState
+        ? startingParentUuid && sidechainState.knownUuids.has(startingParentUuid)
+          ? startingParentUuid
+          : sidechainState.tailUuid
+        : startingParentUuid ?? null
+      let seenNewMessage = false
+      let postCompactUuids: Set<UUID> | null = null
 
       // First user/assistant message materializes the session file.
       // Hook progress/attachment messages alone stay buffered.
@@ -1032,6 +1184,21 @@ class Project {
 
       for (const message of messages) {
         const isCompactBoundary = isCompactBoundaryMessage(message)
+        const messageUuid = message.uuid as UUID
+
+        if (sidechainState?.knownUuids.has(messageUuid)) {
+          // Match recordTranscript's arbitrary known/new interleaving: only a
+          // known prefix advances the candidate parent. Retained messages that
+          // follow a new compact boundary must not resurrect the old tail.
+          if (isCompactBoundary) {
+            parentUuid = messageUuid
+            postCompactUuids = new Set()
+          } else if (!seenNewMessage && isChainParticipant(message)) {
+            parentUuid = messageUuid
+          }
+          postCompactUuids?.add(messageUuid)
+          continue
+        }
 
         // For tool_result messages, use the assistant message UUID from the message
         // if available (set at creation time), otherwise fall back to sequential parent
@@ -1039,9 +1206,18 @@ class Project {
         if (
           message.type === 'user' &&
           'sourceToolAssistantUUID' in message &&
-          message.sourceToolAssistantUUID
+          message.sourceToolAssistantUUID &&
+          (!sidechainState ||
+            sidechainState.knownUuids.has(message.sourceToolAssistantUUID as UUID))
         ) {
           effectiveParentUuid = message.sourceToolAssistantUUID
+        }
+        if (
+          sidechainState &&
+          effectiveParentUuid &&
+          !sidechainState.knownUuids.has(effectiveParentUuid)
+        ) {
+          effectiveParentUuid = sidechainState.tailUuid
         }
 
         const transcriptMessage: TranscriptMessage = {
@@ -1071,8 +1247,17 @@ class Project {
           slug,
         }
         await this.appendEntry(transcriptMessage)
+        if (sidechainState) {
+          // appendEntry resolves sidechain writes only after fsAppendFile.
+          // Commit UUID/tail state strictly after that durable point.
+          sidechainState.knownUuids.add(messageUuid)
+          seenNewMessage = true
+          if (isCompactBoundary) postCompactUuids = new Set()
+          postCompactUuids?.add(messageUuid)
+          if (isChainParticipant(message)) sidechainState.tailUuid = messageUuid
+        }
         if (isChainParticipant(message)) {
-          parentUuid = message.uuid
+          parentUuid = messageUuid
         }
       }
 
@@ -1087,6 +1272,10 @@ class Project {
             flat.length > 200 ? flat.slice(0, 200).trim() + '…' : flat
         }
       }
+      if (sidechainState && postCompactUuids) {
+        sidechainState.knownUuids = postCompactUuids
+      }
+      return sidechainState?.tailUuid ?? parentUuid
     })
   }
 
@@ -1249,8 +1438,11 @@ class Project {
         // exhausts retries → gracefulShutdownSync(1). See inc-4718.
         const isNewUuid = !messageSet.has(entry.uuid)
         if (isAgentSidechain || isNewUuid) {
-          // Enqueue write — appendToFile handles ENOENT by creating directories
-          void this.enqueueWrite(targetFile, entry)
+          // Sidechain callers await the real append so their durable UUID/tail
+          // index cannot run ahead of the JSONL. Main-session batching remains
+          // unchanged. appendToFile handles ENOENT by creating directories.
+          if (isAgentSidechain) await this.enqueueWrite(targetFile, entry)
+          else void this.enqueueWrite(targetFile, entry)
 
           if (!isAgentSidechain) {
             // messageSet is main-file-authoritative. Sidechain entries go to a
@@ -1456,70 +1648,40 @@ export async function recordTranscript(
   return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
 }
 
-export type SidechainTranscriptState = {
-  knownUuids: Set<UUID>
-  tailUuid: UUID | null
-}
-
-export function createSidechainTranscriptState(
-  messages: readonly Message[] = [],
-): SidechainTranscriptState {
-  return {
-    knownUuids: new Set(messages.map(message => message.uuid as UUID)),
-    tailUuid:
-      (messages.findLast(isChainParticipant)?.uuid as UUID | undefined) ?? null,
-  }
-}
-
 export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
-  state?: SidechainTranscriptState,
 ): Promise<UUID | null> {
-  let messagesToRecord = messages
-  if (state) {
-    const firstMessage = messages[0]
-    const startsCompactedChain =
-      firstMessage !== undefined &&
-      isCompactBoundaryMessage(firstMessage) &&
-      !state.knownUuids.has(firstMessage.uuid as UUID)
-    if (startsCompactedChain) {
-      // Compaction can place retained, already-recorded messages after a new
-      // boundary. Only this rebuild path scans the full post-compact context.
-      messagesToRecord = messages.filter(
-        message => !state.knownUuids.has(message.uuid as UUID),
-      )
-    } else {
-      // Ordinary turns append new prompts, attachments, and query messages.
-      // Find that new suffix without rebuilding a Set from the full context.
-      let firstNewIndex = messages.length
-      while (
-        firstNewIndex > 0 &&
-        !state.knownUuids.has(messages[firstNewIndex - 1]!.uuid as UUID)
-      ) {
-        firstNewIndex--
-      }
-      messagesToRecord = messages.slice(firstNewIndex)
-    }
+  // Keep the full context as the second argument: cleaning an external-resume
+  // suffix still needs old REPL tool_use/tool_result pairs for correct output.
+  const cleanedMessages = cleanMessagesForLogging(messages, messages)
+  if (!agentId) {
+    await getProject().insertMessageChain(
+      cleanedMessages,
+      true,
+      undefined,
+      startingParentUuid,
+    )
+    return cleanedMessages.findLast(isChainParticipant)?.uuid as UUID ?? null
   }
-  const cleanedMessages = cleanMessagesForLogging(messagesToRecord, messages)
-  await getProject().insertMessageChain(
+  return getProject().insertMessageChain(
     cleanedMessages,
     true,
     agentId,
     startingParentUuid,
   )
-  const lastRecorded = cleanedMessages.findLast(isChainParticipant)
-  const tailUuid =
-    (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
-  if (state) {
-    for (const message of cleanedMessages) {
-      state.knownUuids.add(message.uuid as UUID)
-    }
-    state.tailUuid = tailUuid
-  }
-  return tailUuid
+}
+
+export function releaseSidechainTranscript(agentId: AgentId): void {
+  getProject().releaseSidechainState(agentId)
+}
+
+/** @internal Verifies compaction bounds the durable UUID index in tests. */
+export function getSidechainTranscriptCacheSizeForTesting(
+  agentId: string,
+): number | undefined {
+  return getProject().getSidechainStateSizeForTesting(agentId)
 }
 
 export async function recordQueueOperation(queueOp: QueueOperationMessage) {

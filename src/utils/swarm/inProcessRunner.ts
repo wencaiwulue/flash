@@ -81,7 +81,6 @@ import {
 import type { PermissionUpdate } from '../permissions/PermissionUpdateSchema.js'
 import { hasPermissionsToUseTool } from '../permissions/permissions.js'
 import { emitTaskTerminatedSdk } from '../sdkEventQueue.js'
-import { createSidechainTranscriptState } from '../sessionStorage.js'
 import { sleep } from '../sleep.js'
 import { jsonStringify } from '../slowOperations.js'
 import { asSystemPrompt } from '../systemPromptType.js'
@@ -1003,7 +1002,6 @@ export async function runInProcessTeammate(
 
   // All messages across all prompts
   const allMessages: Message[] = []
-  const transcriptState = createSidechainTranscriptState()
   // Wrap initial prompt with XML for proper styling in transcript view
   const wrappedInitialPrompt = formatAsTeammateMessage(
     'team-lead',
@@ -1199,8 +1197,6 @@ export async function runInProcessTeammate(
             override: {
               abortController: currentWorkAbortController,
               agentId: identity.agentId as ToolUseContext['agentId'],
-              resumeTranscript: forkContextMessages !== undefined,
-              transcriptState,
             },
             model: model as ModelAlias | undefined,
             preserveToolUseResults: true,

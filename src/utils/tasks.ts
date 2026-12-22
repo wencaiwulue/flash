@@ -390,7 +390,7 @@ export async function updateTask(
   }
 }
 
-export async function deleteTask(
+async function deleteTaskUnsafe(
   taskListId: string,
   taskId: string,
 ): Promise<boolean> {
@@ -437,6 +437,45 @@ export async function deleteTask(
     return true
   } catch {
     return false
+  }
+}
+
+export async function deleteTask(
+  taskListId: string,
+  taskId: string,
+): Promise<boolean> {
+  return deleteTaskUnsafe(taskListId, taskId)
+}
+
+/**
+ * Compare-and-delete for TaskCreated rollback. The task-file lock serializes
+ * with claimTask; an exact snapshot check also protects a task that was
+ * claimed and subsequently edited or released while the hook was running.
+ */
+export async function deleteTaskIfPendingAndUnowned(
+  taskListId: string,
+  taskId: string,
+  expected: Task,
+): Promise<boolean> {
+  if (expected.status !== 'pending' || expected.owner) return false
+  const path = getTaskPath(taskListId, taskId)
+  let release: (() => Promise<void>) | undefined
+  try {
+    release = await lockfile.lock(path, LOCK_OPTIONS)
+    const current = await getTask(taskListId, taskId)
+    if (
+      !current ||
+      current.status !== 'pending' ||
+      current.owner ||
+      jsonStringify(current) !== jsonStringify(expected)
+    ) {
+      return false
+    }
+    return await deleteTaskUnsafe(taskListId, taskId)
+  } catch {
+    return false
+  } finally {
+    await release?.()
   }
 }
 
