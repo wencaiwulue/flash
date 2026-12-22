@@ -171,6 +171,89 @@ function gatedCommand(dir: string): string {
 fi`
 }
 
+async function checkPluginRefreshDuringCwd(
+  refresh: 'full-load' | 'prune',
+  phase: 'clear-env' | 'hook',
+): Promise<void> {
+  const a = join(root, `${refresh}-${phase}-a`)
+  const b = join(root, `${refresh}-${phase}-b`)
+  const initialPath = join(root, `${refresh}-${phase}-initial.env`)
+  const committedPath = join(root, `${refresh}-${phase}-committed.env`)
+  await mkdir(a, { recursive: true })
+  await writeFile(initialPath, 'initial')
+  await writeFile(committedPath, 'committed')
+  const pluginLoader = await import('../src/utils/plugins/pluginLoader.ts')
+  const pluginHooks = await import('../src/utils/plugins/loadPluginHooks.ts')
+  const { clearAllCaches } = await import('../src/utils/plugins/cacheUtils.ts')
+  const loader = spyOn(pluginLoader, 'loadAllPluginsCacheOnly').mockImplementation((async () => ({
+    enabled: [], disabled: [], errors: [],
+  })) as typeof pluginLoader.loadAllPluginsCacheOnly)
+  pluginHooks.clearPluginHookCache()
+
+  let signalHookStarted!: () => void
+  let releaseHook!: () => void
+  const hookStarted = new Promise<void>(resolve => { signalHookStarted = resolve })
+  const hookRelease = new Promise<void>(resolve => { releaseHook = resolve })
+  const systemMessage = `${refresh}-${phase}-committed`
+  let calls = 0
+  registerHookCallbacks({ CwdChanged: [{ hooks: [async () => {
+    calls++
+    if (phase === 'hook') {
+      signalHookStarted()
+      await hookRelease
+    }
+    return {
+      systemMessage,
+      hookSpecificOutput: { hookEventName: 'CwdChanged', watchPaths: [committedPath] },
+    }
+  }] }] })
+  const notifications: string[] = []
+  initializeFileChangedWatcher(a)
+  setEnvHookNotifier(text => notifications.push(text))
+  const { watcher: staleWatcher } = await withRealWatcher(() => updateWatchPaths([initialPath]))
+
+  let signalClearStarted!: () => void
+  let releaseClear!: () => void
+  const clearStarted = new Promise<void>(resolve => { signalClearStarted = resolve })
+  const clearRelease = new Promise<void>(resolve => { releaseClear = resolve })
+  const envDir = await getSessionEnvDirPath()
+  const fsPromises = await import('node:fs/promises')
+  const originalReaddir = fsPromises.readdir
+  let clearIntercepted = false
+  const readdir = spyOn(fsPromises, 'readdir').mockImplementation((async (
+    target: string,
+    options?: { encoding?: BufferEncoding | null; withFileTypes?: false; recursive?: boolean },
+  ) => {
+    if (phase === 'clear-env' && target === envDir && !clearIntercepted) {
+      clearIntercepted = true
+      signalClearStarted()
+      await clearRelease
+    }
+    return originalReaddir(target, options)
+  }) as typeof fsPromises.readdir)
+
+  const pending = onCwdChangedForHooks(a, b)
+  try {
+    await (phase === 'clear-env' ? clearStarted : hookStarted)
+    if (refresh === 'full-load') await pluginHooks.loadPluginHooks()
+    else clearAllCaches()
+    expect(await eventually(() => staleWatcher.closed)).toBe(true)
+    if (phase === 'clear-env') releaseClear()
+    else releaseHook()
+    await pending
+    expect(calls).toBe(1)
+    expect(getWatchedPathsForTesting()).toEqual([committedPath])
+    expect(notifications).toEqual([systemMessage])
+  } finally {
+    releaseClear()
+    releaseHook()
+    await pending
+    readdir.mockRestore()
+    loader.mockRestore()
+    pluginHooks.clearPluginHookCache()
+  }
+}
+
 describe('WP2-D upstream workspace lifecycle', () => {
   test('distinguishes missing watchPaths from an explicit empty replacement', () => {
     expect(reduceWatchPaths([result(), result(undefined)])).toEqual({ kind: 'unchanged' })
@@ -958,6 +1041,15 @@ printf 'export WP2_OWNER_FILE=${label}\n' > "$CLAUDE_ENV_FILE"` }] }],
       switchSession(originalSessionId)
     }
   }, 25_000)
+
+  test.each([
+    { refresh: 'full-load', phase: 'clear-env' },
+    { refresh: 'full-load', phase: 'hook' },
+    { refresh: 'prune', phase: 'clear-env' },
+    { refresh: 'prune', phase: 'hook' },
+  ] as const)('$refresh refresh during Cwd $phase wait still commits exactly once', async scenario => {
+    await checkPluginRefreshDuringCwd(scenario.refresh, scenario.phase)
+  }, 15_000)
 
   test('reverse Cwd completion cannot commit stale paths or notifications', async () => {
     const a = join(root, 'a')

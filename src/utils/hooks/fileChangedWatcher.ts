@@ -22,7 +22,8 @@ type WatchState = {
   cwd: string
   dynamicPaths: string[]
   initialized: boolean
-  generation: number
+  watcherGeneration: number
+  cwdGeneration: number
   watchPathsVersion: number
   notifier: ((text: string, isError: boolean) => void) | null
 }
@@ -35,7 +36,8 @@ function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
   if (!value) {
     value = {
       watcher: null, cwd, dynamicPaths: [], initialized: false,
-      generation: 0, watchPathsVersion: nextWatchPathsVersion++, notifier: null,
+      watcherGeneration: 0, cwdGeneration: 0,
+      watchPathsVersion: nextWatchPathsVersion++, notifier: null,
     }
     states.set(scope, value)
   }
@@ -57,7 +59,7 @@ function resolvePaths(scope: SdkQueryScope): string[] {
 }
 
 function closeWatcher(current: WatchState): void {
-  current.generation++
+  current.watcherGeneration++
   if (current.watcher) void current.watcher.close()
   current.watcher = null
 }
@@ -67,17 +69,17 @@ function startWatching(scope: SdkQueryScope): void {
   closeWatcher(current)
   const paths = resolvePaths(scope)
   if (!current.initialized || paths.length === 0) return
-  const generation = current.generation
+  const generation = current.watcherGeneration
   current.watcher = chokidar.watch(paths, {
     persistent: true, ignoreInitial: true,
     awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 },
     ignorePermissionErrors: true,
   })
   const onEvent = (path: string, event: 'change' | 'add' | 'unlink') => {
-    if (states.get(scope) !== current || current.generation !== generation) return
+    if (states.get(scope) !== current || current.watcherGeneration !== generation) return
     void runWithQueryScope(scope, () => executeFileChangedHooks(path, event))
       .then(({ results, watchPathsUpdate, systemMessages }) => {
-        if (states.get(scope) !== current || current.generation !== generation) return
+        if (states.get(scope) !== current || current.watcherGeneration !== generation) return
         if (watchPathsUpdate.kind === 'replace') {
           updateWatchPaths(watchPathsUpdate.paths, scope)
         }
@@ -87,7 +89,7 @@ function startWatching(scope: SdkQueryScope): void {
         }
       })
       .catch(error => {
-        if (states.get(scope) !== current || current.generation !== generation) return
+        if (states.get(scope) !== current || current.watcherGeneration !== generation) return
         const text = errorMessage(error)
         logForDebugging(`FileChanged hook failed: ${text}`, { level: 'error' })
         current.notifier?.(text, true)
@@ -95,7 +97,7 @@ function startWatching(scope: SdkQueryScope): void {
   }
   let errorReported = false
   current.watcher.on('error', error => {
-    if (states.get(scope) !== current || current.generation !== generation) return
+    if (states.get(scope) !== current || current.watcherGeneration !== generation) return
     if (errorReported) return
     errorReported = true
     const text = errorMessage(error)
@@ -155,9 +157,9 @@ export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Prom
   const scope = getQueryScope()
   const current = state(scope)
   current.cwd = newCwd
-  const generation = ++current.generation
+  const generation = ++current.cwdGeneration
   await clearCwdEnvFiles()
-  if (states.get(scope) !== current || current.generation !== generation) return
+  if (states.get(scope) !== current || current.cwdGeneration !== generation) return
   const fallback = {
     results: [] as HookOutsideReplResult[],
     watchPathsUpdate: { kind: 'unchanged' } as const,
@@ -167,12 +169,12 @@ export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Prom
     scope,
     () => executeCwdChangedHooks(oldCwd, newCwd),
   ).catch(error => {
-    if (states.get(scope) === current && current.generation === generation) {
+    if (states.get(scope) === current && current.cwdGeneration === generation) {
       current.notifier?.(errorMessage(error), true)
     }
     return fallback
   })
-  if (states.get(scope) !== current || current.generation !== generation) return
+  if (states.get(scope) !== current || current.cwdGeneration !== generation) return
   if (result.watchPathsUpdate.kind === 'replace') {
     replaceDynamicPaths(current, result.watchPathsUpdate.paths)
   }
@@ -187,7 +189,8 @@ export async function disposeFileChangedWatcher(scope = getQueryScope()): Promis
   const current = states.get(scope)
   if (!current) return
   const watcher = current.watcher
-  current.generation++
+  current.watcherGeneration++
+  current.cwdGeneration++
   current.watcher = null
   states.delete(scope)
   await watcher?.close()
