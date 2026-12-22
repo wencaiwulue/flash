@@ -1,6 +1,5 @@
 import chokidar, { type FSWatcher } from 'chokidar'
-import { statSync, type Stats } from 'node:fs'
-import { isAbsolute, join, parse, relative, sep } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
 import { errorMessage } from '../errors.js'
@@ -27,31 +26,88 @@ type PendingFileEvent = {
   event: 'change' | 'add' | 'unlink'
 }
 
+type PendingEventQueue = {
+  events: PendingFileEvent[]
+  keys: Set<string>
+}
+
+type WatchTransition = {
+  generation: number
+  previous: FSWatcher[]
+  queue: PendingEventQueue
+  timers: Set<ReturnType<typeof setTimeout>>
+}
+
 type WatchState = {
   watcher: FSWatcher | null
+  watchers: Set<FSWatcher>
+  transition: WatchTransition | null
   cwd: string
   dynamicPaths: string[]
   initialized: boolean
   generation: number
   cwdPending: boolean
-  pendingEvents: PendingFileEvent[]
+  pendingEvents: PendingEventQueue
   notifier: ((text: string, isError: boolean) => void) | null
   readiness: Promise<void>
   resolveReady: () => void
 }
+
+const MAX_PENDING_EVENTS = 1024
+// Keep the old watcher alive through chokidar's complete awaitWriteFinish
+// window. Its late events and the replacement's events share one dedup queue.
+const OLD_WATCHER_DRAIN_MS = 800
 const states = new Map<SdkQueryScope, WatchState>()
+
+function emptyQueue(): PendingEventQueue {
+  return { events: [], keys: new Set() }
+}
+
+function clearQueue(queue: PendingEventQueue): void {
+  queue.events = []
+  queue.keys.clear()
+}
+
+function enqueue(
+  queue: PendingEventQueue,
+  path: string,
+  event: PendingFileEvent['event'],
+): void {
+  const key = `${path}\0${event}`
+  if (queue.keys.has(key)) return
+  if (queue.events.length === MAX_PENDING_EVENTS) {
+    const dropped = queue.events.shift()!
+    queue.keys.delete(`${dropped.path}\0${dropped.event}`)
+  }
+  queue.keys.add(key)
+  queue.events.push({ path, event })
+}
+
+function mergeQueue(target: PendingEventQueue, source: PendingEventQueue): void {
+  for (const event of source.events) enqueue(target, event.path, event.event)
+  clearQueue(source)
+}
+
+function cancelTransitionTimers(transition: WatchTransition | null): void {
+  if (!transition) return
+  for (const timer of transition.timers) clearTimeout(timer)
+  transition.timers.clear()
+}
+
 function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
   let value = states.get(scope)
   if (!value) {
     value = {
-      watcher: null, cwd, dynamicPaths: [], initialized: false,
-      generation: 0, cwdPending: false, pendingEvents: [], notifier: null,
+      watcher: null, watchers: new Set(), transition: null,
+      cwd, dynamicPaths: [], initialized: false,
+      generation: 0, cwdPending: false, pendingEvents: emptyQueue(), notifier: null,
       readiness: Promise.resolve(), resolveReady: () => {},
     }
     states.set(scope, value)
   }
   return value
 }
+
 function resolvePaths(scope: SdkQueryScope): string[] {
   const current = state(scope)
   const config = getHooksConfigFromSnapshot()
@@ -61,46 +117,13 @@ function resolvePaths(scope: SdkQueryScope): string[] {
   )
   return [...new Set([...staticPaths, ...current.dynamicPaths])].sort()
 }
-function closeWatcher(current: WatchState): void {
-  current.generation++
-  current.resolveReady()
-  current.readiness = Promise.resolve()
-  current.resolveReady = () => {}
-  if (current.watcher) void current.watcher.close()
-  current.watcher = null
+
+function closeWatchers(watchers: Iterable<FSWatcher>): Promise<void> {
+  return Promise.all([...watchers].map(watcher => watcher.close().catch(error => {
+    logForDebugging(`Failed to close FileChanged watcher: ${errorMessage(error)}`, { level: 'error' })
+  }))).then(() => undefined)
 }
-function fileSignature(stats: Stats): string {
-  return `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}`
-}
-function pathSignature(path: string): string | undefined {
-  try {
-    return fileSignature(statSync(path))
-  } catch {
-    return undefined
-  }
-}
-function expandInitialFiles(path: string): string[] {
-  try {
-    if (statSync(path).isDirectory()) {
-      return [...new Bun.Glob('**/*').scanSync({
-        cwd: path, absolute: true, dot: true,
-      })]
-    }
-    return [path]
-  } catch {
-    try {
-      const root = parse(path).root
-      const pattern = sep === '/'
-        ? path
-        : relative(root, path).split(sep).join('/')
-      return [...new Bun.Glob(pattern).scanSync({
-        cwd: root, absolute: true, dot: true,
-      })]
-    } catch {
-      return []
-    }
-  }
-}
+
 function dispatchFileEvent(
   scope: SdkQueryScope,
   current: WatchState,
@@ -149,68 +172,119 @@ function dispatchFileEvent(
     logForDebugging(`FileChanged operation cleanup failed: ${errorMessage(error)}`, { level: 'error' })
   })
 }
-function startWatching(scope: SdkQueryScope): void {
-  const current = state(scope)
-  closeWatcher(current)
-  const paths = resolvePaths(scope)
-  if (!current.initialized) return
-  const generation = current.generation
-  const initialStats = new Map<string, string>()
-  for (const path of paths.flatMap(expandInitialFiles)) {
-    const signature = pathSignature(path)
-    if (signature !== undefined) initialStats.set(path, signature)
+
+function finishTransition(
+  scope: SdkQueryScope,
+  current: WatchState,
+  transition: WatchTransition,
+): void {
+  if (current.transition !== transition) return
+  current.transition = null
+  cancelTransitionTimers(transition)
+  const currentGeneration = current.generation === transition.generation && !current.cwdPending
+  if (!currentGeneration) mergeQueue(current.pendingEvents, transition.queue)
+  const pending = transition.queue.events.splice(0)
+  transition.queue.keys.clear()
+  current.resolveReady()
+  current.resolveReady = () => {}
+  if (!currentGeneration) return
+  for (const { path, event } of pending) {
+    if (states.get(scope) !== current || current.generation !== transition.generation) return
+    dispatchFileEvent(scope, current, transition.generation, path, event)
   }
-  const replayPending = () => {
-    const pending = current.pendingEvents.splice(0)
-    for (const { path, event } of pending) {
-      if (states.get(scope) !== current || current.generation !== generation) return
-      dispatchFileEvent(scope, current, generation, path, event)
-    }
-  }
-  if (paths.length === 0) {
-    replayPending()
+}
+
+async function retireAndReplay(
+  scope: SdkQueryScope,
+  current: WatchState,
+  transition: WatchTransition,
+): Promise<void> {
+  await closeWatchers(transition.previous)
+  for (const watcher of transition.previous) current.watchers.delete(watcher)
+  finishTransition(scope, current, transition)
+}
+
+function onReplacementReady(
+  scope: SdkQueryScope,
+  current: WatchState,
+  transition: WatchTransition,
+): void {
+  if (current.transition !== transition) return
+  if (transition.previous.length === 0) {
+    finishTransition(scope, current, transition)
     return
   }
-  const initialAdds = new Set<string>()
+  const timer = setTimeout(() => {
+    transition.timers.delete(timer)
+    void retireAndReplay(scope, current, transition)
+  }, OLD_WATCHER_DRAIN_MS)
+  timer.unref()
+  transition.timers.add(timer)
+}
+
+function startWatching(scope: SdkQueryScope): void {
+  const current = state(scope)
+  current.generation++
+  const generation = current.generation
+  current.resolveReady()
+  current.cwdPending = false
+  cancelTransitionTimers(current.transition)
+
+  const queue = emptyQueue()
+  mergeQueue(queue, current.pendingEvents)
+  if (current.transition) mergeQueue(queue, current.transition.queue)
+  const previous = [...current.watchers]
+  const paths = resolvePaths(scope)
   let resolveReady!: () => void
   current.readiness = new Promise<void>(resolve => { resolveReady = resolve })
   current.resolveReady = resolveReady
-  const watcher = chokidar.watch(paths, {
-    persistent: true, ignoreInitial: false,
+  const transition: WatchTransition = {
+    generation, previous, queue, timers: new Set(),
+  }
+  current.transition = transition
+
+  if (!current.initialized) {
+    finishTransition(scope, current, transition)
+    return
+  }
+
+  const watcher = paths.length === 0 ? null : chokidar.watch(paths, {
+    persistent: true, ignoreInitial: true, useFsEvents: false,
     awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 },
     ignorePermissionErrors: true,
   })
   current.watcher = watcher
+  if (!watcher) {
+    queueMicrotask(() => onReplacementReady(scope, current, transition))
+    return
+  }
+  current.watchers.add(watcher)
   const onEvent = (path: string, event: PendingFileEvent['event']) => {
     if (states.get(scope) !== current) return
-    if (current.cwdPending && current.watcher === watcher) {
-      current.pendingEvents.push({ path, event })
+    if (current.cwdPending) {
+      enqueue(current.pendingEvents, path, event)
+      return
+    }
+    if (current.transition) {
+      enqueue(current.transition.queue, path, event)
       return
     }
     if (current.watcher !== watcher || current.generation !== generation) return
     dispatchFileEvent(scope, current, generation, path, event)
   }
-  const onAdd = (path: string, stats?: Stats) => {
-    const initial = initialStats.get(path)
-    if (initial !== undefined && !initialAdds.has(path)) {
-      initialAdds.add(path)
-      const currentSignature = stats ? fileSignature(stats) : pathSignature(path)
-      if (currentSignature === undefined || currentSignature === initial) return
-      onEvent(path, 'change')
-      return
-    }
-    onEvent(path, 'add')
-  }
   watcher.on('change', path => onEvent(path, 'change'))
-  watcher.on('add', onAdd)
+  watcher.on('add', path => onEvent(path, 'add'))
   watcher.on('unlink', path => onEvent(path, 'unlink'))
-  watcher.once('ready', resolveReady)
-  watcher.once('close', resolveReady)
-  replayPending()
+  watcher.once('ready', () => onReplacementReady(scope, current, transition))
+  watcher.once('close', () => {
+    if (current.transition === transition) finishTransition(scope, current, transition)
+  })
 }
+
 export function setEnvHookNotifier(cb: ((text: string, isError: boolean) => void) | null): void {
   state(getQueryScope()).notifier = cb
 }
+
 export function initializeFileChangedWatcher(cwd: string): void {
   const scope = getQueryScope()
   const current = state(scope, cwd)
@@ -220,6 +294,7 @@ export function initializeFileChangedWatcher(cwd: string): void {
   registerCleanup(async () => disposeFileChangedWatcher(scope))
   startWatching(scope)
 }
+
 export function updateWatchPaths(paths: string[], scope = getQueryScope()): boolean {
   const current = state(scope)
   if (!current.initialized) return false
@@ -229,6 +304,7 @@ export function updateWatchPaths(paths: string[], scope = getQueryScope()): bool
   startWatching(scope)
   return true
 }
+
 export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Promise<void> {
   if (oldCwd === newCwd) return
   const scope = getQueryScope()
@@ -282,30 +358,49 @@ export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Prom
     await discardHookEnvOperation(operation)
   }
 }
+
 export async function disposeFileChangedWatcher(scope = getQueryScope()): Promise<void> {
   const current = states.get(scope)
   if (!current) return
-  const watcher = current.watcher
-  closeWatcher(current)
+  current.generation++
+  current.resolveReady()
+  cancelTransitionTimers(current.transition)
+  clearQueue(current.pendingEvents)
+  if (current.transition) clearQueue(current.transition.queue)
+  const watchers = [...current.watchers]
+  current.watchers.clear()
+  current.watcher = null
+  current.transition = null
   states.delete(scope)
   const envDisposed = disposeHookEnvOperations(scope)
-  await watcher?.close()
+  await closeWatchers(watchers)
   await envDisposed
 }
+
 export function resetFileChangedWatcherForTesting(): void {
   const current = state(getQueryScope())
-  closeWatcher(current)
+  current.generation++
+  current.resolveReady()
+  cancelTransitionTimers(current.transition)
+  clearQueue(current.pendingEvents)
+  if (current.transition) clearQueue(current.transition.queue)
+  const watchers = [...current.watchers]
+  current.watchers.clear()
+  current.watcher = null
+  current.transition = null
+  void closeWatchers(watchers)
   current.dynamicPaths = []
   current.initialized = false
   current.cwdPending = false
-  current.pendingEvents = []
   current.notifier = null
 }
+
 export async function waitForFileChangedWatcherReadyForTesting(
   scope = getQueryScope(),
 ): Promise<void> {
   await states.get(scope)?.readiness
 }
+
 export function getWatchedPathsForTesting(scope = getQueryScope()): string[] {
   return resolvePaths(scope)
 }

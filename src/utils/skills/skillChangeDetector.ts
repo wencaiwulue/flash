@@ -147,6 +147,10 @@ export async function initialize(): Promise<void> {
   })
 
   const currentWatcher = watcher
+  // Graceful shutdown can start while the initial scan is still pending.
+  unregisterCleanup = registerCleanup(async () => {
+    await dispose()
+  })
   currentWatcher.on('add', handleChange)
   currentWatcher.on('change', handleChange)
   currentWatcher.on('unlink', handleChange)
@@ -166,11 +170,6 @@ export async function initialize(): Promise<void> {
     currentWatcher.once('close', onClose)
   })
   if (watcher !== currentWatcher) return
-
-  // Register cleanup to properly dispose of the file watcher during graceful shutdown
-  unregisterCleanup = registerCleanup(async () => {
-    await dispose()
-  })
 }
 
 /**
@@ -363,6 +362,10 @@ export async function resetForTesting(overrides?: {
   if (skillsLease) configChangeGate.dispose(skillsLease)
   skillsLease = undefined
   watcherScope = undefined
+  if (unregisterCleanup) {
+    unregisterCleanup()
+    unregisterCleanup = null
+  }
   // Clean up existing watcher if present to avoid resource leaks
   if (watcher) {
     await watcher.close()

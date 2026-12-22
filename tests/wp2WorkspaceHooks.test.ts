@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import chokidar from 'chokidar'
-import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import fs, { readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { HookOutsideReplResult } from '../src/utils/hooks.ts'
@@ -34,6 +34,7 @@ let discardHookEnvOperation: typeof import('../src/utils/sessionEnvironment.ts')
 let publishHookEnvOperation: typeof import('../src/utils/sessionEnvironment.ts').publishHookEnvOperation
 let disposeHookEnvOperations: typeof import('../src/utils/sessionEnvironment.ts').disposeHookEnvOperations
 let getSessionEnvDirPath: typeof import('../src/utils/sessionEnvironment.ts').getSessionEnvDirPath
+let runCleanupFunctions: typeof import('../src/utils/cleanupRegistry.ts').runCleanupFunctions
 
 const originalConfig = process.env.CLAUDE_CONFIG_DIR
 const originalEnvFile = process.env.CLAUDE_ENV_FILE
@@ -73,6 +74,7 @@ beforeAll(async () => {
     disposeHookEnvOperations,
     getSessionEnvDirPath,
   } = await import('../src/utils/sessionEnvironment.ts'))
+  ;({ runCleanupFunctions } = await import('../src/utils/cleanupRegistry.ts'))
   setIsInteractive(false)
 })
 
@@ -191,7 +193,19 @@ describe('WP2-D workspace state', () => {
         pluginRoot: dir, pluginName: 'wp2-watch', pluginId: 'wp2-watch@local',
       }] })
       initializeFileChangedWatcher(dir)
-      updateWatchPaths([target], scope)
+      const originalWatch = chokidar.watch
+      let watcher: ReturnType<typeof chokidar.watch> | undefined
+      chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+        watcher = originalWatch(...args)
+        return watcher
+      }) as typeof chokidar.watch
+      try {
+        updateWatchPaths([target], scope)
+      } finally {
+        chokidar.watch = originalWatch
+      }
+      // Wait for the real watcher to attach, not for its initial scan to ready.
+      expect(await eventually(() => Object.keys(watcher!.getWatched()).length > 0)).toBe(true)
       await writeFile(target, 'A=2')
       const deadline = Date.now() + 10_000
       while (events.length === 0 && Date.now() < deadline) await Bun.sleep(20)
@@ -511,7 +525,7 @@ printf '%s\n' '{"systemMessage":"FILE","hookSpecificOutput":{"hookEventName":"Fi
     expect(await getSessionEnvironmentVariables()).toEqual({ WP2_ENV: 'C' })
   })
 
-  test('a real File change during a slow Cwd hook is delivered exactly once', async () => {
+  test('a real File change awaiting write stabilization during a slow Cwd hook is delivered exactly once', async () => {
     const a = join(root, 'slow-a')
     const b = join(root, 'slow-b')
     const target = join(root, 'slow.env')
@@ -531,15 +545,30 @@ printf '%s\n' '{"systemMessage":"FILE","hookSpecificOutput":{"hookEventName":"Fi
         return { systemMessage: 'file-delivered' }
       }] }],
     })
-    initializeFileChangedWatcher(a)
-    updateWatchPaths([target])
+    const originalWatch = chokidar.watch
+    let oldWatcher: ReturnType<typeof chokidar.watch> | undefined
+    chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+      oldWatcher = originalWatch(...args)
+      return oldWatcher
+    }) as typeof chokidar.watch
+    try {
+      initializeFileChangedWatcher(a)
+      updateWatchPaths([target])
+    } finally {
+      chokidar.watch = originalWatch
+    }
     await waitForFileChangedWatcherReadyForTesting()
+    expect(events).toEqual([])
+    const rawObserved = new Promise<void>(resolve => {
+      oldWatcher!.once('raw', () => resolve())
+    })
     const pending = onCwdChangedForHooks(a, b)
     try {
       expect(await eventually(() => cwdStarted)).toBe(true)
       await writeFile(target, 'B')
-      // Keep the Cwd operation open through chokidar's real awaitWriteFinish window.
-      await Bun.sleep(800)
+      await rawObserved
+      // Release before awaitWriteFinish has emitted the old watcher's change.
+      expect(events).toEqual([])
       releaseCwd = true
       await pending
       expect(await eventually(() => events.length > 0)).toBe(true)
@@ -549,6 +578,48 @@ printf '%s\n' '{"systemMessage":"FILE","hookSpecificOutput":{"hookEventName":"Fi
     } finally {
       releaseCwd = true
       await pending
+    }
+  }, 15_000)
+
+  test('an unlink in the old watcher close gap is delivered exactly once', async () => {
+    const a = join(root, 'close-a')
+    const b = join(root, 'close-b')
+    const target = join(root, 'close.env')
+    await mkdir(a, { recursive: true })
+    await writeFile(target, 'A')
+    const events: FileChangedHookInput[] = []
+    registerHookCallbacks({ FileChanged: [{ hooks: [async input => {
+      events.push(input as FileChangedHookInput)
+      return {}
+    }] }] })
+    const originalWatch = chokidar.watch
+    let unlinked = false
+    chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+      const watcher = originalWatch(...args)
+      const close = watcher.close.bind(watcher)
+      watcher.close = () => {
+        const closing = close()
+        // Deterministically delete after the old close and before the old
+        // implementation can take its replacement baseline.
+        if (!unlinked) {
+          unlinked = true
+          unlinkSync(target)
+        }
+        return closing
+      }
+      return watcher
+    }) as typeof chokidar.watch
+    try {
+      initializeFileChangedWatcher(a)
+      updateWatchPaths([target])
+      await waitForFileChangedWatcherReadyForTesting()
+      await onCwdChangedForHooks(a, b)
+      await waitForFileChangedWatcherReadyForTesting()
+      expect(await eventually(() => events.length > 0)).toBe(true)
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({ file_path: target, event: 'unlink' })
+    } finally {
+      chokidar.watch = originalWatch
     }
   }, 15_000)
 
@@ -576,6 +647,111 @@ printf '%s\n' '{"systemMessage":"FILE","hookSpecificOutput":{"hookEventName":"Fi
       expect(events).toEqual([])
     }, 15_000)
   }
+
+  test('symlinked directory watchPaths do not replay unchanged files and still deliver changes', async () => {
+    const a = join(root, 'symlink-a')
+    const b = join(root, 'symlink-b')
+    const watched = join(root, 'symlink-watched')
+    const actual = join(root, 'symlink-actual')
+    const linked = join(watched, 'config')
+    const target = join(linked, '.envrc')
+    await mkdir(a, { recursive: true })
+    await mkdir(watched, { recursive: true })
+    await mkdir(actual, { recursive: true })
+    await writeFile(join(actual, '.envrc'), 'unchanged')
+    await symlink(actual, linked, 'dir')
+    const events: FileChangedHookInput[] = []
+    registerHookCallbacks({ FileChanged: [{ hooks: [async input => {
+      events.push(input as FileChangedHookInput)
+      return {}
+    }] }] })
+    initializeFileChangedWatcher(a)
+    updateWatchPaths([watched])
+    await waitForFileChangedWatcherReadyForTesting()
+    events.length = 0
+    await onCwdChangedForHooks(a, b)
+    await waitForFileChangedWatcherReadyForTesting()
+    await Bun.sleep(100)
+    expect(events).toEqual([])
+    await writeFile(target, 'changed')
+    expect(await eventually(() => events.length > 0)).toBe(true)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ file_path: target, event: 'change' })
+  }, 15_000)
+
+  test('Cwd restart performs no synchronous glob scan or per-file stat', async () => {
+    const a = join(root, 'scan-a')
+    const b = join(root, 'scan-b')
+    const watched = join(root, 'scan-watched')
+    await mkdir(a, { recursive: true })
+    await mkdir(watched, { recursive: true })
+    await writeFile(join(watched, '.envrc'), 'unchanged')
+    initializeFileChangedWatcher(a)
+    updateWatchPaths([join(watched, '**/*')])
+    await waitForFileChangedWatcherReadyForTesting()
+    const originalScanSync = Bun.Glob.prototype.scanSync
+    const originalStatSync = fs.statSync
+    let scanCalls = 0
+    let statCalls = 0
+    Object.defineProperty(Bun.Glob.prototype, 'scanSync', {
+      configurable: true,
+      writable: true,
+      value: function (this: Bun.Glob, ...args: unknown[]) {
+        scanCalls++
+        return Reflect.apply(originalScanSync, this, args)
+      },
+    })
+    fs.statSync = ((path: fs.PathLike, options?: fs.StatSyncOptions) => {
+      statCalls++
+      return originalStatSync(path, options)
+    }) as typeof fs.statSync
+    try {
+      await onCwdChangedForHooks(a, b)
+      await waitForFileChangedWatcherReadyForTesting()
+    } finally {
+      Object.defineProperty(Bun.Glob.prototype, 'scanSync', {
+        configurable: true, writable: true, value: originalScanSync,
+      })
+      fs.statSync = originalStatSync
+    }
+    expect(scanCalls).toBe(0)
+    expect(statCalls).toBe(0)
+  }, 15_000)
+
+  test('initial watcher delivers real add and change while its initial scan is pending', async () => {
+    const cwd = join(root, 'initial-cwd')
+    const watched = join(root, 'initial-watched')
+    const changed = join(watched, 'changed.env')
+    const added = join(watched, 'added.env')
+    await mkdir(cwd, { recursive: true })
+    await mkdir(watched, { recursive: true })
+    await writeFile(changed, 'before')
+    const events: FileChangedHookInput[] = []
+    registerHookCallbacks({ FileChanged: [{ hooks: [async input => {
+      events.push(input as FileChangedHookInput)
+      return {}
+    }] }] })
+    initializeFileChangedWatcher(cwd)
+    const originalWatch = chokidar.watch
+    let watcher: ReturnType<typeof chokidar.watch> | undefined
+    chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+      watcher = originalWatch(...args)
+      return watcher
+    }) as typeof chokidar.watch
+    try {
+      updateWatchPaths([watched])
+    } finally {
+      chokidar.watch = originalWatch
+    }
+    expect(await eventually(() => Object.keys(watcher!.getWatched()).length > 0)).toBe(true)
+    await Promise.all([writeFile(changed, 'after'), writeFile(added, 'new')])
+    await waitForFileChangedWatcherReadyForTesting()
+    expect(await eventually(() => events.length === 2)).toBe(true)
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ file_path: changed, event: 'change' }),
+      expect.objectContaining({ file_path: added, event: 'add' }),
+    ]))
+  }, 15_000)
 
   test('async Cwd command waits for final completion before publishing its env', async () => {
     const a = join(root, 'async-a')
@@ -610,6 +786,72 @@ printf '%s\n' '{"systemMessage":"async-done","hookSpecificOutput":{"hookEventNam
     }
   }, 15_000)
 
+  test('first-line async protocol publishes its structured final Cwd result after late descriptor writes', async () => {
+    const a = join(root, 'protocol-a')
+    const b = join(root, 'protocol-b')
+    const target = join(root, 'protocol.env')
+    await mkdir(a, { recursive: true })
+    await writeFile(target, 'initial')
+    registerHookCallbacks({ CwdChanged: [{ hooks: [{
+      type: 'command',
+      command: `printf '%s\n' '{"async":true,"asyncTimeout":10000}'
+exec 3>"$CLAUDE_ENV_FILE"
+printf 'export WP2_ENV=A\n' >&3
+: > '${root}/protocol-started'
+while [ ! -f '${root}/release-protocol' ]; do sleep 0.02; done
+printf 'export WP2_ENV=LATE\n' >&3
+exec 3>&-
+printf '%s\n' '{"systemMessage":"protocol-done","hookSpecificOutput":{"hookEventName":"CwdChanged","watchPaths":[]}}'`,
+    }] }] })
+    const notifications: string[] = []
+    initializeFileChangedWatcher(a)
+    setEnvHookNotifier(text => notifications.push(text))
+    updateWatchPaths([target])
+    let settled = false
+    const pending = onCwdChangedForHooks(a, b).then(() => { settled = true })
+    try {
+      expect(await eventually(() => access(join(root, 'protocol-started')).then(() => true, () => false))).toBe(true)
+      await Bun.sleep(100)
+      expect(settled).toBe(false)
+      expect(notifications).toEqual([])
+      expect(await getSessionEnvironmentVariables()).toEqual({})
+      await writeFile(join(root, 'release-protocol'), '')
+      await pending
+      expect(notifications).toEqual(['protocol-done'])
+      expect(getWatchedPathsForTesting()).toEqual([])
+      expect(await getSessionEnvironmentVariables()).toEqual({ WP2_ENV: 'LATE' })
+    } finally {
+      await writeFile(join(root, 'release-protocol'), '')
+      await pending
+    }
+  }, 15_000)
+
+  test('first-line async protocol preserves a plain text final Cwd result', async () => {
+    registerHookCallbacks({ CwdChanged: [{ hooks: [{
+      type: 'command',
+      command: `printf '%s\n' '{"async":true}'
+printf 'plain-final\n'`,
+    }] }] })
+    const output = await executeCwdChangedHooks(root, join(root, 'next'))
+    expect(output.results).toHaveLength(1)
+    expect(output.results[0]).toMatchObject({ succeeded: true, output: 'plain-final\n' })
+  })
+
+  test('multiple final JSON values remain invalid with and without an async protocol line', async () => {
+    for (const firstLine of ['', `printf '%s\n' '{"async":true}'\n`]) {
+      clearRegisteredHooks()
+      registerHookCallbacks({ CwdChanged: [{ hooks: [{
+        type: 'command',
+        command: `${firstLine}printf '%s\n' '{"systemMessage":"one"}' '{"systemMessage":"two"}'`,
+      }] }] })
+      const output = await executeCwdChangedHooks(root, join(root, 'next'))
+      expect(output.results[0]).toMatchObject({
+        succeeded: false,
+        output: 'Invalid hook output: expected JSON matching the hook output schema',
+      })
+    }
+  })
+
   test('async File command cannot write through a descriptor after publication', async () => {
     const cwd = join(root, 'async-file-cwd')
     const target = join(root, 'async-file.env')
@@ -635,6 +877,8 @@ printf '%s\n' '{"systemMessage":"async-file-done","hookSpecificOutput":{"hookEve
       await writeFile(target, 'changed')
       expect(await eventually(() => access(join(root, 'async-file-started')).then(() => true, () => false))).toBe(true)
       await Bun.sleep(100)
+      expect(notifications).not.toContain('async-file-done')
+      expect(await getSessionEnvironmentVariables()).toEqual({})
       await writeFile(join(root, 'release-async-file'), '')
       expect(await eventually(() => access(join(root, 'async-file-finished')).then(() => true, () => false))).toBe(true)
       expect(await eventually(() => notifications.includes('async-file-done'))).toBe(true)
@@ -728,6 +972,36 @@ printf '%s\n' '{"systemMessage":"PUBLISH_FILE","hookSpecificOutput":{"hookEventN
     }
   }
 
+  test('skills graceful cleanup closes a real watcher and settles initialize before ready', async () => {
+    const config = join(root, 'config')
+    const skillDir = join(config, 'skills', 'example')
+    await mkdir(skillDir, { recursive: true })
+    await writeFile(join(skillDir, 'SKILL.md'), 'skill')
+    const originalWatch = chokidar.watch
+    let realWatcher: ReturnType<typeof chokidar.watch> | undefined
+    let signalCreated!: () => void
+    const created = new Promise<void>(resolve => { signalCreated = resolve })
+    chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+      realWatcher = originalWatch(...args)
+      signalCreated()
+      return realWatcher
+    }) as typeof chokidar.watch
+    try {
+      const initializing = skillChangeDetector.initialize()
+      await created
+      await runCleanupFunctions()
+      const outcome = await Promise.race([
+        initializing.then(() => 'settled'),
+        Bun.sleep(250).then(() => 'pending'),
+      ])
+      expect(outcome).toBe('settled')
+      expect(realWatcher!.closed).toBe(true)
+    } finally {
+      chokidar.watch = originalWatch
+      await skillChangeDetector.resetForTesting()
+    }
+  })
+
   test('HTTP Cwd and File hooks preserve watchPaths and systemMessage', async () => {
     for (const event of ['CwdChanged', 'FileChanged'] as const) {
       clearRegisteredHooks()
@@ -787,6 +1061,50 @@ printf '%s\n' '{"systemMessage":"PUBLISH_FILE","hookSpecificOutput":{"hookEventN
     } finally {
       await chmod(locked, 0o755).catch(() => {})
       await discardHookEnvOperation(operation)
+    }
+  })
+
+  test('lifecycle dispose retries staging after the three timer retries are exhausted', async () => {
+    const scope = getQueryScope()
+    const operation = beginHookEnvOperation(scope, { replaceAll: true })
+    const locked = join(operation.directory, 'locked')
+    await mkdir(locked, { recursive: true })
+    await writeFile(join(locked, 'env.sh'), 'export WP2_ENV=A\n')
+    await chmod(locked, 0o555)
+    try {
+      await discardHookEnvOperation(operation)
+      // The three unref'd retries fire at 25/50/75ms. Keep the real
+      // permission failure in place beyond all of them before recovering.
+      await Bun.sleep(250)
+      expect(await access(operation.directory).then(() => true, () => false)).toBe(true)
+      await chmod(locked, 0o755)
+      await disposeHookEnvOperations(scope)
+      await expect(access(operation.directory)).rejects.toThrow()
+    } finally {
+      await chmod(locked, 0o755).catch(() => {})
+      await disposeHookEnvOperations(scope)
+    }
+  })
+
+  test('a new operation sweeps staging whose timer retries were exhausted', async () => {
+    const scope = getQueryScope()
+    const operation = beginHookEnvOperation(scope, { replaceAll: true })
+    const locked = join(operation.directory, 'locked')
+    await mkdir(locked, { recursive: true })
+    await writeFile(join(locked, 'env.sh'), 'export WP2_ENV=A\n')
+    await chmod(locked, 0o555)
+    let next: ReturnType<typeof beginHookEnvOperation> | undefined
+    try {
+      await discardHookEnvOperation(operation)
+      await Bun.sleep(250)
+      expect(await access(operation.directory).then(() => true, () => false)).toBe(true)
+      await chmod(locked, 0o755)
+      next = beginHookEnvOperation(scope, { replaceAll: false })
+      expect(await eventually(() => access(operation.directory).then(() => false, () => true))).toBe(true)
+    } finally {
+      await chmod(locked, 0o755).catch(() => {})
+      if (next) await discardHookEnvOperation(next)
+      await disposeHookEnvOperations(scope)
     }
   })
 

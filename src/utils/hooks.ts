@@ -1222,6 +1222,7 @@ async function execCommandHook(
   child.stderr.setEncoding('utf8')
 
   let initialResponseChecked = false
+  let forceSyncAsyncPrefix = ''
 
   let asyncResolve:
     | ((result: {
@@ -1301,7 +1302,7 @@ async function execCommandHook(
     // before this 'data' event fires, parsing the full accumulated stdout fails
     // and an async hook blocks for its full duration instead of backgrounding.
     if (!initialResponseChecked) {
-      const firstLine = firstLineOf(stdout).trim()
+      const firstLine = firstLineOf(stdout)
       if (!firstLine.includes('}')) return
       initialResponseChecked = true
       logForDebugging(`Hooks: Checking first line for async: ${redactTerminalSequenceTextForDiagnostics(firstLine)}`)
@@ -1337,6 +1338,10 @@ async function execCommandHook(
             })
           }
         } else if (isAsyncHookJSONOutput(parsed) && forceSyncExecution) {
+          forceSyncAsyncPrefix = stdout.slice(
+            0,
+            firstLine.length + (stdout[firstLine.length] === '\n' ? 1 : 0),
+          )
           logForDebugging(
             `Hooks: Detected async hook but forceSyncExecution is true, waiting for completion`,
           )
@@ -1427,13 +1432,17 @@ async function execCommandHook(
         // only sees the final hook result. Content-matching against the set
         // of actually-processed lines means prompt JSON can never leak
         // through (fail-closed), regardless of line positioning.
-        const finalStdout =
+        const promptStrippedStdout =
           processedPromptLines.size === 0
             ? stdout
             : stdout
                 .split('\n')
                 .filter(line => !processedPromptLines.has(line.trim()))
                 .join('\n')
+        const finalStdout = forceSyncAsyncPrefix &&
+          promptStrippedStdout.startsWith(forceSyncAsyncPrefix)
+          ? promptStrippedStdout.slice(forceSyncAsyncPrefix.length)
+          : promptStrippedStdout
 
         resolve({
           stdout: finalStdout,
