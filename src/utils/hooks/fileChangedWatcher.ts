@@ -23,17 +23,19 @@ type WatchState = {
   dynamicPaths: string[]
   initialized: boolean
   generation: number
+  watchPathsVersion: number
   notifier: ((text: string, isError: boolean) => void) | null
 }
 
 const states = new Map<SdkQueryScope, WatchState>()
+let nextWatchPathsVersion = 1
 
 function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
   let value = states.get(scope)
   if (!value) {
     value = {
       watcher: null, cwd, dynamicPaths: [], initialized: false,
-      generation: 0, notifier: null,
+      generation: 0, watchPathsVersion: nextWatchPathsVersion++, notifier: null,
     }
     states.set(scope, value)
   }
@@ -119,12 +121,27 @@ export function initializeFileChangedWatcher(cwd: string): void {
   startWatching(scope)
 }
 
+export function getWatchPathsVersion(scope = getQueryScope()): number {
+  return state(scope).watchPathsVersion
+}
+
+function replaceDynamicPaths(current: WatchState, paths: string[]): boolean {
+  const next = [...new Set(paths.filter(isAbsolute))].sort()
+  if (JSON.stringify(next) === JSON.stringify(current.dynamicPaths)) return false
+  current.dynamicPaths = next
+  current.watchPathsVersion = nextWatchPathsVersion++
+  return true
+}
+
+export function refreshFileChangedWatcher(scope = getQueryScope()): void {
+  if (!state(scope).initialized) return
+  startWatching(scope)
+}
+
 export function updateWatchPaths(paths: string[], scope = getQueryScope()): void {
   const current = state(scope)
   if (!current.initialized) return
-  const next = [...new Set(paths.filter(isAbsolute))].sort()
-  if (JSON.stringify(next) === JSON.stringify(current.dynamicPaths)) return
-  current.dynamicPaths = next
+  if (!replaceDynamicPaths(current, paths)) return
   startWatching(scope)
 }
 
@@ -157,7 +174,7 @@ export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Prom
   })
   if (states.get(scope) !== current || current.generation !== generation) return
   if (result.watchPathsUpdate.kind === 'replace') {
-    current.dynamicPaths = [...new Set(result.watchPathsUpdate.paths.filter(isAbsolute))].sort()
+    replaceDynamicPaths(current, result.watchPathsUpdate.paths)
   }
   for (const text of result.systemMessages) current.notifier?.(text, false)
   for (const item of result.results) {
@@ -179,7 +196,7 @@ export async function disposeFileChangedWatcher(scope = getQueryScope()): Promis
 export function resetFileChangedWatcherForTesting(): void {
   const current = state(getQueryScope())
   closeWatcher(current)
-  current.dynamicPaths = []
+  replaceDynamicPaths(current, [])
   current.initialized = false
   current.notifier = null
 }

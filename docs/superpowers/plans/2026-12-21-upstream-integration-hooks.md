@@ -217,11 +217,11 @@ export function reduceWatchPaths(
 }
 ```
 
-实现 `configChangeGate.ts`，使用 `createHash('sha256')` 和 `readFile`；ENOENT 记为 missing，其他 I/O 错误抛出。ticket 不含文件正文：
+实现 `configChangeGate.ts`，使用 `createHash('sha256')` 和 `createReadStream()` 分块计算摘要；ENOENT 记为 missing，其他 I/O 错误抛出。ticket 不含文件正文，四个 worker 有界处理 paths；首错后停止继续调度，`allSettled` 收尾已启动 worker 后再抛出：
 
 ```ts
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
 import type { SdkQueryScope } from '../sdkQueryScope.js'
 
 type FileState = { kind: 'missing' } | { kind: 'file'; digest: string }
@@ -233,19 +233,55 @@ export type ConfigChangeTicket = {
 }
 
 async function capture(path: string): Promise<FileState> {
-  try {
-    const content = await readFile(path)
-    return { kind: 'file', digest: createHash('sha256').update(content).digest('hex') }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
-    throw error
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const input = createReadStream(path)
+    input.on('data', chunk => hash.update(chunk))
+    input.on('error', error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        resolve({ kind: 'missing' })
+        return
+      }
+      reject(error)
+    })
+    input.on('end', () => resolve({ kind: 'file', digest: hash.digest('hex') }))
+  })
+}
+
+const DIGEST_CONCURRENCY = 4
+
+async function captureAll(paths: readonly string[]): Promise<FileState[]> {
+  const states = new Array<FileState>(paths.length)
+  let next = 0
+  let failed = false
+  let firstError: unknown
+  async function worker(): Promise<void> {
+    while (!failed && next < paths.length) {
+      const index = next++
+      try {
+        states[index] = await capture(paths[index]!)
+      } catch (error) {
+        if (!failed) {
+          failed = true
+          firstError = error
+        }
+        return
+      }
+    }
   }
+  await Promise.allSettled(Array.from(
+    { length: Math.min(DIGEST_CONCURRENCY, paths.length) },
+    () => worker(),
+  ))
+  if (failed) throw firstError
+  return states
 }
 
 export type ConfigChangeLease = object
 
 export class ConfigChangeGate {
   private generations = new WeakMap<ConfigChangeLease, Map<string, number>>()
+  private counters = new WeakMap<ConfigChangeLease, number>()
   private leases = new WeakMap<SdkQueryScope, Map<string, Set<ConfigChangeLease>>>()
   private owners = new WeakMap<ConfigChangeLease, { scope: SdkQueryScope; consumer: string }>()
 
@@ -269,24 +305,57 @@ export class ConfigChangeGate {
   async begin(lease: ConfigChangeLease, paths: readonly string[]): Promise<ConfigChangeTicket> {
     const sorted = [...new Set(paths)].sort()
     const key = sorted.join('\0')
-    let values = this.generations.get(lease)
-    if (!values) {
-      values = new Map()
-      this.generations.set(lease, values)
+    const generation = (this.counters.get(lease) ?? 0) + 1
+    this.counters.set(lease, generation)
+    let generations = this.generations.get(lease)
+    if (!generations) {
+      generations = new Map()
+      this.generations.set(lease, generations)
     }
-    const generation = (values.get(key) ?? 0) + 1
-    values.set(key, generation)
-    return { key, generation, paths: sorted, states: await Promise.all(sorted.map(capture)) }
+    for (const path of sorted) generations.set(path, generation)
+    const ticket = { key, generation, paths: sorted, states: [] as FileState[] }
+    try {
+      ticket.states = await captureAll(sorted)
+      return ticket
+    } catch (error) {
+      this.finish(lease, ticket)
+      throw error
+    }
+  }
+
+  private matches(lease: ConfigChangeLease, ticket: ConfigChangeTicket): boolean {
+    const generations = this.generations.get(lease)
+    return generations !== undefined && ticket.paths.every(
+      path => generations.get(path) === ticket.generation,
+    )
+  }
+
+  private finish(lease: ConfigChangeLease, ticket: ConfigChangeTicket): void {
+    const generations = this.generations.get(lease)
+    if (!generations) return
+    for (const path of ticket.paths) {
+      if (generations.get(path) === ticket.generation) generations.delete(path)
+    }
   }
 
   async isCurrent(lease: ConfigChangeLease, ticket: ConfigChangeTicket): Promise<boolean> {
-    if (this.generations.get(lease)?.get(ticket.key) !== ticket.generation) return false
-    const states = await Promise.all(ticket.paths.map(capture))
-    return states.every((state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]))
+    if (!this.matches(lease, ticket)) {
+      this.finish(lease, ticket)
+      return false
+    }
+    try {
+      const states = await captureAll(ticket.paths)
+      return this.matches(lease, ticket) && states.every(
+        (state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]),
+      )
+    } finally {
+      this.finish(lease, ticket)
+    }
   }
 
   dispose(lease: ConfigChangeLease): void {
     this.generations.delete(lease)
+    this.counters.delete(lease)
     const owner = this.owners.get(lease)
     if (!owner) return
     this.leases.get(owner.scope)?.get(owner.consumer)?.delete(lease)
@@ -297,6 +366,7 @@ export class ConfigChangeGate {
     for (const values of this.leases.get(scope)?.values() ?? []) {
       for (const lease of values) {
         this.generations.delete(lease)
+        this.counters.delete(lease)
         this.owners.delete(lease)
       }
     }
@@ -313,13 +383,15 @@ export const configChangeGate = new ConfigChangeGate()
 
 把 `executeEnvHooks()` 的返回字段从 `watchPaths: string[]` 改为 `watchPathsUpdate: WatchPathsUpdate`，返回 `reduceWatchPaths(results)`。`onEvent` 与 `onCwdChangedForHooks()` 仅在 `kind==='replace'` 时调用 `updateWatchPaths()`，使显式空数组生效、未返回保持不变。watcher 回调继续在通知和更新前检查 scope+generation；command/callback/HTTP 在接受 watchPaths/systemMessage 前必须核对 Cwd/File 的 `hookSpecificOutput.hookEventName`，错误事件不得清空 watcher 或通知。late/overtaken SessionStart 通过 `addWatchPaths()` 与既有 Cwd/File 路径做增量归并，普通同步完成仍整体 replace。
 
+CLI setup 与 sdkQuery 可以先初始化 watcher、再异步加载插件；`loadPluginHooks()` 完成 clear/register 后必须调用 `refreshFileChangedWatcher(scope)`，让已初始化 owner 重新归并 settings 与 registered matcher，热重载也只重建当前 owner，不能依赖 `initializeFileChangedWatcher()` 的早退。SessionStart 开始时捕获单调 `watchPathsVersion`；Cwd/File/SessionStart 实际提交动态路径时递增版本，完成时版本已变化则 additive，未变化才 replace。回归使用真实延迟插件加载、Cwd 与两个 SessionStart 交错，不在 initialize 前手工注册，也不手传 overtaken flag。
+
 每次 `onCwdChangedForHooks()` 开始必须递增并捕获操作 generation，在 hook await 后、watchPaths/通知/startWatching 提交前验证 `states.get(scope)===current && current.generation===operation`。hook 异常 fallback 固定为 `watchPathsUpdate:{kind:'unchanged'}`。新增慢 A→B 与较快 B→C 交错测试，最终 cwd/watchPaths/systemMessage 只能属于 C；补显式 `[]`、字段缺省、A/B scope 与 dispose 后迟到结果负例。
 
 `sessionEnvironment.ts` 保持上游 canonical 写入与清理；canonical session-env 按当前 `HookOwnerContext.sessionId` 路由，无 owner 时才 fallback 全局 session，A/B 当前 hook 的路径、清理和加载不得串 owner。watcher 按上游 close 旧实例并以新路径重建，不实现 lossless 队列、staging、复制发布或后代 fd 不可变快照。静态 FileChanged watch list 归并 settings 与 registered/plugin matcher，并保持 managed-only 过滤；每个 watcher 消费 `error` 且每代只报告一次。
 
-`changeDetector.ts` 在 `initialize()` 捕获 `watcherScope=getQueryScope()` 并创建 `settingsLease=configChangeGate.acquire(watcherScope,'settings')`，每个 change/delete 先 `configChangeGate.begin(settingsLease,[path])`，再在 `runWithQueryScope(watcherScope, () => executeConfigChangeHooks(source,path))` 后调用 `isCurrent(settingsLease,ticket)`；仅当前 ticket 且无 blocking result 才 `fanOut()`。所有异步分支用 `try/catch/finally` 收尾，普通执行异常按非阻断失败处理，摘要读取异常只写固定路径诊断。`dispose()`、`resetForTesting()` 只调用 `configChangeGate.dispose(settingsLease)`，不能清理 skills lease。
+`changeDetector.ts` 在 `initialize()` 捕获 `watcherScope=getQueryScope()`、递增并保存 `initializationGeneration` token，再创建 `settingsLease=configChangeGate.acquire(watcherScope,'settings')`；扫描 await 后只有 token 仍当前且未 disposed 才能创建 watcher。每个 change/delete 先 `configChangeGate.begin(settingsLease,[path])`，首次摘要 await 后、hook 启动前重查 `disposed`、相同 lease 与相同 watcher scope，再在 `runWithQueryScope(watcherScope, () => executeConfigChangeHooks(source,path))` 后调用 `isCurrent(settingsLease,ticket)`；仅当前 ticket 且无 blocking result 才 `fanOut()`。所有异步分支用 `try/catch/finally` 收尾，普通执行异常按非阻断失败处理，摘要读取异常只写固定路径诊断；begin/isCurrent 异常也执行条件 `finish()`，不遗留 path entry。`dispose()`、`resetForTesting()` 递增初始化 token 并只调用 `configChangeGate.dispose(settingsLease)`，不能清理 skills lease。
 
-`skillChangeDetector.ts` 使用独立 `skillsLease=configChangeGate.acquire(scope,'skills')`，对批量 paths 在 hook 后重验所有文件，policy 逻辑仍由 `executeConfigChangeHooks()` 决定。不得只校验 paths[0] 而忽略其他文件变化。增加 settings ticket 在途时 dispose/reset skills 及反向交错测试；owner 整体关闭时才允许 `disposeScope(scope)`，且必须幂等。
+`skillChangeDetector.ts` 使用独立 `skillsLease=configChangeGate.acquire(scope,'skills')` 和同样的 `initializationGeneration` token；首次批量摘要 await 后、hook 启动前重查 lease/scope/disposed，对批量 paths 在 hook 后重验所有文件，policy 逻辑仍由 `executeConfigChangeHooks()` 决定。不得只校验 paths[0] 而忽略其他文件变化。增加 settings ticket 在途时 dispose/reset skills 及反向交错测试；owner 整体关闭时才允许 `disposeScope(scope)`，且必须幂等。受控流错误回归必须证明首错后不再调度 tail、已有 worker 已 `allSettled` 收尾，下一批不与旧 worker 叠加。
 
 - [ ] **Step 4: 运行完整 GREEN 与相邻回归**
 

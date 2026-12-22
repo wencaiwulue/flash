@@ -2,8 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, te
 import chokidar, { type FSWatcher, type WatchOptions } from 'chokidar'
 import { access, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
 import type { HookOutsideReplResult } from '../src/utils/hooks.ts'
 import type { FileChangedHookInput } from '../src/entrypoints/agentSdkTypes.ts'
 
@@ -281,6 +282,96 @@ describe('WP2-D upstream workspace lifecycle', () => {
     }
   })
 
+  test('a controlled stream failure drains digest workers before the next batch', async () => {
+    const failurePath = join(root, 'a-failure.txt')
+    const blockedPaths = ['b', 'c', 'd'].map(label => join(root, `${label}-blocked.txt`))
+    const tailPath = join(root, 'e-tail.txt')
+    const nextPath = join(root, 'z-next.txt')
+    const firstPaths = [failurePath, ...blockedPaths, tailPath]
+    for (const path of [...firstPaths, nextPath]) await writeFile(path, path)
+    const fs = await import('node:fs')
+    const originalCreateReadStream = fs.createReadStream
+    const blocked: Readable[] = []
+    let releaseFailure!: () => void
+    const failed = new Promise<void>(resolve => { releaseFailure = resolve })
+    let tailOpened = false
+    let nextStarted = false
+    const createReadStream = spyOn(fs, 'createReadStream').mockImplementation(((
+      path: string,
+      options?: BufferEncoding,
+    ) => {
+      if (path === failurePath) {
+        const stream = Readable.from((async function * () {
+          throw new Error('CONTROLLED_DIGEST_FAILURE')
+        })())
+        stream.once('error', releaseFailure)
+        return stream
+      }
+      if (blockedPaths.includes(path)) {
+        const stream = new Readable({ read() {} })
+        blocked.push(stream)
+        return stream
+      }
+      if (path === tailPath) {
+        tailOpened = true
+        return Readable.from(['unexpected tail'])
+      }
+      if (path === nextPath) nextStarted = true
+      return originalCreateReadStream(path, options)
+    }) as typeof fs.createReadStream)
+    const gate = new ConfigChangeGate()
+    const lease = gate.acquire(getQueryScope(), 'digest-failure-test')
+    try {
+      let catchStarted = false
+      const next = gate.begin(lease, firstPaths).catch(error => {
+        catchStarted = true
+        return gate.begin(lease, [nextPath])
+      })
+      await failed
+      await Bun.sleep(20)
+      const observedBeforeRelease = {
+        catchStarted, nextStarted, tailOpened,
+      }
+      for (const stream of blocked) stream.push(null)
+      const ticket = await next
+      expect(observedBeforeRelease).toEqual({
+        catchStarted: false, nextStarted: false, tailOpened: false,
+      })
+      expect(tailOpened).toBe(false)
+      expect(await gate.isCurrent(lease, ticket)).toBe(true)
+    } finally {
+      for (const stream of blocked) stream.push(null)
+      gate.dispose(lease)
+      createReadStream.mockRestore()
+    }
+  })
+
+  test('a controlled revalidation error conditionally finishes the ticket', async () => {
+    const path = join(root, 'revalidation-error.txt')
+    await writeFile(path, 'stable')
+    const gate = new ConfigChangeGate()
+    const lease = gate.acquire(getQueryScope(), 'digest-revalidation-test')
+    const fs = await import('node:fs')
+    let createReadStream: ReturnType<typeof spyOn> | undefined
+    try {
+      const ticket = await gate.begin(lease, [path])
+      createReadStream = spyOn(fs, 'createReadStream').mockImplementation((() =>
+        Readable.from((async function * () {
+          throw new Error('CONTROLLED_REVALIDATION_FAILURE')
+        })())
+      ) as typeof fs.createReadStream)
+      await expect(gate.isCurrent(lease, ticket)).rejects.toThrow('CONTROLLED_REVALIDATION_FAILURE')
+      createReadStream.mockRestore()
+      createReadStream = undefined
+      expect(await gate.isCurrent(lease, ticket)).toBe(false)
+      const next = await gate.begin(lease, [path])
+      expect(await gate.isCurrent(lease, next)).toBe(true)
+    } finally {
+      createReadStream?.mockRestore()
+      gate.dispose(lease)
+    }
+  })
+
   test('real FileChanged hooks can clear dynamic paths exactly once', async () => {
     const target = join(root, '.envrc')
     const scope = getQueryScope()
@@ -321,6 +412,110 @@ describe('WP2-D upstream workspace lifecycle', () => {
     expect(await eventually(() => events.length > 0, 10_000)).toBe(true)
     expect(events[0]).toMatchObject({ file_path: target, event: 'change' })
   }, 15_000)
+
+  test('a delayed real plugin load rebuilds an already initialized static watcher', async () => {
+    const target = join(root, '.envrc')
+    await writeFile(target, 'A=1')
+    const events: FileChangedHookInput[] = []
+    const pluginLoader = await import('../src/utils/plugins/pluginLoader.ts')
+    const pluginHooks = await import('../src/utils/plugins/loadPluginHooks.ts')
+    let releaseLoad!: () => void
+    let markStarted!: () => void
+    const loadGate = new Promise<void>(resolve => { releaseLoad = resolve })
+    const started = new Promise<void>(resolve => { markStarted = resolve })
+    const plugin = {
+      name: 'wp2-delayed', path: root, source: 'wp2-delayed@local',
+      repository: 'wp2-delayed@local', manifest: { name: 'wp2-delayed' },
+      hooksConfig: { FileChanged: [{
+        matcher: '.envrc',
+        hooks: [async (input: unknown) => {
+          events.push(input as FileChangedHookInput)
+          return {}
+        }],
+      }] },
+    } as import('../src/types/plugin.ts').LoadedPlugin
+    const loader = spyOn(pluginLoader, 'loadAllPluginsCacheOnly').mockImplementation((async () => {
+      markStarted()
+      await loadGate
+      return { enabled: [plugin], disabled: [], errors: [] }
+    }) as typeof pluginLoader.loadAllPluginsCacheOnly)
+    pluginHooks.clearPluginHookCache()
+    try {
+      initializeFileChangedWatcher(root)
+      const loading = pluginHooks.loadPluginHooks()
+      await started
+      await withRealWatcher(async () => {
+        releaseLoad()
+        await loading
+      })
+      expect(getWatchedPathsForTesting()).toEqual([target])
+      await writeFile(target, 'A=2')
+      expect(await eventually(() => events.length > 0, 10_000)).toBe(true)
+      expect(events[0]).toMatchObject({ file_path: target, event: 'change' })
+    } finally {
+      releaseLoad()
+      loader.mockRestore()
+      pluginHooks.clearPluginHookCache()
+    }
+  }, 15_000)
+
+  test('a real plugin hot reload rebuilds only its owner static watcher', async () => {
+    const pluginLoader = await import('../src/utils/plugins/pluginLoader.ts')
+    const pluginHooks = await import('../src/utils/plugins/loadPluginHooks.ts')
+    const configurations = new Map<number, import('../src/types/plugin.ts').LoadedPlugin[]>()
+    const plugin = (label: string, matcher: string, events: FileChangedHookInput[]) => ({
+      name: `wp2-${label}`, path: root, source: `wp2-${label}@local`,
+      repository: `wp2-${label}@local`, manifest: { name: `wp2-${label}` },
+      hooksConfig: { FileChanged: [{
+        matcher,
+        hooks: [async (input: unknown) => {
+          events.push(input as FileChangedHookInput)
+          return {}
+        }],
+      }] },
+    }) as import('../src/types/plugin.ts').LoadedPlugin
+    const loader = spyOn(pluginLoader, 'loadAllPluginsCacheOnly').mockImplementation((async () => ({
+      enabled: configurations.get(getQueryScope().id) ?? [], disabled: [], errors: [],
+    })) as typeof pluginLoader.loadAllPluginsCacheOnly)
+    const eventsA: FileChangedHookInput[] = []
+    const eventsB: FileChangedHookInput[] = []
+    const initialA = join(root, 'initial-a.env')
+    const reloadedA = join(root, 'reloaded-a.env')
+    const staticB = join(root, 'static-b.env')
+    for (const path of [initialA, reloadedA, staticB]) await writeFile(path, 'initial')
+    try {
+      for (const [owner, label, path, events] of [
+        [ownerA, 'a', initialA, eventsA],
+        [ownerB, 'b', staticB, eventsB],
+      ] as const) {
+        await runWithParentSnapshot(undefined, async () => {
+          pluginHooks.clearPluginHookCache()
+          initializeFileChangedWatcher(root)
+          configurations.set(getQueryScope().id, [plugin(label, basename(path), events)])
+          await withRealWatcher(() => pluginHooks.loadPluginHooks())
+        }, owner)
+      }
+      await runWithParentSnapshot(undefined, async () => {
+        pluginHooks.clearPluginHookCache()
+        configurations.set(getQueryScope().id, [plugin('a-reloaded', basename(reloadedA), eventsA)])
+        await withRealWatcher(() => pluginHooks.loadPluginHooks())
+        expect(getWatchedPathsForTesting()).toEqual([reloadedA])
+      }, ownerA)
+      expect(await runWithParentSnapshot(
+        undefined, () => getWatchedPathsForTesting(), ownerB,
+      )).toEqual([staticB])
+
+      await writeFile(reloadedA, 'changed')
+      await writeFile(staticB, 'changed')
+      expect(await eventually(() => eventsA.length > 0 && eventsB.length > 0, 10_000)).toBe(true)
+      expect(eventsA[0]).toMatchObject({ file_path: reloadedA, event: 'change' })
+      expect(eventsB[0]).toMatchObject({ file_path: staticB, event: 'change' })
+    } finally {
+      loader.mockRestore()
+      await runWithParentSnapshot(undefined, () => pluginHooks.clearPluginHookCache(), ownerA)
+      await runWithParentSnapshot(undefined, () => pluginHooks.clearPluginHookCache(), ownerB)
+    }
+  }, 20_000)
 
   test('explicit owner rebuilds retain their own registered static paths', async () => {
     const staticA = join(root, 'static-a.env')

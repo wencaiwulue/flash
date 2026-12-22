@@ -517,26 +517,16 @@ describe('WP2-B SessionStart baseline', () => {
     }
   })
 
-  test('late and overtaken SessionStart add to Cwd paths while ordinary replacement still replaces', async () => {
+  test('late SessionStart adds to Cwd paths', async () => {
     const cwdPath = join(home, 'cwd-existing.env')
     const latePath = join(home, 'session-late.env')
-    const overtakenPath = join(home, 'session-overtaken.env')
-    const replacementPath = join(home, 'ordinary-replacement.env')
-    for (const path of [cwdPath, latePath, overtakenPath, replacementPath]) {
-      writeFileSync(path, path)
-    }
+    for (const path of [cwdPath, latePath]) writeFileSync(path, path)
     await runWithParentSnapshot(undefined, async () => {
       initializeFileChangedWatcher(home)
       registerHookCallbacks({
         CwdChanged: [{ hooks: [async () => ({
           hookSpecificOutput: { hookEventName: 'CwdChanged', watchPaths: [cwdPath] },
         })] }],
-        SessionStart: [{ hooks: [{
-          type: 'callback',
-          callback: async () => ({ hookSpecificOutput: {
-            hookEventName: 'SessionStart', watchPaths: [overtakenPath],
-          } }),
-        }] }],
       })
       await onCwdChangedForHooks(home, join(home, 'next'))
       expect(getWatchedPathsForTesting()).toEqual([cwdPath])
@@ -545,14 +535,81 @@ describe('WP2-B SessionStart baseline', () => {
         hookEventName: 'SessionStart', watchPaths: [latePath],
       } })
       expect(getWatchedPathsForTesting()).toEqual([cwdPath, latePath])
+    }, ownerA)
+  })
 
-      await processSessionStartHooks('startup', {
-        sessionId: 'overtaken-additive', isOvertaken: true,
+  test('a SessionStart overtaken by a real Cwd update adds paths and ordinary completion replaces', async () => {
+    const cwdPath = join(home, 'cwd-overtaking.env')
+    const sessionPath = join(home, 'session-overtaken-by-cwd.env')
+    const replacementPath = join(home, 'ordinary-replacement.env')
+    for (const path of [cwdPath, sessionPath, replacementPath]) writeFileSync(path, path)
+    await runWithParentSnapshot(undefined, async () => {
+      initializeFileChangedWatcher(home)
+      const started = deferred()
+      const release = deferred()
+      let first = true
+      let responsePath = sessionPath
+      registerHookCallbacks({
+        CwdChanged: [{ hooks: [async () => ({
+          hookSpecificOutput: { hookEventName: 'CwdChanged', watchPaths: [cwdPath] },
+        })] }],
+        SessionStart: [{ hooks: [{
+          type: 'callback',
+          callback: async () => {
+            if (first) {
+              first = false
+              started.resolve()
+              await release.promise
+            }
+            return { hookSpecificOutput: {
+              hookEventName: 'SessionStart', watchPaths: [responsePath],
+            } }
+          },
+        }] }],
       })
-      expect(getWatchedPathsForTesting()).toEqual([cwdPath, latePath, overtakenPath])
+      const processing = processSessionStartHooks('startup', { sessionId: 'overtaken-by-cwd' })
+      await started.promise
+      await onCwdChangedForHooks(home, join(home, 'cwd-next'))
+      expect(getWatchedPathsForTesting()).toEqual([cwdPath])
+      release.resolve()
+      await processing
+      expect(getWatchedPathsForTesting()).toEqual([cwdPath, sessionPath])
 
-      updateWatchPaths([replacementPath])
+      responsePath = replacementPath
+      await processSessionStartHooks('startup', { sessionId: 'ordinary-replacement' })
       expect(getWatchedPathsForTesting()).toEqual([replacementPath])
+    }, ownerA)
+  })
+
+  test('an older SessionStart overtaken by a newer SessionStart adds instead of replacing', async () => {
+    const olderPath = join(home, 'session-older.env')
+    const newerPath = join(home, 'session-newer.env')
+    for (const path of [olderPath, newerPath]) writeFileSync(path, path)
+    await runWithParentSnapshot(undefined, async () => {
+      initializeFileChangedWatcher(home)
+      const started = deferred()
+      const release = deferred()
+      let calls = 0
+      registerHookCallbacks({ SessionStart: [{ hooks: [{
+        type: 'callback',
+        callback: async () => {
+          const call = ++calls
+          if (call === 1) {
+            started.resolve()
+            await release.promise
+          }
+          return { hookSpecificOutput: {
+            hookEventName: 'SessionStart', watchPaths: [call === 1 ? olderPath : newerPath],
+          } }
+        },
+      }] }] })
+      const older = processSessionStartHooks('startup', { sessionId: 'session-older' })
+      await started.promise
+      await processSessionStartHooks('startup', { sessionId: 'session-newer' })
+      expect(getWatchedPathsForTesting()).toEqual([newerPath])
+      release.resolve()
+      await older
+      expect(getWatchedPathsForTesting()).toEqual([newerPath, olderPath])
     }, ownerA)
   })
 

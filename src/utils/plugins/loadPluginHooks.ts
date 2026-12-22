@@ -7,6 +7,7 @@ import {
 } from '../../bootstrap/state.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
+import { refreshFileChangedWatcher } from '../hooks/fileChangedWatcher.js'
 import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import { settingsChangeDetector } from '../settings/changeDetector.js'
 import {
@@ -159,6 +160,9 @@ export const loadPluginHooks = memoize(async (): Promise<void> => {
   // atomic — old hooks stay valid until this point, new hooks take over.
   clearRegisteredPluginHooks()
   registerHookCallbacks(allPluginHooks)
+  // Initialization can precede asynchronous plugin discovery in both CLI and SDK.
+  // Rebuild only this query owner so newly registered static matchers take effect.
+  refreshFileChangedWatcher()
 
   const totalHooks = Object.values(allPluginHooks).reduce(
     (sum, matchers) => sum + matchers.reduce((s, m) => s + m.hooks.length, 0),

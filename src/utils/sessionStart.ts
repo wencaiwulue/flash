@@ -7,7 +7,7 @@ import { createAttachmentMessage } from './attachments.js'
 import { logForDebugging } from './debug.js'
 import { withDiagnosticsTiming } from './diagLogs.js'
 import { isBareMode } from './envUtils.js'
-import { addWatchPaths, updateWatchPaths } from './hooks/fileChangedWatcher.js'
+import { addWatchPaths, getWatchPathsVersion, updateWatchPaths } from './hooks/fileChangedWatcher.js'
 import { shouldAllowManagedHooksOnly } from './hooks/hooksConfigSnapshot.js'
 import {
   checkForAsyncHookResponses,
@@ -37,7 +37,6 @@ export type SessionStartHooksOptions = {
   sessionTitle?: string
   resumedMessages?: readonly Message[]
   forceSyncExecution?: boolean
-  isOvertaken?: boolean
 }
 export type ResumeCacheFields = {
   seconds_since_last_response?: number
@@ -243,6 +242,7 @@ export async function processSessionStartHooks(
   options: SessionStartHooksOptions = {},
 ): Promise<HookResultMessage[]> {
   if (isBareMode()) return []
+  const watchPathsVersion = getWatchPathsVersion()
   const current = state()
   current.pendingInitial = undefined
   current.lateInitial = undefined
@@ -292,7 +292,7 @@ export async function processSessionStartHooks(
     }
     if (watchPaths.length > 0) {
       const paths = [...new Set(watchPaths)]
-      if (options.isOvertaken) addWatchPaths(paths)
+      if (getWatchPathsVersion() !== watchPathsVersion) addWatchPaths(paths)
       else updateWatchPaths(paths)
     }
     if (additionalContexts.length > 0) {

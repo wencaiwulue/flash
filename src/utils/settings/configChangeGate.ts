@@ -31,16 +31,27 @@ const DIGEST_CONCURRENCY = 4
 async function captureAll(paths: readonly string[]): Promise<FileState[]> {
   const states = new Array<FileState>(paths.length)
   let next = 0
+  let failed = false
+  let firstError: unknown
   async function worker(): Promise<void> {
-    while (next < paths.length) {
+    while (!failed && next < paths.length) {
       const index = next++
-      states[index] = await capture(paths[index]!)
+      try {
+        states[index] = await capture(paths[index]!)
+      } catch (error) {
+        if (!failed) {
+          failed = true
+          firstError = error
+        }
+        return
+      }
     }
   }
-  await Promise.all(Array.from(
+  await Promise.allSettled(Array.from(
     { length: Math.min(DIGEST_CONCURRENCY, paths.length) },
     () => worker(),
   ))
+  if (failed) throw firstError
   return states
 }
 
@@ -110,12 +121,14 @@ export class ConfigChangeGate {
       this.finish(lease, ticket)
       return false
     }
-    const states = await captureAll(ticket.paths)
-    const current = this.matches(lease, ticket) && states.every(
-      (state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]),
-    )
-    this.finish(lease, ticket)
-    return current
+    try {
+      const states = await captureAll(ticket.paths)
+      return this.matches(lease, ticket) && states.every(
+        (state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]),
+      )
+    } finally {
+      this.finish(lease, ticket)
+    }
   }
 
   dispose(lease: ConfigChangeLease): void {
