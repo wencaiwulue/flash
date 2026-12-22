@@ -251,7 +251,7 @@ export async function processSessionStartHooks(
   current.reloadPromise = undefined
   const hookMessages: HookResultMessage[] = []
   const additionalContexts: string[] = []
-  const watchPaths: string[] = []
+  let watchPaths: string[] | undefined
   let canonicalTitle: string | undefined
   let aliasTitle: string | undefined
   try {
@@ -283,14 +283,16 @@ export async function processSessionStartHooks(
         current.initialAssigned = true
         current.pendingInitial = result.initialUserMessage
       }
-      if (result.watchPaths) watchPaths.push(...result.watchPaths.filter(isAbsolute))
+      if (result.watchPaths !== undefined) {
+        watchPaths = [...(watchPaths ?? []), ...result.watchPaths.filter(isAbsolute)]
+      }
       if ((source === 'startup' || source === 'resume' || source === 'fork')) {
         if (result.sessionTitle !== undefined) canonicalTitle = result.sessionTitle
         if (result.title !== undefined) aliasTitle = result.title
       }
       if (result.reloadSkills === true) current.reloadSkills = true
     }
-    if (watchPaths.length > 0) {
+    if (watchPaths !== undefined) {
       const paths = [...new Set(watchPaths)]
       if (getWatchPathsVersion() !== watchPathsVersion) addWatchPaths(paths)
       else updateWatchPaths(paths)
@@ -307,7 +309,7 @@ export async function processSessionStartHooks(
     return hookMessages
   } catch (error) {
     clearSessionStartStateForTesting()
-    updateWatchPaths([])
+    if (getWatchPathsVersion() === watchPathsVersion) updateWatchPaths([])
     throw error
   }
 }

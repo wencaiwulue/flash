@@ -221,6 +221,9 @@ export async function pruneRemovedPluginHooks(): Promise<void> {
 
   clearRegisteredPluginHooks()
   registerHookCallbacks(survivors)
+  // Pruning changes the same static registry as a full load; rebuild this owner
+  // so removed plugin paths stop dispatching without requiring /reload-plugins.
+  refreshFileChangedWatcher()
 }
 
 /**

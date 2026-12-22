@@ -3158,7 +3158,7 @@ async function* executeHooks({
       }
     }
 
-    if (result.watchPaths && result.watchPaths.length > 0) {
+    if (result.watchPaths !== undefined) {
       logForDebugging(
         `Hook ${hookEvent} (${getHookDisplayText(result.hook)}) provided ${result.watchPaths.length} watchPaths`,
       )

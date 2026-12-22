@@ -4,7 +4,6 @@ import type { SdkQueryScope } from '../sdkQueryScope.js'
 
 type FileState = { kind: 'missing' } | { kind: 'file'; digest: string }
 export type ConfigChangeTicket = {
-  key: string
   generation: number
   paths: string[]
   states: FileState[]
@@ -82,7 +81,6 @@ export class ConfigChangeGate {
 
   async begin(lease: ConfigChangeLease, paths: readonly string[]): Promise<ConfigChangeTicket> {
     const sorted = [...new Set(paths)].sort()
-    const key = sorted.join('\0')
     const generation = (this.counters.get(lease) ?? 0) + 1
     this.counters.set(lease, generation)
     let generations = this.generations.get(lease)
@@ -91,7 +89,7 @@ export class ConfigChangeGate {
       this.generations.set(lease, generations)
     }
     for (const path of sorted) generations.set(path, generation)
-    const ticket = { key, generation, paths: sorted, states: [] as FileState[] }
+    const ticket = { generation, paths: sorted, states: [] as FileState[] }
     try {
       ticket.states = await captureAll(sorted)
       return ticket

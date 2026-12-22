@@ -189,6 +189,7 @@ describe('WP2-D upstream workspace lifecycle', () => {
       await writeFile(firstPath, '{"token":"first-secret"}')
       await writeFile(secondPath, '{}')
       const first = await gate.begin(lease, [firstPath])
+      expect(first).not.toHaveProperty('key')
       await writeFile(firstPath, '{"token":"second-secret"}')
       expect(await gate.isCurrent(lease, first)).toBe(false)
       const second = await gate.begin(lease, [firstPath])
@@ -514,6 +515,59 @@ describe('WP2-D upstream workspace lifecycle', () => {
       loader.mockRestore()
       await runWithParentSnapshot(undefined, () => pluginHooks.clearPluginHookCache(), ownerA)
       await runWithParentSnapshot(undefined, () => pluginHooks.clearPluginHookCache(), ownerB)
+    }
+  }, 20_000)
+
+  test('disabling a plugin through cache cleanup prunes its static watcher without reload', async () => {
+    const removedPath = join(root, 'removed-plugin.env')
+    const currentPath = join(root, 'current-sdk.env')
+    for (const path of [removedPath, currentPath]) await writeFile(path, 'initial')
+    const events: FileChangedHookInput[] = []
+    const pluginLoader = await import('../src/utils/plugins/pluginLoader.ts')
+    const pluginHooks = await import('../src/utils/plugins/loadPluginHooks.ts')
+    const { clearAllCaches } = await import('../src/utils/plugins/cacheUtils.ts')
+    const plugin = {
+      name: 'wp2-disabled', path: root, source: 'wp2-disabled@local',
+      repository: 'wp2-disabled@local', manifest: { name: 'wp2-disabled' },
+      hooksConfig: { FileChanged: [{
+        matcher: basename(removedPath),
+        hooks: [async () => ({})],
+      }] },
+    } as import('../src/types/plugin.ts').LoadedPlugin
+    let enabled = [plugin]
+    const loader = spyOn(pluginLoader, 'loadAllPluginsCacheOnly').mockImplementation((async () => ({
+      enabled, disabled: [], errors: [],
+    })) as typeof pluginLoader.loadAllPluginsCacheOnly)
+    const observe = async (input: unknown) => {
+      events.push(input as FileChangedHookInput)
+      return {}
+    }
+    registerHookCallbacks({ FileChanged: [
+      { matcher: basename(currentPath), hooks: [observe] },
+      { hooks: [observe] },
+    ] })
+    pluginHooks.clearPluginHookCache()
+    try {
+      initializeFileChangedWatcher(root)
+      const { watcher: pluginWatcher } = await withRealWatcher(() => pluginHooks.loadPluginHooks())
+      expect(getWatchedPathsForTesting()).toEqual([currentPath, removedPath])
+
+      enabled = []
+      await withRealWatcher(async () => {
+        clearAllCaches()
+        expect(await eventually(() => pluginWatcher.closed)).toBe(true)
+      })
+      expect(getWatchedPathsForTesting()).toEqual([currentPath])
+
+      await writeFile(removedPath, 'removed-plugin-change')
+      await writeFile(currentPath, 'current-sdk-change')
+      expect(await eventually(() => events.some(event =>
+        event.file_path === currentPath && event.event === 'change'
+      ), 10_000)).toBe(true)
+      expect(events.some(event => event.file_path === removedPath)).toBe(false)
+    } finally {
+      loader.mockRestore()
+      pluginHooks.clearPluginHookCache()
     }
   }, 20_000)
 

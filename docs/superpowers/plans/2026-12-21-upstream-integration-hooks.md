@@ -70,10 +70,14 @@
 - Create: `src/utils/settings/configChangeGate.ts`
 - Modify: `src/utils/hooks.ts:5119-5172`
 - Modify: `src/utils/hooks/fileChangedWatcher.ts`
+- Modify: `src/utils/plugins/loadPluginHooks.ts`
+- Modify: `src/utils/sessionStart.ts`
 - Modify: `src/utils/sessionEnvironment.ts`
+- Modify: `src/bootstrap/state.ts`（`getRegisteredHooks(scope)`）
 - Modify: `src/utils/settings/changeDetector.ts:65-70,154-168,269-360,462-490`
 - Modify: `src/utils/skills/skillChangeDetector.ts:250-280`
 - Test: `tests/wp2WorkspaceHooks.test.ts`
+- Test: `tests/wp2SessionStartHooks.test.ts`
 
 **Interfaces:**
 - Produces: `WatchPathsUpdate = { kind:'unchanged' } | { kind:'replace'; paths:string[] }`；`reduceWatchPaths(results)`。
@@ -226,7 +230,6 @@ import type { SdkQueryScope } from '../sdkQueryScope.js'
 
 type FileState = { kind: 'missing' } | { kind: 'file'; digest: string }
 export type ConfigChangeTicket = {
-  key: string
   generation: number
   paths: string[]
   states: FileState[]
@@ -304,7 +307,6 @@ export class ConfigChangeGate {
 
   async begin(lease: ConfigChangeLease, paths: readonly string[]): Promise<ConfigChangeTicket> {
     const sorted = [...new Set(paths)].sort()
-    const key = sorted.join('\0')
     const generation = (this.counters.get(lease) ?? 0) + 1
     this.counters.set(lease, generation)
     let generations = this.generations.get(lease)
@@ -313,7 +315,7 @@ export class ConfigChangeGate {
       this.generations.set(lease, generations)
     }
     for (const path of sorted) generations.set(path, generation)
-    const ticket = { key, generation, paths: sorted, states: [] as FileState[] }
+    const ticket = { generation, paths: sorted, states: [] as FileState[] }
     try {
       ticket.states = await captureAll(sorted)
       return ticket
@@ -383,7 +385,7 @@ export const configChangeGate = new ConfigChangeGate()
 
 把 `executeEnvHooks()` 的返回字段从 `watchPaths: string[]` 改为 `watchPathsUpdate: WatchPathsUpdate`，返回 `reduceWatchPaths(results)`。`onEvent` 与 `onCwdChangedForHooks()` 仅在 `kind==='replace'` 时调用 `updateWatchPaths()`，使显式空数组生效、未返回保持不变。watcher 回调继续在通知和更新前检查 scope+generation；command/callback/HTTP 在接受 watchPaths/systemMessage 前必须核对 Cwd/File 的 `hookSpecificOutput.hookEventName`，错误事件不得清空 watcher 或通知。late/overtaken SessionStart 通过 `addWatchPaths()` 与既有 Cwd/File 路径做增量归并，普通同步完成仍整体 replace。
 
-CLI setup 与 sdkQuery 可以先初始化 watcher、再异步加载插件；`loadPluginHooks()` 完成 clear/register 后必须调用 `refreshFileChangedWatcher(scope)`，让已初始化 owner 重新归并 settings 与 registered matcher，热重载也只重建当前 owner，不能依赖 `initializeFileChangedWatcher()` 的早退。SessionStart 开始时捕获单调 `watchPathsVersion`；Cwd/File/SessionStart 实际提交动态路径时递增版本，完成时版本已变化则 additive，未变化才 replace。回归使用真实延迟插件加载、Cwd 与两个 SessionStart 交错，不在 initialize 前手工注册，也不手传 overtaken flag。
+CLI setup 与 sdkQuery 可以先初始化 watcher、再异步加载插件；`loadPluginHooks()` 与禁用/卸载触发的 `pruneRemovedPluginHooks()` 完成 clear/register 后都必须调用 `refreshFileChangedWatcher(scope)`，让已初始化 owner 重新归并 settings 与 registered matcher，热重载和 prune 也只重建当前 owner，不能依赖 `initializeFileChangedWatcher()` 的早退或额外 `/reload-plugins`。SessionStart 开始时捕获单调 `watchPathsVersion`；Cwd/File/SessionStart 实际提交动态路径时递增版本，完成时版本已变化则 additive，未变化才 replace；显式 `watchPaths:[]` 在未变化时提交 empty replacement，字段缺省保持 unchanged。失败收尾同样比较起始 version，只有未 overtaken 才清空，已 overtaken 不得删除后续 Cwd/File/较新 SessionStart 路径。回归使用真实延迟插件加载、禁用/卸载 cache cleanup、畸形 watchPaths、Cwd 与两个 SessionStart 交错，不在 initialize 前手工注册，也不手传 overtaken flag。
 
 每次 `onCwdChangedForHooks()` 开始必须递增并捕获操作 generation，在 hook await 后、watchPaths/通知/startWatching 提交前验证 `states.get(scope)===current && current.generation===operation`。hook 异常 fallback 固定为 `watchPathsUpdate:{kind:'unchanged'}`。新增慢 A→B 与较快 B→C 交错测试，最终 cwd/watchPaths/systemMessage 只能属于 C；补显式 `[]`、字段缺省、A/B scope 与 dispose 后迟到结果负例。
 
@@ -405,7 +407,7 @@ bun run --cwd /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/ups
 - [ ] **Step 5: 独立审查并提交**
 
 ```bash
-git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add src/utils/hooks/workspaceEventState.ts src/utils/settings/configChangeGate.ts src/utils/hooks.ts src/utils/hooks/fileChangedWatcher.ts src/utils/sessionEnvironment.ts src/utils/settings/changeDetector.ts src/utils/skills/skillChangeDetector.ts tests/wp2WorkspaceHooks.test.ts
+git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 add src/utils/hooks/workspaceEventState.ts src/utils/settings/configChangeGate.ts src/utils/hooks.ts src/utils/hooks/fileChangedWatcher.ts src/utils/plugins/loadPluginHooks.ts src/utils/sessionStart.ts src/utils/sessionEnvironment.ts src/bootstrap/state.ts src/utils/settings/changeDetector.ts src/utils/skills/skillChangeDetector.ts tests/wp2WorkspaceHooks.test.ts tests/wp2SessionStartHooks.test.ts
 git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-config-b0 commit -m "Implement WP2-D workspace hook coordination" -m "Co-Authored-By: Kimi <noreply@anthropic.com>"
 ```
 

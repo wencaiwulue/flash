@@ -581,6 +581,34 @@ describe('WP2-B SessionStart baseline', () => {
     }, ownerA)
   })
 
+  test('ordinary SessionStart commits explicit empty watchPaths but preserves omission', async () => {
+    const existingPath = join(home, 'session-existing-empty.env')
+    writeFileSync(existingPath, 'existing')
+    await runWithParentSnapshot(undefined, async () => {
+      initializeFileChangedWatcher(home)
+      updateWatchPaths([existingPath])
+      let watchPaths: string[] | undefined = []
+      registerHookCallbacks({ SessionStart: [{ hooks: [{
+        type: 'callback',
+        callback: async () => ({ hookSpecificOutput: {
+          hookEventName: 'SessionStart', ...(watchPaths === undefined ? {} : { watchPaths }),
+        } }),
+      }] }] })
+      await processSessionStartHooks('startup', { sessionId: 'ordinary-explicit-empty' })
+      expect(getWatchedPathsForTesting()).toEqual([])
+
+      updateWatchPaths([existingPath])
+      watchPaths = undefined
+      await processSessionStartHooks('startup', { sessionId: 'ordinary-omitted-watch-paths' })
+      expect(getWatchedPathsForTesting()).toEqual([existingPath])
+
+      captureLateSessionStartResponse({ hookSpecificOutput: {
+        hookEventName: 'SessionStart', watchPaths: [],
+      } })
+      expect(getWatchedPathsForTesting()).toEqual([existingPath])
+    }, ownerA)
+  })
+
   test('an older SessionStart overtaken by a newer SessionStart adds instead of replacing', async () => {
     const olderPath = join(home, 'session-older.env')
     const newerPath = join(home, 'session-newer.env')
@@ -728,6 +756,56 @@ describe('WP2-B SessionStart baseline', () => {
       expect(takeSessionStartReloadSkills()).toBe(false)
       expect(getWatchedPathsForTesting()).toEqual([])
     })
+  })
+
+  test.each(['CwdChanged', 'SessionStart'] as const)('a malformed SessionStart overtaken by %s preserves newer paths', async overtakenBy => {
+    const previousPath = join(home, `failure-overtaken-previous-${overtakenBy}.env`)
+    const newerPath = join(home, `failure-overtaken-newer-${overtakenBy}.env`)
+    writeFileSync(previousPath, 'previous')
+    writeFileSync(newerPath, 'newer')
+    await runWithParentSnapshot(undefined, async () => {
+      initializeFileChangedWatcher(home)
+      updateWatchPaths([previousPath])
+      const started = deferred()
+      const release = deferred()
+      let calls = 0
+      registerHookCallbacks({
+        CwdChanged: [{ hooks: [async () => ({
+          hookSpecificOutput: { hookEventName: 'CwdChanged', watchPaths: [newerPath] },
+        })] }],
+        SessionStart: [{ hooks: [{
+          type: 'callback',
+          callback: async () => {
+            if (++calls === 1) {
+              started.resolve()
+              await release.promise
+              return { hookSpecificOutput: {
+                hookEventName: 'SessionStart', watchPaths: [null] as unknown as string[],
+              } }
+            }
+            return { hookSpecificOutput: {
+              hookEventName: 'SessionStart', watchPaths: [newerPath],
+            } }
+          },
+        }] }],
+      })
+      const older = processSessionStartHooks('startup', { sessionId: `malformed-older-${overtakenBy}` })
+      try {
+        await started.promise
+        if (overtakenBy === 'CwdChanged') {
+          await onCwdChangedForHooks(home, join(home, 'failure-overtaken-cwd-next'))
+        } else {
+          await processSessionStartHooks('startup', { sessionId: 'newer-valid-session' })
+        }
+        expect(getWatchedPathsForTesting()).toEqual([newerPath])
+        release.resolve()
+        await expect(older).rejects.toThrow()
+        expect(getWatchedPathsForTesting()).toEqual([newerPath])
+      } finally {
+        release.resolve()
+        await older.catch(() => {})
+      }
+    }, ownerA)
   })
 
   test.each(['restart', 'dispose'] as const)('late FileChanged rejection after %s does not notify a new generation', async action => {
