@@ -11,7 +11,6 @@
 
 import { feature } from 'bun:bundle'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
-import type { UUID } from 'crypto'
 import { getSystemPrompt } from '../../constants/prompts.js'
 import { TEAMMATE_MESSAGE_TAG } from '../../constants/xml.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
@@ -1003,9 +1002,6 @@ export async function runInProcessTeammate(
 
   // All messages across all prompts
   const allMessages: Message[] = []
-  let recordedParentUuid: UUID | null = null
-  let recordedSessionId: UUID | undefined
-  let pendingRecordMessages: Message[] = []
   // Wrap initial prompt with XML for proper styling in transcript view
   const wrappedInitialPrompt = formatAsTeammateMessage(
     'team-lead',
@@ -1118,9 +1114,6 @@ export async function runInProcessTeammate(
         // Update allMessages in place with compacted version
         allMessages.length = 0
         allMessages.push(...contextMessages)
-        // Compaction deliberately drops any pre-boundary failed interval. The
-        // boundary and summary are the new producer messages to persist.
-        pendingRecordMessages = [...contextMessages]
 
         // Mirror compaction into task.messages — otherwise the AppState
         // mirror grows unbounded (500 turns = 500+ messages, 10-50MB).
@@ -1179,8 +1172,6 @@ export async function runInProcessTeammate(
           // In-process teammates are async but run in the same process as the leader,
           // so they CAN show permission prompts (unlike true background agents).
           // Use currentWorkAbortController so Escape stops this turn only, not the teammate.
-          const recordMessages = [...pendingRecordMessages, userMessage]
-          pendingRecordMessages = recordMessages
           for await (const message of runAgent({
             agentDefinition: iterationAgentDefinition,
             promptMessages,
@@ -1202,19 +1193,8 @@ export async function runInProcessTeammate(
             isAsync: true,
             canShowPermissionPrompts: allowPermissionPrompts ?? true,
             forkContextMessages,
-            recordMessages,
-            recordedParentUuid,
-            recordedSessionId,
-            onRecordingStateChange: state => {
-              recordedParentUuid = state.parentUuid ?? null
-              recordedSessionId = state.sessionId
-              pendingRecordMessages = state.pendingMessages
-            },
             querySource: 'agent:custom',
-            override: {
-              abortController: currentWorkAbortController,
-              agentId: identity.agentId as ToolUseContext['agentId'],
-            },
+            override: { abortController: currentWorkAbortController },
             model: model as ModelAlias | undefined,
             preserveToolUseResults: true,
             availableTools: toolUseContext.options.tools,
@@ -1227,7 +1207,6 @@ export async function runInProcessTeammate(
                 message.type === 'attachment' && !knownUuids.has(message.uuid),
               )
               if (attachments.length === 0) return
-              recordMessages.push(...attachments)
               iterationMessages.push(...attachments)
               allMessages.push(...attachments)
               updateTaskState(

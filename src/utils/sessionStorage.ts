@@ -537,12 +537,6 @@ export function setRemoteIngressUrlForTesting(url: string): void {
 
 const REMOTE_FLUSH_INTERVAL_MS = 10
 
-type SidechainWriteTarget = {
-  sessionId: UUID
-  path: string
-  seedMessages: Transcript
-}
-
 class Project {
   // Minimal cache for current session only (not all sessions)
   currentSessionTag: string | undefined
@@ -574,9 +568,8 @@ class Project {
   // callers of enqueueWrite can optionally await their specific write.
   private writeQueues = new Map<
     string,
-    Array<{ entry: Entry; resolve: () => void; reject: (error: unknown) => void }>
+    Array<{ entry: Entry; resolve: () => void }>
   >()
-  private sidechainWriteLocks = new Map<string, Promise<void>>()
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private activeDrain: Promise<void> | null = null
   private FLUSH_INTERVAL_MS = 100
@@ -592,7 +585,6 @@ class Project {
     this.flushTimer = null
     this.activeDrain = null
     this.writeQueues = new Map()
-    this.sidechainWriteLocks.clear()
   }
 
   private incrementPendingWrites(): void {
@@ -620,51 +612,31 @@ class Project {
   }
 
   private enqueueWrite(filePath: string, entry: Entry): Promise<void> {
-    const promise = new Promise<void>((resolve, reject) => {
+    return new Promise<void>(resolve => {
       let queue = this.writeQueues.get(filePath)
       if (!queue) {
         queue = []
         this.writeQueues.set(filePath, queue)
       }
-      queue.push({ entry, resolve, reject })
+      queue.push({ entry, resolve })
       this.scheduleDrain()
     })
-    // Most metadata writes are intentionally fire-and-forget. Keep their
-    // rejections observed while allowing durable sidechain callers to await
-    // the original promise and handle the same failure themselves.
-    void promise.catch(() => {})
-    return promise
   }
 
   private scheduleDrain(): void {
     if (this.flushTimer) {
       return
     }
-    this.flushTimer = setTimeout(() => {
+    this.flushTimer = setTimeout(async () => {
       this.flushTimer = null
-      void this.drainNow()
+      this.activeDrain = this.drainWriteQueue()
+      await this.activeDrain
+      this.activeDrain = null
+      // If more items arrived during drain, schedule again
+      if (this.writeQueues.size > 0) {
+        this.scheduleDrain()
+      }
     }, this.FLUSH_INTERVAL_MS)
-  }
-
-  /** Drain queued entries immediately and serialize with a timer/flush drain. */
-  private async drainNow(): Promise<void> {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    while (true) {
-      while (this.activeDrain) {
-        await this.activeDrain
-      }
-      if (this.writeQueues.size === 0) return
-      const drain = this.drainWriteQueue()
-      this.activeDrain = drain
-      try {
-        await drain
-      } finally {
-        if (this.activeDrain === drain) this.activeDrain = null
-      }
-    }
   }
 
   private async appendToFile(filePath: string, data: string): Promise<void> {
@@ -686,39 +658,30 @@ class Project {
       const batch = queue.splice(0)
 
       let content = ''
-      let completedCount = 0
-      const pending: Array<{
-        resolve: () => void
-        reject: (error: unknown) => void
-      }> = []
+      const resolvers: Array<() => void> = []
 
-      try {
-        for (const { entry, resolve, reject } of batch) {
-          const line = jsonStringify(entry) + '\n'
+      for (const { entry, resolve } of batch) {
+        const line = jsonStringify(entry) + '\n'
 
-          if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
-            await this.appendToFile(filePath, content)
-            for (const item of pending) item.resolve()
-            completedCount += pending.length
-            pending.length = 0
-            content = ''
-          }
-
-          content += line
-          pending.push({ resolve, reject })
-        }
-
-        if (content.length > 0) {
+        if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
+          // Flush chunk and resolve its entries before starting a new one
           await this.appendToFile(filePath, content)
-          for (const item of pending) item.resolve()
-          completedCount += pending.length
-          pending.length = 0
+          for (const r of resolvers) {
+            r()
+          }
+          resolvers.length = 0
+          content = ''
         }
-      } catch (error) {
-        // A failed batch was removed from the queue but must not be committed
-        // to the sidechain index. Reject every entry that was not durably
-        // appended so its caller can retry with the last recoverable parent.
-        for (const { reject } of batch.slice(completedCount)) reject(error)
+
+        content += line
+        resolvers.push(resolve)
+      }
+
+      if (content.length > 0) {
+        await this.appendToFile(filePath, content)
+        for (const r of resolvers) {
+          r()
+        }
       }
     }
 
@@ -884,20 +847,25 @@ class Project {
   }
 
   async flush(): Promise<void> {
-    // A tracked main-session writer can enqueue fire-and-forget entries just
-    // before its pending count reaches zero. Alternate waiting and draining
-    // until both are stable; the final checks are synchronous, so no new writer
-    // can slip between them and the return.
-    while (true) {
-      await this.drainNow()
-      if (this.pendingWriteCount > 0) {
-        await new Promise<void>(resolve => {
-          this.flushResolvers.push(resolve)
-        })
-        continue
-      }
-      if (this.writeQueues.size === 0 && this.activeDrain === null) return
+    // Cancel pending timer
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
     }
+    // Wait for any in-flight drain to finish
+    if (this.activeDrain) {
+      await this.activeDrain
+    }
+    // Drain anything remaining in the queues
+    await this.drainWriteQueue()
+
+    // Wait for non-queue tracked operations (e.g. removeMessageByUuid)
+    if (this.pendingWriteCount === 0) {
+      return
+    }
+    return new Promise<void>(resolve => {
+      this.flushResolvers.push(resolve)
+    })
   }
 
   /**
@@ -1036,146 +1004,37 @@ class Project {
     agentId?: string,
     startingParentUuid?: UUID | null,
     teamInfo?: { teamName?: string; agentName?: string },
-    seedMessages: Transcript = messages,
-  ): Promise<UUID | null> {
-    if (isSidechain && agentId) {
-      // Capture the destination before any await. A concurrent /clear must not
-      // retarget this chain or mix the new session's path with the old tail.
-      const target: SidechainWriteTarget = {
-        sessionId: getSessionId() as UUID,
-        path: getAgentTranscriptPath(asAgentId(agentId)),
-        seedMessages,
-      }
-      return this.withSidechainWriteLock(agentId, () =>
-        this.insertMessageChainUnsafe(
-          messages,
-          isSidechain,
-          agentId,
-          startingParentUuid,
-          teamInfo,
-          target,
-        ),
-      )
-    }
-    return this.insertMessageChainUnsafe(
-      messages,
-      isSidechain,
-      agentId,
-      startingParentUuid,
-      teamInfo,
-    )
-  }
-
-  private async withSidechainWriteLock<T>(
-    agentId: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    return this.trackWrite(async () => {
-      const previous = this.sidechainWriteLocks.get(agentId) ?? Promise.resolve()
-      let release!: () => void
-      const gate = new Promise<void>(resolve => { release = resolve })
-      const current = previous.catch(() => {}).then(() => gate)
-      this.sidechainWriteLocks.set(agentId, current)
-      await previous.catch(() => {})
-      try {
-        return await fn()
-      } finally {
-        release()
-        if (this.sidechainWriteLocks.get(agentId) === current) {
-          this.sidechainWriteLocks.delete(agentId)
-        }
-      }
-    })
-  }
-
-  private async loadSidechainTail(
-    agentId: string,
-    path: string,
-  ): Promise<{ parentUuid: UUID | null; hasTranscript: boolean }> {
-    const { messages } = await loadTranscriptFile(path)
-    const agentMessages = Array.from(messages.values()).filter(
-      message => message.agentId === agentId && message.isSidechain,
-    )
-    if (!agentMessages.some(isChainParticipant)) {
-      return { parentUuid: null, hasTranscript: false }
-    }
-    const parentUuids = new Set(agentMessages.map(message => message.parentUuid))
-    const leaf = findLatestMessage(
-      agentMessages,
-      message => !parentUuids.has(message.uuid),
-    )
-    if (!leaf) return { parentUuid: null, hasTranscript: false }
-    const chain = buildConversationChain(messages, leaf).filter(
-      message => message.agentId === agentId,
-    )
-    return {
-      parentUuid: chain.at(-1)?.uuid ?? null,
-      hasTranscript: chain.some(isChainParticipant),
-    }
-  }
-
-  private async insertMessageChainUnsafe(
-    messages: Transcript,
-    isSidechain: boolean = false,
-    agentId?: string,
-    startingParentUuid?: UUID | null,
-    teamInfo?: { teamName?: string; agentName?: string },
-    sidechainTarget: SidechainWriteTarget | null = null,
   ) {
     return this.trackWrite(async () => {
-      let parentUuid = startingParentUuid ?? null
-      let messagesToWrite = messages
-      if (sidechainTarget && agentId) {
-        let fileExists = true
-        try {
-          await stat(sidechainTarget.path)
-        } catch (error) {
-          if (!isFsInaccessible(error)) throw error
-          fileExists = false
-        }
-        let hasTranscript = fileExists
-        if (fileExists && startingParentUuid === undefined) {
-          // An unknown/new-session tail must be verified against real chain
-          // entries. A content-replacement record alone is not a transcript.
-          const durable = await this.loadSidechainTail(
-            agentId,
-            sidechainTarget.path,
-          )
-          parentUuid = durable.parentUuid
-          hasTranscript = durable.hasTranscript
-        }
-        if (!hasTranscript) {
-          // Only an absent chain receives the complete retained context. The
-          // normal existing-transcript path writes exactly the producer suffix.
-          messagesToWrite = sidechainTarget.seedMessages
-          parentUuid = null
-        }
-        if (messagesToWrite.length === 0) return parentUuid
-      }
+      let parentUuid: UUID | null = startingParentUuid ?? null
 
-      // Agent sidechains have their own materialization path. The main session
-      // keeps its existing lazy creation behavior for non-agent writes.
+      // First user/assistant message materializes the session file.
+      // Hook progress/attachment messages alone stay buffered.
       if (
-        !sidechainTarget &&
         this.sessionFile === null &&
-        messagesToWrite.some(m => m.type === 'user' || m.type === 'assistant')
+        messages.some(m => m.type === 'user' || m.type === 'assistant')
       ) {
         await this.materializeSessionFile()
       }
 
+      // Get current git branch once for this message chain
       let gitBranch: string | undefined
       try {
         gitBranch = await getBranch()
       } catch {
+        // Not in a git repo or git command failed
         gitBranch = undefined
       }
 
-      const sessionId = (sidechainTarget?.sessionId ?? getSessionId()) as UUID
+      // Get slug if one exists for this session (used for plan files, etc.)
+      const sessionId = getSessionId()
       const slug = getPlanSlugCache().get(sessionId)
-      const durableWrites: Promise<void>[] = []
 
-      for (const message of messagesToWrite) {
+      for (const message of messages) {
         const isCompactBoundary = isCompactBoundaryMessage(message)
+
+        // For tool_result messages, use the assistant message UUID from the message
+        // if available (set at creation time), otherwise fall back to sequential parent
         let effectiveParentUuid = parentUuid
         if (
           message.type === 'user' &&
@@ -1195,8 +1054,14 @@ class Project {
             message.type === 'user' ? (getPromptId() ?? undefined) : undefined,
           agentId,
           ...message,
-          // Re-stamp serialized resume/fork messages with the immutable target
-          // session, never with a session selected by a later /clear.
+          // Session-stamp fields MUST come after the spread. On --fork-session
+          // and --resume, messages arrive as SerializedMessage (carries source
+          // sessionId/cwd/etc. because removeExtraFields only strips parentUuid
+          // and isSidechain). If sessionId isn't re-stamped, FRESH.jsonl ends up
+          // with messages stamped sessionId=A but content-replacement entries
+          // stamped sessionId=FRESH (from insertContentReplacement), and
+          // loadFullLog's sessionId-keyed contentReplacements lookup misses →
+          // replacement records lost → FROZEN misclassification.
           userType: getUserType(),
           entrypoint: getEntrypoint(),
           cwd: getCwd(),
@@ -1205,34 +1070,23 @@ class Project {
           gitBranch,
           slug,
         }
-        const write = this.appendEntry(
-          transcriptMessage,
-          sessionId,
-          sidechainTarget?.path,
-        )
-        if (sidechainTarget) durableWrites.push(write)
-        else await write
+        await this.appendEntry(transcriptMessage)
         if (isChainParticipant(message)) {
-          parentUuid = message.uuid as UUID
+          parentUuid = message.uuid
         }
       }
 
-      if (sidechainTarget) {
-        // All entries are queued before awaiting their durable barrier, so one
-        // append covers the whole batch and no message waits a 100ms timer.
-        await this.drainNow()
-        await Promise.all(durableWrites)
-      }
-
+      // Cache this turn's user prompt for reAppendSessionMetadata —
+      // the --resume picker shows what the user was last doing.
+      // Overwritten every turn by design.
       if (!isSidechain) {
-        const text = getFirstMeaningfulUserMessageTextContent(messagesToWrite)
+        const text = getFirstMeaningfulUserMessageTextContent(messages)
         if (text) {
           const flat = text.replace(/\n/g, ' ').trim()
           this.currentSessionLastPrompt =
             flat.length > 200 ? flat.slice(0, 200).trim() + '…' : flat
         }
       }
-      return parentUuid
     })
   }
 
@@ -1279,16 +1133,9 @@ class Project {
     })
   }
 
-  async appendEntry(
-    entry: Entry,
-    sessionId: UUID = getSessionId() as UUID,
-    sidechainPath?: string,
-  ) {
+  async appendEntry(entry: Entry, sessionId: UUID = getSessionId() as UUID) {
     if (this.shouldSkipPersistence()) {
       return
-    }
-    if (sidechainPath) {
-      return this.enqueueWrite(sidechainPath, entry)
     }
 
     const currentSessionId = getSessionId() as UUID
@@ -1402,11 +1249,8 @@ class Project {
         // exhausts retries → gracefulShutdownSync(1). See inc-4718.
         const isNewUuid = !messageSet.has(entry.uuid)
         if (isAgentSidechain || isNewUuid) {
-          // Sidechain callers await the real append so their durable UUID/tail
-          // index cannot run ahead of the JSONL. Main-session batching remains
-          // unchanged. appendToFile handles ENOENT by creating directories.
-          if (isAgentSidechain) await this.enqueueWrite(targetFile, entry)
-          else void this.enqueueWrite(targetFile, entry)
+          // Enqueue write — appendToFile handles ENOENT by creating directories
+          void this.enqueueWrite(targetFile, entry)
 
           if (!isAgentSidechain) {
             // messageSet is main-file-authoritative. Sidechain entries go to a
@@ -1616,32 +1460,16 @@ export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
-  seedMessages: Message[] = messages,
 ): Promise<UUID | null> {
-  // `messages` is the producer's exact new/failed suffix. `seedMessages` is
-  // consulted only when the immutable target has no real agent chain (new
-  // session, missing file, or metadata-only file).
-  const cleanedMessages = cleanMessagesForLogging(messages, seedMessages)
-  const cleanedSeedMessages = seedMessages === messages
-    ? cleanedMessages
-    : cleanMessagesForLogging(seedMessages, seedMessages)
-  if (!agentId) {
-    await getProject().insertMessageChain(
-      cleanedMessages,
-      true,
-      undefined,
-      startingParentUuid,
-    )
-    return cleanedMessages.findLast(isChainParticipant)?.uuid as UUID ?? null
-  }
-  return getProject().insertMessageChain(
+  const cleanedMessages = cleanMessagesForLogging(messages)
+  await getProject().insertMessageChain(
     cleanedMessages,
     true,
     agentId,
     startingParentUuid,
-    undefined,
-    cleanedSeedMessages,
   )
+  const lastRecorded = cleanedMessages.findLast(isChainParticipant)
+  return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
 }
 
 export async function recordQueueOperation(queueOp: QueueOperationMessage) {

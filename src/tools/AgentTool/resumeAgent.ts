@@ -1,5 +1,4 @@
 import { promises as fsp } from 'fs'
-import type { UUID } from 'crypto'
 import { getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
 import { isCoordinatorMode } from '../../coordinator/coordinatorMode.js'
@@ -14,14 +13,13 @@ import { logForDebugging } from '../../utils/debug.js'
 import {
   createUserMessage,
   filterOrphanedThinkingOnlyMessages,
+  filterUnresolvedToolUses,
   filterWhitespaceOnlyAssistantMessages,
 } from '../../utils/messages.js'
 import { getAgentModel } from '../../utils/model/agent.js'
 import { getQuerySourceForAgent } from '../../utils/promptCategory.js'
 import {
-  flushSessionStorage,
   getAgentTranscript,
-  isChainParticipant,
   readAgentMetadata,
 } from '../../utils/sessionStorage.js'
 import { buildEffectiveSystemPrompt } from '../../utils/systemPrompt.js'
@@ -34,64 +32,26 @@ import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
 import { FORK_AGENT, isForkSubagentEnabled } from './forkSubagent.js'
 import type { AgentDefinition } from './loadAgentsDir.js'
 import { isBuiltInAgent } from './loadAgentsDir.js'
-import { filterIncompleteToolCalls, runAgent } from './runAgent.js'
+import { runAgent } from './runAgent.js'
 
 export type ResumeAgentResult = {
   agentId: string
   description: string
   outputFile: string
 }
-
-type ResumeAgentBackgroundParams = {
-  agentId: string
-  prompt: string
-  toolUseContext: ToolUseContext
-  canUseTool: CanUseToolFn
-  invokingRequestId?: string
-}
-
-// A resumed agent must finish before another stopped-agent resume rereads its
-// transcript. Register the flight synchronously, before the first await, so two
-// callers cannot both snapshot the same durable tail.
-const resumeAgentFlights = new Map<string, Promise<void>>()
-
-export async function resumeAgentBackground(
-  params: ResumeAgentBackgroundParams,
-): Promise<ResumeAgentResult> {
-  const { agentId } = params
-  const previous = resumeAgentFlights.get(agentId) ?? Promise.resolve()
-  let release!: () => void
-  const gate = new Promise<void>(resolve => { release = resolve })
-  const current = previous.then(() => gate)
-  resumeAgentFlights.set(agentId, current)
-  const finish = () => {
-    release()
-    if (resumeAgentFlights.get(agentId) === current) {
-      resumeAgentFlights.delete(agentId)
-    }
-  }
-
-  await previous
-  try {
-    const { result, completion } = await resumeAgentBackgroundUnsafe(params)
-    void completion.then(finish, finish)
-    return result
-  } catch (error) {
-    finish()
-    throw error
-  }
-}
-
-async function resumeAgentBackgroundUnsafe({
+export async function resumeAgentBackground({
   agentId,
   prompt,
   toolUseContext,
   canUseTool,
   invokingRequestId,
-}: ResumeAgentBackgroundParams): Promise<{
-  result: ResumeAgentResult
-  completion: Promise<void>
-}> {
+}: {
+  agentId: string
+  prompt: string
+  toolUseContext: ToolUseContext
+  canUseTool: CanUseToolFn
+  invokingRequestId?: string
+}): Promise<ResumeAgentResult> {
   const startTime = Date.now()
   const appState = toolUseContext.getAppState()
   // In-process teammates get a no-op setAppState; setAppStateForTasks
@@ -100,7 +60,6 @@ async function resumeAgentBackgroundUnsafe({
     toolUseContext.setAppStateForTasks ?? toolUseContext.setAppState
   const permissionMode = appState.toolPermissionContext.mode
 
-  await flushSessionStorage()
   const [transcript, meta] = await Promise.all([
     getAgentTranscript(asAgentId(agentId)),
     readAgentMetadata(asAgentId(agentId)),
@@ -110,7 +69,7 @@ async function resumeAgentBackgroundUnsafe({
   }
   const resumedMessages = filterWhitespaceOnlyAssistantMessages(
     filterOrphanedThinkingOnlyMessages(
-      filterIncompleteToolCalls(transcript.messages),
+      filterUnresolvedToolUses(transcript.messages),
     ),
   )
   const resumedReplacementState = reconstructForSubagentResume(
@@ -204,17 +163,12 @@ async function resumeAgentBackgroundUnsafe({
     ? toolUseContext.options.tools
     : assembleToolPool(workerPermissionContext, appState.mcp.tools)
 
-  const newPrompt = createUserMessage({ content: prompt })
-  const recordedParentUuid = transcript.messages.findLast(isChainParticipant)
-    ?.uuid as UUID | undefined ?? null
   const runAgentParams: Parameters<typeof runAgent>[0] = {
     agentDefinition: selectedAgent,
-    // Provider context may be filtered/merged; persistence always uses the raw
-    // transcript tail and only the genuinely new prompt.
-    promptMessages: [...resumedMessages, newPrompt],
-    recordMessages: [newPrompt],
-    recordedParentUuid,
-    recordSeedMessages: [...transcript.messages, newPrompt],
+    promptMessages: [
+      ...resumedMessages,
+      createUserMessage({ content: prompt }),
+    ],
     toolUseContext,
     canUseTool,
     isAsync: true,
@@ -273,7 +227,7 @@ async function resumeAgentBackgroundUnsafe({
   const wrapWithCwd = <T>(fn: () => T): T =>
     resumedWorktreePath ? runWithCwdOverride(resumedWorktreePath, fn) : fn()
 
-  const completion = runWithAgentContext(asyncAgentContext, () =>
+  void runWithAgentContext(asyncAgentContext, () =>
     wrapWithCwd(() =>
       runAsyncAgentLifecycle({
         taskId: agentBackgroundTask.agentId,
@@ -304,11 +258,8 @@ async function resumeAgentBackgroundUnsafe({
   )
 
   return {
-    result: {
-      agentId,
-      description: uiDescription,
-      outputFile: getTaskOutputPath(agentId),
-    },
-    completion,
+    agentId,
+    description: uiDescription,
+    outputFile: getTaskOutputPath(agentId),
   }
 }

@@ -1,5 +1,6 @@
 import { feature } from 'bun:bundle'
-import { randomUUID, type UUID } from 'crypto'
+import type { UUID } from 'crypto'
+import { randomUUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { logForDebugging } from 'src/utils/debug.js'
 import { getProjectRoot, getSessionId } from '../../bootstrap/state.js'
@@ -257,11 +258,6 @@ export async function* runAgent({
   isAsync,
   canShowPermissionPrompts,
   forkContextMessages,
-  recordMessages,
-  recordedParentUuid,
-  recordedSessionId,
-  recordSeedMessages,
-  onRecordingStateChange,
   querySource,
   override,
   model,
@@ -286,22 +282,6 @@ export async function* runAgent({
    * Set to true for in-process teammates that run async but share the terminal. */
   canShowPermissionPrompts?: boolean
   forkContextMessages?: Message[]
-  /** Exact new messages to record, including any previously failed interval.
-   * Defaults to initialMessages for a new agent. */
-  recordMessages?: Message[]
-  /** Last durable chain UUID supplied by the producer. Undefined asks storage
-   * to inspect the target; null is a known empty chain. */
-  recordedParentUuid?: UUID | null
-  /** Session containing recordedParentUuid, retained across producer turns. */
-  recordedSessionId?: UUID
-  /** Complete retained context used only if the target has no agent chain. */
-  recordSeedMessages?: Message[]
-  /** Reports the durable tail and still-unrecorded interval after each attempt. */
-  onRecordingStateChange?: (state: {
-    parentUuid: UUID | null | undefined
-    sessionId: UUID
-    pendingMessages: Message[]
-  }) => void
   querySource: QuerySource
   override?: {
     userContext?: { [k: string]: string }
@@ -757,50 +737,24 @@ export async function* runAgent({
     })
   }
 
-  let releaseSubagentSlot: (() => void) | undefined
-  const transcriptMessages = [...initialMessages]
-  const retainedSeedMessages = recordSeedMessages ?? transcriptMessages
-  let pendingRecordMessages = [...(recordMessages ?? initialMessages)]
-  let transcriptSessionId = recordedSessionId ?? (getSessionId() as UUID)
-  let lastRecordedUuid = recordedParentUuid
-  const publishRecordingState = () => {
-    onRecordingStateChange?.({
-      parentUuid: lastRecordedUuid,
-      sessionId: transcriptSessionId,
-      pendingMessages: [...pendingRecordMessages],
-    })
-  }
-  const recordPendingMessages = async (initial: boolean = false) => {
-    const currentSessionId = getSessionId() as UUID
-    const sessionChanged = currentSessionId !== transcriptSessionId
-    const batch = [...pendingRecordMessages]
-    try {
-      lastRecordedUuid = await recordSidechainTranscript(
-        batch,
-        agentId,
-        sessionChanged ? undefined : lastRecordedUuid,
-        retainedSeedMessages,
-      )
-      pendingRecordMessages = []
-      transcriptSessionId = currentSessionId
-    } catch (err) {
-      publishRecordingState()
-      if (initial) throw err
-      logForDebugging(`Failed to record sidechain transcript: ${err}`)
-      return
-    }
-    publishRecordingState()
-  }
-  try {
-    // Initial persistence is a query precondition. Swallowing this failure and
-    // continuing would create assistant branches beside an unrecorded prompt.
-    await recordPendingMessages(true)
-    void writeAgentMetadata(agentId, {
-      agentType: agentDefinition.agentType,
-      ...(worktreePath && { worktreePath }),
-      ...(description && { description }),
-    }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
+  // Record initial messages before the query loop starts, plus the agentType
+  // so resume can route correctly when subagent_type is omitted. Metadata is
+  // fire-and-forget; the transcript parent must reflect the persisted chain.
+  const initialRecordedUuid = recordSidechainTranscript(initialMessages, agentId).catch(_err => {
+    logForDebugging(`Failed to record sidechain transcript: ${_err}`)
+    return null
+  })
+  void writeAgentMetadata(agentId, {
+    agentType: agentDefinition.agentType,
+    ...(worktreePath && { worktreePath }),
+    ...(description && { description }),
+  }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
 
+  // Track the last actually persisted message UUID for parent chain continuity.
+  let lastRecordedUuid: UUID | null = await initialRecordedUuid
+
+  let releaseSubagentSlot: (() => void) | undefined
+  try {
     // Subagent spawn limits (upstream 2.1.311): depth + concurrency caps.
     // Throws SubagentLimitError when either cap is exceeded, refusing spawn.
     releaseSubagentSlot = acquireSubagentSlot(getCurrentSubagentDepth())
@@ -849,14 +803,18 @@ export async function* runAgent({
       }
 
       if (isRecordableMessage(message)) {
-        transcriptMessages.push(message)
-        if (retainedSeedMessages !== transcriptMessages) {
-          retainedSeedMessages.push(message)
+        // Record only the new message with correct parent (O(1) per message)
+        const recordedUuid = await recordSidechainTranscript(
+          [message],
+          agentId,
+          lastRecordedUuid,
+        ).catch(err => {
+          logForDebugging(`Failed to record sidechain transcript: ${err}`)
+          return lastRecordedUuid
+        })
+        if (message.type !== 'progress') {
+          lastRecordedUuid = recordedUuid
         }
-        // Keep failures at the front of the next batch. This preserves the
-        // original order and repairs tool_use/tool_result parent references.
-        pendingRecordMessages.push(message)
-        await recordPendingMessages()
         yield message
       }
     }
@@ -888,7 +846,7 @@ export async function* runAgent({
     initialMessages.length = 0
     // Release perfetto agent registry entry
     unregisterPerfettoAgent(agentId)
-    // Release transcript subdir mapping. No per-agent UUID cache remains.
+    // Release transcript subdir mapping
     clearAgentTranscriptSubdir(agentId)
     // Release this agent's todos entry. Without this, every subagent that
     // called TodoWrite leaves a key in AppState.todos forever (even after all

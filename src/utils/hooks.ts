@@ -151,6 +151,7 @@ import { createCombinedAbortSignal } from './combinedAbortSignal.js'
 import type { PermissionResult } from './permissions/PermissionResult.js'
 import { registerPendingAsyncHook } from './hooks/AsyncHookRegistry.js'
 import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
+import { getTeammateContext } from './teammateContext.js'
 import { buildStopHookPayload } from './hooks/stopHookPayload.js'
 import { enqueuePendingNotification } from './messageQueueManager.js'
 import {
@@ -4643,7 +4644,10 @@ export async function* executeTeammateIdleHooks(
   toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: TeammateIdleHookInput = {
-    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext),
+    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, {
+      agentId: getTeammateContext()?.agentId ?? toolUseContext?.agentId,
+      agentType: toolUseContext?.agentType,
+    }),
     hook_event_name: 'TeammateIdle',
     teammate_name: teammateName,
     team_name: teamName,
@@ -4684,7 +4688,10 @@ export async function* executeTaskCreatedHooks(
   toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: TaskCreatedHookInput = {
-    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext),
+    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, {
+      agentId: getTeammateContext()?.agentId ?? toolUseContext?.agentId,
+      agentType: toolUseContext?.agentType,
+    }),
     hook_event_name: 'TaskCreated',
     task_id: taskId,
     task_subject: taskSubject,
@@ -4728,7 +4735,10 @@ export async function* executeTaskCompletedHooks(
   toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: TaskCompletedHookInput = {
-    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext),
+    ...createBaseHookInput(permissionMode, toolUseContext?.agentId, {
+      agentId: getTeammateContext()?.agentId ?? toolUseContext?.agentId,
+      agentType: toolUseContext?.agentType,
+    }),
     hook_event_name: 'TaskCompleted',
     task_id: taskId,
     task_subject: taskSubject,

@@ -10,7 +10,6 @@
 
 import type { UUID } from 'crypto'
 import { randomUUID } from 'crypto'
-import { getSessionId } from '../bootstrap/state.js'
 import type { PromptCommand } from '../commands.js'
 import type { QuerySource } from '../constants/querySource.js'
 import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
@@ -527,13 +526,18 @@ export async function runForkedAgent({
   // Generate agent ID and record initial messages for transcript
   // When skipTranscript is set, skip agent ID creation and all transcript I/O
   const agentId = skipTranscript ? undefined : createAgentId(forkLabel)
-  const transcriptMessages = [...initialMessages]
   let lastRecordedUuid: UUID | null = null
-  let pendingRecordMessages: Message[] = []
-  let transcriptSessionId = getSessionId()
   if (agentId) {
-    // Do not start a model call whose initial context was not persisted.
-    lastRecordedUuid = await recordSidechainTranscript(initialMessages, agentId)
+    await recordSidechainTranscript(initialMessages, agentId).catch(err =>
+      logForDebugging(
+        `Forked agent [${forkLabel}] failed to record initial transcript: ${err}`,
+      ),
+    )
+    // Track the last recorded message UUID for parent chain continuity
+    lastRecordedUuid =
+      initialMessages.length > 0
+        ? initialMessages[initialMessages.length - 1]!.uuid
+        : null
   }
 
   // Run the query loop with isolated context (cache-safe params preserved)
@@ -581,23 +585,14 @@ export async function runForkedAgent({
           msg.type === 'user' ||
           msg.type === 'progress')
       ) {
-        transcriptMessages.push(msg)
-        pendingRecordMessages.push(msg)
-        const currentSessionId = getSessionId()
-        const sessionChanged = currentSessionId !== transcriptSessionId
-        try {
-          lastRecordedUuid = await recordSidechainTranscript(
-            pendingRecordMessages,
-            agentId,
-            sessionChanged ? undefined : lastRecordedUuid,
-            transcriptMessages,
-          )
-          pendingRecordMessages = []
-          transcriptSessionId = currentSessionId
-        } catch (err) {
-          logForDebugging(
-            `Forked agent [${forkLabel}] failed to record transcript: ${err}`,
-          )
+        await recordSidechainTranscript([msg], agentId, lastRecordedUuid).catch(
+          err =>
+            logForDebugging(
+              `Forked agent [${forkLabel}] failed to record transcript: ${err}`,
+            ),
+        )
+        if (msg.type !== 'progress') {
+          lastRecordedUuid = msg.uuid
         }
       }
     }

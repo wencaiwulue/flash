@@ -1067,14 +1067,6 @@ export const AgentTool = buildTool({
       return runWithAgentContext(syncAgentContext, () =>
         wrapWithCwd(async () => {
           const agentMessages: MessageType[] = []
-          let recordedParentUuid: Parameters<typeof runAgent>[0]['recordedParentUuid'] = null
-          let recordedSessionId: Parameters<typeof runAgent>[0]['recordedSessionId']
-          let pendingRecordMessages: MessageType[] = []
-          const onRecordingStateChange: NonNullable<Parameters<typeof runAgent>[0]['onRecordingStateChange']> = state => {
-            recordedParentUuid = state.parentUuid
-            recordedSessionId = state.sessionId
-            pendingRecordMessages = state.pendingMessages
-          }
           const agentStartTime = Date.now()
           const syncTracker = createProgressTracker()
           const syncResolveActivity = createActivityDescriptionResolver(
@@ -1158,9 +1150,6 @@ export const AgentTool = buildTool({
                     stopForegroundSummarization = stop
                   }
                 : undefined,
-            recordedParentUuid,
-            recordedSessionId,
-            onRecordingStateChange,
           })[Symbol.asyncIterator]()
 
           // Track if an error occurred during iteration
@@ -1253,15 +1242,6 @@ export const AgentTool = buildTool({
                       for await (const msg of runAgent({
                         ...runAgentParams,
                         isAsync: true, // Agent is now running in background
-                        recordMessages: [...pendingRecordMessages],
-                        recordedParentUuid,
-                        recordedSessionId,
-                        recordSeedMessages: [
-                          ...(runAgentParams.forkContextMessages ?? []),
-                          ...runAgentParams.promptMessages,
-                          ...agentMessages,
-                        ],
-                        onRecordingStateChange,
                         override: {
                           ...runAgentParams.override,
                           agentId: asAgentId(backgroundedTaskId),
