@@ -44,6 +44,11 @@ import {
   releaseSettingsEnvironment,
 } from './managedEnv.js'
 import { resetSettingsCache } from './settings/settingsCache.js'
+import { settingsChangeDetector } from './settings/changeDetector.js'
+import {
+  getSdkFlagSettingsInline,
+  setSdkFlagSettingsInline,
+} from './settings/settings.js'
 import type {
   InternalOptions,
   InternalQuery,
@@ -804,7 +809,7 @@ export function createSdkQuery({
     launchCwd,
     launchAdditionalDirectories,
   )
-  const requiresSandboxLifecycleLease =
+  const initiallyRequiresSandboxLifecycleLease =
     options.sandbox?.enabled ?? SandboxManager.isSandboxEnabledInSettings()
   const abortController = options.abortController ?? new AbortController()
   const directoryAddedOwner = new AbortController()
@@ -843,6 +848,7 @@ export function createSdkQuery({
   let ownedEnvironmentLease: QueryEnvironmentLease | undefined
   let parentScope: ReturnType<typeof acquireManagedParentScope> | undefined
   let releaseSandboxLifecycleLease: (() => void) | undefined
+  let sandboxLifecycleAcquisition: Promise<void> | undefined
   let runRequested = false
   let generatorRunning = false
   let setupAppState: AppState | undefined
@@ -881,18 +887,32 @@ export function createSdkQuery({
     })
   }
 
+  const ensureSandboxLifecycle = () => {
+    if (releaseSandboxLifecycleLease) return Promise.resolve()
+    sandboxLifecycleAcquisition ??= (async () => {
+      const lease = await acquireSandboxLifecycleLease(abortController.signal)
+      releaseSandboxLifecycleLease = lease.release
+      // A previous query may have left a live proxy and initialization
+      // promise. Replace both before reading this query's configuration.
+      await SandboxManager.reset()
+    })()
+    return sandboxLifecycleAcquisition
+  }
+
   const initialize = () => {
     setupPromise ??= runWithCleanupScope(queryCleanupScope, async () => {
-      if (requiresSandboxLifecycleLease) {
-        const lease = await acquireSandboxLifecycleLease()
-        releaseSandboxLifecycleLease = lease.release
-        // A previous query may have left a live proxy and initialization
-        // promise. Replace both before reading this query's configuration.
-        await SandboxManager.reset()
+      if (initiallyRequiresSandboxLifecycleLease) {
+        await ensureSandboxLifecycle()
       }
       parentScope = acquireManagedParentScope(options.managedSettings)
       parentScope.markRunning()
       return parentScope.withParent(async () => {
+      if (options.sandbox !== undefined) {
+        setSdkFlagSettingsInline({
+          ...(getSdkFlagSettingsInline() ?? {}),
+          sandbox: structuredClone(options.sandbox),
+        })
+      }
       validateSdkQuerySessionOptions(options)
       const cwd = launchCwd
       const storageCwd = await canonicalizePath(cwd)
@@ -1052,7 +1072,7 @@ export function createSdkQuery({
           shouldAvoidPermissionPrompts: true,
         },
       })
-      if (requiresSandboxLifecycleLease) {
+      if (initiallyRequiresSandboxLifecycleLease) {
         // Permissions and launch directories are now visible to the config
         // conversion. No SessionStart hook or command can run before this.
         await SandboxManager.initialize()
@@ -1469,12 +1489,12 @@ export function createSdkQuery({
   let parentReleaseDone = false
   let environmentReleaseDone = false
   let persistenceReleaseDone = false
+  let directoryAddedCleanupDone = false
   let sandboxLifecycleReleaseDone = false
   let finalizeCleanupAfterRun = false
   let cleanupPromise: Promise<void> | undefined
   const cleanupOwnedSnapshot = async () => {
     directoryAddedOwner.abort('cleanup')
-    void Promise.allSettled([...directoryAddedTasks])
     channel.sealInternal()
     cleanupRequested = true
     closePostModelSwitchQueue()
@@ -1512,6 +1532,30 @@ export function createSdkQuery({
           cleanupError ??= error
         }
       }
+
+      await attempt(
+        () => directoryAddedCleanupDone,
+        () => { directoryAddedCleanupDone = true },
+        async () => {
+          const tasks = [...directoryAddedTasks]
+          if (tasks.length === 0) return
+          let timeout: ReturnType<typeof setTimeout> | undefined
+          try {
+            await Promise.race([
+              Promise.allSettled(tasks),
+              new Promise<never>((_, reject) => {
+                timeout = setTimeout(() => {
+                  reject(new Error(
+                    `DirectoryAdded cleanup did not settle after abort; sandbox lease retained (${tasks.length} task(s))`,
+                  ))
+                }, 1000)
+              }),
+            ])
+          } finally {
+            if (timeout) clearTimeout(timeout)
+          }
+        },
+      )
 
       if (!remoteCleanupDone && remoteController) {
         const controller = remoteController
@@ -1564,6 +1608,7 @@ export function createSdkQuery({
             closeChannelOnExternalAbort,
           )
           abortController.signal.removeEventListener('abort', abortDirectoryAdded)
+          abortController.signal.removeEventListener('abort', cleanupOnExternalAbort)
         },
       )
       await attempt(
@@ -1637,6 +1682,10 @@ export function createSdkQuery({
         },
         () => releasePersistence?.(),
       )
+      if (cleanupError !== undefined) {
+        cleanupFailed = true
+        throw cleanupError
+      }
       await attempt(
         () => sandboxLifecycleReleaseDone,
         () => {
@@ -1644,10 +1693,6 @@ export function createSdkQuery({
         },
         () => releaseSandboxLifecycleLease?.(),
       )
-      if (cleanupError !== undefined) {
-        cleanupFailed = true
-        throw cleanupError
-      }
       if (setupFailed) throw setupError
     })()
     try {
@@ -1803,11 +1848,34 @@ export function createSdkQuery({
     }
     await replaceMcpClients(setup, configs)
   }
+  const cleanupOnExternalAbort = () => {
+    // Control-only and never-iterated queries have no generator finally to run.
+    // External abort is therefore an independent cleanup entry point.
+    void cleanup().catch(error => {
+      debug(`external-abort-cleanup:${String(error)}`)
+    })
+  }
+  if (abortController.signal.aborted) queueMicrotask(cleanupOnExternalAbort)
+  else {
+    abortController.signal.addEventListener('abort', cleanupOnExternalAbort, {
+      once: true,
+    })
+  }
+
   const originalReturn = query.return.bind(query)
   query.return = async (value: void | undefined) => {
     channel.close()
     try {
       return await originalReturn(value)
+    } finally {
+      await cleanup()
+    }
+  }
+  const originalThrow = query.throw.bind(query)
+  query.throw = async (error?: unknown) => {
+    channel.close()
+    try {
+      return await originalThrow(error)
     } finally {
       await cleanup()
     }
@@ -2132,10 +2200,14 @@ export function createSdkQuery({
     },
     applyFlagSettings: async (settings: Record<string, unknown>) => {
       return withQueryControl(async setup => {
-        const apply = (includeModel: boolean) => {
+        const apply = async (includeModel: boolean) => {
           const incoming = { ...settings }
           if (!includeModel) delete incoming.model
-          applySdkFlagSettings(incoming)
+          const enablesSandbox =
+            !releaseSandboxLifecycleLease &&
+            (incoming.sandbox as { enabled?: boolean } | undefined)?.enabled === true
+          if (enablesSandbox) await ensureSandboxLifecycle()
+          applySdkFlagSettings(incoming, !enablesSandbox)
           if (includeModel && 'model' in settings) {
             setup.userSpecifiedModel = settings.model == null
               ? undefined
@@ -2144,9 +2216,13 @@ export function createSdkQuery({
               mainLoopModel: setup.userSpecifiedModel ?? null,
             })
           }
+          if (enablesSandbox) {
+            await SandboxManager.initialize()
+            settingsChangeDetector.notifyChange('flagSettings')
+          }
         }
         if (!('model' in settings)) {
-          apply(false)
+          await apply(false)
           return
         }
         const readModel = () => setup.userSpecifiedModel

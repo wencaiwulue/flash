@@ -4,14 +4,16 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   getAdditionalDirectoriesForClaudeMd,
-  getFlagSettingsInline,
   setAdditionalDirectoriesForClaudeMd,
-  setFlagSettingsInline,
   setMainLoopModelOverride,
 } from '../bootstrap/state.js'
 import { getMainLoopModel, parseUserSpecifiedModel } from './model/model.js'
 import { stopTask } from '../tasks/stopTask.js'
-import { getSettingsWithSources } from './settings/settings.js'
+import {
+  getSdkFlagSettingsInline,
+  getSettingsWithSources,
+  setSdkFlagSettingsInline,
+} from './settings/settings.js'
 import { settingsChangeDetector } from './settings/changeDetector.js'
 import { modelSupportsEffort, resolveAppliedEffort } from './effort.js'
 import { notifySessionMetadataChanged } from './sessionState.js'
@@ -219,14 +221,17 @@ export async function getSdkContextUsage(
   })
 }
 
-export function applySdkFlagSettings(settings: Record<string, unknown>): void {
+export function applySdkFlagSettings(
+  settings: Record<string, unknown>,
+  notify = true,
+): void {
   const previousModel = getMainLoopModel()
-  const merged = { ...(getFlagSettingsInline() ?? {}), ...settings }
+  const merged = { ...(getSdkFlagSettingsInline() ?? {}), ...settings }
   for (const key of Object.keys(merged)) {
     if (merged[key] === null) delete merged[key]
   }
-  setFlagSettingsInline(merged)
-  settingsChangeDetector.notifyChange('flagSettings')
+  setSdkFlagSettingsInline(merged)
+  if (notify) settingsChangeDetector.notifyChange('flagSettings')
 
   if ('model' in settings) {
     setMainLoopModelOverride(

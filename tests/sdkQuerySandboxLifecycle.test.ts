@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { SandboxManager as BaseSandboxManager } from '@anthropic-ai/sandbox-runtime'
 import axios from 'axios'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SettingsJson } from '../src/utils/settings/types.ts'
@@ -34,6 +34,7 @@ const { SandboxManager } = await import(
   '../src/utils/sandbox/sandbox-adapter.ts'
 )
 const { runWithParentSnapshot } = await import('../src/utils/sdkQueryScope.ts')
+const { registerCleanup } = await import('../src/utils/cleanupRegistry.ts')
 
 type Owner = 'a' | 'b'
 type WrapObservation = {
@@ -325,6 +326,269 @@ test('setup failure releases the lease before the next query initializes', async
     releaseA()
     await Promise.allSettled([aSetup, bSetup ?? Promise.resolve()])
     await a.return(undefined).catch(() => {})
+    await b.return(undefined).catch(() => {})
+  }
+})
+
+test('cleanup keeps the lease until a non-cooperative DirectoryAdded task settles', async () => {
+  spies.push(
+    spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+      BaseSandboxManager.updateConfig(config)
+    }),
+  )
+  const events: string[] = []
+  let hookStarted!: () => void
+  const started = new Promise<void>(resolve => { hookStarted = resolve })
+  let finishHook!: () => void
+  const hookGate = new Promise<void>(resolve => { finishHook = resolve })
+  await mkdir(join(root, 'detached'))
+  currentSettings = sandboxSettings('a')
+  const a = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      cwd: root,
+      tools: [],
+      sandbox: sandboxSettings('a').sandbox,
+      hooks: { DirectoryAdded: [{ hooks: [async () => {
+        hookStarted()
+        // Deliberately ignore the abort signal: Promise settlement, not abort
+        // delivery, is the ownership barrier for the shared runtime.
+        await hookGate
+        events.push('detached:settled')
+        return {}
+      }] }] },
+    },
+  })
+  const b = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      sandbox: sandboxSettings('b').sandbox,
+      hooks: { SessionStart: [{ hooks: [async () => {
+        events.push('start:b')
+        return {}
+      }] }] },
+    },
+  })
+  let bSetup: ReturnType<typeof b.getSettings> | undefined
+  let firstReturn: Promise<unknown> | undefined
+  try {
+    await a.getSettings()
+    await a.registerRepoRoot('detached')
+    await started
+    currentSettings = sandboxSettings('b')
+    bSetup = b.getSettings()
+    firstReturn = a.return(undefined)
+    await expect(firstReturn).rejects.toThrow('DirectoryAdded')
+    expect(events).not.toContain('start:b')
+    expect(events).not.toContain('detached:settled')
+
+    finishHook()
+    await a.return(undefined)
+    await bSetup
+    expect(events).toContain('detached:settled')
+    expect(events.indexOf('detached:settled')).toBeLessThan(events.indexOf('start:b'))
+  } finally {
+    finishHook()
+    await firstReturn?.catch(() => {})
+    await a.return(undefined).catch(() => {})
+    await bSetup?.catch(() => {})
+    await b.return(undefined).catch(() => {})
+  }
+})
+
+test('runtime enable waits for the active owner and disabled updates stay concurrent', async () => {
+  const initialized: Owner[] = []
+  spies.push(
+    spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+      initialized.push(config.network?.allowedDomains?.[0]?.startsWith('b.') ? 'b' : 'a')
+      BaseSandboxManager.updateConfig(config)
+    }),
+  )
+  currentSettings = sandboxSettings('a')
+  const a = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], sandbox: sandboxSettings('a').sandbox },
+  })
+  const b = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], sandbox: { enabled: false } },
+  })
+  let enabling: Promise<unknown> | undefined
+  try {
+    await a.getSettings()
+    currentSettings = { sandbox: { enabled: false } }
+    await b.getSettings()
+    expect(initialized).toEqual(['a'])
+
+    currentSettings = { sandbox: { enabled: false }, verbose: true }
+    await b.applyFlagSettings({ sandbox: { enabled: false }, verbose: true })
+    expect(BaseSandboxManager.getNetworkRestrictionConfig().allowedHosts).toEqual(['a.example'])
+
+    currentSettings = sandboxSettings('b')
+    enabling = b.applyFlagSettings({ sandbox: sandboxSettings('b').sandbox })
+    await settle()
+    expect(initialized).toEqual(['a'])
+    expect(BaseSandboxManager.getNetworkRestrictionConfig().allowedHosts).toEqual(['a.example'])
+
+    await a.return(undefined)
+    await enabling
+    expect(initialized).toEqual(['a', 'b'])
+    expect(BaseSandboxManager.getNetworkRestrictionConfig().allowedHosts).toEqual(['b.example'])
+  } finally {
+    await a.return(undefined).catch(() => {})
+    await enabling?.catch(() => {})
+    await b.return(undefined).catch(() => {})
+  }
+})
+
+test('cleanup retry retains ownership until every failed stage succeeds', async () => {
+  spies.push(
+    spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+      BaseSandboxManager.updateConfig(config)
+    }),
+  )
+  const events: string[] = []
+  let failCleanup = true
+  currentSettings = sandboxSettings('a')
+  const a = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      sandbox: sandboxSettings('a').sandbox,
+      hooks: { SessionStart: [{ hooks: [async () => {
+        registerCleanup(async () => {
+          events.push('cleanup:a')
+          if (failCleanup) throw new Error('A cleanup failed')
+        })
+        return {}
+      }] }] },
+    },
+  })
+  const b = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      sandbox: sandboxSettings('b').sandbox,
+      hooks: { SessionStart: [{ hooks: [async () => {
+        events.push('start:b')
+        return {}
+      }] }] },
+    },
+  })
+  let bSetup: ReturnType<typeof b.getSettings> | undefined
+  try {
+    await a.getSettings()
+    currentSettings = sandboxSettings('b')
+    bSetup = b.getSettings()
+    await expect(a.return(undefined)).rejects.toThrow('A cleanup failed')
+    await settle()
+    expect(events).not.toContain('start:b')
+
+    failCleanup = false
+    const retry = a.return(undefined)
+    await retry
+    expect(events.filter(event => event === 'cleanup:a')).toHaveLength(2)
+    await bSetup
+    expect(events.at(-1)).toBe('start:b')
+  } finally {
+    failCleanup = false
+    await a.return(undefined).catch(() => {})
+    await bSetup?.catch(() => {})
+    await b.return(undefined).catch(() => {})
+  }
+})
+
+test.each(['throw', 'abort'] as const)('%s before next releases a control-only query lease', async mode => {
+  const initialized: Owner[] = []
+  spies.push(
+    spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+      initialized.push(config.network?.allowedDomains?.[0]?.startsWith('b.') ? 'b' : 'a')
+      BaseSandboxManager.updateConfig(config)
+    }),
+  )
+  const abortController = new AbortController()
+  currentSettings = sandboxSettings('a')
+  const a = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      sandbox: sandboxSettings('a').sandbox,
+      abortController,
+    },
+  })
+  const b = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], sandbox: sandboxSettings('b').sandbox },
+  })
+  let bSetup: ReturnType<typeof b.getSettings> | undefined
+  try {
+    await a.getSettings()
+    currentSettings = sandboxSettings('b')
+    bSetup = b.getSettings()
+    await settle()
+    expect(initialized).toEqual(['a'])
+
+    if (mode === 'throw') {
+      const error = new Error('stop before next')
+      await expect(a.throw(error)).rejects.toBe(error)
+    } else {
+      abortController.abort(new Error('external abort before next'))
+    }
+    await settle()
+    expect(initialized).toEqual(['a', 'b'])
+    await bSetup
+  } finally {
+    abortController.abort('test-cleanup')
+    await a.return(undefined).catch(() => {})
+    await bSetup?.catch(() => {})
+    await b.return(undefined).catch(() => {})
+  }
+})
+
+test('abort cancels a queued acquire without later initializing the cancelled query', async () => {
+  const initialized: Owner[] = []
+  spies.push(
+    spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+      initialized.push(config.network?.allowedDomains?.[0]?.startsWith('b.') ? 'b' : 'a')
+      BaseSandboxManager.updateConfig(config)
+    }),
+  )
+  currentSettings = sandboxSettings('a')
+  const a = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: { tools: [], sandbox: sandboxSettings('a').sandbox },
+  })
+  const abortController = new AbortController()
+  const b = createSdkQuery({
+    prompt: (async function* () {})(),
+    options: {
+      tools: [],
+      sandbox: sandboxSettings('b').sandbox,
+      abortController,
+    },
+  })
+  let bSetup: ReturnType<typeof b.getSettings> | undefined
+  try {
+    await a.getSettings()
+    currentSettings = sandboxSettings('b')
+    bSetup = b.getSettings()
+    await settle()
+    const reason = new Error('cancel queued query')
+    abortController.abort(reason)
+    const outcome = await Promise.race([
+      bSetup.then(() => 'resolved', error => error as unknown),
+      settle().then(() => 'pending' as const),
+    ])
+    expect(outcome).toBe(reason)
+
+    await a.return(undefined)
+    await settle()
+    expect(initialized).toEqual(['a'])
+  } finally {
+    abortController.abort('test-cleanup')
+    await a.return(undefined).catch(() => {})
+    await Promise.allSettled([bSetup ?? Promise.resolve()])
     await b.return(undefined).catch(() => {})
   }
 })

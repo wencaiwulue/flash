@@ -61,7 +61,7 @@ import { errorMessage } from '../errors.js'
 import { getClaudeTempDir } from '../permissions/filesystem.js'
 import type { PermissionRuleValue } from '../permissions/PermissionRule.js'
 import { ripgrepCommand } from '../ripgrep.js'
-import { getScopedStore } from '../sdkQueryScope.js'
+import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
 
 // Local copies to avoid circular dependency
 // (permissions.ts imports SandboxManager, bashPermissions.ts imports permissions.ts)
@@ -848,6 +848,7 @@ async function initialize(
   if (initializationPromise) {
     return initializationPromise
   }
+  const initializationScope = getQueryScope()
 
   // Check if sandboxing is enabled in settings
   if (!isSandboxingEnabled()) {
@@ -889,6 +890,10 @@ async function initialize(
 
       // Subscribe to settings changes to update sandbox config dynamically
       settingsSubscriptionCleanup = settingsChangeDetector.subscribe(() => {
+        // Notifications run in the emitter's async scope. A different query
+        // must not write its configuration into this owner's process-global
+        // proxy while the lifecycle lease is still active.
+        if (getQueryScope() !== initializationScope) return
         const settings = getSettings_DEPRECATED()
         const newConfig = convertToSandboxRuntimeConfig(settings)
         setCurrentRuntimeConfig(newConfig)

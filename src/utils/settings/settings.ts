@@ -7,6 +7,7 @@ import {
   getFlagSettingsPath,
   getOriginalCwd,
   getUseCoworkPlugins,
+  setFlagSettingsInline,
 } from '../../bootstrap/state.js'
 import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteManagedSettings/syncCacheState.js'
 import { uniq } from '../array.js'
@@ -22,6 +23,11 @@ import { safeParseJSON } from '../json.js'
 import { logError } from '../log.js'
 import { getPlatform } from '../platform.js'
 import { clone, jsonStringify } from '../slowOperations.js'
+import {
+  getHostQueryScope,
+  getQueryScope,
+  getScopedStore,
+} from '../sdkQueryScope.js'
 import { profileCheckpoint } from '../startupProfiler.js'
 import {
   type EditableSettingSource,
@@ -341,6 +347,36 @@ export function getRelativeSettingsFilePathForSource(
   }
 }
 
+type QueryFlagSettings = {
+  value: Record<string, unknown> | null | undefined
+}
+
+const QUERY_FLAG_SETTINGS = Symbol('sdk-query-flag-settings')
+
+/** SDK flag mutations belong to the active query; host callers keep legacy state. */
+export function getSdkFlagSettingsInline(): Record<string, unknown> | null {
+  if (getQueryScope() === getHostQueryScope()) return getFlagSettingsInline()
+  const { value } = getScopedStore<QueryFlagSettings>(
+    QUERY_FLAG_SETTINGS,
+    () => ({ value: undefined }),
+  )
+  return value === undefined ? getFlagSettingsInline() : value
+}
+
+export function setSdkFlagSettingsInline(
+  settings: Record<string, unknown> | null,
+): void {
+  if (getQueryScope() === getHostQueryScope()) {
+    setFlagSettingsInline(settings)
+  } else {
+    getScopedStore<QueryFlagSettings>(
+      QUERY_FLAG_SETTINGS,
+      () => ({ value: undefined }),
+    ).value = settings
+  }
+  resetSettingsCache()
+}
+
 export function getSettingsForSource(
   source: SettingSource,
 ): SettingsJson | null {
@@ -367,7 +403,7 @@ function getSettingsForSourceUncached(
 
   // For flagSettings, merge in any inline settings set via the SDK
   if (source === 'flagSettings') {
-    const inlineSettings = getFlagSettingsInline()
+    const inlineSettings = getSdkFlagSettingsInline()
     if (inlineSettings) {
       const parsed = SettingsSchema().safeParse(inlineSettings)
       if (parsed.success) {
@@ -739,7 +775,7 @@ function loadSettingsFromDisk(): SettingsWithErrors {
 
       // For flagSettings, also merge any inline settings set via the SDK
       if (source === 'flagSettings') {
-        const inlineSettings = getFlagSettingsInline()
+        const inlineSettings = getSdkFlagSettingsInline()
         if (inlineSettings) {
           const parsed = SettingsSchema().safeParse(inlineSettings)
           if (parsed.success) {

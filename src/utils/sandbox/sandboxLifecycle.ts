@@ -7,17 +7,38 @@ export type SandboxLifecycleLease = {
 // cleanup continuation belonging to the query has finished.
 let tail: Promise<void> = Promise.resolve()
 
-export async function acquireSandboxLifecycleLease(): Promise<SandboxLifecycleLease> {
+export async function acquireSandboxLifecycleLease(
+  signal?: AbortSignal,
+): Promise<SandboxLifecycleLease> {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error('Sandbox lifecycle lease acquisition aborted')
+  }
   const predecessor = tail
   let grant!: () => void
   tail = new Promise<void>(resolve => {
     grant = resolve
   })
 
-  // Deliberately not abortable: once setup commits to the queue it must either
-  // finish initialization and clean up, or fail and clean up. Abandoning only
-  // the wait would leave the query's committed initialization untracked.
-  await predecessor
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      reject(signal?.reason ?? new Error('Sandbox lifecycle lease acquisition aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    // Cancelling a predecessor wait also grants this queue entry immediately,
+    // so successors advance without an unowned initialization ever starting.
+    await (signal ? Promise.race([predecessor, aborted]) : predecessor)
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('Sandbox lifecycle lease acquisition aborted')
+    }
+  } catch (error) {
+    grant()
+    throw error
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort)
+  }
 
   let released = false
   return {
