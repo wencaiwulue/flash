@@ -455,7 +455,9 @@ export function regenerateSessionId(
   STATE.planSlugCache.delete(STATE.sessionId)
   // Regenerated sessions live in the current project: reset projectDir to
   // null so getTranscriptPath() derives from originalCwd.
-  STATE.sessionId = randomUUID() as SessionId
+  const nextSessionId = randomUUID() as SessionId
+  migrateHostSessionCronTasks(STATE.sessionId, nextSessionId)
+  STATE.sessionId = nextSessionId
   STATE.sessionProjectDir = null
   return STATE.sessionId
 }
@@ -484,6 +486,7 @@ export function switchSession(
   // across repeated /resume. Only the current session's slug is ever read
   // (plans.ts getPlanSlug defaults to getSessionId()).
   STATE.planSlugCache.delete(STATE.sessionId)
+  migrateHostSessionCronTasks(STATE.sessionId, sessionId)
   STATE.sessionId = sessionId
   STATE.sessionProjectDir = projectDir
   sessionSwitched.emit(sessionId)
@@ -1307,8 +1310,20 @@ export type SessionCronTask = {
    * instead of the main REPL command queue. Session-only — never written to disk.
    */
   agentId?: string
-  /** Runtime-only SDK/REPL session that owns this record. */
+  /** Public SDK/REPL session associated with this record. Runtime-only. */
   ownerSessionId?: string
+  /** Per-query identity that isolates concurrent resumes of one session. */
+  ownerKey?: string
+}
+
+// REPL clear/resume changes transcript identity, not the host cron lifecycle.
+// Per-query ownerKey records must never migrate with the ambient session ID.
+function migrateHostSessionCronTasks(from: string, to: string): void {
+  for (const task of STATE.sessionCronTasks) {
+    if (task.ownerKey === undefined && task.ownerSessionId === from) {
+      task.ownerSessionId = to
+    }
+  }
 }
 
 export function getSessionCronTasks(
@@ -1317,7 +1332,7 @@ export function getSessionCronTasks(
 ): SessionCronTask[] {
   if (ownerSessionId === undefined) return STATE.sessionCronTasks
   return STATE.sessionCronTasks.filter(task =>
-    task.ownerSessionId === ownerSessionId ||
+    (task.ownerKey ?? task.ownerSessionId) === ownerSessionId ||
     (includeLegacy && task.ownerSessionId === undefined),
   )
 }
@@ -1327,11 +1342,11 @@ export function addSessionCronTask(task: SessionCronTask): void {
 }
 
 export function removeSessionCronTasksForOwner(ownerSessionId: string): void {
-  if (!STATE.sessionCronTasks.some(task => task.ownerSessionId === ownerSessionId)) {
+  if (!STATE.sessionCronTasks.some(task => (task.ownerKey ?? task.ownerSessionId) === ownerSessionId)) {
     return
   }
   STATE.sessionCronTasks = STATE.sessionCronTasks.filter(
-    task => task.ownerSessionId !== ownerSessionId,
+    task => (task.ownerKey ?? task.ownerSessionId) !== ownerSessionId,
   )
 }
 

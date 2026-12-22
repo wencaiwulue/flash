@@ -38,6 +38,11 @@ import {
 } from '../services/analytics/index.js'
 import type { AppState } from '../state/AppState.js'
 import { runCleanupFunctions } from './cleanupRegistry.js'
+import {
+  beginCronOwnerClose,
+  finishCronOwnerClose,
+  getCurrentCronOwnerKey,
+} from './cronOwner.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { isEnvTruthy } from './envUtils.js'
@@ -403,7 +408,8 @@ export async function gracefulShutdown(
     return
   }
   shutdownInProgress = true
-  removeSessionCronTasksForOwner(getSessionId())
+  const cronOwnerKey = getCurrentCronOwnerKey()
+  beginCronOwnerClose(cronOwnerKey)
 
   // Resolve the SessionEnd hook budget before arming the failsafe so the
   // failsafe can scale with it. Without this, a user-configured 10s hook
@@ -475,7 +481,8 @@ export async function gracefulShutdown(
   } catch {
     // Preserve the primary shutdown result.
   } finally {
-    removeSessionCronTasksForOwner(getSessionId())
+    finishCronOwnerClose(cronOwnerKey)
+    removeSessionCronTasksForOwner(cronOwnerKey)
   }
 
   // Log startup perf before analytics shutdown flushes/cancels timers

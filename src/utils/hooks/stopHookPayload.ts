@@ -37,13 +37,9 @@ const taskTypes: Record<string, string> = {
 export function buildStopHookPayload({
   tasks,
   crons,
-  ownerSessionId,
-  includeLegacyCrons,
 }: {
   tasks: TaskState[]
-  crons: Array<Pick<SessionCronTask, 'id' | 'cron' | 'prompt' | 'recurring' | 'ownerSessionId'>>
-  ownerSessionId: string
-  includeLegacyCrons: boolean
+  crons: Array<Pick<SessionCronTask, 'id' | 'cron' | 'prompt' | 'recurring'>>
 }): {
   background_tasks: BackgroundTaskHookItem[]
   session_crons: SessionCronHookItem[]
@@ -81,10 +77,6 @@ export function buildStopHookPayload({
     }
   })
   const session_crons = crons
-    .filter(cron =>
-      cron.ownerSessionId === ownerSessionId ||
-      (includeLegacyCrons && cron.ownerSessionId === undefined),
-    )
     .map(cron => ({
       id: cron.id,
       schedule: cron.cron,

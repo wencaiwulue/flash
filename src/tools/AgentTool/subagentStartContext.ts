@@ -12,7 +12,9 @@ export function missingSubagentStartContexts(
       message.attachment.type === 'hook_additional_context' &&
       message.attachment.hookEvent === 'SubagentStart'
     ) {
-      for (const content of message.attachment.content) missing.delete(content)
+      const content: unknown = message.attachment.content
+      const normalized = typeof content === 'string' ? [content] : content
+      for (const item of normalized as string[]) missing.delete(item)
       if (missing.size === 0) return []
     }
   }

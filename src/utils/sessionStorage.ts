@@ -1460,13 +1460,16 @@ export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
-) {
+): Promise<UUID | null> {
+  const cleanedMessages = cleanMessagesForLogging(messages)
   await getProject().insertMessageChain(
-    cleanMessagesForLogging(messages),
+    cleanedMessages,
     true,
     agentId,
     startingParentUuid,
   )
+  const lastRecorded = cleanedMessages.findLast(isChainParticipant)
+  return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
 }
 
 export async function recordQueueOperation(queueOp: QueueOperationMessage) {
@@ -4274,7 +4277,8 @@ export function isLoggableMessage(m: Message): boolean {
   if (m.type === 'attachment' && getUserType() !== 'ant') {
     if (
       m.attachment.type === 'hook_additional_context' &&
-      isEnvTruthy(process.env.CLAUDE_CODE_SAVE_HOOK_ADDITIONAL_CONTEXT)
+      (m.attachment.hookEvent === 'SubagentStart' ||
+        isEnvTruthy(process.env.CLAUDE_CODE_SAVE_HOOK_ADDITIONAL_CONTEXT))
     ) {
       return true
     }

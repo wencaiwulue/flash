@@ -487,21 +487,17 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
       return content.includes('WP2_SPAWN_DONE')
     }, 10_000)
     const initialEntries = (await readFile(initialTranscriptPath, 'utf8')).split('\n').filter(Boolean)
-    const firstEntry = JSON.parse(initialEntries[0]!) as Record<string, unknown>
-    const assistantEntry = initialEntries.map(line => JSON.parse(line) as Record<string, unknown>)
-      .find(entry => entry.type === 'assistant')!
-    initialEntries.push(JSON.stringify({
-      ...firstEntry,
-      parentUuid: firstEntry.uuid,
-      uuid: assistantEntry.parentUuid,
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(initialEntries).toContainEqual(expect.objectContaining({
       type: 'attachment',
-      message: undefined,
-      attachment: {
-        type: 'hook_additional_context', content: ['WP2_START_SECURITY'], hookName: 'SubagentStart',
-        toolUseID: 'wp2-start-attachment', hookEvent: 'SubagentStart',
-      },
+      attachment: expect.objectContaining({
+        type: 'hook_additional_context', hookEvent: 'SubagentStart', content: ['WP2_START_SECURITY'],
+      }),
     }))
-    await writeFile(initialTranscriptPath, `${initialEntries.join('\n')}\n`)
+    const initialUuids = new Set(initialEntries.map(entry => String(entry.uuid)))
+    for (const entry of initialEntries) {
+      if (entry.parentUuid) expect(initialUuids.has(String(entry.parentUuid))).toBe(true)
+    }
     resumeToolGate.release()
     spawnResultGate.release()
     const first = await firstPending
@@ -512,6 +508,7 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
     const resumeRequest = requestForLastText('WP2_SECOND_TASK')
     expect(JSON.stringify(spawnRequest?.body).split('WP2_START_SECURITY')).toHaveLength(2)
     expect(JSON.stringify(resumeRequest?.body).split('WP2_START_SECURITY')).toHaveLength(2)
+    expect(JSON.stringify(resumeRequest?.body)).toContain('WP2_SPAWN_TASK')
 
     const transcriptPath = String(stopInputs.at(-1)?.agent_transcript_path)
     const transcript = await readFile(transcriptPath, 'utf8')

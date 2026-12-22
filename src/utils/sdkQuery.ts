@@ -83,6 +83,12 @@ import { assembleToolPool } from '../tools.js'
 import { parseAgentsFromJson } from '../tools/AgentTool/loadAgentsDir.js'
 import { createFileStateCacheWithSizeLimit } from '../utils/fileStateCache.js'
 import { runCleanupFunctions, runWithCleanupScope } from './cleanupRegistry.js'
+import {
+  acquireCronOwner,
+  beginCronOwnerClose,
+  finishCronOwnerClose,
+  releaseCronOwner,
+} from './cronOwner.js'
 import { finalizePendingAsyncHooks, hasPendingSessionStartHooks } from './hooks/AsyncHookRegistry.js'
 import { initializeFileChangedWatcher } from './hooks/fileChangedWatcher.js'
 import {
@@ -865,6 +871,8 @@ export function createSdkQuery({
   }
   let setupAppState: AppState | undefined
   let sdkSessionId: string | undefined
+  let sdkCronOwnerKey: string | undefined
+  let cronOwnerReleased = false
   let activeControls = 0
   let cleanupRequested = false
   let controlsDrained = true
@@ -1032,8 +1040,10 @@ export function createSdkQuery({
 
       const ownerSessionId = resolvedSession?.id ?? getSessionId()
       sdkSessionId = ownerSessionId
+      sdkCronOwnerKey = acquireCronOwner()
       setHookOwnerContext({
         sessionId: ownerSessionId,
+        cronOwnerKey: sdkCronOwnerKey,
         promptId: undefined,
         transcriptPath: getTranscriptPathForSession(ownerSessionId),
         cwd,
@@ -1515,10 +1525,8 @@ export function createSdkQuery({
     directoryAddedOwner.abort('cleanup')
     channel.sealInternal()
     cleanupRequested = true
-    const closingOwnerSessionId = sdkSessionId ?? getHookOwnerContext()?.sessionId
-    if (closingOwnerSessionId) {
-      removeSessionCronTasksForOwner(closingOwnerSessionId)
-    }
+    const closingCronOwnerKey = sdkCronOwnerKey
+    if (closingCronOwnerKey) beginCronOwnerClose(closingCronOwnerKey)
     closePostModelSwitchQueue()
     let cleanupFailed = false
     const pending = cleanupPromise ??= (async () => {
@@ -1531,8 +1539,8 @@ export function createSdkQuery({
         setupFailed = true
         setupError = error
       }
-      if (sdkSessionId && sdkSessionId !== closingOwnerSessionId) {
-        removeSessionCronTasksForOwner(sdkSessionId)
+      if (sdkCronOwnerKey && sdkCronOwnerKey !== closingCronOwnerKey) {
+        beginCronOwnerClose(sdkCronOwnerKey)
       }
       await waitForControls()
       try {
@@ -1545,7 +1553,14 @@ export function createSdkQuery({
           extraHookTimeoutsSeconds: (options.hooks?.SessionEnd ?? []).map(matcher => matcher.timeout),
         })
       } finally {
-        if (sdkSessionId) removeSessionCronTasksForOwner(sdkSessionId)
+        if (sdkCronOwnerKey) {
+          finishCronOwnerClose(sdkCronOwnerKey)
+          removeSessionCronTasksForOwner(sdkCronOwnerKey)
+          if (!cronOwnerReleased) {
+            cronOwnerReleased = true
+            releaseCronOwner(sdkCronOwnerKey)
+          }
+        }
       }
       let cleanupError: unknown
       const attempt = async (

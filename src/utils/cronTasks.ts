@@ -21,6 +21,7 @@ import {
   removeSessionCronTasks,
 } from '../bootstrap/state.js'
 import { computeNextCronRun, parseCronExpression } from './cron.js'
+import { getCurrentCronOwnerKey, isCronOwnerOpen } from './cronOwner.js'
 import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { logForDebugging } from './debug.js'
 import { isFsInaccessible } from './errors.js'
@@ -69,8 +70,10 @@ export type CronTask = {
    * REPL's. Never written to disk (teammate crons are always session-only).
    */
   agentId?: string
-  /** Runtime-only session owner. Never serialized to scheduled_tasks.json. */
+  /** Runtime-only public session owner. Never serialized to scheduled_tasks.json. */
   ownerSessionId?: string
+  /** Runtime-only per-query owner. Never serialized to scheduled_tasks.json. */
+  ownerKey?: string
 }
 
 type CronFile = { tasks: CronTask[] }
@@ -176,7 +179,7 @@ export async function writeCronTasks(
   // belongs to the next host that reads it rather than the closing session.
   const body: CronFile = {
     tasks: tasks.map(
-      ({ durable: _durable, agentId: _agentId, ownerSessionId: _owner, ...rest }) => rest,
+      ({ durable: _durable, agentId: _agentId, ownerSessionId: _owner, ownerKey: _ownerKey, ...rest }) => rest,
     ),
   }
   await writeFile(
@@ -203,6 +206,10 @@ export async function addCronTask(
   durable: boolean,
   agentId?: string,
 ): Promise<string> {
+  const ownerKey = getCurrentCronOwnerKey()
+  if (!isCronOwnerOpen(ownerKey)) {
+    throw new Error('Cannot create a cron while its owning session is closing')
+  }
   // Short ID — 8 hex chars is plenty for MAX_JOBS=50, avoids slice/prefix
   // juggling between the tool layer (shows short IDs) and disk.
   const id = randomUUID().slice(0, 8)
@@ -214,10 +221,12 @@ export async function addCronTask(
     ...(recurring ? { recurring: true } : {}),
   }
   if (!durable) {
-    const ownerSessionId = getHookOwnerContext()?.sessionId ?? getSessionId()
+    const owner = getHookOwnerContext()
+    const ownerSessionId = owner?.sessionId ?? getSessionId()
     addSessionCronTask({
       ...task,
       ownerSessionId,
+      ...(owner?.cronOwnerKey ? { ownerKey } : {}),
       ...(agentId ? { agentId } : {}),
     })
     return id
@@ -300,7 +309,7 @@ export async function listAllCronTasks(dir?: string): Promise<CronTask[]> {
   if (dir !== undefined) return fileTasks
   const owner = getHookOwnerContext()
   const sessionTasks = getSessionCronTasks(
-    owner?.sessionId ?? getSessionId(),
+    getCurrentCronOwnerKey(),
     !owner,
   ).map(t => ({
     ...t,

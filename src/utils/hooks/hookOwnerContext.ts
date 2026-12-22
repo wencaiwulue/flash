@@ -2,6 +2,8 @@ import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
 
 export type HookOwnerContext = Readonly<{
   sessionId: string
+  /** Runtime cron identity; unlike sessionId, unique across concurrent queries. */
+  cronOwnerKey?: string
   promptId: string | undefined
   transcriptPath: string
   cwd: string

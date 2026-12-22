@@ -738,19 +738,20 @@ export async function* runAgent({
   }
 
   // Record initial messages before the query loop starts, plus the agentType
-  // so resume can route correctly when subagent_type is omitted. Both writes
-  // are fire-and-forget — persistence failure shouldn't block the agent.
-  void recordSidechainTranscript(initialMessages, agentId).catch(_err =>
-    logForDebugging(`Failed to record sidechain transcript: ${_err}`),
-  )
+  // so resume can route correctly when subagent_type is omitted. Metadata is
+  // fire-and-forget; the transcript parent must reflect the persisted chain.
+  const initialRecordedUuid = recordSidechainTranscript(initialMessages, agentId).catch(_err => {
+    logForDebugging(`Failed to record sidechain transcript: ${_err}`)
+    return null
+  })
   void writeAgentMetadata(agentId, {
     agentType: agentDefinition.agentType,
     ...(worktreePath && { worktreePath }),
     ...(description && { description }),
   }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
 
-  // Track the last recorded message UUID for parent chain continuity
-  let lastRecordedUuid: UUID | null = initialMessages.at(-1)?.uuid ?? null
+  // Track the last actually persisted message UUID for parent chain continuity.
+  let lastRecordedUuid: UUID | null = await initialRecordedUuid
 
   let releaseSubagentSlot: (() => void) | undefined
   try {
@@ -803,15 +804,16 @@ export async function* runAgent({
 
       if (isRecordableMessage(message)) {
         // Record only the new message with correct parent (O(1) per message)
-        await recordSidechainTranscript(
+        const recordedUuid = await recordSidechainTranscript(
           [message],
           agentId,
           lastRecordedUuid,
-        ).catch(err =>
-          logForDebugging(`Failed to record sidechain transcript: ${err}`),
-        )
+        ).catch(err => {
+          logForDebugging(`Failed to record sidechain transcript: ${err}`)
+          return lastRecordedUuid
+        })
         if (message.type !== 'progress') {
-          lastRecordedUuid = message.uuid
+          lastRecordedUuid = recordedUuid
         }
         yield message
       }

@@ -4470,12 +4470,10 @@ export async function* executeStopHooks(
     : undefined
 
   const owner = getHookOwnerContext()
-  const ownerSessionId = owner?.sessionId ?? getSessionId()
+  const ownerSessionId = owner?.cronOwnerKey ?? owner?.sessionId ?? getSessionId()
   const stopPayload = buildStopHookPayload({
     tasks: Object.values(appState?.tasks ?? {}),
     crons: getSessionCronTasks(ownerSessionId, !owner),
-    ownerSessionId,
-    includeLegacyCrons: !owner,
   })
   const hookInput: StopHookInput | SubagentStopHookInput = subagentId
     ? {
