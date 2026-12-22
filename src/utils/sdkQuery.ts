@@ -156,6 +156,7 @@ import { disposePolicyHelper } from './settings/policyHelperRuntime.js'
 import { CompletedMessageDisplay } from './hooks/messageDisplay.js'
 import { applyPermissionUpdate } from './permissions/PermissionUpdate.js'
 import { SandboxManager } from './sandbox/sandbox-adapter.js'
+import { acquireSandboxLifecycleLease } from './sandbox/sandboxLifecycle.js'
 import {
   clearMemoryFileCaches,
   explicitlyReloadDirectoryClaudeMd,
@@ -803,6 +804,8 @@ export function createSdkQuery({
     launchCwd,
     launchAdditionalDirectories,
   )
+  const requiresSandboxLifecycleLease =
+    options.sandbox?.enabled ?? SandboxManager.isSandboxEnabledInSettings()
   const abortController = options.abortController ?? new AbortController()
   const directoryAddedOwner = new AbortController()
   const directoryAddedTasks = new Set<Promise<void>>()
@@ -839,6 +842,7 @@ export function createSdkQuery({
   let environmentOwner: QueryEnvironmentOwner | undefined
   let ownedEnvironmentLease: QueryEnvironmentLease | undefined
   let parentScope: ReturnType<typeof acquireManagedParentScope> | undefined
+  let releaseSandboxLifecycleLease: (() => void) | undefined
   let runRequested = false
   let generatorRunning = false
   let setupAppState: AppState | undefined
@@ -879,6 +883,13 @@ export function createSdkQuery({
 
   const initialize = () => {
     setupPromise ??= runWithCleanupScope(queryCleanupScope, async () => {
+      if (requiresSandboxLifecycleLease) {
+        const lease = await acquireSandboxLifecycleLease()
+        releaseSandboxLifecycleLease = lease.release
+        // A previous query may have left a live proxy and initialization
+        // promise. Replace both before reading this query's configuration.
+        await SandboxManager.reset()
+      }
       parentScope = acquireManagedParentScope(options.managedSettings)
       parentScope.markRunning()
       return parentScope.withParent(async () => {
@@ -1041,6 +1052,11 @@ export function createSdkQuery({
           shouldAvoidPermissionPrompts: true,
         },
       })
+      if (requiresSandboxLifecycleLease) {
+        // Permissions and launch directories are now visible to the config
+        // conversion. No SessionStart hook or command can run before this.
+        await SandboxManager.initialize()
+      }
       debug('permissions:done')
 
       const resumedMessages = (await resolvedInitialMessages) ?? []
@@ -1453,6 +1469,7 @@ export function createSdkQuery({
   let parentReleaseDone = false
   let environmentReleaseDone = false
   let persistenceReleaseDone = false
+  let sandboxLifecycleReleaseDone = false
   let finalizeCleanupAfterRun = false
   let cleanupPromise: Promise<void> | undefined
   const cleanupOwnedSnapshot = async () => {
@@ -1619,6 +1636,13 @@ export function createSdkQuery({
           persistenceReleaseDone = true
         },
         () => releasePersistence?.(),
+      )
+      await attempt(
+        () => sandboxLifecycleReleaseDone,
+        () => {
+          sandboxLifecycleReleaseDone = true
+        },
+        () => releaseSandboxLifecycleLease?.(),
       )
       if (cleanupError !== undefined) {
         cleanupFailed = true
