@@ -35,8 +35,8 @@ WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`
 | DirectoryAdded | `/add-dir` 与 `register_repo_root`；权限/sandbox 更新后后台执行，不能撤销 | schema 的 source 两个枚举及重复目录不执行的诊断均存在；control 另有严格子目录、路径拼写/ancestry 检查与三个可选 reload 标志 | 当前只有 slash；需接真实 SDK control、严格子目录与重复拒绝、可选 CLAUDE.md/plugins/skills reload 和 slash 主动反馈，启动/Permissions/重复目录为负例 |
 | SubagentStart | spawn/resume/in-process teammate 新消息；additionalContext 在首 prompt 前，resume 去重 | 输入为 agent id/type；schema 与 managed-only WebFetch 分支存在 | 当前 resumedMessages 已含 attachment 时仍追加新副本；按 transcript 去重而非全局布尔值 |
 | Stop/SubagentStop | SubagentStop block/additionalContext 让子代理继续；两者有 background/cron 数组 | `D0/V0` 定义 `background_tasks` 与 `session_crons`，字段含 id/type/status/description 及 id/schedule/recurring/prompt | 当前两个 schema 都缺数组；共用父 session 只读快照，Stop 仅守卫不新增矩阵条目 |
-| TaskCreated/Completed | Created block 删除任务并反馈；Completed block 保持打开；`continue:false` 只在 teammate 回合末生效 | 输入含 task/team 字段，通用 agent_id 可标识创建/完成者 | 现有调用顺序基本可复用，需补真实工具结果、任务文件、idle 优先级与 owner 验收 |
-| TeammateIdle | 无 matcher；block 反馈并继续，`continue:false` 可覆盖其他 block 后 idle | 输入为 teammate/team，通用 agent_id 可标识 teammate | 当前 executor 未显式提供 agent 身份；由真实 ToolUseContext/owner 补齐 |
+| TaskCreated/Completed | Created block 删除任务并反馈；Completed block 保持打开；`continue:false` 只在 teammate 回合末生效 | 输入含 task/team 字段，通用 agent_id 可标识创建/完成者 | Created 回滚以创建锁内原始 Task 快照做 revision CAS，不能以创建后重读为基线；需补快照前 claim→release、读取失败、真实工具结果与任务文件验收 |
+| TeammateIdle | 无 matcher；block 反馈并继续，`continue:false` 可覆盖其他 block 后 idle | 输入为 teammate/team，通用 agent_id 可标识 teammate | 三类 Task/Teammate 输入保留 owner/getSessionId 的 session/transcript；稳定 agent_id 由 getAgentId() 的 TeammateContext→dynamicTeamContext 优先级解析，非 teammate subagent 回退 toolUseContext.agentId |
 | Elicitation | form/URL；hook accept/decline/cancel 早退，decline 优先；hook 应答后不跑 Result | 处理器 `if (hookResponse) return hookResponse`，明确绕过 dialog 与 Result | 当前 `registerElicitationHandler` 在 hookResponse 后仍跑 Result；必须改测试与实现 |
 | ElicitationResult | 只处理用户响应，可改 action/content；最终 accept content 受 requested schema 校验 | MCP SDK `elicitInput` 对 accept content 执行 validator，错误为协议错误 | 不回退原值、不伪报 accept；decline 不泄露用户值，Result 异常才保留原响应 |
 | WorktreeCreate | hook 替代 git；command 最后非空行，HTTP/callback 为 worktreePath；路径校验失败即创建失败 | 有空 path、dot segment、symlink、非目录和 hook 未运行等固定诊断 | 当前取整个 trim stdout 且缺路径安全；必须 fail-closed，不运行 `.worktreeinclude`，不静默 git fallback |
@@ -126,7 +126,8 @@ Agent spawn/resume → SubagentStart → transcript 去重 → 首 prompt
 
 - SubagentStart 失败不阻止启动；resume 仅在 transcript 不含对应 hook attachment 时注入，compact 后可重新注入。
 - Stop/SubagentStop 快照只含父 session 在途 background work 和将唤醒该 session 的 cron；终态 background task 不进入数组。新 session-cron 元数据记录 owner session，旧无 owner 记录仅宿主 main session 可见。
-- TaskCreated block/abort/未 finalize 异常删除暂存任务；Completed block 保持打开；TaskUpdate 忽略 `continue:false`，teammate 回合末则允许其覆盖 block 并 idle。
+- TaskCreated block/abort/未 finalize 异常以创建锁内返回的原始 Task 快照做 CAS 回滚；hook 前发生 claim→unassign 或创建后读取瞬时失败时，不得误删已认领过的任务或跳过回滚。Completed block 保持打开；TaskUpdate 忽略 `continue:false`，teammate 回合末则允许其覆盖 block 并 idle。
+- TaskCreated/TaskCompleted/TeammateIdle 的 `createBaseHookInput` 第二参数为 `undefined`，保留 owner/getSessionId 的 `session_id` 与 `transcript_path`；第三参数以 `getAgentId() ?? toolUseContext?.agentId` 提供稳定 agent 身份，覆盖 in-process、dynamic process/tmux teammate 与普通 subagent。
 
 **Elicitation**
 

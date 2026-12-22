@@ -288,6 +288,18 @@ export async function createTask(
   taskListId: string,
   taskData: Omit<Task, 'id'>,
 ): Promise<string> {
+  return (await createTaskWithSnapshot(taskListId, taskData)).id
+}
+
+/**
+ * Creates a task and returns the exact snapshot written under the task-list
+ * lock. TaskCreated rollback must use this snapshot rather than a later read,
+ * which could observe a claim/release cycle after creation.
+ */
+export async function createTaskWithSnapshot(
+  taskListId: string,
+  taskData: Omit<Task, 'id'>,
+): Promise<Task> {
   const lockPath = await ensureTaskListLockFile(taskListId)
 
   let release: (() => Promise<void>) | undefined
@@ -302,7 +314,7 @@ export async function createTask(
     const path = getTaskPath(taskListId, id)
     await writeFile(path, jsonStringify(task, null, 2))
     notifyTasksUpdated()
-    return id
+    return task
   } finally {
     if (release) {
       await release()

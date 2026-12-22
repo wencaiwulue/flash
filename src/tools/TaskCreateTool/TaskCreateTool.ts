@@ -7,9 +7,8 @@ import {
 import { lazySchema } from '../../utils/lazySchema.js'
 import { logForDebugging } from '../../utils/debug.js'
 import {
-  createTask,
+  createTaskWithSnapshot,
   deleteTaskIfPendingAndUnowned,
-  getTask,
   getTaskListId,
   isTodoV2Enabled,
 } from '../../utils/tasks.js'
@@ -81,7 +80,7 @@ export const TaskCreateTool = buildTool({
   },
   async call({ subject, description, activeForm, metadata }, context) {
     const taskListId = getTaskListId()
-    const taskId = await createTask(taskListId, {
+    const stagedTask = await createTaskWithSnapshot(taskListId, {
       subject,
       description,
       activeForm,
@@ -91,11 +90,10 @@ export const TaskCreateTool = buildTool({
       blockedBy: [],
       metadata,
     })
+    const taskId = stagedTask.id
 
     let finalized = false
-    let stagedTask: Awaited<ReturnType<typeof getTask>> = null
     try {
-      stagedTask = await getTask(taskListId, taskId)
       const blockingErrors: string[] = []
       const generator = executeTaskCreatedHooks(
         taskId,
@@ -139,12 +137,14 @@ export const TaskCreateTool = buildTool({
     } finally {
       if (!finalized) {
         try {
-          const deleted = stagedTask
-            ? await deleteTaskIfPendingAndUnowned(taskListId, taskId, stagedTask)
-            : false
+          const deleted = await deleteTaskIfPendingAndUnowned(
+            taskListId,
+            taskId,
+            stagedTask,
+          )
           if (!deleted) {
             logForDebugging(
-              `[TaskCreate] Task #${taskId} was not rolled back: staging snapshot missing, task changed, or deletion returned false`,
+              `[TaskCreate] Task #${taskId} was not rolled back: task changed or deletion returned false`,
             )
           }
         } catch (cleanupError) {

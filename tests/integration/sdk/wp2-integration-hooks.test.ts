@@ -719,6 +719,9 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
         return respond('complete-blocked', 'TaskUpdate', { taskId: '1', status: 'completed' })
       }
       if (latest.includes('"tool_use_id":"complete-blocked"')) {
+        return respond('get-blocked', 'TaskGet', { taskId: '1' })
+      }
+      if (latest.includes('"tool_use_id":"get-blocked"')) {
         return respond('complete-continue', 'TaskUpdate', { taskId: '1', status: 'completed' })
       }
       if (latest.includes('"tool_use_id":"complete-continue"')) {
@@ -739,6 +742,7 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
       throw new Error(`Unexpected dist Task request: ${body}`)
     })
     let subagentId = ''
+    let ownerHookIdentity: { session_id?: unknown; transcript_path?: unknown } = {}
     const query = h.track(h.sdk.query({
       prompt: 'WP2_DIST_TASK_MAIN',
       options: {
@@ -754,7 +758,12 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
         },
         hooks: {
           SubagentStart: [{ hooks: [async rawInput => {
-            subagentId = String((rawInput as unknown as Record<string, unknown>).agent_id)
+            const input = rawInput as unknown as Record<string, unknown>
+            subagentId = String(input.agent_id)
+            ownerHookIdentity = {
+              session_id: input.session_id,
+              transcript_path: input.transcript_path,
+            }
             return {}
           }] }],
         },
@@ -766,10 +775,14 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
     const created = await traceInputs(createdTrace)
     const completed = await traceInputs(completedTrace)
     expect(created).toHaveLength(2)
-    expect(completed).toHaveLength(2)
+    expect(ownerHookIdentity.session_id).toEqual(expect.any(String))
+    expect(ownerHookIdentity.transcript_path).toEqual(expect.any(String))
     for (const input of [...created, ...completed]) {
-      expect(input).toMatchObject({ agent_id: subagentId })
-      expect(input.session_id).toEqual(expect.any(String))
+      expect(input).toMatchObject({
+        agent_id: subagentId,
+        session_id: ownerHookIdentity.session_id,
+        transcript_path: ownerHookIdentity.transcript_path,
+      })
     }
     const requests = h.mock.requests.filter(request => request.path === '/v1/messages')
     const afterCreatedBlock = requests.find(request =>
@@ -781,9 +794,13 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
       JSON.stringify(request.body).includes('"tool_use_id":"complete-blocked"') &&
       JSON.stringify(request.body).includes('WP2_DIST_COMPLETED_BLOCK_REASON'))
     expect(afterCompletedBlock).toBeDefined()
+    const afterBlockedStatus = requests.find(request =>
+      JSON.stringify(request.body).includes('"tool_use_id":"get-blocked"'))
+    expect(JSON.stringify(afterBlockedStatus?.body)).toContain('Status: in_progress')
     const finalSubagentRequest = requests.find(request =>
       JSON.stringify(request.body).includes('"tool_use_id":"get-final"'))
     expect(JSON.stringify(finalSubagentRequest?.body)).toContain('Status: completed')
+    expect(completed).toHaveLength(2)
     const finalMainRequest = requests.find(request =>
       JSON.stringify(request.body).includes('"tool_use_id":"main-get-missing"'))
     expect(JSON.stringify(finalMainRequest?.body)).toContain('Task not found')

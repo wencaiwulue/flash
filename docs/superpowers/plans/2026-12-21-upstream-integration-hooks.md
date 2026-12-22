@@ -635,7 +635,7 @@ git -C /Users/fengcaiwen/GolandProjects/claude-code/.claude/worktrees/upstream-c
 - Test: `tests/integration/sdk/wp2-integration-hooks.test.ts`
 
 **Interfaces:**
-- 三个输入工厂都以 `createBaseHookInput(permissionMode, toolUseContext?.agentId, toolUseContext)` 保留 session/agent 身份。
+- 三个输入工厂都以 `createBaseHookInput(permissionMode, undefined, { agentId: getAgentId() ?? toolUseContext?.agentId, agentType: toolUseContext?.agentType })` 保留 owner/getSessionId 的 session/transcript 身份；稳定 agent 身份只放第三参数，`getAgentId()` 复用 TeammateContext→dynamicTeamContext 优先级，非 teammate subagent 才回退到 toolUseContext.agentId。
 - TaskCreated 在唯一 finalized 成功路径前均可回滚暂存 task；普通非阻断 hook 错误不回滚。
 - TaskCompleted 的 block 保持原状态；TaskUpdate 忽略 `continue:false`，teammate 回合末允许它覆盖 block 并 idle。
 
