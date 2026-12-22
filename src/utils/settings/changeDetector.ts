@@ -81,7 +81,6 @@ const pendingDeletions = new Map<string, ReturnType<typeof setTimeout>>()
 const settingsChanged = createSignal<[source: SettingSource]>()
 let watcherScope: SdkQueryScope | undefined
 let settingsLease: ConfigChangeLease | undefined
-let resolveWatcherReadiness: (() => void) | undefined
 
 // Test overrides for timing constants
 let testOverrides: {
@@ -155,25 +154,9 @@ export async function initialize(): Promise<void> {
     atomic: true, // Handle atomic writes better
   })
 
-  const currentWatcher = watcher
-  currentWatcher.on('change', handleChange)
-  currentWatcher.on('unlink', handleDelete)
-  currentWatcher.on('add', handleAdd)
-  await new Promise<void>(resolve => {
-    resolveWatcherReadiness = resolve
-    const onReady = () => {
-      currentWatcher.off('close', onClose)
-      if (resolveWatcherReadiness === resolve) resolveWatcherReadiness = undefined
-      resolve()
-    }
-    const onClose = () => {
-      currentWatcher.off('ready', onReady)
-      if (resolveWatcherReadiness === resolve) resolveWatcherReadiness = undefined
-      resolve()
-    }
-    currentWatcher.once('ready', onReady)
-    currentWatcher.once('close', onClose)
-  })
+  watcher.on('change', handleChange)
+  watcher.on('unlink', handleDelete)
+  watcher.on('add', handleAdd)
 }
 
 /**
@@ -184,9 +167,6 @@ export async function initialize(): Promise<void> {
  */
 export function dispose(): Promise<void> {
   disposed = true
-  const resolveReadiness = resolveWatcherReadiness
-  resolveWatcherReadiness = undefined
-  resolveReadiness?.()
   if (settingsLease) configChangeGate.dispose(settingsLease)
   settingsLease = undefined
   watcherScope = undefined
@@ -530,9 +510,6 @@ export function resetForTesting(overrides?: {
   mdmPollInterval?: number
   deletionGrace?: number
 }): Promise<void> {
-  const resolveReadiness = resolveWatcherReadiness
-  resolveWatcherReadiness = undefined
-  resolveReadiness?.()
   if (settingsLease) configChangeGate.dispose(settingsLease)
   settingsLease = undefined
   watcherScope = undefined

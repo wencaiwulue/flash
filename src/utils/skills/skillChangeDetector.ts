@@ -82,7 +82,6 @@ let unregisterCleanup: (() => void) | null = null
 const skillsChanged = createSignal()
 let watcherScope: SdkQueryScope | undefined
 let skillsLease: ConfigChangeLease | undefined
-let resolveWatcherReadiness: (() => void) | undefined
 
 // Test overrides for timing constants
 let testOverrides: {
@@ -152,26 +151,9 @@ export async function initialize(): Promise<void> {
     atomic: true,
   })
 
-  const currentWatcher = watcher
-  currentWatcher.on('add', handleChange)
-  currentWatcher.on('change', handleChange)
-  currentWatcher.on('unlink', handleChange)
-  await new Promise<void>(resolve => {
-    resolveWatcherReadiness = resolve
-    const onReady = () => {
-      currentWatcher.off('close', onClose)
-      if (resolveWatcherReadiness === resolve) resolveWatcherReadiness = undefined
-      resolve()
-    }
-    const onClose = () => {
-      currentWatcher.off('ready', onReady)
-      if (resolveWatcherReadiness === resolve) resolveWatcherReadiness = undefined
-      resolve()
-    }
-    currentWatcher.once('ready', onReady)
-    currentWatcher.once('close', onClose)
-  })
-  if (watcher !== currentWatcher) return
+  watcher.on('add', handleChange)
+  watcher.on('change', handleChange)
+  watcher.on('unlink', handleChange)
 }
 
 /**
@@ -179,9 +161,6 @@ export async function initialize(): Promise<void> {
  */
 export function dispose(): Promise<void> {
   disposed = true
-  const resolveReadiness = resolveWatcherReadiness
-  resolveWatcherReadiness = undefined
-  resolveReadiness?.()
   if (skillsLease) configChangeGate.dispose(skillsLease)
   skillsLease = undefined
   watcherScope = undefined
@@ -358,9 +337,6 @@ export async function resetForTesting(overrides?: {
   reloadDebounce?: number
   chokidarInterval?: number
 }): Promise<void> {
-  const resolveReadiness = resolveWatcherReadiness
-  resolveWatcherReadiness = undefined
-  resolveReadiness?.()
   if (skillsLease) configChangeGate.dispose(skillsLease)
   skillsLease = undefined
   watcherScope = undefined
