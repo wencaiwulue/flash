@@ -89,7 +89,7 @@ Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
 
 模块边界：
 
-- `src/utils/hooks/workspaceEventState.ts`（计划新增）：纯 watchPaths 三态归并与 watcher generation 判定；实际 chokidar 生命周期仍由既有 `fileChangedWatcher.ts` 负责。
+- `src/utils/hooks/workspaceEventState.ts`（计划新增）：只负责纯 watchPaths 三态归并。`fileChangedWatcher.ts` 负责 watcher-instance 与 Cwd-operation 两类独立 generation、chokidar 生命周期和失效判定；静态 refresh 只推进 watcher 代次，新 Cwd/dispose 才推进 Cwd 代次。
 - `src/utils/settings/configChangeGate.ts`（计划新增）：按 owner/path 管理 generation，以有界并发流式 SHA-256/missing 摘要决定 hook 后 reload 是否仍为最新；不把整批文件读入内存，不记录原始 secret 内容。
 - `src/tools/AgentTool/subagentStartContext.ts`（计划新增）：从 resumed transcript 判断既有 SubagentStart attachment，只追加当前缺失的 context；compact 后 attachment 不存在时允许重新注入。
 - `src/utils/hooks/stopHookPayload.ts`（计划新增）：把父 session 的 AppState background tasks 与 owner cron 记录转换为上游数组，过滤终态任务并裁剪文本。不得直接遍历另一 query 的全局状态。
