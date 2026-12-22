@@ -173,7 +173,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 
 - ConfigChange 使用 consumer lease + generation + 文件状态摘要重验；settings 与 skills 的 dispose 不得互相取消 ticket，原始设置内容只用于内存比较，不写日志或测试产物。
 - policy_settings 始终应用；其他来源 block 仅写 debug，不向用户或模型伪造阻断消息。普通非 0/2 错误不阻断。
-- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。Cwd/File hook 的 `CLAUDE_ENV_FILE` 指向 operation staging，Cwd 开始使旧发布代际失效，只有当前 generation 能原子 replace/merge 发布；迟到命令只写自己的 staging，关闭后不得改变 session env。
+- watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。Cwd/File hook 的 `CLAUDE_ENV_FILE` 指向 operation staging，Cwd 开始使旧发布代际失效，只有当前 generation 能原子 replace/merge 发布。发布复制到新的 inode 而非 rename，脱离主进程的后代写者只能修改废弃 staging inode；跨 watcher 仅按事件内容签名合并同一次通知，独立 AWF 周期不去重。缓冲溢出必须有界、显式诊断并补偿，不能静默丢事件。
 
 ### 5.3 Agent、Task 与 MCP
 

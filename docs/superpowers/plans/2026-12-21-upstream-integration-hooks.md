@@ -315,7 +315,7 @@ export const configChangeGate = new ConfigChangeGate()
 
 每次 `onCwdChangedForHooks()` 开始必须递增并捕获操作 generation，在 hook await 后、watchPaths/通知/startWatching/env 发布前验证 `states.get(scope)===current && current.generation===operation`。hook 异常 fallback 固定为 `watchPathsUpdate:{kind:'unchanged'}`。新增慢 A→B 与较快 B→C 交错测试，最终 cwd/watchPaths/systemMessage/session env 只能属于 C；补显式 `[]`、字段缺省、A/B scope 与 dispose 后迟到结果负例。
 
-`sessionEnvironment.ts` 不再让 `clearCwdEnvFiles()` 与 hook 共同写共享 canonical 文件：每个 Cwd/File 操作创建独立 staging 目录，`getHookEnvFilePath()` 在 operation ALS 中只返回 staging path。Cwd 开始立即使旧 cwd/file 发布代际失效，File 保留当前快照；完成时按 scope 串行重验 generation，当前操作才以 rename/原子指针发布（Cwd replace、File merge），迟到操作只删除自己的 staging。Setup/SessionStart 的既有 canonical 路径不变，session env loader 只合并它们与当前已发布 Cwd/File 代际。
+`sessionEnvironment.ts` 不再让 `clearCwdEnvFiles()` 与 hook 共同写共享 canonical 文件：每个 Cwd/File 操作创建独立 staging 目录，`getHookEnvFilePath()` 在 operation ALS 中只返回 staging path。Cwd 开始立即使旧 cwd/file 发布代际失效，File 保留当前快照；完成时按 scope 串行重验 generation，当前操作才复制到新 inode并以原子指针发布（Cwd replace、File merge），脱离主进程的后代只能修改废弃 staging inode。跨 watcher 仅按事件内容签名去重，独立 AWF 周期不去重；缓冲溢出有界且必须诊断并补偿。Setup/SessionStart 的既有 canonical 路径不变，session env loader 只合并它们与当前已发布 Cwd/File 代际。
 
 `changeDetector.ts` 在 `initialize()` 捕获 `watcherScope=getQueryScope()` 并创建 `settingsLease=configChangeGate.acquire(watcherScope,'settings')`，每个 change/delete 先 `configChangeGate.begin(settingsLease,[path])`，再在 `runWithQueryScope(watcherScope, () => executeConfigChangeHooks(source,path))` 后调用 `isCurrent(settingsLease,ticket)`；仅当前 ticket 且无 blocking result 才 `fanOut()`。所有异步分支用 `try/catch/finally` 收尾，普通执行异常按非阻断失败处理，摘要读取异常只写固定路径诊断。`dispose()`、`resetForTesting()` 只调用 `configChangeGate.dispose(settingsLease)`，不能清理 skills lease。
 
