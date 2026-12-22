@@ -77,6 +77,7 @@ let reloadTimer: ReturnType<typeof setTimeout> | null = null
 const pendingChangedPaths = new Set<string>()
 let initialized = false
 let disposed = false
+let initializationGeneration = 0
 let dynamicSkillsCallbackRegistered = false
 let unregisterCleanup: (() => void) | null = null
 const skillsChanged = createSignal()
@@ -97,6 +98,7 @@ let testOverrides: {
  */
 export async function initialize(): Promise<void> {
   if (initialized || disposed) return
+  const generation = ++initializationGeneration
   initialized = true
   watcherScope = getQueryScope()
   skillsLease = configChangeGate.acquire(watcherScope, 'skills')
@@ -121,7 +123,7 @@ export async function initialize(): Promise<void> {
     await dispose()
   })
   const paths = await getWatchablePaths()
-  if (disposed) return
+  if (disposed || generation !== initializationGeneration) return
   if (paths.length === 0) return
 
   logForDebugging(
@@ -161,6 +163,7 @@ export async function initialize(): Promise<void> {
  */
 export function dispose(): Promise<void> {
   disposed = true
+  initializationGeneration++
   if (skillsLease) configChangeGate.dispose(skillsLease)
   skillsLease = undefined
   watcherScope = undefined
@@ -283,6 +286,7 @@ async function processSkillsReload(paths: string[]): Promise<void> {
     logForDebugging(`ConfigChange snapshot failed for skill paths: ${paths.join(', ')}`, { level: 'error' })
     return
   }
+  if (disposed || skillsLease !== lease || watcherScope !== scope) return
 
   let results: Awaited<ReturnType<typeof executeConfigChangeHooks>> = []
   try {
@@ -337,6 +341,7 @@ export async function resetForTesting(overrides?: {
   reloadDebounce?: number
   chokidarInterval?: number
 }): Promise<void> {
+  initializationGeneration++
   if (skillsLease) configChangeGate.dispose(skillsLease)
   skillsLease = undefined
   watcherScope = undefined

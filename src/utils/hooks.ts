@@ -525,6 +525,25 @@ function parseHookOutput(stdout: string): {
   }
 }
 
+function extractWorkspaceHookFields(
+  json: HookJSONOutput | undefined,
+  hookEvent: HookEvent,
+): { watchPaths?: string[]; systemMessage?: string } {
+  if (!json || !isSyncHookJSONOutput(json)) return {}
+  const output = json.hookSpecificOutput
+  if (
+    (hookEvent === 'CwdChanged' || hookEvent === 'FileChanged') &&
+    output &&
+    output.hookEventName !== hookEvent
+  ) {
+    return {}
+  }
+  return {
+    watchPaths: output && 'watchPaths' in output ? output.watchPaths : undefined,
+    systemMessage: json.systemMessage,
+  }
+}
+
 function parseHttpHookOutput(body: string): {
   json?: HookJSONOutput
   validationError?: string
@@ -3591,15 +3610,11 @@ export async function executeHooksOutsideREPL({
             hookId: callbackHookId, hookName, hookEvent,
             output, stdout: '', stderr: '', outcome: 'success',
           })
+          const { watchPaths, systemMessage } = extractWorkspaceHookFields(json, hookEvent)
           return {
             command: 'callback', succeeded: true, output, blocked, blockingReason,
-            watchPaths:
-              isSyncHookJSONOutput(json) &&
-              json.hookSpecificOutput &&
-              'watchPaths' in json.hookSpecificOutput
-                ? json.hookSpecificOutput.watchPaths
-                : undefined,
-            systemMessage: isSyncHookJSONOutput(json) ? json.systemMessage : undefined,
+            watchPaths,
+            systemMessage,
           }
         } catch {
           const cancelled = abortSignal.aborted
@@ -3809,17 +3824,7 @@ export async function executeHooksOutsideREPL({
             exitCode: httpResult.statusCode,
             outcome: 'success',
           })
-          const watchPaths =
-            httpJson &&
-            isSyncHookJSONOutput(httpJson) &&
-            httpJson.hookSpecificOutput &&
-            'watchPaths' in httpJson.hookSpecificOutput
-              ? httpJson.hookSpecificOutput.watchPaths
-              : undefined
-          const systemMessage =
-            httpJson && isSyncHookJSONOutput(httpJson)
-              ? httpJson.systemMessage
-              : undefined
+          const { watchPaths, systemMessage } = extractWorkspaceHookFields(httpJson, hookEvent)
           return {
             command: hook.url,
             succeeded: true,
@@ -3940,16 +3945,7 @@ export async function executeHooksOutsideREPL({
           ? result.stdout || result.stderr || ''
           : result.stderr || ''
 
-        const watchPaths =
-          json &&
-          isSyncHookJSONOutput(json) &&
-          json.hookSpecificOutput &&
-          'watchPaths' in json.hookSpecificOutput
-            ? json.hookSpecificOutput.watchPaths
-            : undefined
-
-        const systemMessage =
-          json && isSyncHookJSONOutput(json) ? json.systemMessage : undefined
+        const { watchPaths, systemMessage } = extractWorkspaceHookFields(json, hookEvent)
 
         emitHookResponse({
           hookId: commandHookId,

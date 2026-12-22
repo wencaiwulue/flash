@@ -52,6 +52,7 @@ const {
   disposeFileChangedWatcher,
   getWatchedPathsForTesting,
   initializeFileChangedWatcher,
+  onCwdChangedForHooks,
   resetFileChangedWatcherForTesting,
   setEnvHookNotifier,
   updateWatchPaths,
@@ -514,6 +515,45 @@ describe('WP2-B SessionStart baseline', () => {
         expect(takeLateInitialUserMessage()).toBeUndefined()
       }, owner)
     }
+  })
+
+  test('late and overtaken SessionStart add to Cwd paths while ordinary replacement still replaces', async () => {
+    const cwdPath = join(home, 'cwd-existing.env')
+    const latePath = join(home, 'session-late.env')
+    const overtakenPath = join(home, 'session-overtaken.env')
+    const replacementPath = join(home, 'ordinary-replacement.env')
+    for (const path of [cwdPath, latePath, overtakenPath, replacementPath]) {
+      writeFileSync(path, path)
+    }
+    await runWithParentSnapshot(undefined, async () => {
+      initializeFileChangedWatcher(home)
+      registerHookCallbacks({
+        CwdChanged: [{ hooks: [async () => ({
+          hookSpecificOutput: { hookEventName: 'CwdChanged', watchPaths: [cwdPath] },
+        })] }],
+        SessionStart: [{ hooks: [{
+          type: 'callback',
+          callback: async () => ({ hookSpecificOutput: {
+            hookEventName: 'SessionStart', watchPaths: [overtakenPath],
+          } }),
+        }] }],
+      })
+      await onCwdChangedForHooks(home, join(home, 'next'))
+      expect(getWatchedPathsForTesting()).toEqual([cwdPath])
+
+      captureLateSessionStartResponse({ hookSpecificOutput: {
+        hookEventName: 'SessionStart', watchPaths: [latePath],
+      } })
+      expect(getWatchedPathsForTesting()).toEqual([cwdPath, latePath])
+
+      await processSessionStartHooks('startup', {
+        sessionId: 'overtaken-additive', isOvertaken: true,
+      })
+      expect(getWatchedPathsForTesting()).toEqual([cwdPath, latePath, overtakenPath])
+
+      updateWatchPaths([replacementPath])
+      expect(getWatchedPathsForTesting()).toEqual([replacementPath])
+    }, ownerA)
   })
 
   test('concurrent initial, title, reload and watch aggregation is owner scoped', async () => {

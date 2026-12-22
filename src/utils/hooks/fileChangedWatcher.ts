@@ -1,5 +1,6 @@
 import chokidar, { type FSWatcher } from 'chokidar'
 import { isAbsolute, join } from 'node:path'
+import { getRegisteredHooks } from '../../bootstrap/state.js'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
 import { errorMessage } from '../errors.js'
@@ -14,7 +15,7 @@ import {
   runWithQueryScope,
   type SdkQueryScope,
 } from '../sdkQueryScope.js'
-import { getHooksConfigFromSnapshot } from './hooksConfigSnapshot.js'
+import { getHooksConfigFromSnapshot, shouldAllowManagedHooksOnly } from './hooksConfigSnapshot.js'
 
 type WatchState = {
   watcher: FSWatcher | null
@@ -42,7 +43,11 @@ function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
 function resolvePaths(scope: SdkQueryScope): string[] {
   const current = state(scope)
   const config = getHooksConfigFromSnapshot()
-  const staticPaths = (config?.FileChanged ?? []).flatMap(matcher =>
+  const managedOnly = shouldAllowManagedHooksOnly()
+  const registered = (getRegisteredHooks(scope)?.FileChanged ?? []).filter(
+    matcher => !(managedOnly && 'pluginRoot' in matcher),
+  )
+  const staticPaths = [...(config?.FileChanged ?? []), ...registered].flatMap(matcher =>
     (matcher.matcher ?? '').split('|').map(v => v.trim()).filter(Boolean)
       .map(name => isAbsolute(name) ? name : join(current.cwd, name)),
   )
@@ -86,6 +91,15 @@ function startWatching(scope: SdkQueryScope): void {
         current.notifier?.(text, true)
       })
   }
+  let errorReported = false
+  current.watcher.on('error', error => {
+    if (states.get(scope) !== current || current.generation !== generation) return
+    if (errorReported) return
+    errorReported = true
+    const text = errorMessage(error)
+    logForDebugging(`FileChanged watcher failed: ${text}`, { level: 'error' })
+    current.notifier?.(text, true)
+  })
   current.watcher.on('change', path => onEvent(path, 'change'))
   current.watcher.on('add', path => onEvent(path, 'add'))
   current.watcher.on('unlink', path => onEvent(path, 'unlink'))
@@ -112,6 +126,11 @@ export function updateWatchPaths(paths: string[], scope = getQueryScope()): void
   if (JSON.stringify(next) === JSON.stringify(current.dynamicPaths)) return
   current.dynamicPaths = next
   startWatching(scope)
+}
+
+export function addWatchPaths(paths: string[], scope = getQueryScope()): void {
+  const current = state(scope)
+  updateWatchPaths([...current.dynamicPaths, ...paths], scope)
 }
 
 export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Promise<void> {

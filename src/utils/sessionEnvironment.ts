@@ -4,6 +4,7 @@ import { getSessionId } from '../bootstrap/state.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
 import { errorMessage } from './errors.js'
+import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { getPlatform } from './platform.js'
 
 type EnvFileMetadata = {
@@ -45,7 +46,7 @@ export async function getSessionEnvDirPath(): Promise<string> {
   const sessionEnvDir = join(
     getClaudeConfigHomeDir(),
     'session-env',
-    getSessionId(),
+    getHookOwnerContext()?.sessionId ?? getSessionId(),
   )
   await mkdir(sessionEnvDir, { recursive: true })
   return sessionEnvDir

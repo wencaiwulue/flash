@@ -77,9 +77,9 @@
 
 **Interfaces:**
 - Produces: `WatchPathsUpdate = { kind:'unchanged' } | { kind:'replace'; paths:string[] }`；`reduceWatchPaths(results)`。
-- Produces: `ConfigChangeGate.acquire(scope, consumer): ConfigChangeLease`；`begin(lease, paths): Promise<ConfigChangeTicket>`；`isCurrent(lease, ticket): Promise<boolean>`；`dispose(lease): void`；`disposeScope(scope): void`。settings 与 skills 使用不同 consumer lease，任何一个 detector reset 不得取消另一个 detector 的 ticket。paths 为单文件或 skills 批量路径，ticket 捕获排序后的路径、generation 与各文件 SHA-256/missing 状态。
+- Produces: `ConfigChangeGate.acquire(scope, consumer): ConfigChangeLease`；`begin(lease, paths): Promise<ConfigChangeTicket>`；`isCurrent(lease, ticket): Promise<boolean>`；`dispose(lease): void`；`disposeScope(scope): void`。settings 与 skills 使用不同 consumer lease，任何一个 detector reset 不得取消另一个 detector 的 ticket。paths 为单文件或 skills 批量路径，ticket 捕获排序后的路径、逐 path generation 与各文件 SHA-256/missing 状态；摘要采用有界并发流式读取，不相交 path 独立提交，overlap 只使共有 path 过期，completed ticket 清理 path entry 但不复用 generation。
 - Consumes: `SdkQueryScope`、`runWithQueryScope()`、`getQueryScope()`、`HookOutsideReplResult.watchPaths`。
-- Produces: `reduceWatchPaths()` 与 Cwd 操作 generation。严格按上游直接写 canonical env 并 close/restart watcher；不创建 lossless 队列、staging 或复制发布状态。
+- Produces: `reduceWatchPaths()`、`addWatchPaths(paths, scope)` 与 Cwd 操作 generation。普通 Cwd/File 用 `updateWatchPaths()` 替换；late/overtaken SessionStart 只用 `addWatchPaths()` 增量添加。严格按上游直接写 canonical env 并 close/restart watcher；不创建 lossless 队列、staging 或复制发布状态。**File/Cwd 只重验 owner/generation，文件状态摘要仅属于 ConfigChange。**
 
 - [ ] **Step 1: 写三态 watchPaths、文件摘要、代际与真实 watcher RED**
 
@@ -311,11 +311,11 @@ export const configChangeGate = new ConfigChangeGate()
 
 - [ ] **Step 3: 接 watcher 与 settings/skills 消费者**
 
-把 `executeEnvHooks()` 的返回字段从 `watchPaths: string[]` 改为 `watchPathsUpdate: WatchPathsUpdate`，返回 `reduceWatchPaths(results)`。`onEvent` 与 `onCwdChangedForHooks()` 仅在 `kind==='replace'` 时调用 `updateWatchPaths()`，使显式空数组生效、未返回保持不变。watcher 回调继续在通知和更新前检查 scope+generation。
+把 `executeEnvHooks()` 的返回字段从 `watchPaths: string[]` 改为 `watchPathsUpdate: WatchPathsUpdate`，返回 `reduceWatchPaths(results)`。`onEvent` 与 `onCwdChangedForHooks()` 仅在 `kind==='replace'` 时调用 `updateWatchPaths()`，使显式空数组生效、未返回保持不变。watcher 回调继续在通知和更新前检查 scope+generation；command/callback/HTTP 在接受 watchPaths/systemMessage 前必须核对 Cwd/File 的 `hookSpecificOutput.hookEventName`，错误事件不得清空 watcher 或通知。late/overtaken SessionStart 通过 `addWatchPaths()` 与既有 Cwd/File 路径做增量归并，普通同步完成仍整体 replace。
 
 每次 `onCwdChangedForHooks()` 开始必须递增并捕获操作 generation，在 hook await 后、watchPaths/通知/startWatching 提交前验证 `states.get(scope)===current && current.generation===operation`。hook 异常 fallback 固定为 `watchPathsUpdate:{kind:'unchanged'}`。新增慢 A→B 与较快 B→C 交错测试，最终 cwd/watchPaths/systemMessage 只能属于 C；补显式 `[]`、字段缺省、A/B scope 与 dispose 后迟到结果负例。
 
-`sessionEnvironment.ts` 保持上游 canonical 写入与清理；watcher 按上游 close 旧实例并以新路径重建，不实现 lossless 队列、staging、复制发布或后代 fd 不可变快照。Setup/SessionStart 的 canonical 路径与 session env loader 不变。
+`sessionEnvironment.ts` 保持上游 canonical 写入与清理；canonical session-env 按当前 `HookOwnerContext.sessionId` 路由，无 owner 时才 fallback 全局 session，A/B 当前 hook 的路径、清理和加载不得串 owner。watcher 按上游 close 旧实例并以新路径重建，不实现 lossless 队列、staging、复制发布或后代 fd 不可变快照。静态 FileChanged watch list 归并 settings 与 registered/plugin matcher，并保持 managed-only 过滤；每个 watcher 消费 `error` 且每代只报告一次。
 
 `changeDetector.ts` 在 `initialize()` 捕获 `watcherScope=getQueryScope()` 并创建 `settingsLease=configChangeGate.acquire(watcherScope,'settings')`，每个 change/delete 先 `configChangeGate.begin(settingsLease,[path])`，再在 `runWithQueryScope(watcherScope, () => executeConfigChangeHooks(source,path))` 后调用 `isCurrent(settingsLease,ticket)`；仅当前 ticket 且无 blocking result 才 `fanOut()`。所有异步分支用 `try/catch/finally` 收尾，普通执行异常按非阻断失败处理，摘要读取异常只写固定路径诊断。`dispose()`、`resetForTesting()` 只调用 `configChangeGate.dispose(settingsLease)`，不能清理 skills lease。
 

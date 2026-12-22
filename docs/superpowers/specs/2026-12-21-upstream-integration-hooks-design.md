@@ -31,7 +31,7 @@ WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`
 | 范围是 14 个转换项 | 冻结 inventory 的 33 个 hook 中，当前恰有这 14 个 ignored | 二进制事件表与输入 schema 含全部 14 项 | 只转换这 14 项；Stop 是同步守卫，不重复计数 |
 | InstructionsLoaded | eager/lazy 加载，matcher 为 load reason；异步审计、无 decision | schema 含 `file_path/memory_type/load_reason/globs/trigger_file_path/parent_file_path` | 保留现有 claudemd/attachments 入口并验证 compact；较新文档的 AGENTS.md 行为不引入 |
 | ConfigChange | user/project/local/policy/skills；block 跳过 reload，policy 不可阻断 | 有 blocked reload、skills reload 及“hook 运行期间 proposal 再变化则不应用”诊断 | 当前缺代际/内容重验；必须防止慢 hook 的旧结果覆盖新文件 |
-| CwdChanged/FileChanged | Cwd 无 matcher；File matcher 同时提供字面 watch list 与 basename 过滤；watchPaths 动态替换 | `FJo()` 直接 close/restart watcher，canonical env 直接清理/写入，无 lossless/staging 协议 | 必须区分未返回与显式 `[]`；owner/generation 只约束过期异步结果，不自创高于上游的丢失补偿和不可变快照 |
+| CwdChanged/FileChanged | Cwd 无 matcher；File matcher 同时提供字面 watch list 与 basename 过滤；普通 Cwd/File 动态替换，late/overtaken SessionStart 增量添加 | `FJo()` 直接 close/restart watcher，静态路径归并 settings 与 registered matcher；`xen=addWatchPaths` 供 late/overtaken 累加；canonical env 直接清理/写入，无 lossless/staging 协议 | 必须区分未返回与显式 `[]`；owner/generation 只约束过期异步结果，不自创高于上游的丢失补偿和不可变快照 |
 | DirectoryAdded | `/add-dir` 与 `register_repo_root`；权限/sandbox 更新后后台执行，不能撤销 | schema 的 source 两个枚举及重复目录不执行的诊断均存在；control 另有严格子目录、路径拼写/ancestry 检查与三个可选 reload 标志 | 当前只有 slash；需接真实 SDK control、严格子目录与重复拒绝、可选 CLAUDE.md/plugins/skills reload 和 slash 主动反馈，启动/Permissions/重复目录为负例 |
 | SubagentStart | spawn/resume/in-process teammate 新消息；additionalContext 在首 prompt 前，resume 去重 | 输入为 agent id/type；schema 与 managed-only WebFetch 分支存在 | 当前 resumedMessages 已含 attachment 时仍追加新副本；按 transcript 去重而非全局布尔值 |
 | Stop/SubagentStop | SubagentStop block/additionalContext 让子代理继续；两者有 background/cron 数组 | `D0/V0` 定义 `background_tasks` 与 `session_crons`，字段含 id/type/status/description 及 id/schedule/recurring/prompt | 当前两个 schema 都缺数组；共用父 session 只读快照，Stop 仅守卫不新增矩阵条目 |
@@ -90,7 +90,7 @@ Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
 模块边界：
 
 - `src/utils/hooks/workspaceEventState.ts`（计划新增）：纯 watchPaths 三态归并与 watcher generation 判定；实际 chokidar 生命周期仍由既有 `fileChangedWatcher.ts` 负责。
-- `src/utils/settings/configChangeGate.ts`（计划新增）：按 owner/path 管理 generation 与文件状态摘要，决定 hook 后 reload 是否仍为最新；不读取或记录原始 secret 内容。
+- `src/utils/settings/configChangeGate.ts`（计划新增）：按 owner/path 管理 generation，以有界并发流式 SHA-256/missing 摘要决定 hook 后 reload 是否仍为最新；不把整批文件读入内存，不记录原始 secret 内容。
 - `src/tools/AgentTool/subagentStartContext.ts`（计划新增）：从 resumed transcript 判断既有 SubagentStart attachment，只追加当前缺失的 context；compact 后 attachment 不存在时允许重新注入。
 - `src/utils/hooks/stopHookPayload.ts`（计划新增）：把父 session 的 AppState background tasks 与 owner cron 记录转换为上游数组，过滤终态任务并裁剪文本。不得直接遍历另一 query 的全局状态。
 - `src/services/mcp/elicitationResponse.ts`（计划新增）：Elicitation 早退、用户响应、Result 改写与最终响应归并；MCP SDK 继续负责 requested-schema 协议校验。
@@ -102,14 +102,17 @@ Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
 **Workspace 与 DirectoryAdded**
 
 ```text
-文件/cwd 事件 → 捕获 owner + generation + 文件状态
-→ 执行对应 hooks → 归并 watchPaths/systemMessage/block
-→ 重新确认 generation 与文件状态 → 提交 watcher/reload/通知
-→ 旧 generation 或 owner 已关闭则只完成清理，不提交副作用
+ConfigChange → 捕获 consumer lease + 逐 path generation + 流式 SHA-256/missing 摘要
+→ 执行 hooks → 重查 lease/disposed、共有 path generation 与内容摘要 → 提交 reload
+
+File/Cwd → 捕获 owner + generation（不捕获文件内容摘要）
+→ 执行 hooks → 重查 owner/generation → 提交 watcher/通知并直接写 canonical env
+
+两条管线：旧 lease、旧 generation 或 owner 已关闭则只完成清理，不提交副作用
 ```
 
-- ConfigChange 普通非阻断失败允许 reload；exit 2/JSON block 跳过，policy 忽略 block。内部写入、远程 managed 刷新不触发，慢 hook 后旧结果不得覆盖新文件。
-- watchPaths 字段未出现表示保持，显式 `[]` 表示清空；静态 matcher 路径始终保留。旧 watcher 关闭期间的迟到事件按 generation 丢弃。
+- ConfigChange 普通非阻断失败允许 reload；exit 2/JSON block 跳过，policy 忽略 block。内部写入、远程 managed 刷新不触发，慢 hook 后旧结果不得覆盖新文件。不相交 path 独立提交，重叠批次只使共有 path 的旧 ticket 过期；completed ticket 清理 path entry 但不复用 generation。**File/Cwd 只重验 owner/generation，文件状态摘要仅属于 ConfigChange。**
+- watchPaths 字段未出现表示保持，显式 `[]` 表示清空；静态 matcher 路径始终保留并归并 settings 与 registered/plugin 来源，managed-only 过滤不变。普通 Cwd/File 更新调用 `updateWatchPaths()` 整体替换；late/overtaken SessionStart 调用 `addWatchPaths()` 只增量添加，不能删除已有 Cwd/File 路径。旧 watcher 关闭期间的迟到事件按 generation 丢弃。
 - `register_repo_root` 的请求含 `directory/reload_claude_md/reload_plugins/reload_skills`；目标 realpath 必须是 launch cwd 或 launch additionalDirectories 的严格子目录，重复/嵌套目录、NT namespace、UNC、可疑拼写和不可审查 symlink ancestry 均 fail-closed。先更新权限、additionalDirectories 与 sandbox，再后台触发 DirectoryAdded；reload 选项分别使用真实 memory/plugin/skill 消费者，成功响应返回 resolved absolute directory。slash systemMessage/失败进入专用主动回复，SDK 仅写 debug。
 
 **Subagent、Stop 与 Task/Teammate**
@@ -171,7 +174,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 
 ### 5.2 Workspace 与配置竞态
 
-- ConfigChange 使用 consumer lease + generation + 文件状态摘要重验；settings 与 skills 的 dispose 不得互相取消 ticket，原始设置内容只用于内存比较，不写日志或测试产物。
+- ConfigChange 使用 consumer lease + 逐 path generation + 有界流式文件摘要重验；settings 与 skills 的 dispose 不得互相取消 ticket，首次摘要 await 后、hook 启动前必须重查 lease/scope/disposed，reset 必须使旧初始化扫描失效。原始设置内容只用于摘要比较，不写日志或测试产物。
 - policy_settings 始终应用；其他来源 block 仅写 debug，不向用户或模型伪造阻断消息。普通非 0/2 错误不阻断。
 - watcher 更新先失效旧 generation；显式空动态列表可清空，未返回字段不清空。严格按 2.1.311 的 `FJo()`：路径变化时 close 旧 watcher 并以新路径重建，File/Cwd hook 直接写 canonical `CLAUDE_ENV_FILE`，不引入自研 lossless 队列、staging、复制发布或不可变快照。owner/generation 只阻止过期异步结果污染新 owner；重启窗口与后代 fd 行为按上游，不作为 aligned 的增强保证。
 

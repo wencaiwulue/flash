@@ -1,14 +1,15 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import chokidar, { type FSWatcher, type WatchOptions } from 'chokidar'
 import { access, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { HookOutsideReplResult } from '../src/utils/hooks.ts'
 import type { FileChangedHookInput } from '../src/entrypoints/agentSdkTypes.ts'
 
 let reduceWatchPaths: typeof import('../src/utils/hooks/workspaceEventState.ts').reduceWatchPaths
 let ConfigChangeGate: typeof import('../src/utils/settings/configChangeGate.ts').ConfigChangeGate
+let configChangeGate: typeof import('../src/utils/settings/configChangeGate.ts').configChangeGate
 let disposeFileChangedWatcher: typeof import('../src/utils/hooks/fileChangedWatcher.ts').disposeFileChangedWatcher
 let getWatchedPathsForTesting: typeof import('../src/utils/hooks/fileChangedWatcher.ts').getWatchedPathsForTesting
 let initializeFileChangedWatcher: typeof import('../src/utils/hooks/fileChangedWatcher.ts').initializeFileChangedWatcher
@@ -32,6 +33,10 @@ let runCleanupFunctions: typeof import('../src/utils/cleanupRegistry.ts').runCle
 let getFsImplementation: typeof import('../src/utils/fsOperations.ts').getFsImplementation
 let setFsImplementation: typeof import('../src/utils/fsOperations.ts').setFsImplementation
 let clearAllAsyncHooks: typeof import('../src/utils/hooks/AsyncHookRegistry.ts').clearAllAsyncHooks
+let setHookOwnerContext: typeof import('../src/utils/hooks/hookOwnerContext.ts').setHookOwnerContext
+let getSessionId: typeof import('../src/bootstrap/state.ts').getSessionId
+let switchSession: typeof import('../src/bootstrap/state.ts').switchSession
+let getSettingsFilePathForSource: typeof import('../src/utils/settings/settings.ts').getSettingsFilePathForSource
 
 const originalConfig = process.env.CLAUDE_CONFIG_DIR
 const originalEnvFile = process.env.CLAUDE_ENV_FILE
@@ -46,7 +51,7 @@ beforeAll(async () => {
     VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
   } })
   ;({ reduceWatchPaths } = await import('../src/utils/hooks/workspaceEventState.ts'))
-  ;({ ConfigChangeGate } = await import('../src/utils/settings/configChangeGate.ts'))
+  ;({ ConfigChangeGate, configChangeGate } = await import('../src/utils/settings/configChangeGate.ts'))
   ;({
     disposeFileChangedWatcher,
     getWatchedPathsForTesting,
@@ -68,6 +73,9 @@ beforeAll(async () => {
   ;({ runCleanupFunctions } = await import('../src/utils/cleanupRegistry.ts'))
   ;({ getFsImplementation, setFsImplementation } = await import('../src/utils/fsOperations.ts'))
   ;({ clearAllAsyncHooks } = await import('../src/utils/hooks/AsyncHookRegistry.ts'))
+  ;({ setHookOwnerContext } = await import('../src/utils/hooks/hookOwnerContext.ts'))
+  ;({ getSessionId, switchSession } = await import('../src/bootstrap/state.ts'))
+  ;({ getSettingsFilePathForSource } = await import('../src/utils/settings/settings.ts'))
   setIsInteractive(false)
 })
 
@@ -198,6 +206,81 @@ describe('WP2-D upstream workspace lifecycle', () => {
     }
   })
 
+  test('config generations are per path with disjoint commits and no generation reuse', async () => {
+    const firstPath = join(root, 'first.json')
+    const secondPath = join(root, 'second.json')
+    const thirdPath = join(root, 'third.json')
+    for (const path of [firstPath, secondPath, thirdPath]) await writeFile(path, '{}')
+    const gate = new ConfigChangeGate()
+    const lease = gate.acquire(getQueryScope(), 'settings-test')
+    try {
+      const first = await gate.begin(lease, [firstPath])
+      const disjoint = await gate.begin(lease, [secondPath])
+      expect(await gate.isCurrent(lease, first)).toBe(true)
+      expect(await gate.isCurrent(lease, disjoint)).toBe(true)
+
+      const afterCleanup = await gate.begin(lease, [firstPath])
+      expect(afterCleanup.generation).toBeGreaterThan(first.generation)
+      expect(await gate.isCurrent(lease, first)).toBe(false)
+      expect(await gate.isCurrent(lease, afterCleanup)).toBe(true)
+
+      const overlapping = await gate.begin(lease, [firstPath, secondPath])
+      const newerOverlap = await gate.begin(lease, [secondPath, thirdPath])
+      expect(await gate.isCurrent(lease, overlapping)).toBe(false)
+      expect(await gate.isCurrent(lease, newerOverlap)).toBe(true)
+    } finally {
+      gate.dispose(lease)
+    }
+  })
+
+  test('config digests use bounded streaming SHA-256 for begin and revalidation', async () => {
+    const paths = Array.from({ length: 12 }, (_, index) => join(root, `digest-${index}.txt`))
+    for (const [index, path] of paths.entries()) {
+      await writeFile(path, `${index}-${'x'.repeat(16_384)}`)
+    }
+    const fs = await import('node:fs')
+    const fsPromises = await import('node:fs/promises')
+    const originalCreateReadStream = fs.createReadStream
+    const originalReadFile = fsPromises.readFile
+    let active = 0
+    let maxActive = 0
+    let streamReads = 0
+    let bufferedReads = 0
+    const createReadStream = spyOn(fs, 'createReadStream').mockImplementation(((
+      path: string,
+      options?: BufferEncoding,
+    ) => {
+      streamReads++
+      active++
+      maxActive = Math.max(maxActive, active)
+      const stream = originalCreateReadStream(path, options)
+      stream.once('end', () => { active-- })
+      stream.once('error', () => { active-- })
+      return stream
+    }) as typeof fs.createReadStream)
+    const readFile = spyOn(fsPromises, 'readFile').mockImplementation((async (
+      path: string,
+      options?: BufferEncoding,
+    ) => {
+      if (paths.includes(path)) bufferedReads++
+      return originalReadFile(path, options)
+    }) as typeof fsPromises.readFile)
+    const gate = new ConfigChangeGate()
+    const lease = gate.acquire(getQueryScope(), 'digest-test')
+    try {
+      const ticket = await gate.begin(lease, paths)
+      expect(await gate.isCurrent(lease, ticket)).toBe(true)
+      expect(streamReads).toBe(paths.length * 2)
+      expect(bufferedReads).toBe(0)
+      expect(maxActive).toBeGreaterThan(0)
+      expect(maxActive).toBeLessThanOrEqual(4)
+    } finally {
+      gate.dispose(lease)
+      createReadStream.mockRestore()
+      readFile.mockRestore()
+    }
+  })
+
   test('real FileChanged hooks can clear dynamic paths exactly once', async () => {
     const target = join(root, '.envrc')
     const scope = getQueryScope()
@@ -218,6 +301,70 @@ describe('WP2-D upstream workspace lifecycle', () => {
     expect(events[0]).toMatchObject({ file_path: target, event: 'change' })
     expect(getWatchedPathsForTesting(scope)).toEqual([])
   }, 15_000)
+
+  test('a registered plugin matcher alone starts a real FileChanged watcher', async () => {
+    const target = join(root, '.envrc')
+    await writeFile(target, 'A=1')
+    const events: FileChangedHookInput[] = []
+    registerHookCallbacks({ FileChanged: [{
+      matcher: '.envrc',
+      hooks: [async input => {
+        events.push(input as FileChangedHookInput)
+        return {}
+      }],
+      pluginRoot: root, pluginName: 'wp2-static', pluginId: 'wp2-static@local',
+    }] })
+
+    await withRealWatcher(() => initializeFileChangedWatcher(root))
+    expect(getWatchedPathsForTesting()).toEqual([target])
+    await writeFile(target, 'A=2')
+    expect(await eventually(() => events.length > 0, 10_000)).toBe(true)
+    expect(events[0]).toMatchObject({ file_path: target, event: 'change' })
+  }, 15_000)
+
+  test('explicit owner rebuilds retain their own registered static paths', async () => {
+    const staticA = join(root, 'static-a.env')
+    const staticB = join(root, 'static-b.env')
+    const dynamicA = join(root, 'dynamic-a.env')
+    const scopeA = await runWithParentSnapshot(undefined, () => {
+      registerHookCallbacks({ FileChanged: [{
+        matcher: 'static-a.env', hooks: [async () => ({})],
+        pluginRoot: root, pluginName: 'wp2-a', pluginId: 'wp2-a@local',
+      }] })
+      initializeFileChangedWatcher(root)
+      return getQueryScope()
+    }, ownerA)
+    const scopeB = await runWithParentSnapshot(undefined, () => {
+      registerHookCallbacks({ FileChanged: [{
+        matcher: 'static-b.env', hooks: [async () => ({})],
+        pluginRoot: root, pluginName: 'wp2-b', pluginId: 'wp2-b@local',
+      }] })
+      initializeFileChangedWatcher(root)
+      return getQueryScope()
+    }, ownerB)
+
+    updateWatchPaths([dynamicA], scopeA)
+    expect(getWatchedPathsForTesting(scopeA)).toEqual([dynamicA, staticA])
+    expect(getWatchedPathsForTesting(scopeB)).toEqual([staticB])
+  })
+
+  test('managed-only mode excludes registered plugin paths from the static watcher', async () => {
+    const settingsModule = await import('../src/utils/settings/settings.ts')
+    const original = settingsModule.getSettingsForSource
+    const policy = spyOn(settingsModule, 'getSettingsForSource').mockImplementation(source =>
+      source === 'policySettings' ? { allowManagedHooksOnly: true } : original(source),
+    )
+    try {
+      registerHookCallbacks({ FileChanged: [{
+        matcher: '.envrc', hooks: [async () => ({})],
+        pluginRoot: root, pluginName: 'wp2-static', pluginId: 'wp2-static@local',
+      }] })
+      initializeFileChangedWatcher(root)
+      expect(getWatchedPathsForTesting()).toEqual([])
+    } finally {
+      policy.mockRestore()
+    }
+  })
 
   test('a simple watcher delivers add change and unlink with upstream options', async () => {
     const watched = join(root, 'watched')
@@ -255,6 +402,26 @@ describe('WP2-D upstream workspace lifecycle', () => {
       expect.objectContaining({ file_path: removed, event: 'unlink' }),
     ]))
   }, 15_000)
+
+  test('watcher errors are consumed once per generation without uncaught exceptions', async () => {
+    const first = join(root, 'error-first.env')
+    const second = join(root, 'error-second.env')
+    await writeFile(first, 'first')
+    await writeFile(second, 'second')
+    const notifications: string[] = []
+    initializeFileChangedWatcher(root)
+    setEnvHookNotifier((text, isError) => { if (isError) notifications.push(text) })
+    const { watcher } = await withRealWatcher(() => updateWatchPaths([first]))
+
+    expect(() => watcher.emit('error', new Error('WATCHER_IO_FAILURE'))).not.toThrow()
+    expect(() => watcher.emit('error', new Error('WATCHER_IO_FAILURE_AGAIN'))).not.toThrow()
+    expect(notifications).toEqual(['WATCHER_IO_FAILURE'])
+
+    const staleErrorListener = watcher.listeners('error')[0]!
+    updateWatchPaths([second])
+    staleErrorListener(new Error('STALE_WATCHER_FAILURE'))
+    expect(notifications).toEqual(['WATCHER_IO_FAILURE'])
+  })
 
   test('watchPaths replacement closes the old watcher before creating its replacement', async () => {
     const first = join(root, 'first.env')
@@ -305,6 +472,36 @@ describe('WP2-D upstream workspace lifecycle', () => {
       expect(await eventually(() => access(join(root, 'first-finished')).then(() => true, () => false))).toBe(true)
       await Bun.sleep(50)
       expect(notifications).toEqual(['{"value":2}'])
+    } finally {
+      unsubscribe()
+      await writeFile(join(root, 'release-first'), '')
+    }
+  })
+
+  test('a blocked disjoint settings ticket does not cancel an older valid reload', async () => {
+    const userPath = getSettingsFilePathForSource('userSettings')!
+    const localPath = getSettingsFilePathForSource('localSettings')!
+    await mkdir(dirname(userPath), { recursive: true })
+    await mkdir(dirname(localPath), { recursive: true })
+    await writeFile(userPath, '{"value":0}')
+    await writeFile(localPath, '{"value":0}')
+    registerHookCallbacks({ ConfigChange: [
+      { matcher: 'user_settings', hooks: [{ type: 'command', command: gatedCommand(root) }] },
+      { matcher: 'local_settings', hooks: [{ type: 'command', command:
+        `: > '${root}/local-blocked'\nexit 2` }] },
+    ] })
+    await settingsChangeDetector.resetForTesting({ stabilityThreshold: 20, pollInterval: 10 })
+    const notifications: string[] = []
+    const unsubscribe = settingsChangeDetector.subscribe(source => { notifications.push(source) })
+    try {
+      await withRealWatcher(() => settingsChangeDetector.initialize())
+      await writeFile(userPath, '{"value":1}')
+      expect(await eventually(() => access(join(root, 'first-started')).then(() => true, () => false))).toBe(true)
+      await writeFile(localPath, '{"value":1}')
+      expect(await eventually(() => access(join(root, 'local-blocked')).then(() => true, () => false))).toBe(true)
+      await writeFile(join(root, 'release-first'), '')
+      expect(await eventually(() => notifications.includes('userSettings'))).toBe(true)
+      expect(notifications).toEqual(['userSettings'])
     } finally {
       unsubscribe()
       await writeFile(join(root, 'release-first'), '')
@@ -440,6 +637,79 @@ printf '%s\n' '{"systemMessage":"FILE","hookSpecificOutput":{"hookEventName":"Fi
     expect(await getSessionEnvironmentVariables()).toEqual({ WP2_CWD: 'C' })
   }, 15_000)
 
+  test('current A/B Cwd and File hooks keep canonical env paths cleanup and loading owner-local', async () => {
+    const originalSessionId = getSessionId()
+    const cwdA = join(root, 'owner-env-a')
+    const cwdB = join(root, 'owner-env-b')
+    const nextCwd = join(root, 'owner-env-next')
+    const fileA = join(root, 'owner-env-a.env')
+    const fileB = join(root, 'owner-env-b.env')
+    await mkdir(cwdA, { recursive: true })
+    await mkdir(cwdB, { recursive: true })
+    await writeFile(fileA, 'a')
+    await writeFile(fileB, 'b')
+    for (const [owner, label, cwd, target] of [
+      [ownerA, 'A', cwdA, fileA],
+      [ownerB, 'B', cwdB, fileB],
+    ] as const) {
+      await runWithParentSnapshot(undefined, async () => {
+        setHookOwnerContext({
+          sessionId: `owner-session-${label}`,
+          promptId: undefined,
+          transcriptPath: join(root, `${label}.jsonl`),
+          cwd,
+        })
+        registerHookCallbacks({
+          CwdChanged: [{ hooks: [{ type: 'command', command:
+            `printf '%s' "$CLAUDE_ENV_FILE" > '${root}/cwd-env-path-${label}'
+printf 'export WP2_OWNER_CWD=${label}\n' > "$CLAUDE_ENV_FILE"` }] }],
+          FileChanged: [{ hooks: [{ type: 'command', command:
+            `printf '%s' "$CLAUDE_ENV_FILE" > '${root}/file-env-path-${label}'
+printf 'export WP2_OWNER_FILE=${label}\n' > "$CLAUDE_ENV_FILE"` }] }],
+        })
+        initializeFileChangedWatcher(cwd)
+      }, owner)
+    }
+    try {
+      // The other query's global session switch must not reroute A's current hooks.
+      switchSession('global-session-b' as typeof originalSessionId)
+      for (const [owner, label, cwd, target] of [
+        [ownerA, 'A', cwdA, fileA],
+        [ownerB, 'B', cwdB, fileB],
+      ] as const) {
+        await runWithParentSnapshot(undefined, () => onCwdChangedForHooks(cwd, nextCwd), owner)
+        await withRealWatcher(() => runWithParentSnapshot(
+          undefined,
+          () => updateWatchPaths([target]),
+          owner,
+        ))
+        await writeFile(target, `${label}-changed`)
+        expect(await eventually(() => access(join(root, `file-env-path-${label}`)).then(() => true, () => false), 10_000)).toBe(true)
+        expect(await readFile(join(root, `cwd-env-path-${label}`), 'utf8')).toBe(join(
+          root, 'config', 'session-env', `owner-session-${label}`, 'cwdchanged-hook-0.sh',
+        ))
+        expect(await readFile(join(root, `file-env-path-${label}`), 'utf8')).toBe(join(
+          root, 'config', 'session-env', `owner-session-${label}`, 'filechanged-hook-0.sh',
+        ))
+        expect(await runWithParentSnapshot(undefined, () => getSessionEnvironmentVariables(), owner)).toEqual({
+          WP2_OWNER_CWD: label,
+          WP2_OWNER_FILE: label,
+        })
+      }
+
+      await runWithParentSnapshot(undefined, () => onCwdChangedForHooks(nextCwd, cwdA), ownerA)
+      expect(await runWithParentSnapshot(undefined, () => getSessionEnvironmentVariables(), ownerA)).toEqual({
+        WP2_OWNER_CWD: 'A',
+      })
+      expect(await runWithParentSnapshot(undefined, () => getSessionEnvironmentVariables(), ownerB)).toEqual({
+        WP2_OWNER_CWD: 'B',
+        WP2_OWNER_FILE: 'B',
+      })
+    } finally {
+      switchSession(originalSessionId)
+    }
+  }, 25_000)
+
   test('reverse Cwd completion cannot commit stale paths or notifications', async () => {
     const a = join(root, 'a')
     const b = join(root, 'b')
@@ -569,6 +839,176 @@ printf 'plain-final\n'`,
     }
   })
 
+  test('settings reset invalidates an older pending initialize scan', async () => {
+    const path = join(root, 'config', 'settings.json')
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, '{}')
+    const fsPromises = await import('node:fs/promises')
+    const originalStat = fsPromises.stat
+    const originalWatch = chokidar.watch
+    const releases: Array<() => void> = []
+    const watchers: FSWatcher[] = []
+    let scans = 0
+    let signalSecondScan!: () => void
+    const secondScan = new Promise<void>(resolve => { signalSecondScan = resolve })
+    const stat = spyOn(fsPromises, 'stat').mockImplementation((async (
+      target: string,
+      options?: { bigint?: false },
+    ) => {
+      scans++
+      if (scans <= 2) {
+        if (scans === 2) signalSecondScan()
+        await new Promise<void>(resolve => { releases.push(resolve) })
+      }
+      return originalStat(target, options)
+    }) as typeof fsPromises.stat)
+    chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+      const value = originalWatch(...args)
+      watchers.push(value)
+      return value
+    }) as typeof chokidar.watch
+    try {
+      const first = settingsChangeDetector.initialize()
+      expect(await eventually(() => scans === 1)).toBe(true)
+      await settingsChangeDetector.resetForTesting()
+      const second = settingsChangeDetector.initialize()
+      await secondScan
+      for (const release of releases) release()
+      await Promise.all([first, second])
+      expect(watchers).toHaveLength(1)
+      await settingsChangeDetector.resetForTesting()
+      expect(watchers.every(value => value.closed)).toBe(true)
+    } finally {
+      for (const release of releases) release()
+      stat.mockRestore()
+      chokidar.watch = originalWatch
+      await Promise.all(watchers.map(value => value.close()))
+      await settingsChangeDetector.resetForTesting()
+    }
+  })
+
+  test('skills reset invalidates an older pending initialize scan', async () => {
+    const skillDir = join(root, 'config', 'skills', 'example')
+    await mkdir(skillDir, { recursive: true })
+    await writeFile(join(skillDir, 'SKILL.md'), 'skill')
+    const originalFs = getFsImplementation()
+    const originalWatch = chokidar.watch
+    const releases: Array<() => void> = []
+    const watchers: FSWatcher[] = []
+    let scans = 0
+    let signalSecondScan!: () => void
+    const secondScan = new Promise<void>(resolve => { signalSecondScan = resolve })
+    setFsImplementation({
+      ...originalFs,
+      stat: async (target: string) => {
+        scans++
+        if (scans <= 2) {
+          if (scans === 2) signalSecondScan()
+          await new Promise<void>(resolve => { releases.push(resolve) })
+        }
+        return originalFs.stat(target)
+      },
+    })
+    chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+      const value = originalWatch(...args)
+      watchers.push(value)
+      return value
+    }) as typeof chokidar.watch
+    try {
+      const first = skillChangeDetector.initialize()
+      expect(await eventually(() => scans === 1)).toBe(true)
+      await skillChangeDetector.resetForTesting()
+      const second = skillChangeDetector.initialize()
+      await secondScan
+      for (const release of releases) release()
+      await Promise.all([first, second])
+      expect(watchers).toHaveLength(1)
+      await skillChangeDetector.resetForTesting()
+      expect(watchers.every(value => value.closed)).toBe(true)
+    } finally {
+      for (const release of releases) release()
+      setFsImplementation(originalFs)
+      chokidar.watch = originalWatch
+      await Promise.all(watchers.map(value => value.close()))
+      await skillChangeDetector.resetForTesting()
+    }
+  })
+
+  test('settings production cleanup after the first digest await prevents hook startup', async () => {
+    const path = join(root, 'config', 'settings.json')
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, '{"value":0}')
+    commandHook(`: > '${root}/settings-hook-started'`, 'user_settings')
+    await settingsChangeDetector.resetForTesting({ stabilityThreshold: 20, pollInterval: 10 })
+    const originalBegin = configChangeGate.begin.bind(configChangeGate)
+    let signalSnapshot!: () => void
+    let releaseSnapshot!: () => void
+    const snapshotStarted = new Promise<void>(resolve => { signalSnapshot = resolve })
+    const snapshotRelease = new Promise<void>(resolve => { releaseSnapshot = resolve })
+    let intercept = true
+    const begin = spyOn(configChangeGate, 'begin').mockImplementation(async (lease, paths) => {
+      const ticket = await originalBegin(lease, paths)
+      if (intercept) {
+        intercept = false
+        signalSnapshot()
+        await snapshotRelease
+      }
+      return ticket
+    })
+    try {
+      await withRealWatcher(() => settingsChangeDetector.initialize())
+      await writeFile(path, '{"value":1}')
+      await snapshotStarted
+      await runCleanupFunctions()
+      releaseSnapshot()
+      await Bun.sleep(100)
+      expect(await access(join(root, 'settings-hook-started')).then(() => true, () => false)).toBe(false)
+    } finally {
+      releaseSnapshot()
+      begin.mockRestore()
+      await settingsChangeDetector.resetForTesting()
+    }
+  })
+
+  test('skills production cleanup after the first digest await prevents hook startup', async () => {
+    const skillDir = join(root, 'config', 'skills', 'example')
+    const path = join(skillDir, 'SKILL.md')
+    await mkdir(skillDir, { recursive: true })
+    await writeFile(path, 'skill-0')
+    commandHook(`: > '${root}/skills-hook-started'`, 'skills')
+    await skillChangeDetector.resetForTesting({
+      stabilityThreshold: 20, pollInterval: 10, reloadDebounce: 20, chokidarInterval: 20,
+    })
+    const originalBegin = configChangeGate.begin.bind(configChangeGate)
+    let signalSnapshot!: () => void
+    let releaseSnapshot!: () => void
+    const snapshotStarted = new Promise<void>(resolve => { signalSnapshot = resolve })
+    const snapshotRelease = new Promise<void>(resolve => { releaseSnapshot = resolve })
+    let intercept = true
+    const begin = spyOn(configChangeGate, 'begin').mockImplementation(async (lease, paths) => {
+      const ticket = await originalBegin(lease, paths)
+      if (intercept) {
+        intercept = false
+        signalSnapshot()
+        await snapshotRelease
+      }
+      return ticket
+    })
+    try {
+      await withRealWatcher(() => skillChangeDetector.initialize())
+      await writeFile(path, 'skill-1')
+      await snapshotStarted
+      await runCleanupFunctions()
+      releaseSnapshot()
+      await Bun.sleep(100)
+      expect(await access(join(root, 'skills-hook-started')).then(() => true, () => false)).toBe(false)
+    } finally {
+      releaseSnapshot()
+      begin.mockRestore()
+      await skillChangeDetector.resetForTesting()
+    }
+  })
+
   test('skills production cleanup during the first path-scan await prevents a late watcher', async () => {
     const skillDir = join(root, 'config', 'skills', 'example')
     await mkdir(skillDir, { recursive: true })
@@ -664,6 +1104,65 @@ printf 'plain-final\n'`,
       }
     }
   })
+
+  test.each([
+    { event: 'CwdChanged', transport: 'callback' },
+    { event: 'CwdChanged', transport: 'command' },
+    { event: 'CwdChanged', transport: 'http' },
+    { event: 'FileChanged', transport: 'callback' },
+    { event: 'FileChanged', transport: 'command' },
+    { event: 'FileChanged', transport: 'http' },
+  ] as const)('wrong $transport $event output cannot clear watchers or notify', async scenario => {
+    const watched = join(root, 'existing-watch.env')
+    await writeFile(watched, 'initial')
+    const response = {
+      systemMessage: `WRONG_${scenario.event}_${scenario.transport}`,
+      hookSpecificOutput: { hookEventName: 'SessionStart' as const, watchPaths: [] },
+    }
+    let invocations = 0
+    const invokedMarker = join(root, `invoked-${scenario.transport}`)
+    let server: ReturnType<typeof Bun.serve> | undefined
+    const hook = scenario.transport === 'callback'
+      ? { type: 'callback' as const, callback: async () => {
+          invocations++
+          return response
+        } }
+      : scenario.transport === 'command'
+        ? { type: 'command' as const, command:
+            `: > '${invokedMarker}'\nprintf '%s' '${JSON.stringify(response)}'` }
+        : { type: 'http' as const, url: '' }
+    if (scenario.transport === 'http') {
+      server = Bun.serve({
+        port: 0,
+        fetch: () => {
+          invocations++
+          return Response.json(response)
+        },
+      })
+      hook.url = `http://127.0.0.1:${server.port}`
+    }
+    const notifications: string[] = []
+    try {
+      registerHookCallbacks({ [scenario.event]: [{ hooks: [hook] }] })
+      initializeFileChangedWatcher(root)
+      setEnvHookNotifier(text => notifications.push(text))
+      if (scenario.event === 'CwdChanged') {
+        updateWatchPaths([watched])
+        await onCwdChangedForHooks(root, join(root, `next-${scenario.transport}`))
+      } else {
+        await withRealWatcher(() => updateWatchPaths([watched]))
+        await writeFile(watched, 'changed')
+        expect(await eventually(() => scenario.transport === 'command'
+          ? access(invokedMarker).then(() => true, () => false)
+          : invocations > 0, 10_000)).toBe(true)
+        await Bun.sleep(50)
+      }
+      expect(getWatchedPathsForTesting()).toEqual([watched])
+      expect(notifications).toEqual([])
+    } finally {
+      server?.stop(true)
+    }
+  }, 15_000)
 
   test('late owner A cleanup cannot change owner B paths or notifications', async () => {
     const a = join(root, 'owner-a')

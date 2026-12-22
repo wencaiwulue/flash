@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
 import type { SdkQueryScope } from '../sdkQueryScope.js'
 
 type FileState = { kind: 'missing' } | { kind: 'file'; digest: string }
@@ -11,19 +11,43 @@ export type ConfigChangeTicket = {
 }
 
 async function capture(path: string): Promise<FileState> {
-  try {
-    const content = await readFile(path)
-    return { kind: 'file', digest: createHash('sha256').update(content).digest('hex') }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
-    throw error
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const input = createReadStream(path)
+    input.on('data', chunk => hash.update(chunk))
+    input.on('error', error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        resolve({ kind: 'missing' })
+        return
+      }
+      reject(error)
+    })
+    input.on('end', () => resolve({ kind: 'file', digest: hash.digest('hex') }))
+  })
+}
+
+const DIGEST_CONCURRENCY = 4
+
+async function captureAll(paths: readonly string[]): Promise<FileState[]> {
+  const states = new Array<FileState>(paths.length)
+  let next = 0
+  async function worker(): Promise<void> {
+    while (next < paths.length) {
+      const index = next++
+      states[index] = await capture(paths[index]!)
+    }
   }
+  await Promise.all(Array.from(
+    { length: Math.min(DIGEST_CONCURRENCY, paths.length) },
+    () => worker(),
+  ))
+  return states
 }
 
 export type ConfigChangeLease = object
 
 export class ConfigChangeGate {
-  private generations = new WeakMap<ConfigChangeLease, { key: string; generation: number }>()
+  private generations = new WeakMap<ConfigChangeLease, Map<string, number>>()
   private counters = new WeakMap<ConfigChangeLease, number>()
   private leases = new WeakMap<SdkQueryScope, Map<string, Set<ConfigChangeLease>>>()
   private owners = new WeakMap<ConfigChangeLease, { scope: SdkQueryScope; consumer: string }>()
@@ -50,17 +74,48 @@ export class ConfigChangeGate {
     const key = sorted.join('\0')
     const generation = (this.counters.get(lease) ?? 0) + 1
     this.counters.set(lease, generation)
-    this.generations.set(lease, { key, generation })
-    return { key, generation, paths: sorted, states: await Promise.all(sorted.map(capture)) }
+    let generations = this.generations.get(lease)
+    if (!generations) {
+      generations = new Map()
+      this.generations.set(lease, generations)
+    }
+    for (const path of sorted) generations.set(path, generation)
+    const ticket = { key, generation, paths: sorted, states: [] as FileState[] }
+    try {
+      ticket.states = await captureAll(sorted)
+      return ticket
+    } catch (error) {
+      this.finish(lease, ticket)
+      throw error
+    }
+  }
+
+  private matches(lease: ConfigChangeLease, ticket: ConfigChangeTicket): boolean {
+    const generations = this.generations.get(lease)
+    return generations !== undefined && ticket.paths.every(
+      path => generations.get(path) === ticket.generation,
+    )
+  }
+
+  private finish(lease: ConfigChangeLease, ticket: ConfigChangeTicket): void {
+    const generations = this.generations.get(lease)
+    if (!generations) return
+    for (const path of ticket.paths) {
+      if (generations.get(path) === ticket.generation) generations.delete(path)
+    }
   }
 
   async isCurrent(lease: ConfigChangeLease, ticket: ConfigChangeTicket): Promise<boolean> {
-    const before = this.generations.get(lease)
-    if (before?.key !== ticket.key || before.generation !== ticket.generation) return false
-    const states = await Promise.all(ticket.paths.map(capture))
-    const after = this.generations.get(lease)
-    if (after?.key !== ticket.key || after.generation !== ticket.generation) return false
-    return states.every((state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]))
+    if (!this.matches(lease, ticket)) {
+      this.finish(lease, ticket)
+      return false
+    }
+    const states = await captureAll(ticket.paths)
+    const current = this.matches(lease, ticket) && states.every(
+      (state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]),
+    )
+    this.finish(lease, ticket)
+    return current
   }
 
   dispose(lease: ConfigChangeLease): void {

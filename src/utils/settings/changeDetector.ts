@@ -77,6 +77,7 @@ let mdmPollTimer: ReturnType<typeof setInterval> | null = null
 let lastMdmSnapshot: string | null = null
 let initialized = false
 let disposed = false
+let initializationGeneration = 0
 const pendingDeletions = new Map<string, ReturnType<typeof setTimeout>>()
 const settingsChanged = createSignal<[source: SettingSource]>()
 let watcherScope: SdkQueryScope | undefined
@@ -96,6 +97,7 @@ let testOverrides: {
 export async function initialize(): Promise<void> {
   if (getIsRemoteMode()) return
   if (initialized || disposed) return
+  const generation = ++initializationGeneration
   initialized = true
   watcherScope = getQueryScope()
   settingsLease = configChangeGate.acquire(watcherScope, 'settings')
@@ -107,7 +109,7 @@ export async function initialize(): Promise<void> {
   registerCleanup(dispose)
 
   const { dirs, settingsFiles, dropInDir } = await getWatchTargets()
-  if (disposed) return // dispose() ran during the await
+  if (disposed || generation !== initializationGeneration) return
   if (dirs.length === 0) return
 
   logForDebugging(
@@ -167,6 +169,7 @@ export async function initialize(): Promise<void> {
  */
 export function dispose(): Promise<void> {
   disposed = true
+  initializationGeneration++
   if (settingsLease) configChangeGate.dispose(settingsLease)
   settingsLease = undefined
   watcherScope = undefined
@@ -297,6 +300,7 @@ async function processConfigChange(
     logForDebugging(`ConfigChange snapshot failed for ${path}`, { level: 'error' })
     return
   }
+  if (disposed || settingsLease !== lease || watcherScope !== scope) return
 
   let results: Awaited<ReturnType<typeof executeConfigChangeHooks>> = []
   try {
@@ -510,6 +514,7 @@ export function resetForTesting(overrides?: {
   mdmPollInterval?: number
   deletionGrace?: number
 }): Promise<void> {
+  initializationGeneration++
   if (settingsLease) configChangeGate.dispose(settingsLease)
   settingsLease = undefined
   watcherScope = undefined

@@ -1482,10 +1482,10 @@ export function registerHookCallbacks(
   }
 }
 
-export function getRegisteredHooks(): Partial<
-  Record<HookEvent, RegisteredHookMatcher[]>
-> | null {
-  return hookRegistry(getQueryScope()).registeredHooks
+export function getRegisteredHooks(
+  scope: SdkQueryScope = getQueryScope(),
+): Partial<Record<HookEvent, RegisteredHookMatcher[]>> | null {
+  return hookRegistry(scope).registeredHooks
 }
 
 export function clearRegisteredHooks(): void {
