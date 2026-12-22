@@ -170,6 +170,7 @@ export async function resumeAgentBackground({
       ...resumedMessages,
       createUserMessage({ content: prompt }),
     ],
+    recordedContext: { promptMessages: resumedMessages.length },
     toolUseContext,
     canUseTool,
     isAsync: true,

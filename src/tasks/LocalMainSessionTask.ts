@@ -9,7 +9,6 @@
  * This reuses the LocalAgentTask state structure since the behavior is similar.
  */
 
-import type { UUID } from 'crypto'
 import { randomBytes } from 'crypto'
 import {
   OUTPUT_FILE_TAG,
@@ -354,13 +353,6 @@ export function startBackgroundSession({
     agentDefinition,
   )
 
-  // Persist the pre-backgrounding conversation to the task's isolated
-  // transcript so TaskOutput shows context immediately. Subsequent messages
-  // are written incrementally below.
-  void recordSidechainTranscript(messages, taskId).catch(err =>
-    logForDebugging(`bg-session initial transcript write failed: ${err}`),
-  )
-
   // Wrap in agent context so skill invocations scope to this task's agentId
   // (not null). This lets clearInvokedSkills(preservedAgentIds) selectively
   // preserve this task's skills across /clear. AsyncLocalStorage isolates
@@ -378,7 +370,9 @@ export function startBackgroundSession({
       const recentActivities: ToolActivity[] = []
       let toolCount = 0
       let tokenCount = 0
-      let lastRecordedUuid: UUID | null = messages.at(-1)?.uuid ?? null
+      // Persist the inherited context before starting the model, then advance
+      // the parent only after each corresponding append is durable.
+      let lastRecordedUuid = await recordSidechainTranscript(messages, taskId)
 
       for await (const event of query({
         messages: bgMessages,
@@ -413,10 +407,15 @@ export function startBackgroundSession({
         // Per-message write (matches runAgent.ts pattern) — gives live
         // TaskOutput progress and keeps the transcript file current even if
         // /clear re-links the symlink mid-run.
-        void recordSidechainTranscript([event], taskId, lastRecordedUuid).catch(
-          err => logForDebugging(`bg-session transcript write failed: ${err}`),
-        )
-        lastRecordedUuid = event.uuid
+        try {
+          lastRecordedUuid = await recordSidechainTranscript(
+            [event],
+            taskId,
+            lastRecordedUuid,
+          )
+        } catch (err) {
+          logForDebugging(`bg-session transcript write failed: ${err}`)
+        }
 
         if (event.type === 'assistant') {
           for (const block of event.message.content) {

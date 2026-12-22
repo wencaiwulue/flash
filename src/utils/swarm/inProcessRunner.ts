@@ -1070,6 +1070,7 @@ export async function runInProcessTeammate(
 
       // Check if compaction is needed before building context
       let contextMessages = allMessages
+      let didCompact = false
       const tokenCount = tokenCountWithEstimation(allMessages)
       if (
         tokenCount >
@@ -1102,6 +1103,7 @@ export async function runInProcessTeammate(
           true, // isAutoCompact
         )
         contextMessages = buildPostCompactMessages(compactedSummary)
+        didCompact = true
         // Reset microcompact state since full compact replaces all
         // messages — old tool IDs are no longer relevant
         resetMicrocompactState()
@@ -1193,6 +1195,11 @@ export async function runInProcessTeammate(
             isAsync: true,
             canShowPermissionPrompts: allowPermissionPrompts ?? true,
             forkContextMessages,
+            // Normal turns retain an already-durable fork prefix. Compaction
+            // creates a new boundary and summary that must be appended in full.
+            recordedContext: {
+              forkContextMessages: didCompact ? 0 : (forkContextMessages?.length ?? 0),
+            },
             querySource: 'agent:custom',
             override: {
               abortController: currentWorkAbortController,

@@ -528,16 +528,8 @@ export async function runForkedAgent({
   const agentId = skipTranscript ? undefined : createAgentId(forkLabel)
   let lastRecordedUuid: UUID | null = null
   if (agentId) {
-    await recordSidechainTranscript(initialMessages, agentId).catch(err =>
-      logForDebugging(
-        `Forked agent [${forkLabel}] failed to record initial transcript: ${err}`,
-      ),
-    )
-    // Track the last recorded message UUID for parent chain continuity
-    lastRecordedUuid =
-      initialMessages.length > 0
-        ? initialMessages[initialMessages.length - 1]!.uuid
-        : null
+    // Do not start a model call whose initial context was not persisted.
+    lastRecordedUuid = await recordSidechainTranscript(initialMessages, agentId)
   }
 
   // Run the query loop with isolated context (cache-safe params preserved)
@@ -585,14 +577,16 @@ export async function runForkedAgent({
           msg.type === 'user' ||
           msg.type === 'progress')
       ) {
-        await recordSidechainTranscript([msg], agentId, lastRecordedUuid).catch(
-          err =>
-            logForDebugging(
-              `Forked agent [${forkLabel}] failed to record transcript: ${err}`,
-            ),
-        )
-        if (msg.type !== 'progress') {
-          lastRecordedUuid = msg.uuid
+        try {
+          lastRecordedUuid = await recordSidechainTranscript(
+            [msg],
+            agentId,
+            lastRecordedUuid,
+          )
+        } catch (err) {
+          logForDebugging(
+            `Forked agent [${forkLabel}] failed to record transcript: ${err}`,
+          )
         }
       }
     }

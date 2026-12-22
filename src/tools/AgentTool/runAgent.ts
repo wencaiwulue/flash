@@ -1,5 +1,5 @@
 import { feature } from 'bun:bundle'
-import { randomUUID } from 'crypto'
+import { randomUUID, type UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { logForDebugging } from 'src/utils/debug.js'
 import { getProjectRoot, getSessionId } from '../../bootstrap/state.js'
@@ -64,7 +64,6 @@ import type { ModelAlias } from '../../utils/model/aliases.js'
 import {
   clearAgentTranscriptSubdir,
   recordSidechainTranscript,
-  releaseSidechainTranscript,
   setAgentTranscriptSubdir,
   writeAgentMetadata,
 } from '../../utils/sessionStorage.js'
@@ -258,6 +257,7 @@ export async function* runAgent({
   isAsync,
   canShowPermissionPrompts,
   forkContextMessages,
+  recordedContext,
   querySource,
   override,
   model,
@@ -282,6 +282,13 @@ export async function* runAgent({
    * Set to true for in-process teammates that run async but share the terminal. */
   canShowPermissionPrompts?: boolean
   forkContextMessages?: Message[]
+  /** Prefix already present in the agent transcript. forkContextMessages is
+   * measured before incomplete-tool filtering; promptMessages is an exact
+   * prefix of promptMessages (used by external resume). */
+  recordedContext?: {
+    forkContextMessages?: number
+    promptMessages?: number
+  }
   querySource: QuerySource
   override?: {
     userContext?: { [k: string]: string }
@@ -376,6 +383,15 @@ export async function* runAgent({
     ? filterIncompleteToolCalls(forkContextMessages)
     : []
   const initialMessages: Message[] = [...contextMessages, ...promptMessages]
+  const hasRecordedForkContext =
+    recordedContext?.forkContextMessages !== undefined &&
+    recordedContext.forkContextMessages === (forkContextMessages?.length ?? 0)
+  const recordedPrefixLength =
+    (hasRecordedForkContext ? contextMessages.length : 0) +
+    Math.min(recordedContext?.promptMessages ?? 0, promptMessages.length)
+  const recordedParentUuid = initialMessages
+    .slice(0, recordedPrefixLength)
+    .findLast(message => message.type !== 'progress')?.uuid as UUID | null ?? null
 
   const agentReadFileState =
     forkContextMessages !== undefined
@@ -737,26 +753,25 @@ export async function* runAgent({
     })
   }
 
-  // The storage layer owns UUID deduplication and the durable parent tail for
-  // stable agent IDs. Always supply the complete context so REPL cleanup keeps
-  // its old-prefix information; only unknown UUIDs are appended.
-  const initialRecordedUuid = recordSidechainTranscript(
-    initialMessages,
-    agentId,
-  ).catch(_err => {
-    logForDebugging(`Failed to record sidechain transcript: ${_err}`)
-    return null
-  })
-  void writeAgentMetadata(agentId, {
-    agentType: agentDefinition.agentType,
-    ...(worktreePath && { worktreePath }),
-    ...(description && { description }),
-  }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
-
-  await initialRecordedUuid
-
   let releaseSubagentSlot: (() => void) | undefined
+  const transcriptMessages = [...initialMessages]
+  let transcriptSessionId = getSessionId()
+  let lastRecordedUuid: UUID | null = null
   try {
+    // Initial persistence is a query precondition. Swallowing this failure and
+    // continuing would create assistant branches beside an unrecorded prompt.
+    lastRecordedUuid = await recordSidechainTranscript(
+      initialMessages,
+      agentId,
+      recordedParentUuid,
+      recordedPrefixLength,
+    )
+    void writeAgentMetadata(agentId, {
+      agentType: agentDefinition.agentType,
+      ...(worktreePath && { worktreePath }),
+      ...(description && { description }),
+    }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
+
     // Subagent spawn limits (upstream 2.1.311): depth + concurrency caps.
     // Throws SubagentLimitError when either cap is exceeded, refusing spawn.
     releaseSubagentSlot = acquireSubagentSlot(getCurrentSubagentDepth())
@@ -805,9 +820,22 @@ export async function* runAgent({
       }
 
       if (isRecordableMessage(message)) {
-        await recordSidechainTranscript([message], agentId).catch(err => {
+        transcriptMessages.push(message)
+        const currentSessionId = getSessionId()
+        const sessionChanged = currentSessionId !== transcriptSessionId
+        try {
+          lastRecordedUuid = await recordSidechainTranscript(
+            sessionChanged ? transcriptMessages : [message],
+            agentId,
+            lastRecordedUuid,
+            // A post-clear file needs the full live context, including messages
+            // whose old-session writes failed. Otherwise write only this suffix.
+            sessionChanged ? transcriptMessages.length - 1 : 0,
+          )
+          transcriptSessionId = currentSessionId
+        } catch (err) {
           logForDebugging(`Failed to record sidechain transcript: ${err}`)
-        })
+        }
         yield message
       }
     }
@@ -839,10 +867,8 @@ export async function* runAgent({
     initialMessages.length = 0
     // Release perfetto agent registry entry
     unregisterPerfettoAgent(agentId)
-    // Release transcript subdir mapping and the durable chain cache. Stable
-    // teammates keep the cache between turns, but not after their lifecycle.
+    // Release transcript subdir mapping. No per-agent UUID cache remains.
     clearAgentTranscriptSubdir(agentId)
-    releaseSidechainTranscript(agentId)
     // Release this agent's todos entry. Without this, every subagent that
     // called TodoWrite leaves a key in AppState.todos forever (even after all
     // items complete, the value is [] but the key stays). Whale sessions

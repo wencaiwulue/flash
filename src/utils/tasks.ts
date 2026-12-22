@@ -84,6 +84,9 @@ export const TaskSchema = lazySchema(() =>
     blocks: z.array(z.string()), // task IDs this task blocks
     blockedBy: z.array(z.string()), // task IDs that block this task
     metadata: z.record(z.string(), z.unknown()).optional(), // arbitrary metadata
+    // Monotonic mutation generation. Optional for tasks written before TaskCreated
+    // rollback used revision CAS; readers treat a missing value as zero.
+    revision: z.number().int().nonnegative().optional(),
   }),
 )
 export type Task = z.infer<ReturnType<typeof TaskSchema>>
@@ -360,7 +363,12 @@ async function updateTaskUnsafe(
   if (!existing) {
     return null
   }
-  const updated: Task = { ...existing, ...updates, id: taskId }
+  const updated: Task = {
+    ...existing,
+    ...updates,
+    id: taskId,
+    revision: (existing.revision ?? 0) + 1,
+  }
   const path = getTaskPath(taskListId, taskId)
   await writeFile(path, jsonStringify(updated, null, 2))
   notifyTasksUpdated()
@@ -467,6 +475,7 @@ export async function deleteTaskIfPendingAndUnowned(
       !current ||
       current.status !== 'pending' ||
       current.owner ||
+      (current.revision ?? 0) !== (expected.revision ?? 0) ||
       jsonStringify(current) !== jsonStringify(expected)
     ) {
       return false

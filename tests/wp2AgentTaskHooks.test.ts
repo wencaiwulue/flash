@@ -1042,6 +1042,56 @@ describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
     }
   })
 
+  test('TaskCreate abort rollback preserves a task after claim and release', async () => {
+    const restoreHome = await useTemporarySdkHome('wp2-task-created-claim-release-abort-')
+    const { clearRegisteredHooks, registerHookCallbacks, setIsInteractive } = await import('../src/bootstrap/state.ts')
+    const { runWithTeammateContext } = await import('../src/utils/teammateContext.ts')
+    const { TaskCreateTool } = await import('../src/tools/TaskCreateTool/TaskCreateTool.ts')
+    const { claimTask, getTask, getTaskListId, unassignTeammateTasks } = await import('../src/utils/tasks.ts')
+    clearRegisteredHooks()
+    setIsInteractive(false)
+    const teammate = await createTeammate()
+    const { context } = await createTaskToolContext(teammate.agentId)
+    const taskListId = await runWithTeammateContext(teammate, () => getTaskListId())
+    const enteredHook = createGate()
+    const finishHook = createGate()
+    let taskId = ''
+    const release = registerHookCallbacks({
+      TaskCreated: [{ hooks: [{ type: 'callback', callback: async input => {
+        taskId = String((input as unknown as Record<string, unknown>).task_id)
+        enteredHook.release()
+        await finishHook.promise
+        return {}
+      } }] }],
+    })
+    try {
+      const creating = runWithTeammateContext(teammate, () => TaskCreateTool.call({
+        subject: 'WP2_CLAIM_RELEASE_ABORT_TASK', description: 'claimed and released before creator aborts',
+      }, context))
+      await enteredHook.promise
+      expect(await claimTask(taskListId, taskId, 'worker-b')).toMatchObject({
+        success: true,
+        task: { id: taskId, owner: 'worker-b', status: 'pending' },
+      })
+      await unassignTeammateTasks(taskListId, 'worker-b', 'Worker B', 'terminated')
+      const releasedTask = await getTask(taskListId, taskId)
+      expect(releasedTask).toMatchObject({ id: taskId, status: 'pending' })
+      expect(releasedTask?.owner).toBeUndefined()
+      context.abortController.abort()
+      finishHook.release()
+      await expect(creating).rejects.toThrow('Task creation aborted')
+      const retainedTask = await getTask(taskListId, taskId)
+      expect(retainedTask).toMatchObject({
+        id: taskId, subject: 'WP2_CLAIM_RELEASE_ABORT_TASK', status: 'pending',
+      })
+      expect(retainedTask?.owner).toBeUndefined()
+    } finally {
+      finishHook.release()
+      release()
+      restoreHome()
+    }
+  })
+
   test('TaskCreate retains a task after an ordinary non-blocking hook failure', async () => {
     const restoreHome = await useTemporarySdkHome('wp2-task-created-nonblock-')
     const { clearRegisteredHooks, registerHookCallbacks, setIsInteractive } = await import('../src/bootstrap/state.ts')
