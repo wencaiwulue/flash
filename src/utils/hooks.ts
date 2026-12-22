@@ -36,6 +36,7 @@ import {
   getProjectRoot,
   getIsNonInteractiveSession,
   getRegisteredHooks,
+  getSessionCronTasks,
   getStatsStore,
   addToTurnHookDuration,
   getOriginalCwd,
@@ -150,6 +151,7 @@ import { createCombinedAbortSignal } from './combinedAbortSignal.js'
 import type { PermissionResult } from './permissions/PermissionResult.js'
 import { registerPendingAsyncHook } from './hooks/AsyncHookRegistry.js'
 import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
+import { buildStopHookPayload } from './hooks/stopHookPayload.js'
 import { enqueuePendingNotification } from './messageQueueManager.js'
 import {
   extractTextContent,
@@ -737,6 +739,9 @@ export function processHookJSONOutput({
         result.additionalContext = json.hookSpecificOutput.additionalContext
         break
       case 'SubagentStart':
+        result.additionalContext = json.hookSpecificOutput.additionalContext
+        break
+      case 'SubagentStop':
         result.additionalContext = json.hookSpecificOutput.additionalContext
         break
       case 'PostToolUse':
@@ -4464,9 +4469,18 @@ export async function* executeStopHooks(
       undefined
     : undefined
 
+  const owner = getHookOwnerContext()
+  const ownerSessionId = owner?.sessionId ?? getSessionId()
+  const stopPayload = buildStopHookPayload({
+    tasks: Object.values(appState?.tasks ?? {}),
+    crons: getSessionCronTasks(ownerSessionId, !owner),
+    ownerSessionId,
+    includeLegacyCrons: !owner,
+  })
   const hookInput: StopHookInput | SubagentStopHookInput = subagentId
     ? {
         ...createBaseHookInput(permissionMode),
+        ...stopPayload,
         hook_event_name: 'SubagentStop',
         stop_hook_active: stopHookActive,
         agent_id: subagentId,
@@ -4476,6 +4490,7 @@ export async function* executeStopHooks(
       }
     : {
         ...createBaseHookInput(permissionMode),
+        ...stopPayload,
         hook_event_name: 'Stop',
         stop_hook_active: stopHookActive,
         last_assistant_message: lastAssistantText,
@@ -4589,7 +4604,7 @@ export async function* executeStopHooks(
   }
 
   // Trust check is now centralized in executeHooks()
-  yield* executeHooks({
+  for await (const result of executeHooks({
     hookInput,
     toolUseID: randomUUID(),
     signal,
@@ -4598,7 +4613,17 @@ export async function* executeStopHooks(
     messages,
     requestPrompt,
     skipModelHooks: isNonInteractive,
-  })
+  })) {
+    if (subagentId && result.additionalContexts?.length) {
+      yield {
+        blockingError: {
+          blockingError: result.additionalContexts.join('\n'),
+          command: 'SubagentStop',
+        },
+      }
+    }
+    yield result
+  }
 }
 
 /**
@@ -4846,9 +4871,10 @@ export async function* executeSubagentStartHooks(
   agentType: string,
   signal?: AbortSignal,
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
+  toolUseContext?: ToolUseContext,
 ): AsyncGenerator<AggregatedHookResult> {
   const hookInput: SubagentStartHookInput = {
-    ...createBaseHookInput(undefined),
+    ...createBaseHookInput(undefined, undefined, toolUseContext),
     hook_event_name: 'SubagentStart',
     agent_id: agentId,
     agent_type: agentType,
@@ -4860,6 +4886,7 @@ export async function* executeSubagentStartHooks(
     matchQuery: agentType,
     signal,
     timeoutMs,
+    toolUseContext,
   })
 }
 

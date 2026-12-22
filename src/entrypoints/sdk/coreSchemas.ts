@@ -529,11 +529,36 @@ export const SetupHookInputSchema = lazySchema(() =>
   ),
 )
 
+export const BackgroundTaskHookItemSchema = lazySchema(() =>
+  z.object({
+    id: z.string(),
+    type: z.string(),
+    status: z.enum(['running', 'pending']),
+    description: z.string(),
+    command: z.string().optional(),
+    agent_type: z.string().optional(),
+    server: z.string().optional(),
+    tool: z.string().optional(),
+    name: z.string().optional(),
+  }),
+)
+
+export const SessionCronHookItemSchema = lazySchema(() =>
+  z.object({
+    id: z.string(),
+    schedule: z.string(),
+    recurring: z.boolean(),
+    prompt: z.string(),
+  }),
+)
+
 export const StopHookInputSchema = lazySchema(() =>
   BaseHookInputSchema().and(
     z.object({
       hook_event_name: z.literal('Stop'),
       stop_hook_active: z.boolean(),
+      background_tasks: z.array(BackgroundTaskHookItemSchema()).optional(),
+      session_crons: z.array(SessionCronHookItemSchema()).optional(),
       last_assistant_message: z
         .string()
         .optional()
@@ -574,6 +599,8 @@ export const SubagentStopHookInputSchema = lazySchema(() =>
       agent_id: z.string(),
       agent_transcript_path: z.string(),
       agent_type: z.string(),
+      background_tasks: z.array(BackgroundTaskHookItemSchema()).optional(),
+      session_crons: z.array(SessionCronHookItemSchema()).optional(),
       last_assistant_message: z
         .string()
         .optional()
@@ -956,6 +983,13 @@ export const SubagentStartHookSpecificOutputSchema = lazySchema(() =>
   }),
 )
 
+export const SubagentStopHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('SubagentStop'),
+    additionalContext: z.string().optional(),
+  }),
+)
+
 export const PostToolUseHookSpecificOutputSchema = lazySchema(() =>
   z.object({
     hookEventName: z.literal('PostToolUse'),
@@ -1074,6 +1108,7 @@ export const SyncHookJSONOutputSchema = lazySchema(() =>
         SessionStartHookSpecificOutputSchema(),
         SetupHookSpecificOutputSchema(),
         SubagentStartHookSpecificOutputSchema(),
+        SubagentStopHookSpecificOutputSchema(),
         PostToolUseHookSpecificOutputSchema(),
         PostToolUseFailureHookSpecificOutputSchema(),
         PermissionDeniedHookSpecificOutputSchema(),

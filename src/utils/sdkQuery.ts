@@ -17,6 +17,7 @@ import {
   isSessionPersistenceDisabled,
   setSessionPersistenceDisabled,
   setInlinePlugins,
+  removeSessionCronTasksForOwner,
 } from '../bootstrap/state.js'
 import { enableConfigs } from './config.js'
 import { getStartupConfigHomeSettings } from './configHomeSettings.js'
@@ -1514,6 +1515,10 @@ export function createSdkQuery({
     directoryAddedOwner.abort('cleanup')
     channel.sealInternal()
     cleanupRequested = true
+    const closingOwnerSessionId = sdkSessionId ?? getHookOwnerContext()?.sessionId
+    if (closingOwnerSessionId) {
+      removeSessionCronTasksForOwner(closingOwnerSessionId)
+    }
     closePostModelSwitchQueue()
     let cleanupFailed = false
     const pending = cleanupPromise ??= (async () => {
@@ -1526,15 +1531,22 @@ export function createSdkQuery({
         setupFailed = true
         setupError = error
       }
+      if (sdkSessionId && sdkSessionId !== closingOwnerSessionId) {
+        removeSessionCronTasksForOwner(sdkSessionId)
+      }
       await waitForControls()
-      await runSessionEndHooksOnce('other', {
-        getAppState: () => (setup?.appState ?? setupAppState)!,
-        setAppState: updater => {
-          const target = setup?.appState ?? setupAppState
-          if (target) Object.assign(target, updater(target))
-        },
-        extraHookTimeoutsSeconds: (options.hooks?.SessionEnd ?? []).map(matcher => matcher.timeout),
-      })
+      try {
+        await runSessionEndHooksOnce('other', {
+          getAppState: () => (setup?.appState ?? setupAppState)!,
+          setAppState: updater => {
+            const target = setup?.appState ?? setupAppState
+            if (target) Object.assign(target, updater(target))
+          },
+          extraHookTimeoutsSeconds: (options.hooks?.SessionEnd ?? []).map(matcher => matcher.timeout),
+        })
+      } finally {
+        if (sdkSessionId) removeSessionCronTasksForOwner(sdkSessionId)
+      }
       let cleanupError: unknown
       const attempt = async (
         done: () => boolean,

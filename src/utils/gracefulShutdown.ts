@@ -9,6 +9,7 @@ import {
   getLastMainRequestId,
   getSessionId,
   isSessionPersistenceDisabled,
+  removeSessionCronTasksForOwner,
 } from '../bootstrap/state.js'
 import instances from '../ink/instances.js'
 import {
@@ -402,6 +403,7 @@ export async function gracefulShutdown(
     return
   }
   shutdownInProgress = true
+  removeSessionCronTasksForOwner(getSessionId())
 
   // Resolve the SessionEnd hook budget before arming the failsafe so the
   // failsafe can scale with it. Without this, a user-configured 10s hook
@@ -472,6 +474,8 @@ export async function gracefulShutdown(
     await runSessionEndHooksOnce(reason, options)
   } catch {
     // Preserve the primary shutdown result.
+  } finally {
+    removeSessionCronTasksForOwner(getSessionId())
   }
 
   // Log startup perf before analytics shutdown flushes/cancels timers

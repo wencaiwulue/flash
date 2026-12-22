@@ -1307,14 +1307,32 @@ export type SessionCronTask = {
    * instead of the main REPL command queue. Session-only — never written to disk.
    */
   agentId?: string
+  /** Runtime-only SDK/REPL session that owns this record. */
+  ownerSessionId?: string
 }
 
-export function getSessionCronTasks(): SessionCronTask[] {
-  return STATE.sessionCronTasks
+export function getSessionCronTasks(
+  ownerSessionId?: string,
+  includeLegacy = ownerSessionId === undefined,
+): SessionCronTask[] {
+  if (ownerSessionId === undefined) return STATE.sessionCronTasks
+  return STATE.sessionCronTasks.filter(task =>
+    task.ownerSessionId === ownerSessionId ||
+    (includeLegacy && task.ownerSessionId === undefined),
+  )
 }
 
 export function addSessionCronTask(task: SessionCronTask): void {
   STATE.sessionCronTasks.push(task)
+}
+
+export function removeSessionCronTasksForOwner(ownerSessionId: string): void {
+  if (!STATE.sessionCronTasks.some(task => task.ownerSessionId === ownerSessionId)) {
+    return
+  }
+  STATE.sessionCronTasks = STATE.sessionCronTasks.filter(
+    task => task.ownerSessionId !== ownerSessionId,
+  )
 }
 
 /**

@@ -85,6 +85,7 @@ import type { ContentReplacementState } from '../../utils/toolResultStorage.js'
 import { createAgentId } from '../../utils/uuid.js'
 import { resolveAgentTools } from './agentToolUtils.js'
 import { type AgentDefinition, isBuiltInAgent } from './loadAgentsDir.js'
+import { missingSubagentStartContexts } from './subagentStartContext.js'
 
 /**
  * Initialize agent-specific MCP servers
@@ -537,6 +538,8 @@ export async function* runAgent({
     agentId,
     agentDefinition.agentType,
     agentAbortController.signal,
+    undefined,
+    toolUseContext,
   )) {
     if (
       hookResult.additionalContexts &&
@@ -546,11 +549,12 @@ export async function* runAgent({
     }
   }
 
-  // Add SubagentStart hook context as a user message (consistent with SessionStart/UserPromptSubmit)
-  if (additionalContexts.length > 0) {
+  // Add only context absent from the complete fork/resume transcript.
+  const contextsToAdd = missingSubagentStartContexts(initialMessages, additionalContexts)
+  if (contextsToAdd.length > 0) {
     const contextMessage = createAttachmentMessage({
       type: 'hook_additional_context',
-      content: additionalContexts,
+      content: contextsToAdd,
       hookName: 'SubagentStart',
       toolUseID: randomUUID(),
       hookEvent: 'SubagentStart',

@@ -6,6 +6,7 @@ import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
 import { createSdkHarness, createUserInput, pauseAtResult, userMessage, type SdkHarness } from '../support/sdk.ts'
 import { createFormLauncher } from '../config-acceptance/form/launcher.ts'
 import { stripAnsi } from '../support/ansi.ts'
+import { createResponseGate } from '../support/mock-anthropic.ts'
 
 let harness: SdkHarness | undefined
 
@@ -371,4 +372,303 @@ describe('WP2-D dist register_repo_root consumers', () => {
       await pty.kill().catch(() => {})
     }
   }, 60_000)
+})
+
+describe('WP2-D dist subagent and parent-session Stop consumers', () => {
+  function lastContent(request: { body: Record<string, unknown> | null }): unknown {
+    const messages = request.body?.messages
+    if (!Array.isArray(messages)) return undefined
+    return (messages.at(-1) as { content?: unknown } | undefined)?.content
+  }
+
+  function lastText(request: { body: Record<string, unknown> | null }): string {
+    const content = lastContent(request)
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return content.map(block =>
+      typeof block === 'object' && block !== null &&
+      'type' in block && block.type === 'text' && 'text' in block
+        ? String(block.text)
+        : '',
+    ).join('')
+  }
+
+  function requestForLastText(text: string) {
+    return harness?.mock.requests.find(request =>
+      request.path === '/v1/messages' && lastText(request).includes(text),
+    )
+  }
+
+  test('real Agent spawn and SendMessage resume deduplicate start context and re-inject after transcript compaction', async () => {
+    harness = await createSdkHarness({}, { isolateDist: true })
+    const h = harness
+    const subagentStopTrace = join(h.sandbox.project, 'subagent-stop-trace.jsonl')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      SubagentStop: [{ hooks: [directoryTraceHook(subagentStopTrace)] }],
+    } }))
+    let agentId = ''
+    let compacting = false
+    const spawnResultGate = createResponseGate()
+    const resumeToolGate = createResponseGate()
+    const compactResultGate = createResponseGate()
+    const startInputs: Array<Record<string, unknown>> = []
+    const stopInputs: Array<Record<string, unknown>> = []
+    h.mock.setRouter(request => {
+      const content = lastContent(request)
+      const text = lastText(request)
+      if (text.includes('WP2_START_MAIN')) return {
+        type: 'tool_use', id: 'agent-spawn', name: 'Agent', input: {
+          description: 'WP2 spawn', prompt: 'WP2_SPAWN_TASK', subagent_type: 'wp2-agent',
+        },
+      }
+      if (text.includes('WP2_SPAWN_TASK')) return { type: 'text', text: 'WP2_SPAWN_DONE' }
+      if (text.includes('WP2_SECOND_TASK')) return { type: 'text', text: 'WP2_SECOND_DONE' }
+      if (text.includes('WP2_AFTER_COMPACT')) return { type: 'text', text: 'WP2_COMPACT_DONE' }
+      if (text.includes('WP2_COMPACT_MAIN')) return {
+        type: 'tool_use', id: 'agent-compact-resume', name: 'SendMessage', input: {
+          to: agentId, message: 'WP2_AFTER_COMPACT', summary: 'WP2 compact resume',
+        },
+      }
+      if (Array.isArray(content)) {
+        if (JSON.stringify(content).includes('"tool_use_id":"agent-resume"') ||
+          JSON.stringify(content).includes('"tool_use_id":"agent-compact-resume"')) return {
+          type: 'text', text: compacting ? 'WP2_COMPACT_MAIN_DONE' : 'WP2_SPAWN_MAIN_DONE',
+          gate: compacting ? compactResultGate : spawnResultGate,
+        }
+        if (JSON.stringify(request.body).includes('WP2_SPAWN_DONE')) return {
+          type: 'tool_use', id: 'agent-resume', name: 'SendMessage', gate: resumeToolGate, input: {
+            to: agentId, message: 'WP2_SECOND_TASK', summary: 'WP2 resume',
+          },
+        }
+      }
+      throw new Error(`Unexpected Agent request: ${JSON.stringify(request.body)}`)
+    })
+    const input = createUserInput()
+    const query = h.track(h.sdk.query({
+      prompt: input.input,
+      options: {
+        ...base(h), tools: ['Agent', 'SendMessage'], allowedTools: ['Agent', 'SendMessage'], persistSession: true,
+        env: { ...base(h).env, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1', TEST_ENABLE_SESSION_PERSISTENCE: '1' },
+        agents: { 'wp2-agent': { description: 'WP2 test agent', prompt: 'WP2 agent', tools: [] } },
+        hooks: {
+          SubagentStart: [
+            {
+              hooks: [
+                async rawInput => {
+                  const value = rawInput as unknown as Record<string, unknown>
+                  startInputs.push(value)
+                  agentId = String(value.agent_id)
+                  return { hookSpecificOutput: {
+                    hookEventName: 'SubagentStart', additionalContext: 'WP2_START_SECURITY',
+                  } }
+                },
+              ],
+            },
+          ],
+          SubagentStop: [
+            {
+              hooks: [
+                async rawInput => {
+                  stopInputs.push(rawInput as unknown as Record<string, unknown>)
+                  return {}
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }))
+    input.push(userMessage('WP2_START_MAIN'))
+    const firstPending = pauseAtResult(query, 20_000)
+    await h.waitFor(() => stopInputs.length >= 1, 10_000)
+    const initialTranscriptPath = String(stopInputs[0]?.agent_transcript_path)
+    await h.waitFor(async () => {
+      const content = await readFile(initialTranscriptPath, 'utf8').catch(() => '')
+      return content.includes('WP2_SPAWN_DONE')
+    }, 10_000)
+    const initialEntries = (await readFile(initialTranscriptPath, 'utf8')).split('\n').filter(Boolean)
+    const firstEntry = JSON.parse(initialEntries[0]!) as Record<string, unknown>
+    const assistantEntry = initialEntries.map(line => JSON.parse(line) as Record<string, unknown>)
+      .find(entry => entry.type === 'assistant')!
+    initialEntries.push(JSON.stringify({
+      ...firstEntry,
+      parentUuid: firstEntry.uuid,
+      uuid: assistantEntry.parentUuid,
+      type: 'attachment',
+      message: undefined,
+      attachment: {
+        type: 'hook_additional_context', content: ['WP2_START_SECURITY'], hookName: 'SubagentStart',
+        toolUseID: 'wp2-start-attachment', hookEvent: 'SubagentStart',
+      },
+    }))
+    await writeFile(initialTranscriptPath, `${initialEntries.join('\n')}\n`)
+    resumeToolGate.release()
+    spawnResultGate.release()
+    const first = await firstPending
+    await h.waitFor(() => requestForLastText('WP2_SECOND_TASK') !== undefined, 10_000)
+    await h.waitFor(async () => (await readFile(initialTranscriptPath, 'utf8')).includes('WP2_SECOND_DONE'), 10_000)
+    expect(first.result.result).toBe('WP2_SPAWN_MAIN_DONE')
+    const spawnRequest = requestForLastText('WP2_SPAWN_TASK')
+    const resumeRequest = requestForLastText('WP2_SECOND_TASK')
+    expect(JSON.stringify(spawnRequest?.body).split('WP2_START_SECURITY')).toHaveLength(2)
+    expect(JSON.stringify(resumeRequest?.body).split('WP2_START_SECURITY')).toHaveLength(2)
+
+    const transcriptPath = String(stopInputs.at(-1)?.agent_transcript_path)
+    const transcript = await readFile(transcriptPath, 'utf8')
+    const retained = transcript.split('\n').filter(line =>
+      line && !(line.includes('hook_additional_context') && line.includes('SubagentStart')),
+    )
+    expect(retained.length).toBeGreaterThan(0)
+    expect(retained.length).toBeLessThan(transcript.split('\n').filter(Boolean).length)
+    await writeFile(transcriptPath, `${retained.join('\n')}\n`)
+
+    compacting = true
+    input.push(userMessage('WP2_COMPACT_MAIN'))
+    const compactPending = pauseAtResult(query, 20_000)
+    compactResultGate.release()
+    const compact = await compactPending
+    await h.waitFor(() => requestForLastText('WP2_AFTER_COMPACT') !== undefined, 10_000)
+    await h.waitFor(async () => (await readFile(initialTranscriptPath, 'utf8')).includes('WP2_COMPACT_DONE'), 10_000)
+    expect(compact.result.result).toBe('WP2_COMPACT_MAIN_DONE')
+    input.close()
+    expect((await h.collect(query)).error).toBeUndefined()
+    const compactRequest = requestForLastText('WP2_AFTER_COMPACT')
+    expect(JSON.stringify(compactRequest?.body).split('WP2_START_SECURITY')).toHaveLength(2)
+    expect(startInputs).toHaveLength(3)
+    expect(stopInputs[0]).toMatchObject({ background_tasks: [], session_crons: [] })
+    for (const input of stopInputs) {
+      expect(Array.isArray(input.background_tasks)).toBe(true)
+      expect(Array.isArray(input.session_crons)).toBe(true)
+    }
+    const commandStops = await waitForTraceCount(subagentStopTrace, 3)
+    expect(commandStops).toHaveLength(3)
+    for (const input of commandStops) {
+      expect(Array.isArray(input.background_tasks)).toBe(true)
+      expect(Array.isArray(input.session_crons)).toBe(true)
+    }
+  }, 40_000)
+
+  test('SubagentStop additionalContext and block continue through the shared stop cap', async () => {
+    harness = await createSdkHarness({}, { isolateDist: true })
+    const h = harness
+    let continuations = 0
+    const active: boolean[] = []
+    h.mock.setRouter(request => {
+      const content = lastContent(request)
+      const text = lastText(request)
+      if (text.includes('WP2_CAP_MAIN')) return {
+        type: 'tool_use', id: 'agent-cap', name: 'Agent', input: {
+          description: 'WP2 stop cap', prompt: 'WP2_CAP_TASK', subagent_type: 'wp2-agent',
+        },
+      }
+      if (text.includes('WP2_CAP_TASK')) return { type: 'text', text: 'CAP_RESPONSE_0' }
+      if (text.includes('WP2_SUBAGENT_ADDITIONAL') || text.includes('WP2_SUBAGENT_BLOCK')) {
+        continuations++
+        return { type: 'text', text: `CAP_RESPONSE_${continuations}` }
+      }
+      if (Array.isArray(content) && JSON.stringify(content).includes('"tool_use_id":"agent-cap"')) {
+        return { type: 'text', text: 'MAIN_CAP_DONE' }
+      }
+      throw new Error(`Unexpected SubagentStop cap request: ${JSON.stringify(request.body)}`)
+    })
+    const query = h.track(h.sdk.query({
+      prompt: 'WP2_CAP_MAIN',
+      options: {
+        ...base(h), tools: ['Agent'], allowedTools: ['Agent'],
+        agents: { 'wp2-agent': { description: 'WP2 test agent', prompt: 'WP2 agent', tools: [] } },
+        hooks: {
+          SubagentStop: [
+            {
+              hooks: [
+                async rawInput => {
+                  const input = rawInput as unknown as Record<string, unknown>
+                  active.push(input.stop_hook_active === true)
+                  if (active.length === 1) return { hookSpecificOutput: {
+                    hookEventName: 'SubagentStop', additionalContext: 'WP2_SUBAGENT_ADDITIONAL',
+                  } }
+                  return { decision: 'block', reason: 'WP2_SUBAGENT_BLOCK' }
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }))
+    expect((await h.collect(query)).error).toBeUndefined()
+    expect(active).toEqual([false, true, true, true, true, true, true, true, true])
+    expect(continuations).toBe(8)
+    const finalSubagentRequest = h.mock.requests.find(request => lastText(request).includes('WP2_SUBAGENT_BLOCK') && request.body && JSON.stringify(request.body).includes('CAP_RESPONSE_7'))
+    expect(JSON.stringify(finalSubagentRequest?.body)).toContain('CAP_RESPONSE_7')
+    expect(JSON.stringify(h.mock.requests.at(-1)?.body)).toContain('CAP_RESPONSE_8')
+  }, 30_000)
+
+  test('concurrent real CronCreate and background Bash owners keep Stop command snapshots isolated', async () => {
+    harness = await createSdkHarness({}, { isolateDist: true })
+    const h = harness
+    const trace = join(h.sandbox.project, 'owner-stop-trace.jsonl')
+    const releaseShell = join(h.sandbox.project, 'release-owner-shell')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      Stop: [{ hooks: [directoryTraceHook(trace)] }],
+    } }))
+    const gateA = createResponseGate()
+    const gateB = createResponseGate()
+    h.mock.setRouter(request => {
+      const content = lastContent(request)
+      const text = lastText(request)
+      if (text.includes('A_QUERY')) return { type: 'tool_batch', calls: [
+        { id: 'a-cron', name: 'CronCreate', input: {
+          cron: '*/5 * * * *', prompt: 'A_SESSION_CRON', recurring: true, durable: false,
+        } },
+        { id: 'a-shell', name: 'Bash', input: {
+          command: `while [ ! -f '${releaseShell}' ]; do sleep 0.05; done`,
+          description: 'A background shell', run_in_background: true,
+        } },
+      ] }
+      if (text.includes('B_QUERY')) return {
+        type: 'tool_use', id: 'b-cron', name: 'CronCreate', input: {
+          cron: '*/5 * * * *', prompt: 'B_SESSION_CRON', recurring: true, durable: false,
+        },
+      }
+      if (Array.isArray(content) && JSON.stringify(request.body).includes('A_SESSION_CRON')) {
+        return { type: 'text', text: 'A_DONE', gate: gateA }
+      }
+      if (Array.isArray(content) && JSON.stringify(request.body).includes('B_SESSION_CRON')) {
+        return { type: 'text', text: 'B_DONE', gate: gateB }
+      }
+      throw new Error(`Unexpected owner request: ${JSON.stringify(request.body)}`)
+    })
+    const inputA = createUserInput()
+    const inputB = createUserInput()
+    const options = { ...base(h), tools: ['CronCreate', 'Bash'], allowedTools: ['CronCreate', 'Bash'] }
+    const queryA = h.track(h.sdk.query({ prompt: inputA.input, options }))
+    const queryB = h.track(h.sdk.query({ prompt: inputB.input, options }))
+    inputA.push(userMessage('A_QUERY'))
+    inputB.push(userMessage('B_QUERY'))
+    const resultA = pauseAtResult(queryA, 20_000)
+    const resultB = pauseAtResult(queryB, 20_000)
+    await h.waitFor(() => h.mock.requests.filter(request => request.path === '/v1/messages').length >= 4, 10_000)
+    gateA.release()
+    expect((await resultA).result.result).toBe('A_DONE')
+    await writeFile(releaseShell, 'release')
+    inputA.close()
+    expect((await h.collect(queryA)).error).toBeUndefined()
+    gateB.release()
+    expect((await resultB).result.result).toBe('B_DONE')
+    inputB.close()
+    expect((await h.collect(queryB)).error).toBeUndefined()
+
+    const events = await waitForTraceCount(trace, 2)
+    expect(events).toHaveLength(2)
+    expect(events[0]).toMatchObject({
+      hook_event_name: 'Stop',
+      background_tasks: [{ type: 'shell', status: 'running', description: 'A background shell' }],
+      session_crons: [{ schedule: '*/5 * * * *', recurring: true, prompt: 'A_SESSION_CRON' }],
+    })
+    expect(events[1]).toMatchObject({
+      hook_event_name: 'Stop', background_tasks: [],
+      session_crons: [{ schedule: '*/5 * * * *', recurring: true, prompt: 'B_SESSION_CRON' }],
+    })
+    expect(JSON.stringify(events[0])).not.toContain('B_SESSION_CRON')
+    expect(JSON.stringify(events[1])).not.toContain('A_SESSION_CRON')
+  }, 40_000)
 })

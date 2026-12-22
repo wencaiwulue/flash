@@ -158,6 +158,14 @@ export type SetupHookInput = z.infer<
   ReturnType<typeof schemas.SetupHookInputSchema>
 >
 
+export type BackgroundTaskHookItem = z.infer<
+  ReturnType<typeof schemas.BackgroundTaskHookItemSchema>
+>
+
+export type SessionCronHookItem = z.infer<
+  ReturnType<typeof schemas.SessionCronHookItemSchema>
+>
+
 export type StopHookInput = z.infer<
   ReturnType<typeof schemas.StopHookInputSchema>
 >
@@ -284,6 +292,10 @@ export type SetupHookSpecificOutput = z.infer<
 
 export type SubagentStartHookSpecificOutput = z.infer<
   ReturnType<typeof schemas.SubagentStartHookSpecificOutputSchema>
+>
+
+export type SubagentStopHookSpecificOutput = z.infer<
+  ReturnType<typeof schemas.SubagentStopHookSpecificOutputSchema>
 >
 
 export type PostToolUseHookSpecificOutput = z.infer<

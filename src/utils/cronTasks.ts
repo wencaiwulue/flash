@@ -17,9 +17,11 @@ import {
   addSessionCronTask,
   getProjectRoot,
   getSessionCronTasks,
+  getSessionId,
   removeSessionCronTasks,
 } from '../bootstrap/state.js'
 import { computeNextCronRun, parseCronExpression } from './cron.js'
+import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { logForDebugging } from './debug.js'
 import { isFsInaccessible } from './errors.js'
 import { getFsImplementation } from './fsOperations.js'
@@ -67,6 +69,8 @@ export type CronTask = {
    * REPL's. Never written to disk (teammate crons are always session-only).
    */
   agentId?: string
+  /** Runtime-only session owner. Never serialized to scheduled_tasks.json. */
+  ownerSessionId?: string
 }
 
 type CronFile = { tasks: CronTask[] }
@@ -168,11 +172,12 @@ export async function writeCronTasks(
 ): Promise<void> {
   const root = dir ?? getProjectRoot()
   await mkdir(join(root, '.claude'), { recursive: true })
-  // Strip the runtime-only `durable` flag — everything on disk is durable
-  // by definition, and keeping the flag out means readCronTasks() naturally
-  // yields durable: undefined without having to set it explicitly.
+  // Strip runtime-only ownership fields — everything on disk is durable and
+  // belongs to the next host that reads it rather than the closing session.
   const body: CronFile = {
-    tasks: tasks.map(({ durable: _durable, ...rest }) => rest),
+    tasks: tasks.map(
+      ({ durable: _durable, agentId: _agentId, ownerSessionId: _owner, ...rest }) => rest,
+    ),
   }
   await writeFile(
     getCronFilePath(root),
@@ -209,7 +214,12 @@ export async function addCronTask(
     ...(recurring ? { recurring: true } : {}),
   }
   if (!durable) {
-    addSessionCronTask({ ...task, ...(agentId ? { agentId } : {}) })
+    const ownerSessionId = getHookOwnerContext()?.sessionId ?? getSessionId()
+    addSessionCronTask({
+      ...task,
+      ownerSessionId,
+      ...(agentId ? { agentId } : {}),
+    })
     return id
   }
   const tasks = await readCronTasks()
@@ -288,7 +298,11 @@ export async function markCronTasksFired(
 export async function listAllCronTasks(dir?: string): Promise<CronTask[]> {
   const fileTasks = await readCronTasks(dir)
   if (dir !== undefined) return fileTasks
-  const sessionTasks = getSessionCronTasks().map(t => ({
+  const owner = getHookOwnerContext()
+  const sessionTasks = getSessionCronTasks(
+    owner?.sessionId ?? getSessionId(),
+    !owner,
+  ).map(t => ({
     ...t,
     durable: false as const,
   }))

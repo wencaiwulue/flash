@@ -10,6 +10,7 @@ import type { FSWatcher } from 'chokidar'
 import {
   getScheduledTasksEnabled,
   getSessionCronTasks,
+  getSessionId,
   removeSessionCronTasks,
   setScheduledTasksEnabled,
 } from '../bootstrap/state.js'
@@ -37,6 +38,7 @@ import {
   tryAcquireSchedulerLock,
 } from './cronTasksLock.js'
 import { logForDebugging } from './debug.js'
+import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 
 const CHECK_INTERVAL_MS = 1000
 const FILE_STABILITY_MS = 300
@@ -387,7 +389,11 @@ export function createCronScheduler(
     // is skipped on the daemon path (`dir !== undefined`) which never
     // touches bootstrap state.
     if (dir === undefined) {
-      for (const t of getSessionCronTasks()) process(t, true)
+      const owner = getHookOwnerContext()
+      for (const t of getSessionCronTasks(
+        owner?.sessionId ?? getSessionId(),
+        !owner,
+      )) process(t, true)
     }
 
     if (seen.size === 0) {
