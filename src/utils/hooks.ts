@@ -3809,12 +3809,25 @@ export async function executeHooksOutsideREPL({
             exitCode: httpResult.statusCode,
             outcome: 'success',
           })
+          const watchPaths =
+            httpJson &&
+            isSyncHookJSONOutput(httpJson) &&
+            httpJson.hookSpecificOutput &&
+            'watchPaths' in httpJson.hookSpecificOutput
+              ? httpJson.hookSpecificOutput.watchPaths
+              : undefined
+          const systemMessage =
+            httpJson && isSyncHookJSONOutput(httpJson)
+              ? httpJson.systemMessage
+              : undefined
           return {
             command: hook.url,
             succeeded: true,
             output,
             blocked: !!jsonBlocked,
             blockingReason,
+            watchPaths,
+            systemMessage,
           }
         } catch (error) {
           const errorMessage =
@@ -3856,6 +3869,8 @@ export async function executeHooksOutsideREPL({
           hookIndex,
           pluginRoot,
           pluginId,
+          undefined,
+          hookEvent === 'CwdChanged' || hookEvent === 'FileChanged',
         )
 
         // Clear timeout if hook completes

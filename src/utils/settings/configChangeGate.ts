@@ -23,7 +23,8 @@ async function capture(path: string): Promise<FileState> {
 export type ConfigChangeLease = object
 
 export class ConfigChangeGate {
-  private generations = new WeakMap<ConfigChangeLease, Map<string, number>>()
+  private generations = new WeakMap<ConfigChangeLease, { key: string; generation: number }>()
+  private counters = new WeakMap<ConfigChangeLease, number>()
   private leases = new WeakMap<SdkQueryScope, Map<string, Set<ConfigChangeLease>>>()
   private owners = new WeakMap<ConfigChangeLease, { scope: SdkQueryScope; consumer: string }>()
 
@@ -47,25 +48,24 @@ export class ConfigChangeGate {
   async begin(lease: ConfigChangeLease, paths: readonly string[]): Promise<ConfigChangeTicket> {
     const sorted = [...new Set(paths)].sort()
     const key = sorted.join('\0')
-    let values = this.generations.get(lease)
-    if (!values) {
-      values = new Map()
-      this.generations.set(lease, values)
-    }
-    const generation = (values.get(key) ?? 0) + 1
-    values.set(key, generation)
+    const generation = (this.counters.get(lease) ?? 0) + 1
+    this.counters.set(lease, generation)
+    this.generations.set(lease, { key, generation })
     return { key, generation, paths: sorted, states: await Promise.all(sorted.map(capture)) }
   }
 
   async isCurrent(lease: ConfigChangeLease, ticket: ConfigChangeTicket): Promise<boolean> {
-    if (this.generations.get(lease)?.get(ticket.key) !== ticket.generation) return false
+    const before = this.generations.get(lease)
+    if (before?.key !== ticket.key || before.generation !== ticket.generation) return false
     const states = await Promise.all(ticket.paths.map(capture))
-    if (this.generations.get(lease)?.get(ticket.key) !== ticket.generation) return false
+    const after = this.generations.get(lease)
+    if (after?.key !== ticket.key || after.generation !== ticket.generation) return false
     return states.every((state, index) => JSON.stringify(state) === JSON.stringify(ticket.states[index]))
   }
 
   dispose(lease: ConfigChangeLease): void {
     this.generations.delete(lease)
+    this.counters.delete(lease)
     const owner = this.owners.get(lease)
     if (!owner) return
     this.leases.get(owner.scope)?.get(owner.consumer)?.delete(lease)
@@ -76,6 +76,7 @@ export class ConfigChangeGate {
     for (const values of this.leases.get(scope)?.values() ?? []) {
       for (const lease of values) {
         this.generations.delete(lease)
+        this.counters.delete(lease)
         this.owners.delete(lease)
       }
     }

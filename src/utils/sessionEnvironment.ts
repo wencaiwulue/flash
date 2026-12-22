@@ -52,6 +52,10 @@ export type HookEnvOperation = {
   run<T>(read: () => T | Promise<T>): Promise<T>
 }
 
+type HookEnvFinalization = {
+  published: string | undefined
+}
+
 type HookEnvState = {
   generation: number
   published: string | undefined
@@ -60,14 +64,23 @@ type HookEnvState = {
   readers: Map<string, number>
   operations: Set<HookEnvOperation>
   publication: Promise<void>
+  finalization: HookEnvFinalization
 }
 
-const hookEnvStates = new Map<SdkQueryScope, HookEnvState>()
+const hookEnvStates = new WeakMap<SdkQueryScope, HookEnvState>()
+const hookEnvFinalizer = new FinalizationRegistry<HookEnvFinalization>(state => {
+  if (state.published) void removeOperationDirectory(state.published)
+})
+const pendingRemovals = new Map<string, {
+  remaining: number
+  timer: ReturnType<typeof setTimeout> | undefined
+}>()
 const operationStorage = new AsyncLocalStorage<HookEnvOperation>()
 
 function hookEnvState(scope: SdkQueryScope): HookEnvState {
   let current = hookEnvStates.get(scope)
   if (!current) {
+    const finalization: HookEnvFinalization = { published: undefined }
     current = {
       generation: 0,
       published: undefined,
@@ -76,7 +89,9 @@ function hookEnvState(scope: SdkQueryScope): HookEnvState {
       readers: new Map(),
       operations: new Set(),
       publication: Promise.resolve(),
+      finalization,
     }
+    hookEnvFinalizer.register(scope, finalization)
     hookEnvStates.set(scope, current)
   }
   return current
@@ -92,18 +107,34 @@ function operationDirectory(scope: SdkQueryScope): string {
   )
 }
 
-async function removeOperationDirectory(path: string): Promise<void> {
+async function removeOperationDirectory(path: string): Promise<boolean> {
+  const existing = pendingRemovals.get(path)
+  if (existing?.timer) return false
   try {
     await rm(path, { recursive: true, force: true })
+    pendingRemovals.delete(path)
+    return true
   } catch (error: unknown) {
     logForDebugging(`Failed to remove hook env staging ${path}: ${errorMessage(error)}`)
+    const pending = existing ?? { remaining: 3, timer: undefined }
+    pendingRemovals.set(path, pending)
+    if (pending.remaining === 0) return false
+    pending.remaining--
+    pending.timer = setTimeout(() => {
+      pending.timer = undefined
+      void removeOperationDirectory(path)
+    }, 25 * (3 - pending.remaining))
+    pending.timer.unref()
+    return false
   }
 }
 
 async function cleanupRetiredPublished(current: HookEnvState): Promise<void> {
   const removable = [...current.retired].filter(path => !current.readers.has(path))
-  await Promise.all(removable.map(removeOperationDirectory))
-  for (const path of removable) current.retired.delete(path)
+  const removed = await Promise.all(removable.map(removeOperationDirectory))
+  for (const [index, path] of removable.entries()) {
+    if (removed[index]) current.retired.delete(path)
+  }
 }
 
 async function releasePublishedReader(
@@ -185,39 +216,51 @@ export function publishHookEnvOperation(
       return false
     }
 
-    await mkdir(operation.directory, { recursive: true })
-    if (!operation.replaceAll && operation.basePublished) {
-      await mergePublishedFiles(operation.basePublished, operation.directory)
-    }
-    const published = join(
-      getClaudeConfigHomeDir(),
-      'session-env',
-      getSessionId(),
-      `.published-${randomUUID()}`,
-    )
-    await mkdir(dirname(published), { recursive: true })
-    await rename(operation.directory, published)
+    try {
+      await mkdir(operation.directory, { recursive: true })
+      if (!operation.replaceAll && operation.basePublished) {
+        await mergePublishedFiles(operation.basePublished, operation.directory)
+      }
+      const published = join(
+        getClaudeConfigHomeDir(),
+        'session-env',
+        getSessionId(),
+        `.published-${randomUUID()}`,
+      )
+      await mkdir(dirname(published), { recursive: true })
+      await rename(operation.directory, published)
 
-    if (
-      current.generation !== operation.generation ||
-      hookEnvStates.get(operation.scope) !== current
-    ) {
+      if (
+        current.generation !== operation.generation ||
+        hookEnvStates.get(operation.scope) !== current
+      ) {
+        operation.settled = true
+        current.operations.delete(operation)
+        await removeOperationDirectory(published)
+        await releaseOperationBase(operation)
+        return false
+      }
+
+      if (operation.basePublished) current.retired.add(operation.basePublished)
+      current.published = published
+      current.finalization.published = published
+      current.active = true
       operation.settled = true
       current.operations.delete(operation)
-      await removeOperationDirectory(published)
+      invalidateSessionEnvCache()
       await releaseOperationBase(operation)
-      return false
+      await cleanupRetiredPublished(current)
+      return true
+    } catch (error) {
+      if (
+        current.generation === operation.generation &&
+        hookEnvStates.get(operation.scope) === current
+      ) {
+        current.active = true
+        invalidateSessionEnvCache()
+      }
+      throw error
     }
-
-    if (operation.basePublished) current.retired.add(operation.basePublished)
-    current.published = published
-    current.active = true
-    operation.settled = true
-    current.operations.delete(operation)
-    invalidateSessionEnvCache()
-    await releaseOperationBase(operation)
-    await cleanupRetiredPublished(current)
-    return true
   })
   current.publication = publication.then(() => undefined, () => undefined)
   return publication
