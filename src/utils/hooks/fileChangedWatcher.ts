@@ -1,4 +1,5 @@
 import chokidar, { type FSWatcher } from 'chokidar'
+import { statSync, type Stats } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
@@ -8,7 +9,12 @@ import {
   executeFileChangedHooks,
   type HookOutsideReplResult,
 } from '../hooks.js'
-import { clearCwdEnvFiles } from '../sessionEnvironment.js'
+import {
+  beginHookEnvOperation,
+  discardHookEnvOperation,
+  disposeHookEnvOperations,
+  publishHookEnvOperation,
+} from '../sessionEnvironment.js'
 import {
   getQueryScope,
   runWithQueryScope,
@@ -23,6 +29,8 @@ type WatchState = {
   initialized: boolean
   generation: number
   notifier: ((text: string, isError: boolean) => void) | null
+  readiness: Promise<void>
+  resolveReady: () => void
 }
 const states = new Map<SdkQueryScope, WatchState>()
 function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
@@ -31,6 +39,7 @@ function state(scope: SdkQueryScope, cwd = process.cwd()): WatchState {
     value = {
       watcher: null, cwd, dynamicPaths: [], initialized: false,
       generation: 0, notifier: null,
+      readiness: Promise.resolve(), resolveReady: () => {},
     }
     states.set(scope, value)
   }
@@ -47,8 +56,21 @@ function resolvePaths(scope: SdkQueryScope): string[] {
 }
 function closeWatcher(current: WatchState): void {
   current.generation++
+  current.resolveReady()
+  current.readiness = Promise.resolve()
+  current.resolveReady = () => {}
   if (current.watcher) void current.watcher.close()
   current.watcher = null
+}
+function fileSignature(stats: Stats): string {
+  return `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}`
+}
+function pathSignature(path: string): string | undefined {
+  try {
+    return fileSignature(statSync(path))
+  } catch {
+    return undefined
+  }
 }
 function startWatching(scope: SdkQueryScope): void {
   const current = state(scope)
@@ -56,32 +78,79 @@ function startWatching(scope: SdkQueryScope): void {
   const paths = resolvePaths(scope)
   if (!current.initialized || paths.length === 0) return
   const generation = current.generation
+  const initialStats = new Map<string, string>()
+  for (const path of paths) {
+    const signature = pathSignature(path)
+    if (signature !== undefined) initialStats.set(path, signature)
+  }
+  const initialAdds = new Set<string>()
+  let resolveReady!: () => void
+  current.readiness = new Promise<void>(resolve => { resolveReady = resolve })
+  current.resolveReady = resolveReady
   current.watcher = chokidar.watch(paths, {
-    persistent: true, ignoreInitial: true,
+    persistent: true, ignoreInitial: false,
     awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 200 },
     ignorePermissionErrors: true,
   })
   const onEvent = (path: string, event: 'change'|'add'|'unlink') => {
     if (states.get(scope) !== current || current.generation !== generation) return
-    void runWithQueryScope(scope, () => executeFileChangedHooks(path, event))
-      .then(({ results, watchPaths, systemMessages }) => {
-        if (states.get(scope) !== current || current.generation !== generation) return
-        if (watchPaths.length > 0) updateWatchPaths(watchPaths, scope)
+    const operation = beginHookEnvOperation(scope, { replaceAll: false })
+    void (async () => {
+      try {
+        const { results, watchPathsUpdate, systemMessages } = await runWithQueryScope(
+          scope,
+          () => operation.run(() => executeFileChangedHooks(path, event)),
+        )
+        if (
+          states.get(scope) !== current ||
+          current.generation !== generation ||
+          !operation.isCurrent()
+        ) return
+        if (watchPathsUpdate.kind === 'replace') updateWatchPaths(watchPathsUpdate.paths, scope)
+        const commitGeneration = current.generation
+        const published = await publishHookEnvOperation(operation)
+        if (
+          !published ||
+          states.get(scope) !== current ||
+          current.generation !== commitGeneration ||
+          !operation.isCurrent()
+        ) return
         for (const text of systemMessages) current.notifier?.(text, false)
         for (const result of results) {
           if (!result.succeeded && result.output) current.notifier?.(result.output, true)
         }
-      })
-      .catch(error => {
-        if (states.get(scope) !== current || current.generation !== generation) return
+      } catch (error) {
+        if (
+          states.get(scope) !== current ||
+          current.generation !== generation ||
+          !operation.isCurrent()
+        ) return
         const text = errorMessage(error)
         logForDebugging(`FileChanged hook failed: ${text}`, { level: 'error' })
         current.notifier?.(text, true)
-      })
+      } finally {
+        await discardHookEnvOperation(operation)
+      }
+    })().catch(error => {
+      logForDebugging(`FileChanged operation cleanup failed: ${errorMessage(error)}`, { level: 'error' })
+    })
+  }
+  const onAdd = (path: string, stats?: Stats) => {
+    const initial = initialStats.get(path)
+    if (initial !== undefined && !initialAdds.has(path)) {
+      initialAdds.add(path)
+      const currentSignature = stats ? fileSignature(stats) : pathSignature(path)
+      if (currentSignature === undefined || currentSignature === initial) return
+      onEvent(path, 'change')
+      return
+    }
+    onEvent(path, 'add')
   }
   current.watcher.on('change', path => onEvent(path, 'change'))
-  current.watcher.on('add', path => onEvent(path, 'add'))
+  current.watcher.on('add', onAdd)
   current.watcher.on('unlink', path => onEvent(path, 'unlink'))
+  current.watcher.once('ready', resolveReady)
+  current.watcher.once('close', resolveReady)
 }
 export function setEnvHookNotifier(cb: ((text: string, isError: boolean) => void) | null): void {
   state(getQueryScope()).notifier = cb
@@ -108,26 +177,52 @@ export async function onCwdChangedForHooks(oldCwd: string, newCwd: string): Prom
   const scope = getQueryScope()
   const current = state(scope)
   current.cwd = newCwd
-  await clearCwdEnvFiles()
-  const fallback = { results: [] as HookOutsideReplResult[], watchPaths: [] as string[], systemMessages: [] as string[] }
-  const result = await executeCwdChangedHooks(oldCwd, newCwd).catch(error => {
-    current.notifier?.(errorMessage(error), true)
-    return fallback
-  })
-  updateWatchPaths(result.watchPaths, scope)
-  for (const text of result.systemMessages) current.notifier?.(text, false)
-  for (const item of result.results) {
-    if (!item.succeeded && item.output) current.notifier?.(item.output, true)
+  const generation = ++current.generation
+  const operation = beginHookEnvOperation(scope, { replaceAll: true })
+  const fallback = {
+    results: [] as HookOutsideReplResult[],
+    watchPathsUpdate: { kind: 'unchanged' } as const,
+    systemMessages: [] as string[],
   }
-  startWatching(scope)
+  try {
+    const result = await runWithQueryScope(
+      scope,
+      () => operation.run(() => executeCwdChangedHooks(oldCwd, newCwd)),
+    ).catch(error => {
+      if (states.get(scope) === current && current.generation === generation) {
+        current.notifier?.(errorMessage(error), true)
+      }
+      return fallback
+    })
+    if (states.get(scope) !== current || current.generation !== generation) return
+    const published = await publishHookEnvOperation(operation)
+    if (
+      !published ||
+      states.get(scope) !== current ||
+      current.generation !== generation ||
+      !operation.isCurrent()
+    ) return
+    if (result.watchPathsUpdate.kind === 'replace') {
+      updateWatchPaths(result.watchPathsUpdate.paths, scope)
+    }
+    for (const text of result.systemMessages) current.notifier?.(text, false)
+    for (const item of result.results) {
+      if (!item.succeeded && item.output) current.notifier?.(item.output, true)
+    }
+    startWatching(scope)
+  } finally {
+    await discardHookEnvOperation(operation)
+  }
 }
 export async function disposeFileChangedWatcher(scope = getQueryScope()): Promise<void> {
   const current = states.get(scope)
   if (!current) return
   const watcher = current.watcher
   closeWatcher(current)
-  await watcher?.close()
   states.delete(scope)
+  const envDisposed = disposeHookEnvOperations(scope)
+  await watcher?.close()
+  await envDisposed
 }
 export function resetFileChangedWatcherForTesting(): void {
   const current = state(getQueryScope())
@@ -135,6 +230,11 @@ export function resetFileChangedWatcherForTesting(): void {
   current.dynamicPaths = []
   current.initialized = false
   current.notifier = null
+}
+export async function waitForFileChangedWatcherReadyForTesting(
+  scope = getQueryScope(),
+): Promise<void> {
+  await states.get(scope)?.readiness
 }
 export function getWatchedPathsForTesting(scope = getQueryScope()): string[] {
   return resolvePaths(scope)

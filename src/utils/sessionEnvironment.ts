@@ -1,10 +1,22 @@
-import { mkdir, readdir, readFile, stat, writeFile } from 'fs/promises'
-import { join } from 'path'
+import { AsyncLocalStorage } from 'async_hooks'
+import { randomUUID } from 'crypto'
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'fs/promises'
+import { dirname, join } from 'path'
 import { getSessionId } from '../bootstrap/state.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
 import { errorMessage } from './errors.js'
 import { getPlatform } from './platform.js'
+import { getQueryScope, type SdkQueryScope } from './sdkQueryScope.js'
 
 type EnvFileMetadata = {
   path: string
@@ -27,6 +39,219 @@ const HOOK_ENV_PRIORITY: Record<string, number> = {
 }
 const HOOK_ENV_REGEX =
   /^(setup|sessionstart|cwdchanged|filechanged)-hook-(\d+)\.sh$/
+
+export type HookEnvOperation = {
+  scope: SdkQueryScope
+  replaceAll: boolean
+  generation: number
+  directory: string
+  basePublished: string | undefined
+  baseReleased: boolean
+  settled: boolean
+  isCurrent(): boolean
+  run<T>(read: () => T | Promise<T>): Promise<T>
+}
+
+type HookEnvState = {
+  generation: number
+  published: string | undefined
+  active: boolean
+  retired: Set<string>
+  readers: Map<string, number>
+  operations: Set<HookEnvOperation>
+  publication: Promise<void>
+}
+
+const hookEnvStates = new Map<SdkQueryScope, HookEnvState>()
+const operationStorage = new AsyncLocalStorage<HookEnvOperation>()
+
+function hookEnvState(scope: SdkQueryScope): HookEnvState {
+  let current = hookEnvStates.get(scope)
+  if (!current) {
+    current = {
+      generation: 0,
+      published: undefined,
+      active: true,
+      retired: new Set(),
+      readers: new Map(),
+      operations: new Set(),
+      publication: Promise.resolve(),
+    }
+    hookEnvStates.set(scope, current)
+  }
+  return current
+}
+
+function operationDirectory(scope: SdkQueryScope): string {
+  return join(
+    getClaudeConfigHomeDir(),
+    'session-env',
+    getSessionId(),
+    '.operations',
+    `${scope.id}-${randomUUID()}`,
+  )
+}
+
+async function removeOperationDirectory(path: string): Promise<void> {
+  try {
+    await rm(path, { recursive: true, force: true })
+  } catch (error: unknown) {
+    logForDebugging(`Failed to remove hook env staging ${path}: ${errorMessage(error)}`)
+  }
+}
+
+async function cleanupRetiredPublished(current: HookEnvState): Promise<void> {
+  const removable = [...current.retired].filter(path => !current.readers.has(path))
+  await Promise.all(removable.map(removeOperationDirectory))
+  for (const path of removable) current.retired.delete(path)
+}
+
+async function releasePublishedReader(
+  scope: SdkQueryScope,
+  path: string,
+): Promise<void> {
+  const current = hookEnvStates.get(scope)
+  if (!current) return
+  const count = current.readers.get(path) ?? 0
+  if (count <= 1) current.readers.delete(path)
+  else current.readers.set(path, count - 1)
+  await cleanupRetiredPublished(current)
+}
+
+export function beginHookEnvOperation(
+  scope: SdkQueryScope,
+  { replaceAll }: { replaceAll: boolean },
+): HookEnvOperation {
+  const current = hookEnvState(scope)
+  const generation = ++current.generation
+  if (replaceAll) {
+    current.active = false
+    invalidateSessionEnvCache()
+  }
+  const basePublished = current.published
+  if (basePublished) {
+    current.readers.set(basePublished, (current.readers.get(basePublished) ?? 0) + 1)
+  }
+  const operation: HookEnvOperation = {
+    scope,
+    replaceAll,
+    generation,
+    directory: operationDirectory(scope),
+    basePublished,
+    baseReleased: false,
+    settled: false,
+    isCurrent: () =>
+      hookEnvStates.get(scope) === current && current.generation === generation,
+    run: async read => operationStorage.run(operation, read),
+  }
+  current.operations.add(operation)
+  return operation
+}
+
+async function releaseOperationBase(operation: HookEnvOperation): Promise<void> {
+  if (!operation.basePublished || operation.baseReleased) return
+  operation.baseReleased = true
+  await releasePublishedReader(operation.scope, operation.basePublished)
+}
+
+async function mergePublishedFiles(
+  source: string,
+  destination: string,
+): Promise<void> {
+  const existing = new Set(await readdir(destination))
+  let files: string[]
+  try {
+    files = (await readdir(source)).filter(file => HOOK_ENV_REGEX.test(file))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  await Promise.all(files.filter(file => !existing.has(file)).map(file =>
+    copyFile(join(source, file), join(destination, file)),
+  ))
+}
+
+export function publishHookEnvOperation(
+  operation: HookEnvOperation,
+): Promise<boolean> {
+  const current = hookEnvState(operation.scope)
+  const publication = current.publication.then(async () => {
+    if (
+      operation.settled ||
+      current.generation !== operation.generation ||
+      hookEnvStates.get(operation.scope) !== current
+    ) {
+      await discardHookEnvOperation(operation)
+      return false
+    }
+
+    await mkdir(operation.directory, { recursive: true })
+    if (!operation.replaceAll && operation.basePublished) {
+      await mergePublishedFiles(operation.basePublished, operation.directory)
+    }
+    const published = join(
+      getClaudeConfigHomeDir(),
+      'session-env',
+      getSessionId(),
+      `.published-${randomUUID()}`,
+    )
+    await mkdir(dirname(published), { recursive: true })
+    await rename(operation.directory, published)
+
+    if (
+      current.generation !== operation.generation ||
+      hookEnvStates.get(operation.scope) !== current
+    ) {
+      operation.settled = true
+      current.operations.delete(operation)
+      await removeOperationDirectory(published)
+      await releaseOperationBase(operation)
+      return false
+    }
+
+    if (operation.basePublished) current.retired.add(operation.basePublished)
+    current.published = published
+    current.active = true
+    operation.settled = true
+    current.operations.delete(operation)
+    invalidateSessionEnvCache()
+    await releaseOperationBase(operation)
+    await cleanupRetiredPublished(current)
+    return true
+  })
+  current.publication = publication.then(() => undefined, () => undefined)
+  return publication
+}
+
+export async function discardHookEnvOperation(
+  operation: HookEnvOperation,
+): Promise<void> {
+  if (operation.settled) return
+  operation.settled = true
+  hookEnvStates.get(operation.scope)?.operations.delete(operation)
+  await releaseOperationBase(operation)
+  await removeOperationDirectory(operation.directory)
+}
+
+export async function disposeHookEnvOperations(
+  scope: SdkQueryScope,
+): Promise<void> {
+  const current = hookEnvStates.get(scope)
+  if (!current) return
+  current.generation++
+  current.active = true
+  invalidateSessionEnvCache()
+  const operations = [...current.operations]
+  for (const operation of operations) operation.settled = true
+  current.operations.clear()
+  const cleanup = current.publication.then(async () => {
+    await Promise.all(operations.map(operation => removeOperationDirectory(operation.directory)))
+    await Promise.all(operations.map(releaseOperationBase))
+    await cleanupRetiredPublished(current)
+  })
+  current.publication = cleanup.then(() => undefined, () => undefined)
+  await cleanup
+}
 
 function sortHookEnvFiles(a: string, b: string): number {
   const aMatch = a.match(HOOK_ENV_REGEX)
@@ -56,6 +281,11 @@ export async function getHookEnvFilePath(
   hookIndex: number,
 ): Promise<string> {
   const prefix = hookEvent.toLowerCase()
+  const operation = operationStorage.getStore()
+  if (operation && (hookEvent === 'CwdChanged' || hookEvent === 'FileChanged')) {
+    await mkdir(operation.directory, { recursive: true })
+    return join(operation.directory, `${prefix}-hook-${hookIndex}.sh`)
+  }
   return join(await getSessionEnvDirPath(), `${prefix}-hook-${hookIndex}.sh`)
 }
 
@@ -111,7 +341,9 @@ function sameMetadata(
     item.size === right[index]?.size)
 }
 
-async function listSessionEnvironmentFiles(): Promise<{
+async function listSessionEnvironmentFiles(
+  published: string | undefined,
+): Promise<{
   paths: string[]
   complete: boolean
 }> {
@@ -133,6 +365,12 @@ async function listSessionEnvironmentFiles(): Promise<{
       .filter(file => HOOK_ENV_REGEX.test(file))
       .sort(sortHookEnvFiles)
     paths.push(...files.map(file => join(dir, file)))
+    if (published) {
+      const publishedFiles = (await readdir(published))
+        .filter(file => HOOK_ENV_REGEX.test(file))
+        .sort(sortHookEnvFiles)
+      paths.push(...publishedFiles.map(file => join(published, file)))
+    }
     return { paths, complete: true }
   } catch (error: unknown) {
     logForDebugging(`Failed to list session env hooks: ${errorMessage(error)}`)
@@ -166,25 +404,35 @@ async function readSessionEnvironmentFiles(
 // Failed reads are returned for this invocation but never cached, allowing a
 // transient permission/I/O failure to recover without another metadata change.
 async function getSessionEnvironmentSnapshot(): Promise<SessionEnvSnapshot> {
-  const generation = sessionEnvGeneration
-  const listing = await listSessionEnvironmentFiles()
-  const files = await Promise.all(listing.paths.map(metadataFor))
-  if (
-    listing.complete &&
-    sessionEnvSnapshot &&
-    sameMetadata(sessionEnvSnapshot.files, files)
-  ) {
-    return sessionEnvSnapshot
+  const scope = getQueryScope()
+  const state = hookEnvStates.get(scope)
+  const published = state?.active ? state.published : undefined
+  if (state && published) {
+    state.readers.set(published, (state.readers.get(published) ?? 0) + 1)
   }
+  try {
+    const generation = sessionEnvGeneration
+    const listing = await listSessionEnvironmentFiles(published)
+    const files = await Promise.all(listing.paths.map(metadataFor))
+    if (
+      listing.complete &&
+      sessionEnvSnapshot &&
+      sameMetadata(sessionEnvSnapshot.files, files)
+    ) {
+      return sessionEnvSnapshot
+    }
 
-  const loaded = await readSessionEnvironmentFiles(listing.paths)
-  const snapshot = { script: loaded.script, files }
-  if (generation === sessionEnvGeneration) {
-    sessionEnvSnapshot = listing.complete && loaded.complete
-      ? snapshot
-      : undefined
+    const loaded = await readSessionEnvironmentFiles(listing.paths)
+    const snapshot = { script: loaded.script, files }
+    if (generation === sessionEnvGeneration) {
+      sessionEnvSnapshot = listing.complete && loaded.complete
+        ? snapshot
+        : undefined
+    }
+    return snapshot
+  } finally {
+    if (published) await releasePublishedReader(scope, published)
   }
-  return snapshot
 }
 
 export function parseSessionEnvironmentScript(

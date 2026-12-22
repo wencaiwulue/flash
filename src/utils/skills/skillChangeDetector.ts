@@ -18,9 +18,19 @@ import {
 import { resetSentSkillNames } from '../attachments.js'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
+import { errorMessage } from '../errors.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { executeConfigChangeHooks, hasBlockingResult } from '../hooks.js'
 import { createSignal } from '../signal.js'
+import {
+  configChangeGate,
+  type ConfigChangeLease,
+} from '../settings/configChangeGate.js'
+import {
+  getQueryScope,
+  runWithQueryScope,
+  type SdkQueryScope,
+} from '../sdkQueryScope.js'
 
 /**
  * Time in milliseconds to wait for file writes to stabilize before processing.
@@ -70,6 +80,8 @@ let disposed = false
 let dynamicSkillsCallbackRegistered = false
 let unregisterCleanup: (() => void) | null = null
 const skillsChanged = createSignal()
+let watcherScope: SdkQueryScope | undefined
+let skillsLease: ConfigChangeLease | undefined
 
 // Test overrides for timing constants
 let testOverrides: {
@@ -86,6 +98,8 @@ let testOverrides: {
 export async function initialize(): Promise<void> {
   if (initialized || disposed) return
   initialized = true
+  watcherScope = getQueryScope()
+  skillsLease = configChangeGate.acquire(watcherScope, 'skills')
 
   // Register callback for when dynamic skills are loaded (only once)
   if (!dynamicSkillsCallbackRegistered) {
@@ -131,9 +145,23 @@ export async function initialize(): Promise<void> {
     atomic: true,
   })
 
-  watcher.on('add', handleChange)
-  watcher.on('change', handleChange)
-  watcher.on('unlink', handleChange)
+  const currentWatcher = watcher
+  currentWatcher.on('add', handleChange)
+  currentWatcher.on('change', handleChange)
+  currentWatcher.on('unlink', handleChange)
+  await new Promise<void>(resolve => {
+    const onReady = () => {
+      currentWatcher.off('close', onClose)
+      resolve()
+    }
+    const onClose = () => {
+      currentWatcher.off('ready', onReady)
+      resolve()
+    }
+    currentWatcher.once('ready', onReady)
+    currentWatcher.once('close', onClose)
+  })
+  if (watcher !== currentWatcher) return
 
   // Register cleanup to properly dispose of the file watcher during graceful shutdown
   unregisterCleanup = registerCleanup(async () => {
@@ -146,6 +174,9 @@ export async function initialize(): Promise<void> {
  */
 export function dispose(): Promise<void> {
   disposed = true
+  if (skillsLease) configChangeGate.dispose(skillsLease)
+  skillsLease = undefined
+  watcherScope = undefined
   if (unregisterCleanup) {
     unregisterCleanup()
     unregisterCleanup = null
@@ -253,29 +284,60 @@ function handleChange(path: string): void {
  * listener notification — 30 events means 30 full reload cycles, which can
  * deadlock the Bun event loop via rapid FSWatcher watch/unwatch churn.
  */
+async function processSkillsReload(paths: string[]): Promise<void> {
+  const scope = watcherScope
+  const lease = skillsLease
+  if (!scope || !lease || disposed) return
+
+  let ticket
+  try {
+    ticket = await configChangeGate.begin(lease, paths)
+  } catch {
+    logForDebugging(`ConfigChange snapshot failed for skill paths: ${paths.join(', ')}`, { level: 'error' })
+    return
+  }
+
+  let results: Awaited<ReturnType<typeof executeConfigChangeHooks>> = []
+  try {
+    results = await runWithQueryScope(scope, () =>
+      executeConfigChangeHooks('skills', paths[0]!),
+    )
+  } catch (error) {
+    logForDebugging(`ConfigChange skill hook execution failed: ${errorMessage(error)}`)
+  }
+
+  let current: boolean
+  try {
+    current = await configChangeGate.isCurrent(lease, ticket)
+  } catch {
+    logForDebugging(`ConfigChange snapshot failed for skill paths: ${paths.join(', ')}`, { level: 'error' })
+    return
+  }
+  if (!current || disposed || skillsLease !== lease) return
+  if (hasBlockingResult(results)) {
+    logForDebugging(
+      `ConfigChange hook blocked skill reload (${paths.length} paths)`,
+    )
+    return
+  }
+  clearSkillCaches()
+  clearCommandsCache()
+  resetSentSkillNames()
+  skillsChanged.emit()
+}
+
 function scheduleReload(changedPath: string): void {
   pendingChangedPaths.add(changedPath)
   if (reloadTimer) clearTimeout(reloadTimer)
-  reloadTimer = setTimeout(async () => {
+  reloadTimer = setTimeout(() => {
     reloadTimer = null
     const paths = [...pendingChangedPaths]
     pendingChangedPaths.clear()
-    // Fire ConfigChange hook once for the batch — the hook query is always
-    // 'skills' so firing per-path (which can be hundreds during a git
-    // operation) just spams the hook matcher with identical queries. Pass the
-    // first path as a representative; hooks can inspect all paths via the
-    // skills directory if they need the full set.
-    const results = await executeConfigChangeHooks('skills', paths[0]!)
-    if (hasBlockingResult(results)) {
-      logForDebugging(
-        `ConfigChange hook blocked skill reload (${paths.length} paths)`,
-      )
-      return
-    }
-    clearSkillCaches()
-    clearCommandsCache()
-    resetSentSkillNames()
-    skillsChanged.emit()
+    // Fire ConfigChange hook once for the batch and validate the whole ticket
+    // afterwards; any changed file invalidates a slow hook's reload.
+    void processSkillsReload(paths).catch(() => {
+      logForDebugging('ConfigChange skill processing failed', { level: 'error' })
+    })
   }, testOverrides?.reloadDebounce ?? RELOAD_DEBOUNCE_MS)
 }
 
@@ -288,6 +350,9 @@ export async function resetForTesting(overrides?: {
   reloadDebounce?: number
   chokidarInterval?: number
 }): Promise<void> {
+  if (skillsLease) configChangeGate.dispose(skillsLease)
+  skillsLease = undefined
+  watcherScope = undefined
   // Clean up existing watcher if present to avoid resource leaks
   if (watcher) {
     await watcher.close()

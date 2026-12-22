@@ -19,6 +19,7 @@ import {
   getHookEnvFilePath,
   invalidateSessionEnvCache,
 } from './sessionEnvironment.js'
+import { reduceWatchPaths, type WatchPathsUpdate } from './hooks/workspaceEventState.js'
 import { subprocessEnv } from './subprocessEnv.js'
 import { getPlatform } from './platform.js'
 import { findGitBashPath, windowsPathToPosixPath } from './windowsPaths.js'
@@ -1905,7 +1906,9 @@ export async function getMatchingHooks(
             : 'skill'
           : 'settings'
       return matcher.hooks.map(hook => ({
-        hook,
+        hook: typeof hook === 'function'
+          ? { type: 'callback' as const, callback: hook }
+          : hook,
         pluginRoot,
         pluginId,
         skillRoot,
@@ -3588,7 +3591,16 @@ export async function executeHooksOutsideREPL({
             hookId: callbackHookId, hookName, hookEvent,
             output, stdout: '', stderr: '', outcome: 'success',
           })
-          return { command: 'callback', succeeded: true, output, blocked, blockingReason }
+          return {
+            command: 'callback', succeeded: true, output, blocked, blockingReason,
+            watchPaths:
+              isSyncHookJSONOutput(json) &&
+              json.hookSpecificOutput &&
+              'watchPaths' in json.hookSpecificOutput
+                ? json.hookSpecificOutput.watchPaths
+                : undefined,
+            systemMessage: isSyncHookJSONOutput(json) ? json.systemMessage : undefined,
+          }
         } catch {
           const cancelled = abortSignal.aborted
           const diagnostic = cancelled
@@ -5121,18 +5133,18 @@ async function executeEnvHooks(
   timeoutMs: number,
 ): Promise<{
   results: HookOutsideReplResult[]
-  watchPaths: string[]
+  watchPathsUpdate: WatchPathsUpdate
   systemMessages: string[]
 }> {
   const results = await executeHooksOutsideREPL({ hookInput, timeoutMs })
   if (results.length > 0) {
     invalidateSessionEnvCache()
   }
-  const watchPaths = results.flatMap(r => r.watchPaths ?? [])
+  const watchPathsUpdate = reduceWatchPaths(results)
   const systemMessages = results
     .map(r => r.systemMessage)
     .filter((m): m is string => !!m)
-  return { results, watchPaths, systemMessages }
+  return { results, watchPathsUpdate, systemMessages }
 }
 
 export function executeCwdChangedHooks(
@@ -5141,7 +5153,7 @@ export function executeCwdChangedHooks(
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
 ): Promise<{
   results: HookOutsideReplResult[]
-  watchPaths: string[]
+  watchPathsUpdate: WatchPathsUpdate
   systemMessages: string[]
 }> {
   const hookInput: CwdChangedHookInput = {
@@ -5159,7 +5171,7 @@ export function executeFileChangedHooks(
   timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
 ): Promise<{
   results: HookOutsideReplResult[]
-  watchPaths: string[]
+  watchPathsUpdate: WatchPathsUpdate
   systemMessages: string[]
 }> {
   const hookInput: FileChangedHookInput = {
