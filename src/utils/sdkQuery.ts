@@ -3,7 +3,7 @@ import { randomUUID, type UUID } from 'crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ask } from '../QueryEngine.js'
-import { getCommands } from '../commands.js'
+import { clearCommandsCache, getCommands } from '../commands.js'
 import {
   setClientType,
   registerHookCallbacks,
@@ -130,6 +130,7 @@ import {
   applySdkFlagSettings,
   getSdkContextUsage,
   getSdkSettings,
+  registerSdkRepoRoot,
   reloadSdkPlugins,
   stopSdkTask,
 } from './sdkControl.js'
@@ -150,6 +151,10 @@ import { subscribeRemotePolicyDecisions } from '../services/remoteManagedSetting
 import { handleRemotePolicyDecision } from './settings/policyHelperRemote.js'
 import { disposePolicyHelper } from './settings/policyHelperRuntime.js'
 import { CompletedMessageDisplay } from './hooks/messageDisplay.js'
+import { applyPermissionUpdate } from './permissions/PermissionUpdate.js'
+import { SandboxManager } from './sandbox/sandbox-adapter.js'
+import { clearMemoryFileCaches } from './claudemd.js'
+import { executeDirectoryAddedHooks } from './hooks.js'
 
 export {
   acquireManagedParentScope,
@@ -785,6 +790,8 @@ export function createSdkQuery({
   remoteControlFactory?: typeof connectDaemonBridge
   organizationUUID?: string
 }): InternalQuery {
+  const launchCwd = options.cwd ?? process.cwd()
+  const launchAdditionalDirectories = [...(options.additionalDirectories ?? [])]
   const abortController = options.abortController ?? new AbortController()
   const queryCleanupScope = Symbol('sdk-query-cleanup')
   const channel = new UserMessageChannel()
@@ -858,7 +865,7 @@ export function createSdkQuery({
       parentScope.markRunning()
       return parentScope.withParent(async () => {
       validateSdkQuerySessionOptions(options)
-      const cwd = options.cwd ?? process.cwd()
+      const cwd = launchCwd
       const storageCwd = await canonicalizePath(cwd)
       assertCompatibleQueryEnvironment(options, storageCwd)
       setOriginalCwd(storageCwd)
@@ -1006,7 +1013,7 @@ export function createSdkQuery({
         permissionMode: options.permissionMode ?? 'default',
         allowDangerouslySkipPermissions:
           options.allowDangerouslySkipPermissions ?? false,
-        addDirs: options.additionalDirectories ?? [],
+        addDirs: launchAdditionalDirectories,
       })
       Object.assign(appState, {
         toolPermissionContext: {
@@ -1875,6 +1882,96 @@ export function createSdkQuery({
               : undefined,
         }),
       )
+    },
+    registerRepoRoot: async (
+      directory: string,
+      registerOptions?: {
+        reloadClaudeMd?: boolean
+        reloadPlugins?: boolean
+        reloadSkills?: boolean
+      },
+    ) => {
+      return withQueryControl(async setup => {
+        const cwd = launchCwd
+        const setAppState = (f: (prev: AppState) => AppState) => {
+          Object.assign(setup.appState, f(setup.appState))
+        }
+        const refreshCommands = async () => {
+          setup.commands = [
+            ...await getCommands(cwd),
+            ...setup.appState.mcp.commands,
+          ]
+        }
+        return registerSdkRepoRoot({
+          directory,
+          cwd,
+          launchAdditionalDirectories,
+          getAppState: () => setup.appState,
+          setAppState,
+          applyDirectories: async resolved => {
+            setAppState(prev => ({
+              ...prev,
+              toolPermissionContext: applyPermissionUpdate(
+                prev.toolPermissionContext,
+                {
+                  type: 'addDirectories',
+                  directories: [resolved],
+                  destination: 'session',
+                },
+              ),
+            }))
+            setup.tools = assembleSdkToolPool(setup.appState, options.tools)
+          },
+          refreshSandbox: () => SandboxManager.refreshConfig(),
+          runDirectoryAdded: async resolved => {
+            for await (const result of executeDirectoryAddedHooks(
+              resolved,
+              'register_repo_root',
+              abortController.signal,
+            )) {
+              if (result.blockingError) {
+                debug(`directory-added:${result.blockingError.blockingError}`)
+              }
+              const message = result.message
+              if (message && 'attachment' in message && message.attachment) {
+                const attachment = message.attachment
+                if (attachment.type === 'hook_system_message') {
+                  debug(`directory-added:${attachment.content}`)
+                } else if (attachment.type === 'hook_non_blocking_error') {
+                  debug(`directory-added:${attachment.stderr}`)
+                } else if (attachment.type === 'hook_error_during_execution') {
+                  debug(`directory-added:${attachment.content}`)
+                } else if (attachment.type === 'hook_cancelled') {
+                  debug('directory-added:hook cancelled or timed out')
+                }
+              }
+            }
+          },
+          reloadClaudeMd: registerOptions?.reloadClaudeMd
+            ? () => clearMemoryFileCaches()
+            : undefined,
+          reloadPlugins: registerOptions?.reloadPlugins
+            ? async () => {
+                await reloadSdkPlugins({
+                  cwd,
+                  loadCommands: getCommands,
+                  mcpServers: toMcpStatus(setup.appState.mcp.clients),
+                  agents: options.agents,
+                  getAppState: () => setup.appState,
+                  setAppState,
+                })
+                await refreshCommands()
+              }
+            : undefined,
+          reloadSkills: registerOptions?.reloadSkills
+            ? async () => {
+                clearCommandsCache()
+                await refreshCommands()
+              }
+            : undefined,
+          signal: abortController.signal,
+        })
+      })
     },
     reloadPlugins: async () => {
       return withQueryControl(setup =>

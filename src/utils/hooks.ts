@@ -4178,8 +4178,7 @@ type BaseHookFields = keyof ReturnType<typeof createBaseHookInput>
 /**
  * DirectoryAdded (upstream 2.1.311): fires after a directory is added to the
  * working set. Background, non-blocking — output cannot cancel the addition.
- * source is slash_command (/add-dir) or register_repo_root (not yet implemented
- * in flash). No hookSpecificOutput.
+ * source is slash_command (/add-dir) or register_repo_root. No hookSpecificOutput.
  */
 export async function* executeDirectoryAddedHooks(
   directory: string,

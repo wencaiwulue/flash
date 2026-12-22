@@ -1,7 +1,11 @@
 import { collectContextData } from '../commands/context/context-noninteractive.js'
 import type { AppState } from '../state/AppStateStore.js'
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import {
+  getAdditionalDirectoriesForClaudeMd,
   getFlagSettingsInline,
+  setAdditionalDirectoriesForClaudeMd,
   setFlagSettingsInline,
   setMainLoopModelOverride,
 } from '../bootstrap/state.js'
@@ -18,10 +22,99 @@ import type { McpServerStatus } from '../entrypoints/sdk/coreTypes.js'
 import type { SDKControlReloadPluginsResponse } from '../entrypoints/sdk/controlTypes.js'
 import type { getCommands } from '../commands.js'
 import { getPolicyHelperStatusDiagnostics } from './settings/policyHelperRuntime.js'
+import { logForDebugging } from './debug.js'
 
 type SdkAppStateContext = {
   getAppState: () => AppState
   setAppState: (f: (prev: AppState) => AppState) => void
+}
+
+function isStrictChild(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+function validateRepoRootSpelling(directory: string): void {
+  if (
+    directory.length === 0 ||
+    directory !== directory.trim() ||
+    /[\0\r\n\\]/.test(directory) ||
+    directory.startsWith('//') ||
+    /^[A-Za-z]:/.test(directory)
+  ) {
+    throw new Error('Invalid repository root directory spelling')
+  }
+}
+
+export async function registerSdkRepoRoot(options: SdkAppStateContext & {
+  directory: string
+  cwd: string
+  launchAdditionalDirectories: string[]
+  applyDirectories: (resolved: string) => Promise<void>
+  refreshSandbox: () => void
+  runDirectoryAdded: (resolved: string) => Promise<void>
+  reloadClaudeMd?: () => void | Promise<void>
+  reloadPlugins?: () => void | Promise<void>
+  reloadSkills?: () => void | Promise<void>
+  signal: AbortSignal
+}): Promise<{ directory: string }> {
+  validateRepoRootSpelling(options.directory)
+  options.signal.throwIfAborted()
+
+  const candidate = await realpath(resolve(options.cwd, options.directory))
+  if (!(await stat(candidate)).isDirectory()) {
+    throw new Error(`Repository root is not a directory: ${candidate}`)
+  }
+  const launchRoots = await Promise.all(
+    [options.cwd, ...options.launchAdditionalDirectories].map(directory =>
+      realpath(resolve(options.cwd, directory)),
+    ),
+  )
+  if (!launchRoots.some(root => isStrictChild(root, candidate))) {
+    throw new Error('Repository root must be a strict child of the launch working directories')
+  }
+
+  const launchRootSet = new Set(launchRoots)
+  for (const registered of options.getAppState().toolPermissionContext
+    .additionalWorkingDirectories.keys()) {
+    let existing: string
+    try {
+      existing = await realpath(registered)
+    } catch {
+      continue
+    }
+    if (existing === candidate) {
+      throw new Error(`Repository root is already registered: ${candidate}`)
+    }
+    if (launchRootSet.has(existing) && isStrictChild(existing, candidate)) continue
+    if (isStrictChild(existing, candidate) || isStrictChild(candidate, existing)) {
+      throw new Error(`Repository root overlaps an existing registration: ${candidate}`)
+    }
+  }
+
+  options.signal.throwIfAborted()
+  await options.applyDirectories(candidate)
+  const additionalDirectories = getAdditionalDirectoriesForClaudeMd()
+  if (!additionalDirectories.includes(candidate)) {
+    setAdditionalDirectoriesForClaudeMd([...additionalDirectories, candidate])
+  }
+  options.refreshSandbox()
+
+  // Registration is committed. DirectoryAdded is observational and can neither
+  // delay nor roll it back; SDK surfaces receive failures through debug only.
+  try {
+    const pending = options.runDirectoryAdded(candidate)
+    void pending.catch(error => {
+      logForDebugging(`DirectoryAdded hook failed: ${String(error)}`)
+    })
+  } catch (error) {
+    logForDebugging(`DirectoryAdded hook failed: ${String(error)}`)
+  }
+
+  await options.reloadClaudeMd?.()
+  await options.reloadPlugins?.()
+  await options.reloadSkills?.()
+  return { directory: candidate }
 }
 
 export async function getSdkContextUsage(

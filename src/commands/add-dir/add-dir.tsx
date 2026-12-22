@@ -17,6 +17,7 @@ import {
 import type { PermissionUpdateDestination } from '../../utils/permissions/PermissionUpdateSchema.js'
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js'
 import { executeDirectoryAddedHooks } from '../../utils/hooks.js'
+import { createSystemMessage } from '../../utils/messages.js'
 import {
   addDirHelpMessage,
   validateDirectoryForWorkspace,
@@ -51,6 +52,8 @@ function AddDirError({
   )
 }
 
+const addDirGenerations = new WeakMap<AbortController, number>()
+
 export async function call(
   onDone: LocalJSXCommandOnDone,
   context: LocalJSXCommandContext,
@@ -58,9 +61,26 @@ export async function call(
 ): Promise<React.ReactNode> {
   const directoryPath = (args ?? '').trim()
   const appState = context.getAppState()
+  const owner = context.abortController
+  const isCurrentOwner = (generation: number) =>
+    !owner.signal.aborted && addDirGenerations.get(owner) === generation
+  const appendHookMessage = (text: string, generation: number, isError = false) => {
+    if (!isCurrentOwner(generation)) return
+    context.setMessages(prev => {
+      if (!isCurrentOwner(generation)) return prev
+      return [...prev, createSystemMessage(text, isError ? 'error' : 'info')]
+    })
+  }
 
   // Helper to handle adding a directory (shared by both with-path and no-path cases)
   const handleAddDirectory = async (path: string, remember = false) => {
+    // Generation marks the owner lifetime, not an individual addition. Every
+    // committed addition keeps its own reply; only owner close invalidates it.
+    let generation = addDirGenerations.get(owner)
+    if (generation === undefined) {
+      generation = 1
+      addDirGenerations.set(owner, generation)
+    }
     const destination: PermissionUpdateDestination = remember
       ? 'localSettings'
       : 'session'
@@ -92,17 +112,6 @@ export async function call(
     }
     SandboxManager.refreshConfig()
 
-    // DirectoryAdded (upstream 2.1.311): background, non-blocking. Output
-    // cannot cancel the addition, so results are drained and discarded.
-    void (async () => {
-      for await (const result of executeDirectoryAddedHooks(
-        path,
-        'slash_command',
-      )) {
-        void result
-      }
-    })()
-
     let message: string
 
     if (remember) {
@@ -118,6 +127,46 @@ export async function call(
 
     const messageWithHint = `${message} ${chalk.dim('· /permissions to manage')}`
     onDone(messageWithHint)
+
+    // The addition and its first reply are already settled. Hook feedback is a
+    // separate UI-only reply and must not settle onDone a second time.
+    void (async () => {
+      try {
+        for await (const result of executeDirectoryAddedHooks(
+          path,
+          'slash_command',
+          owner.signal,
+        )) {
+          if (result.blockingError) {
+            appendHookMessage(result.blockingError.blockingError, generation, true)
+          }
+          const message = result.message
+          if (!message || !('attachment' in message) || !message.attachment) {
+            continue
+          }
+          const attachment = message.attachment
+          if (attachment.type === 'hook_system_message') {
+            appendHookMessage(attachment.content, generation)
+          } else if (attachment.type === 'hook_non_blocking_error') {
+            appendHookMessage(attachment.stderr, generation, true)
+          } else if (attachment.type === 'hook_error_during_execution') {
+            appendHookMessage(attachment.content, generation, true)
+          } else if (attachment.type === 'hook_cancelled') {
+            appendHookMessage(
+              'DirectoryAdded hook was cancelled or timed out',
+              generation,
+              true,
+            )
+          }
+        }
+      } catch (error) {
+        appendHookMessage(
+          `DirectoryAdded hook failed: ${error instanceof Error ? error.message : String(error)}`,
+          generation,
+          true,
+        )
+      }
+    })()
   }
 
   // When no path is provided, show AddWorkspaceDirectory input form directly

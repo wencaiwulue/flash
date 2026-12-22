@@ -248,7 +248,7 @@ import {
   runElicitationHooks,
   runElicitationResultHooks,
 } from 'src/services/mcp/elicitationHandler.js'
-import { executeNotificationHooks } from 'src/utils/hooks.js'
+import { executeDirectoryAddedHooks, executeNotificationHooks } from 'src/utils/hooks.js'
 import { CompletedMessageDisplay } from 'src/utils/hooks/messageDisplay.js'
 import {
   ElicitRequestSchema,
@@ -296,6 +296,7 @@ import { modelSupportsAutoMode } from 'src/utils/betas.js'
 import { ensureModelStringsInitialized } from 'src/utils/model/modelStrings.js'
 import {
   getSessionId,
+  getAdditionalDirectoriesForClaudeMd,
   setMainLoopModelOverride,
   setMainThreadAgentType,
   switchSession,
@@ -361,6 +362,9 @@ import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
 import { isExtractModeActive } from '../memdir/paths.js'
+import { registerSdkRepoRoot } from '../utils/sdkControl.js'
+import { applyPermissionUpdate } from '../utils/permissions/PermissionUpdate.js'
+import { clearMemoryFileCaches } from '../utils/claudemd.js'
 
 // Dead code elimination: conditional imports
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -1045,6 +1049,10 @@ function runHeadlessStreaming(
   let shutdownPromptInjected = false
   let heldBackResult: StdoutMessage | null = null
   let abortController: AbortController | undefined
+  const launchCwd = getCwd()
+  const launchAdditionalDirectories = [...getAdditionalDirectoriesForClaudeMd()]
+  const directoryAddedOwner = new AbortController()
+  registerCleanup(async () => { directoryAddedOwner.abort() })
   // Same queue sendRequest() enqueues to — one FIFO for everything.
   const output = structuredIO.outbound
 
@@ -3103,6 +3111,75 @@ function runHeadlessStreaming(
           // Connect SDK servers AFTER response to avoid deadlock
           if (sdkServersChanged) {
             void updateSdkMcp()
+          }
+        } else if (message.request.subtype === 'register_repo_root') {
+          try {
+            const result = await registerSdkRepoRoot({
+              directory: message.request.directory,
+              cwd: launchCwd,
+              launchAdditionalDirectories,
+              getAppState,
+              setAppState,
+              applyDirectories: async resolved => {
+                setAppState(prev => ({
+                  ...prev,
+                  toolPermissionContext: applyPermissionUpdate(
+                    prev.toolPermissionContext,
+                    {
+                      type: 'addDirectories',
+                      directories: [resolved],
+                      destination: 'session',
+                    },
+                  ),
+                }))
+              },
+              refreshSandbox: () => SandboxManager.refreshConfig(),
+              runDirectoryAdded: async resolved => {
+                for await (const result of executeDirectoryAddedHooks(
+                  resolved,
+                  'register_repo_root',
+                  directoryAddedOwner.signal,
+                )) {
+                  if (result.blockingError) {
+                    logForDebugging(
+                      `DirectoryAdded: ${result.blockingError.blockingError}`,
+                    )
+                  }
+                  const message = result.message
+                  if (message && 'attachment' in message && message.attachment) {
+                    const attachment = message.attachment
+                    if (attachment.type === 'hook_system_message') {
+                      logForDebugging(`DirectoryAdded: ${attachment.content}`)
+                    } else if (attachment.type === 'hook_non_blocking_error') {
+                      logForDebugging(`DirectoryAdded: ${attachment.stderr}`)
+                    } else if (attachment.type === 'hook_error_during_execution') {
+                      logForDebugging(`DirectoryAdded: ${attachment.content}`)
+                    } else if (attachment.type === 'hook_cancelled') {
+                      logForDebugging('DirectoryAdded: hook cancelled or timed out')
+                    }
+                  }
+                }
+              },
+              reloadClaudeMd: message.request.reload_claude_md
+                ? () => clearMemoryFileCaches()
+                : undefined,
+              reloadPlugins: message.request.reload_plugins
+                ? async () => {
+                    await refreshPluginState()
+                    await applyPluginMcpDiff()
+                  }
+                : undefined,
+              reloadSkills: message.request.reload_skills
+                ? async () => {
+                    clearCommandsCache()
+                    currentCommands = await getCommands(launchCwd)
+                  }
+                : undefined,
+              signal: directoryAddedOwner.signal,
+            })
+            sendControlResponseSuccess(message, result)
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
           }
         } else if (message.request.subtype === 'reload_plugins') {
           try {

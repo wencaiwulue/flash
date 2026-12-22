@@ -112,6 +112,7 @@ export function startSdkRemoteControl({
     for await (const request of handle.controlRequests()) {
       if (!isControlRequest(request)) continue
       try {
+        let response: Record<string, unknown> | undefined
         switch (request.request.subtype) {
           case 'interrupt':
             await query.interrupt()
@@ -129,12 +130,20 @@ export function startSdkRemoteControl({
               await query.setPermissionMode(request.request.mode)
             }
             break
+          case 'register_repo_root':
+            response = await query.registerRepoRoot(request.request.directory, {
+              reloadClaudeMd: request.request.reload_claude_md,
+              reloadPlugins: request.request.reload_plugins,
+              reloadSkills: request.request.reload_skills,
+            })
+            break
         }
         handle.sendControlResponse({
           type: 'control_response',
           response: {
             subtype: 'success',
             request_id: request.request_id,
+            ...(response === undefined ? {} : { response }),
           },
         })
       } catch (error) {

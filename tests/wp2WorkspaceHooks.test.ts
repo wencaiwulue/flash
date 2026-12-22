@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import chokidar, { type FSWatcher, type WatchOptions } from 'chokidar'
-import { access, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -1550,5 +1550,494 @@ printf 'plain-final\n'`,
       releaseSlow = true
       await slowA
     }
+  })
+})
+
+type RegisterSdkRepoRootOptions = {
+  directory: string
+  cwd: string
+  launchAdditionalDirectories: string[]
+  reloadClaudeMd?: () => void | Promise<void>
+  reloadPlugins?: () => void | Promise<void>
+  reloadSkills?: () => void | Promise<void>
+  getAppState: () => import('../src/state/AppStateStore.ts').AppState
+  setAppState: (updater: (prev: import('../src/state/AppStateStore.ts').AppState) => import('../src/state/AppStateStore.ts').AppState) => void
+  applyDirectories: (resolved: string) => Promise<void>
+  refreshSandbox: () => void
+  runDirectoryAdded: (resolved: string) => Promise<void>
+  signal: AbortSignal
+}
+
+type RegisterSdkRepoRoot = (
+  options: RegisterSdkRepoRootOptions,
+) => Promise<{ directory: string }>
+
+async function loadRegisterSdkRepoRoot(): Promise<RegisterSdkRepoRoot> {
+  const module = await import('../src/utils/sdkControl.ts')
+  return (module as unknown as { registerSdkRepoRoot: RegisterSdkRepoRoot }).registerSdkRepoRoot
+}
+
+async function registrationHarness(
+  launchAdditionalDirectories: string[] = [],
+  includeCwdAlias = false,
+) {
+  const [{ applyPermissionUpdate }, { getDefaultAppState }] = await Promise.all([
+    import('../src/utils/permissions/PermissionUpdate.ts'),
+    import('../src/state/AppStateStore.ts'),
+  ])
+  let appState = getDefaultAppState()
+  for (const [directory, source] of [
+    ...launchAdditionalDirectories.map(directory => [directory, 'cliArg'] as const),
+    ...(includeCwdAlias ? [[root, 'session'] as const] : []),
+  ]) {
+    appState = {
+      ...appState,
+      toolPermissionContext: applyPermissionUpdate(appState.toolPermissionContext, {
+        type: 'addDirectories', directories: [directory], destination: source,
+      }),
+    }
+  }
+  const observed: string[] = []
+  const options: RegisterSdkRepoRootOptions = {
+    directory: 'nested',
+    cwd: root,
+    launchAdditionalDirectories,
+    getAppState: () => appState,
+    setAppState: updater => { appState = updater(appState) },
+    applyDirectories: async resolved => {
+      observed.push(`permissions:${resolved}`)
+      const toolPermissionContext = applyPermissionUpdate(appState.toolPermissionContext, {
+        type: 'addDirectories', directories: [resolved], destination: 'session',
+      })
+      appState = { ...appState, toolPermissionContext }
+    },
+    refreshSandbox: () => { observed.push('sandbox') },
+    runDirectoryAdded: resolved => {
+      observed.push(`hooks:${resolved}`)
+      return Promise.resolve()
+    },
+    reloadClaudeMd: async () => { observed.push('claude-md') },
+    reloadPlugins: async () => { observed.push('plugins') },
+    reloadSkills: async () => { observed.push('skills') },
+    signal: new AbortController().signal,
+  }
+  return { options, observed, getAppState: () => appState }
+}
+
+describe('WP2-D register_repo_root and DirectoryAdded consumers', () => {
+  test('control schema accepts the complete register_repo_root request', async () => {
+    const { SDKControlRequestSchema } = await import('../src/entrypoints/sdk/controlSchemas.ts')
+    const parsed = SDKControlRequestSchema().safeParse({
+      type: 'control_request',
+      request_id: 'register-1',
+      request: {
+        subtype: 'register_repo_root',
+        directory: 'nested',
+        reload_claude_md: true,
+        reload_plugins: true,
+        reload_skills: true,
+      },
+    })
+    expect(parsed.success).toBe(true)
+  })
+
+  test('classic SDK freezes launch cwd and additional directories at query creation', async () => {
+    const { createSdkQuery } = await import('../src/utils/sdkQuery.ts')
+    const launch = join(root, 'classic-launch')
+    const outside = join(root, '..', 'classic-outside')
+    await mkdir(launch, { recursive: true })
+    await mkdir(join(outside, 'repo'), { recursive: true })
+    const options = {
+      cwd: launch,
+      additionalDirectories: [launch],
+      tools: [] as never[],
+    }
+    const query = createSdkQuery({
+      prompt: (async function* () {})(), options,
+    })
+    try {
+      await query.getSettings()
+      options.cwd = outside
+      options.additionalDirectories[0] = outside
+      await expect(query.registerRepoRoot(join(outside, 'repo'))).rejects.toThrow()
+    } finally {
+      await query.return(undefined).catch(() => {})
+    }
+
+    const originalCwd = process.cwd()
+    const fallback = createSdkQuery({
+      prompt: (async function* () {})(), options: { tools: [] },
+    })
+    try {
+      await fallback.getSettings()
+      process.chdir(outside)
+      await expect(fallback.registerRepoRoot('repo')).rejects.toThrow()
+    } finally {
+      process.chdir(originalCwd)
+      await fallback.return(undefined).catch(() => {})
+    }
+  })
+
+  test('register_repo_root commits permissions before background DirectoryAdded', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    await mkdir(join(root, 'nested'), { recursive: true })
+    const { options, observed, getAppState } = await registrationHarness()
+    const result = await registerSdkRepoRoot(options)
+    expect(result.directory).toBe(await realpath(join(root, 'nested')))
+    expect(observed.slice(0, 3)).toEqual([
+      `permissions:${result.directory}`, 'sandbox', `hooks:${result.directory}`,
+    ])
+    expect(getAppState().toolPermissionContext.additionalWorkingDirectories.has(result.directory)).toBe(true)
+    const { getAdditionalDirectoriesForClaudeMd } = await import('../src/bootstrap/state.ts')
+    expect(getAdditionalDirectoriesForClaudeMd()).toContain(result.directory)
+  })
+
+  test.each([
+    { label: 'cwd itself', path: () => root },
+    { label: 'sibling', path: () => join(root, '..', 'wp2-outside') },
+    { label: 'symlink escape', path: () => join(root, 'escape') },
+    { label: 'NT namespace', path: () => '\\\\?\\C:\\outside' },
+    { label: 'UNC', path: () => '\\\\server\\share\\outside' },
+  ])('rejects $label without committing permissions or hooks', async scenario => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    const outside = join(root, '..', 'wp2-outside')
+    await mkdir(outside, { recursive: true })
+    if (scenario.label === 'symlink escape') await symlink(outside, join(root, 'escape'), 'dir')
+    const { options, observed, getAppState } = await registrationHarness()
+    await expect(registerSdkRepoRoot({ ...options, directory: scenario.path() })).rejects.toThrow()
+    expect(observed).toEqual([])
+    expect(getAppState().toolPermissionContext.additionalWorkingDirectories.size).toBe(0)
+  })
+
+  test('spelling rejection happens before realpath filesystem access', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    const fs = await import('node:fs/promises')
+    const access = spyOn(fs, 'realpath')
+    const { options, observed } = await registrationHarness()
+    try {
+      await expect(registerSdkRepoRoot({
+        ...options, directory: '//server/share/outside',
+      })).rejects.toThrow()
+      expect(access).not.toHaveBeenCalled()
+      expect(observed).toEqual([])
+    } finally {
+      access.mockRestore()
+    }
+  })
+
+  test('a strict child of a launch additional directory succeeds with its realpath', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    const launch = join(root, 'launch')
+    await mkdir(join(launch, 'repo'), { recursive: true })
+    const { options, observed } = await registrationHarness([launch])
+    const result = await registerSdkRepoRoot({ ...options, directory: join(launch, 'repo') })
+    expect(result.directory).toBe(await realpath(join(launch, 'repo')))
+    expect(observed.slice(0, 3)).toEqual([
+      `permissions:${result.directory}`, 'sandbox', `hooks:${result.directory}`,
+    ])
+  })
+
+  test('a session-source realpath alias of launch cwd still permits its strict children', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    await mkdir(join(root, 'nested'), { recursive: true })
+    const { options, observed } = await registrationHarness([], true)
+    const result = await registerSdkRepoRoot(options)
+    expect(result.directory).toBe(await realpath(join(root, 'nested')))
+    expect(observed.filter(value => value.startsWith('hooks:'))).toEqual([
+      `hooks:${result.directory}`,
+    ])
+  })
+
+  test('an ancestor of a launch additional directory is rejected as nested', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    const launch = join(root, 'parent', 'launch')
+    await mkdir(launch, { recursive: true })
+    const { options, observed } = await registrationHarness([launch])
+    await expect(registerSdkRepoRoot({
+      ...options, directory: join(root, 'parent'),
+    })).rejects.toThrow()
+    expect(observed).toEqual([])
+  })
+
+  test('duplicate and nested registrations cannot expand launch roots or re-fire hooks', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    await mkdir(join(root, 'parent', 'child'), { recursive: true })
+    const { options, observed, getAppState } = await registrationHarness()
+    const first = await registerSdkRepoRoot({ ...options, directory: 'parent/child' })
+    for (const candidate of [first.directory, join(first.directory, 'nested'), join(root, 'parent')]) {
+      await mkdir(candidate, { recursive: true })
+      await expect(registerSdkRepoRoot({ ...options, directory: candidate })).rejects.toThrow()
+    }
+    expect(observed.filter(value => value.startsWith('hooks:'))).toEqual([`hooks:${first.directory}`])
+    expect(getAppState().toolPermissionContext.additionalWorkingDirectories.size).toBe(1)
+  })
+
+  test('each reload flag reaches only its consumer and reload failure does not roll back registration', async () => {
+    const registerSdkRepoRoot = await loadRegisterSdkRepoRoot()
+    await mkdir(join(root, 'nested'), { recursive: true })
+    const { options, observed, getAppState } = await registrationHarness()
+    await expect(registerSdkRepoRoot({
+      ...options,
+      reloadPlugins: () => { throw new Error('RELOAD_PLUGIN_FAILURE') },
+    })).rejects.toThrow('RELOAD_PLUGIN_FAILURE')
+    expect(observed).toEqual([
+      `permissions:${await realpath(join(root, 'nested'))}`,
+      'sandbox',
+      `hooks:${await realpath(join(root, 'nested'))}`,
+      'claude-md',
+    ])
+    expect(getAppState().toolPermissionContext.additionalWorkingDirectories.size).toBe(1)
+    await expect(registerSdkRepoRoot(options)).rejects.toThrow()
+    expect(observed.filter(value => value.startsWith('hooks:'))).toHaveLength(1)
+  })
+
+  test('startup and Permissions directory updates never execute DirectoryAdded', async () => {
+    const directory = join(root, 'permissions-only')
+    await mkdir(directory, { recursive: true })
+    let calls = 0
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [async () => {
+      calls++
+      return { systemMessage: 'UNEXPECTED_DIRECTORY_ADDED' }
+    }] }] })
+    const { initializeToolPermissionContext } = await import('../src/utils/permissions/permissionSetup.ts')
+    const { applyPermissionUpdate } = await import('../src/utils/permissions/PermissionUpdate.ts')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    const initialized = await initializeToolPermissionContext({
+      allowedToolsCli: [], disallowedToolsCli: [], permissionMode: 'default',
+      allowDangerouslySkipPermissions: false, addDirs: [directory],
+    })
+    const appState = getDefaultAppState()
+    const permissionUpdate = applyPermissionUpdate(appState.toolPermissionContext, {
+      type: 'addDirectories', directories: [join(root, 'permissions-ui')], destination: 'session',
+    })
+    expect(initialized.toolPermissionContext.additionalWorkingDirectories.size).toBeGreaterThan(0)
+    expect(permissionUpdate.additionalWorkingDirectories.size).toBe(1)
+    await Bun.sleep(50)
+    expect(calls).toBe(0)
+  })
+
+  test('remote register_repo_root returns directory only in the standard response payload', async () => {
+    const { startSdkRemoteControl } = await import('../src/utils/sdkRemoteControl.ts')
+    const responses: unknown[] = []
+    const directory = await realpath(root)
+    const query = {
+      registerRepoRoot: async (value: string, flags: unknown) => {
+        expect(value).toBe('nested')
+        expect(flags).toEqual({ reloadClaudeMd: true })
+        return { directory }
+      },
+      interrupt: async () => {},
+      return: async () => ({ done: true, value: undefined }),
+      [Symbol.asyncIterator]: async function* () {},
+    } as unknown as import('../src/entrypoints/sdk/runtimeTypes.ts').InternalQuery
+    const handle: import('../src/entrypoints/agentSdkTypes.ts').RemoteControlHandle = {
+      sessionUrl: 'https://claude.ai/code/cse_wp2', environmentId: '', bridgeSessionId: 'cse_wp2',
+      write: () => {}, sendResult: () => {}, sendControlRequest: () => {},
+      sendControlResponse: response => { responses.push(response) }, sendControlCancelRequest: () => {},
+      inboundPrompts: async function* () {},
+      controlRequests: async function* () {
+        yield {
+          type: 'control_request', request_id: 'register-remote',
+          request: { subtype: 'register_repo_root', directory: 'nested', reload_claude_md: true },
+        }
+      },
+      permissionResponses: async function* () {}, onStateChange: () => {}, teardown: async () => {},
+    }
+    const controller = startSdkRemoteControl({
+      handle, query, channel: { push: () => {} } as never,
+    })
+    expect(await eventually(() => responses.length === 1)).toBe(true)
+    expect(responses[0]).toEqual({
+      type: 'control_response',
+      response: {
+        subtype: 'success', request_id: 'register-remote', response: { directory },
+      },
+    })
+    expect(responses[0]).not.toHaveProperty('directory')
+    await controller.stop()
+  })
+
+  test('add-dir appends one proactive system message after its first reply', async () => {
+    const { call } = await import('../src/commands/add-dir/add-dir.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    let appState = getDefaultAppState()
+    const abortController = new AbortController()
+    const messages: import('../src/types/message.ts').Message[] = []
+    const replies: string[] = []
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [async () => ({
+      systemMessage: 'WP2_ADD_DIR_PROACTIVE',
+    })] }] })
+    const context = {
+      abortController,
+      getAppState: () => appState,
+      setAppState: (updater: (prev: typeof appState) => typeof appState) => { appState = updater(appState) },
+      setMessages: (updater: (prev: typeof messages) => typeof messages) => {
+        const next = updater(messages)
+        messages.splice(0, messages.length, ...next)
+      },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const directory = join(root, 'slash-target')
+    await mkdir(directory, { recursive: true })
+    const element = await call((result?: string) => { replies.push(result ?? '') }, context, directory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    await element.props.onAddDirectory(directory, false)
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toContain('Added')
+    expect(await eventually(() => messages.length === 1)).toBe(true)
+    expect(messages[0]).toMatchObject({
+      type: 'system', subtype: 'informational', content: 'WP2_ADD_DIR_PROACTIVE', level: 'info',
+    })
+    expect(replies).toHaveLength(1)
+  })
+
+  test('later cancelled or successful add-dir calls preserve every committed hook reply', async () => {
+    const { call } = await import('../src/commands/add-dir/add-dir.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    let releaseHook!: () => void
+    let signalHookStarted!: () => void
+    const hookGate = new Promise<void>(resolve => { releaseHook = resolve })
+    const hookStarted = new Promise<void>(resolve => { signalHookStarted = resolve })
+    let appState = getDefaultAppState()
+    const abortController = new AbortController()
+    const messages: import('../src/types/message.ts').Message[] = []
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [async input => {
+      const directory = (input as { directory: string }).directory
+      if (directory === join(root, 'slash-first-target')) {
+        signalHookStarted()
+        await hookGate
+        return { systemMessage: 'WP2_FIRST_ADDITION_SURVIVES_CANCEL' }
+      }
+      return { systemMessage: 'WP2_SECOND_ADDITION_REPLY' }
+    }] }] })
+    const context = {
+      abortController,
+      getAppState: () => appState,
+      setAppState: (updater: (prev: typeof appState) => typeof appState) => { appState = updater(appState) },
+      setMessages: (updater: (prev: typeof messages) => typeof messages) => {
+        const next = updater(messages)
+        messages.splice(0, messages.length, ...next)
+      },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const directory = join(root, 'slash-first-target')
+    await mkdir(directory, { recursive: true })
+    const first = await call(() => {}, context, directory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    await first.props.onAddDirectory(directory, false)
+    await hookStarted
+    await call(() => {}, context, join(root, 'missing-cancelled-target'))
+    const secondDirectory = join(root, 'slash-second-target')
+    await mkdir(secondDirectory, { recursive: true })
+    const second = await call(() => {}, context, secondDirectory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    await second.props.onAddDirectory(secondDirectory, false)
+    releaseHook()
+    expect(await eventually(() => messages.length === 2)).toBe(true)
+    expect(messages.map(message => JSON.stringify(message))).toEqual(expect.arrayContaining([
+      expect.stringContaining('WP2_FIRST_ADDITION_SURVIVES_CANCEL'),
+      expect.stringContaining('WP2_SECOND_ADDITION_REPLY'),
+    ]))
+  })
+
+  test('add-dir surfaces DirectoryAdded timeout or cancellation while its owner stays open', async () => {
+    const { call } = await import('../src/commands/add-dir/add-dir.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    let appState = getDefaultAppState()
+    const messages: import('../src/types/message.ts').Message[] = []
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [{
+      type: 'command', command: 'sleep 1', timeout: 0.05,
+    }] }] })
+    const context = {
+      abortController: new AbortController(),
+      getAppState: () => appState,
+      setAppState: (updater: (prev: typeof appState) => typeof appState) => { appState = updater(appState) },
+      setMessages: (updater: (prev: typeof messages) => typeof messages) => {
+        const next = updater(messages)
+        messages.splice(0, messages.length, ...next)
+      },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const directory = join(root, 'slash-timeout-target')
+    await mkdir(directory, { recursive: true })
+    const element = await call(() => {}, context, directory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    await element.props.onAddDirectory(directory, false)
+    expect(await eventually(() => messages.length === 1)).toBe(true)
+    expect(messages[0]).toMatchObject({ level: 'error' })
+    expect(JSON.stringify(messages[0])).toMatch(/cancelled|timed out/)
+  })
+
+  test('add-dir appends hook failure as an independent error reply', async () => {
+    const { call } = await import('../src/commands/add-dir/add-dir.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    let appState = getDefaultAppState()
+    const messages: import('../src/types/message.ts').Message[] = []
+    const replies: string[] = []
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [async () => {
+      throw new Error('WP2_DIRECTORY_VISIBLE_FAILURE')
+    }] }] })
+    const context = {
+      abortController: new AbortController(),
+      getAppState: () => appState,
+      setAppState: (updater: (prev: typeof appState) => typeof appState) => { appState = updater(appState) },
+      setMessages: (updater: (prev: typeof messages) => typeof messages) => {
+        const next = updater(messages)
+        messages.splice(0, messages.length, ...next)
+      },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const directory = join(root, 'slash-failure-target')
+    await mkdir(directory, { recursive: true })
+    const element = await call((result?: string) => { replies.push(result ?? '') }, context, directory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    await element.props.onAddDirectory(directory, false)
+    expect(replies).toHaveLength(1)
+    expect(await eventually(() => messages.length === 1)).toBe(true)
+    expect(messages[0]).toMatchObject({ type: 'system', subtype: 'informational', level: 'error' })
+    expect(JSON.stringify(messages[0])).toContain('Callback failed for DirectoryAdded')
+    expect(replies).toHaveLength(1)
+  })
+
+  test('add-dir reports hook failure but never appends after owner abort', async () => {
+    const { call } = await import('../src/commands/add-dir/add-dir.tsx')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    let releaseHook!: () => void
+    let signalHookStarted!: () => void
+    const hookGate = new Promise<void>(resolve => { releaseHook = resolve })
+    const hookStarted = new Promise<void>(resolve => { signalHookStarted = resolve })
+    let appState = getDefaultAppState()
+    const abortController = new AbortController()
+    const messages: import('../src/types/message.ts').Message[] = []
+    const replies: string[] = []
+    registerHookCallbacks({ DirectoryAdded: [{ hooks: [async () => {
+      signalHookStarted()
+      await hookGate
+      throw new Error('WP2_DIRECTORY_HOOK_FAILURE')
+    }] }] })
+    const context = {
+      abortController,
+      getAppState: () => appState,
+      setAppState: (updater: (prev: typeof appState) => typeof appState) => { appState = updater(appState) },
+      setMessages: (updater: (prev: typeof messages) => typeof messages) => {
+        const next = updater(messages)
+        messages.splice(0, messages.length, ...next)
+      },
+    } as unknown as import('../src/commands.ts').LocalJSXCommandContext
+    const directory = join(root, 'slash-abort-target')
+    await mkdir(directory, { recursive: true })
+    const element = await call((result?: string) => { replies.push(result ?? '') }, context, directory) as {
+      props: { onAddDirectory: (path: string, remember?: boolean) => Promise<void> }
+    }
+    const adding = element.props.onAddDirectory(directory, false)
+    await adding
+    expect(replies).toHaveLength(1)
+    await hookStarted
+    abortController.abort()
+    releaseHook()
+    await Bun.sleep(100)
+    expect(messages).toEqual([])
+    expect(replies).toHaveLength(1)
   })
 })

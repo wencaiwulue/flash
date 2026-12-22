@@ -411,6 +411,26 @@ export const SDKControlMcpSetServersResponseSchema = lazySchema(() =>
     ),
 )
 
+export const SDKControlRegisterRepoRootRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('register_repo_root'),
+      directory: z.string(),
+      reload_claude_md: z.boolean().optional(),
+      reload_plugins: z.boolean().optional(),
+      reload_skills: z.boolean().optional(),
+    })
+    .describe('Registers a strict child repository root in the launch workspace.'),
+)
+
+export const SDKControlRegisterRepoRootResponseSchema = lazySchema(() =>
+  z
+    .object({
+      directory: z.string(),
+    })
+    .describe('Resolved absolute path of the registered repository root.'),
+)
+
 export const SDKControlReloadPluginsRequestSchema = lazySchema(() =>
   z
     .object({
@@ -738,6 +758,7 @@ export const SDKControlRequestInnerSchema = lazySchema(() =>
     SDKControlCancelAsyncMessageRequestSchema(),
     SDKControlSeedReadStateRequestSchema(),
     SDKControlMcpSetServersRequestSchema(),
+    SDKControlRegisterRepoRootRequestSchema(),
     SDKControlReloadPluginsRequestSchema(),
     SDKControlMcpReconnectRequestSchema(),
     SDKControlMcpToggleRequestSchema(),
