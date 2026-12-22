@@ -68,6 +68,7 @@ import {
   getAgentTranscript,
   isChainParticipant,
   recordSidechainTranscript,
+  type SidechainTranscriptState,
   setAgentTranscriptSubdir,
   writeAgentMetadata,
 } from '../../utils/sessionStorage.js'
@@ -294,6 +295,8 @@ export async function* runAgent({
     agentId?: AgentId
     /** Whether forkContextMessages were already recorded for this agentId. */
     resumeTranscript?: boolean
+    /** Incremental writer state retained across turns of a stable agent ID. */
+    transcriptState?: SidechainTranscriptState
   }
   model?: ModelAlias
   maxTurns?: number
@@ -747,10 +750,14 @@ export async function* runAgent({
   // fire-and-forget; the transcript parent must reflect the persisted chain.
   // A stable agent ID can carry context already persisted by an earlier turn.
   // Only append the new messages and chain them to the existing sidechain tail.
-  if (override?.resumeTranscript) await flushSessionStorage()
-  const existingTranscript = override?.resumeTranscript
-    ? await getAgentTranscript(agentId)
-    : null
+  // A stable in-process teammate retains incremental writer state across turns.
+  // External resume without that state still rebuilds from the persisted chain.
+  const transcriptState = override?.transcriptState
+  if (override?.resumeTranscript && !transcriptState) await flushSessionStorage()
+  const existingTranscript =
+    override?.resumeTranscript && !transcriptState
+      ? await getAgentTranscript(agentId)
+      : null
   const recordedUuids = new Set(
     existingTranscript?.messages.map(message => message.uuid),
   )
@@ -758,13 +765,16 @@ export async function* runAgent({
     ? initialMessages.filter(message => !recordedUuids.has(message.uuid))
     : initialMessages
   const initialParentUuid =
+    transcriptState?.tailUuid ??
     (existingTranscript?.messages.findLast(isChainParticipant)?.uuid as
       | UUID
-      | undefined) ?? null
+      | undefined) ??
+    null
   const initialRecordedUuid = recordSidechainTranscript(
     initialMessagesToRecord,
     agentId,
     initialParentUuid,
+    transcriptState,
   ).catch(_err => {
     logForDebugging(`Failed to record sidechain transcript: ${_err}`)
     return null
@@ -833,6 +843,7 @@ export async function* runAgent({
           [message],
           agentId,
           lastRecordedUuid,
+          transcriptState,
         ).catch(err => {
           logForDebugging(`Failed to record sidechain transcript: ${err}`)
           return lastRecordedUuid

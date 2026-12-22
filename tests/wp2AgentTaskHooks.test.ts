@@ -685,9 +685,25 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     const previousPersistence = process.env.TEST_ENABLE_SESSION_PERSISTENCE
     process.env.TEST_ENABLE_SESSION_PERSISTENCE = '1'
     const compactModule = await import('../src/services/compact/compact.ts')
+    const sessionStorageModule = await import('../src/utils/sessionStorage.ts')
+    const flushSessionStorage = sessionStorageModule.flushSessionStorage
+    const getAgentTranscript = sessionStorageModule.getAgentTranscript
+    let storageFlushes = 0
+    let transcriptReads = 0
+    mock.module('../src/utils/sessionStorage.ts', () => ({
+      ...sessionStorageModule,
+      flushSessionStorage: async () => {
+        storageFlushes++
+        return flushSessionStorage()
+      },
+      getAgentTranscript: async (agentId: import('../src/types/ids.ts').AgentId) => {
+        transcriptReads++
+        return getAgentTranscript(agentId)
+      },
+    }))
     const requests: import('../src/types/message.ts').Message[][] = []
     let compactThreshold = Number.POSITIVE_INFINITY
-    const { createAssistantMessage, createSystemMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    const { createAssistantMessage, createCompactBoundaryMessage, createUserMessage } = await import('../src/utils/messages.ts')
     mock.module('../src/query.ts', () => ({
       query: async function* (params: { messages: import('../src/types/message.ts').Message[] }) {
         requests.push([...params.messages])
@@ -700,7 +716,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     mock.module('../src/services/compact/compact.ts', () => ({
       ...compactModule,
       compactConversation: async () => ({
-        boundaryMarker: createSystemMessage('WP2_COMPACT_BOUNDARY', 'info'),
+        boundaryMarker: createCompactBoundaryMessage('auto', 1),
         summaryMessages: [createUserMessage({ content: 'WP2_COMPACT_SUMMARY' })],
         attachments: [], hookResults: [],
       }),
@@ -770,7 +786,6 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     try {
       await waitFor(() => requests.length === 1 &&
         (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
-      const { flushSessionStorage, getAgentTranscript } = await import('../src/utils/sessionStorage.ts')
       await flushSessionStorage()
       const persisted = await getAgentTranscript(identity.agentId as import('../src/types/ids.ts').AgentId)
       expect(persisted?.messages.length).toBeGreaterThan(0)
@@ -783,6 +798,14 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       })
       await waitFor(() => requests.length === 2 &&
         (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
+      expect(storageFlushes).toBe(0)
+      expect(transcriptReads).toBe(0)
+      await flushSessionStorage()
+      const normalResume = await getAgentTranscript(identity.agentId as import('../src/types/ids.ts').AgentId)
+      expect(JSON.stringify(normalResume?.messages)).toContain('FIRST_PROMPT')
+      expect(JSON.stringify(normalResume?.messages)).toContain('TEAMMATE_RESPONSE_1')
+      expect(JSON.stringify(normalResume?.messages)).toContain('SECOND_PROMPT')
+      expect(JSON.stringify(normalResume?.messages)).toContain('TEAMMATE_RESPONSE_2')
       compactThreshold = 0
       setAppState(previous => {
         const task = previous.tasks[taskId]
@@ -793,6 +816,8 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       })
       await waitFor(() => requests.length === 3 &&
         (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
+      expect(storageFlushes).toBe(0)
+      expect(transcriptReads).toBe(0)
       abortController.abort()
       const result = await runner
       expect(result.success).toBe(true)
@@ -807,14 +832,37 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       expect(startAttachments[2]?.[0]).not.toBe(startAttachments[0]?.[0])
       expect(JSON.stringify(requests[2])).toContain('WP2_COMPACT_SUMMARY')
       const { getAgentTranscriptPath } = await import('../src/utils/sessionStorage.ts')
+      await flushSessionStorage()
+      const compactedResume = await getAgentTranscript(identity.agentId as import('../src/types/ids.ts').AgentId)
+      const resumedJson = JSON.stringify(compactedResume?.messages)
+      expect(resumedJson).toContain('WP2_COMPACT_SUMMARY')
+      expect(resumedJson).toContain('THIRD_PROMPT')
+      expect(resumedJson).toContain('TEAMMATE_RESPONSE_3')
+      for (const preCompactContent of [
+        'FIRST_PROMPT', 'SECOND_PROMPT', 'TEAMMATE_RESPONSE_1', 'TEAMMATE_RESPONSE_2',
+      ]) {
+        expect(resumedJson).not.toContain(preCompactContent)
+      }
       const transcriptPath = getAgentTranscriptPath(identity.agentId as import('../src/types/ids.ts').AgentId)
       const entries = (await readFile(transcriptPath, 'utf8')).split('\n').filter(Boolean)
-        .map(line => JSON.parse(line) as { uuid: string; parentUuid?: string | null })
+        .map(line => JSON.parse(line) as {
+          uuid: string
+          parentUuid?: string | null
+          type: string
+          subtype?: string
+        })
       const uuids = new Set(entries.map(entry => entry.uuid))
       expect(uuids.size).toBe(entries.length)
       for (const entry of entries) {
         if (entry.parentUuid) expect(uuids.has(entry.parentUuid)).toBe(true)
       }
+      const boundary = entries.find(entry => entry.type === 'system' && entry.subtype === 'compact_boundary')
+      expect(boundary?.parentUuid).toBeNull()
+      const firstResponse = normalResume?.messages.find(message =>
+        message.type === 'assistant' && JSON.stringify(message).includes('TEAMMATE_RESPONSE_1'),
+      )
+      const secondPrompt = entries.find(entry => entry.uuid === requests[1]?.at(-1)?.uuid)
+      expect(secondPrompt?.parentUuid).toBe(firstResponse?.uuid)
     } finally {
       release()
       abortController.abort()

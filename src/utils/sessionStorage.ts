@@ -1456,12 +1456,54 @@ export async function recordTranscript(
   return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
 }
 
+export type SidechainTranscriptState = {
+  knownUuids: Set<UUID>
+  tailUuid: UUID | null
+}
+
+export function createSidechainTranscriptState(
+  messages: readonly Message[] = [],
+): SidechainTranscriptState {
+  return {
+    knownUuids: new Set(messages.map(message => message.uuid as UUID)),
+    tailUuid:
+      (messages.findLast(isChainParticipant)?.uuid as UUID | undefined) ?? null,
+  }
+}
+
 export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
+  state?: SidechainTranscriptState,
 ): Promise<UUID | null> {
-  const cleanedMessages = cleanMessagesForLogging(messages)
+  let messagesToRecord = messages
+  if (state) {
+    const firstMessage = messages[0]
+    const startsCompactedChain =
+      firstMessage !== undefined &&
+      isCompactBoundaryMessage(firstMessage) &&
+      !state.knownUuids.has(firstMessage.uuid as UUID)
+    if (startsCompactedChain) {
+      // Compaction can place retained, already-recorded messages after a new
+      // boundary. Only this rebuild path scans the full post-compact context.
+      messagesToRecord = messages.filter(
+        message => !state.knownUuids.has(message.uuid as UUID),
+      )
+    } else {
+      // Ordinary turns append new prompts, attachments, and query messages.
+      // Find that new suffix without rebuilding a Set from the full context.
+      let firstNewIndex = messages.length
+      while (
+        firstNewIndex > 0 &&
+        !state.knownUuids.has(messages[firstNewIndex - 1]!.uuid as UUID)
+      ) {
+        firstNewIndex--
+      }
+      messagesToRecord = messages.slice(firstNewIndex)
+    }
+  }
+  const cleanedMessages = cleanMessagesForLogging(messagesToRecord, messages)
   await getProject().insertMessageChain(
     cleanedMessages,
     true,
@@ -1469,7 +1511,15 @@ export async function recordSidechainTranscript(
     startingParentUuid,
   )
   const lastRecorded = cleanedMessages.findLast(isChainParticipant)
-  return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
+  const tailUuid =
+    (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
+  if (state) {
+    for (const message of cleanedMessages) {
+      state.knownUuids.add(message.uuid as UUID)
+    }
+    state.tailUuid = tailUuid
+  }
+  return tailUuid
 }
 
 export async function recordQueueOperation(queueOp: QueueOperationMessage) {
