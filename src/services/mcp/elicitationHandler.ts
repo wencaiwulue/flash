@@ -118,6 +118,62 @@ export function consumeElicitationCompletion(
   return completed
 }
 
+/** Own the complete response/dequeue/restore transition for a queued elicitation. */
+export async function respondToQueuedElicitation(
+  currentRequest: ElicitationRequestEvent,
+  userResult: ElicitResult,
+  setAppState: (f: (prevState: AppState) => AppState) => void,
+): Promise<ElicitResult> {
+  const response = currentRequest.respond(userResult)
+  // Result hooks may synchronously re-enter this connection. Release this token
+  // before awaiting them so the next request can become visible first.
+  trackDequeuedElicitation(currentRequest)
+  setAppState(prev => {
+    // The rendered event may predate a completion clone. Merge the latest
+    // same-token state before removing it.
+    trackDequeuedElicitation(currentRequest, prev.elicitation.queue)
+    return {
+      ...prev,
+      elicitation: {
+        queue: prev.elicitation.queue.filter(
+          event => event.queueToken !== currentRequest.queueToken,
+        ),
+      },
+    }
+  })
+
+  const result = await response
+  const completed = consumeElicitationCompletion(currentRequest)
+  // Only an original consent accept restored by a final accept re-enters direct
+  // URL completion waiting. Preserve stable queue order and deduplicate retries.
+  if (
+    currentRequest.params.mode === 'url' &&
+    userResult.action === 'accept' &&
+    result.action === 'accept'
+  ) {
+    setAppState(prev => {
+      if (
+        prev.elicitation.queue.some(
+          event => event.queueToken === currentRequest.queueToken,
+        )
+      ) {
+        return prev
+      }
+      const queue = [...prev.elicitation.queue]
+      const index = queue.findIndex(
+        event => event.queueSequence > currentRequest.queueSequence,
+      )
+      queue.splice(index === -1 ? queue.length : index, 0, {
+        ...currentRequest,
+        completionWaiting: true,
+        completed: completed || currentRequest.completed,
+      })
+      return { ...prev, elicitation: { queue } }
+    })
+  }
+  return result
+}
+
 /** Find a queued elicitation event by server name and elicitationId. */
 function findElicitationInQueue(
   queue: ElicitationRequestEvent[],

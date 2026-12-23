@@ -34,10 +34,9 @@ const { clearRegisteredHooks, registerHookCallbacks } = await import('../src/boo
 const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
 const {
   registerElicitationHandler,
+  respondToQueuedElicitation,
   runElicitationHooks,
   runElicitationResultHooks,
-  trackDequeuedElicitation,
-  consumeElicitationCompletion,
 } = await import('../src/services/mcp/elicitationHandler.ts')
 const {
   callMCPToolWithUrlElicitationRetry,
@@ -2174,40 +2173,16 @@ describe('WP2-D real ElicitationDialog final-action behavior', () => {
     const element = (event: ElicitationRequestEvent) => React.createElement(ElicitationDialog, {
       key: event.queueToken,
       event,
-      onResponse: async action => {
+      onResponse: async (action, content) => {
         submitted = true
-        const response = event.respond({ action })
-        const dequeue = () => {
-          setAppState(prev => {
-            trackDequeuedElicitation(event, prev.elicitation.queue)
-            return {
-              ...prev,
-              elicitation: {
-                queue: prev.elicitation.queue.filter(
-                  queued => queued.queueToken !== event.queueToken,
-                ),
-              },
-            }
-          })
-        }
-        dequeue()
-        const result = await response
+        const result = await respondToQueuedElicitation(
+          event,
+          { action, content },
+          setAppState,
+        )
         finalResult = result
         responseSettled = true
-        const completed = consumeElicitationCompletion(event)
-        if (action === 'accept' && result.action === 'accept') {
-          setAppState(prev => ({
-            ...prev,
-            elicitation: {
-              queue: [...prev.elicitation.queue, {
-                ...event,
-                completionWaiting: true,
-                completed: completed || event.completed,
-              }],
-            },
-          }))
-          restoredCompleted = appState.elicitation.queue[0]?.completed
-        }
+        restoredCompleted = appState.elicitation.queue[0]?.completed
         return result
       },
       onWaitingDismiss: async () => {

@@ -141,10 +141,7 @@ import {
   type ToolUseConfirm,
 } from '../components/permissions/PermissionRequest.js'
 import { ElicitationDialog } from '../components/mcp/ElicitationDialog.js'
-import {
-  consumeElicitationCompletion,
-  trackDequeuedElicitation,
-} from '../services/mcp/elicitationHandler.js'
+import { respondToQueuedElicitation } from '../services/mcp/elicitationHandler.js'
 import { PromptDialog } from '../components/hooks/PromptDialog.js'
 import type { PromptRequest, PromptResponse } from '../types/hooks.js'
 import PromptInput from '../components/PromptInput/PromptInput.js'
@@ -6683,63 +6680,11 @@ export function REPL({
                     onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
                       if (!currentRequest) return { action: 'cancel' }
-                      const dequeue = () => {
-                        setAppState(prev => {
-                          // The rendered event may predate a completion clone.
-                          // Merge the latest same-token state before removing it.
-                          trackDequeuedElicitation(
-                            currentRequest,
-                            prev.elicitation.queue,
-                          )
-                          return {
-                            ...prev,
-                            elicitation: {
-                              queue: prev.elicitation.queue.filter(
-                                event => event.queueToken !== currentRequest.queueToken,
-                              ),
-                            },
-                          }
-                        })
-                      }
-                      const response = currentRequest.respond({ action, content })
-                      // Result hooks may synchronously re-enter this connection.
-                      // Release this token before awaiting them so the next request
-                      // can become visible without settling the original request.
-                      trackDequeuedElicitation(currentRequest)
-                      dequeue()
-                      const result = await response
-                      const completed = consumeElicitationCompletion(currentRequest)
-                      // Only an original consent accept restored by a final accept
-                      // re-enters direct URL completion waiting. A Result override
-                      // from decline/cancel may retry the tool but has no URL opener.
-                      // Insert by stable enqueue sequence and deduplicate late retries
-                      // by queueToken rather than unconditionally prepending it.
-                      if (
-                        currentRequest.params.mode === 'url' &&
-                        action === 'accept' &&
-                        result.action === 'accept'
-                      ) {
-                        setAppState(prev => {
-                          if (
-                            prev.elicitation.queue.some(
-                              event => event.queueToken === currentRequest.queueToken,
-                            )
-                          ) {
-                            return prev
-                          }
-                          const queue = [...prev.elicitation.queue]
-                          const index = queue.findIndex(
-                            event => event.queueSequence > currentRequest.queueSequence,
-                          )
-                          queue.splice(index === -1 ? queue.length : index, 0, {
-                            ...currentRequest,
-                            completionWaiting: true,
-                            completed: completed || currentRequest.completed,
-                          })
-                          return { ...prev, elicitation: { queue } }
-                        })
-                      }
-                      return result
+                      return respondToQueuedElicitation(
+                        currentRequest,
+                        { action, content },
+                        setAppState,
+                      )
                     }}
                     onWaitingDismiss={async action => {
                       const currentRequest = elicitation.queue[0]
