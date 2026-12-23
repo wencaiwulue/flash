@@ -1,4 +1,5 @@
 import { feature } from 'bun:bundle'
+import { randomUUID } from 'node:crypto'
 import type {
   Base64ImageSource,
   ContentBlockParam,
@@ -1022,10 +1023,8 @@ export const connectToServer = memoize(
         {
           capabilities: {
             roots: {},
-            // Empty object declares the capability. Sending {form:{},url:{}}
-            // breaks Java MCP SDK servers (Spring AI) whose Elicitation class
-            // has zero fields and fails on unknown properties.
-            elicitation: {},
+            // The MCP SDK checks URL-mode support before sending the request.
+            elicitation: { form: {}, url: {} },
           },
         },
       )
@@ -3078,6 +3077,7 @@ export async function callMCPToolWithUrlElicitationRetry({
                 elicitationId,
                 resultMetadata,
               ).then(result => {
+                if (settled) return settledResult ?? { action: 'cancel' }
                 settled = true
                 settledResult = result
                 cleanup()
@@ -3100,7 +3100,7 @@ export async function callMCPToolWithUrlElicitationRetry({
             }
             signal.addEventListener('abort', onAbort, { once: true })
             queuedEvent = {
-              queueToken: {},
+              queueToken: randomUUID(),
               serverName,
               requestId,
               params: elicitation,

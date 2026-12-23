@@ -44,11 +44,11 @@ function baseChildEnv(sandbox: Sandbox, mockUrl: string, form: Form): Record<str
   return env
 }
 
-export function createFormLauncher(form: Form): Launcher {
+export function createFormLauncher(form: Form, entryOverride?: string): Launcher {
   return {
     form,
     async runPrint(args, sandbox, mockUrl, onStdout, input) {
-      const entry = form === 'dist' ? await distMainPath() : await sourceCliPath()
+      const entry = entryOverride ?? (form === 'dist' ? await distMainPath() : await sourceCliPath())
       const proc = Bun.spawn([process.execPath, entry, ...args], {
         cwd: sandbox.project,
         env: baseChildEnv(sandbox, mockUrl, form),
@@ -77,7 +77,7 @@ export function createFormLauncher(form: Form): Launcher {
       return { out, err, code }
     },
     async spawnRepl(opts) {
-      const entry = form === 'dist' ? await distMainPath() : await sourceCliPath()
+      const entry = entryOverride ?? (form === 'dist' ? await distMainPath() : await sourceCliPath())
       return spawnPty({
         cmd: [process.execPath, entry, ...(opts.extraArgs ?? [])],
         cwd: opts.sandbox.project,

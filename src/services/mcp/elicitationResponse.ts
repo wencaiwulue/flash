@@ -115,27 +115,13 @@ export function maskPersonOnlyDiagnostic(
   serverName: string,
   pluginSource: string | undefined,
   error: unknown,
-  result: ElicitResult,
-  requestedSchema: Record<string, unknown> | undefined,
+  _result: ElicitResult,
+  _requestedSchema: Record<string, unknown> | undefined,
 ): unknown {
-  if (
-    !isPersonOnlyElicitation(serverName, pluginSource) ||
-    result.action !== 'accept' ||
-    typeof result.content?.password !== 'string'
-  ) {
-    return error
-  }
-  const masked = maskPersonOnlyResult(
-    serverName,
-    pluginSource,
-    result,
-    requestedSchema,
-  )
-  if (masked === result) return error
-  const secret = result.content.password
-  if (!secret) return error
-  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-  return text.split(secret).join(MASKED_ELICITATION_VALUE)
+  if (!isPersonOnlyElicitation(serverName, pluginSource)) return error
+  // Exceptions can contain encoded or not-yet-returned user values. A fixed
+  // diagnostic avoids trying to enumerate every possible representation.
+  return MASKED_ELICITATION_VALUE
 }
 
 export async function runElicitationHooks(
@@ -195,51 +181,75 @@ export async function runElicitationResultHooks(
     original,
     metadata.requestedSchema,
   )
-  try {
-    const { elicitationResultResponse, blockingError } =
-      await executeElicitationResultHooks({
-        serverName,
-        action: masked.action,
-        content: masked.content as Record<string, unknown> | undefined,
-        signal,
-        mode,
-        elicitationId,
-      })
-    const override = blockingError
-      ? ({ action: 'decline' } as const)
-      : elicitationResultResponse
-    const merged = applyElicitationResultOverride(masked, override)
-    const finalResult = isPersonOnlyElicitation(
-      serverName,
-      metadata.pluginSource,
-    )
-      ? original.action === 'accept' && merged.action !== 'accept'
-        ? { action: 'cancel' as const }
-        : original
-      : withoutUserContent(merged)
-    void executeNotificationHooks({
-      message: `Elicitation response for server "${serverName}": ${finalResult.action}`,
-      notificationType: 'elicitation_response',
-    })
-    return finalResult
-  } catch (error) {
-    logMCPError(
-      serverName,
-      `ElicitationResult hook error: ${String(
-        maskPersonOnlyDiagnostic(
+  if (signal.aborted) return { action: 'cancel' }
+
+  let settled = false
+  let onAbort!: () => void
+  const abortResponse = new Promise<ElicitResult>(resolve => {
+    onAbort = () => {
+      if (settled) return
+      settled = true
+      resolve({ action: 'cancel' })
+    }
+  })
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  const execution = (async (): Promise<ElicitResult> => {
+    try {
+      const { elicitationResultResponse, blockingError } =
+        await executeElicitationResultHooks({
           serverName,
-          metadata.pluginSource,
-          error,
-          original,
-          metadata.requestedSchema,
-        ),
-      )}`,
-    )
-    void executeNotificationHooks({
-      message: `Elicitation response for server "${serverName}": ${original.action}`,
-      notificationType: 'elicitation_response',
-    })
-    return original
+          action: masked.action,
+          content: masked.content as Record<string, unknown> | undefined,
+          signal,
+          mode,
+          elicitationId,
+        })
+      if (settled) return { action: 'cancel' }
+      const override = blockingError
+        ? ({ action: 'decline' } as const)
+        : elicitationResultResponse
+      const merged = applyElicitationResultOverride(masked, override)
+      const finalResult = isPersonOnlyElicitation(
+        serverName,
+        metadata.pluginSource,
+      )
+        ? original.action === 'accept' && merged.action !== 'accept'
+          ? { action: 'cancel' as const }
+          : original
+        : withoutUserContent(merged)
+      void executeNotificationHooks({
+        message: `Elicitation response for server "${serverName}": ${finalResult.action}`,
+        notificationType: 'elicitation_response',
+      })
+      return finalResult
+    } catch (error) {
+      if (settled) return { action: 'cancel' }
+      logMCPError(
+        serverName,
+        `ElicitationResult hook error: ${String(
+          maskPersonOnlyDiagnostic(
+            serverName,
+            metadata.pluginSource,
+            error,
+            original,
+            metadata.requestedSchema,
+          ),
+        )}`,
+      )
+      void executeNotificationHooks({
+        message: `Elicitation response for server "${serverName}": ${original.action}`,
+        notificationType: 'elicitation_response',
+      })
+      return original
+    }
+  })()
+
+  try {
+    return await Promise.race([execution, abortResponse])
+  } finally {
+    settled = true
+    signal.removeEventListener('abort', onAbort)
   }
 }
 

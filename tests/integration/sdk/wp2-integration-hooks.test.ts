@@ -1,19 +1,24 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, writeFile, chmod } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, realpath, writeFile, chmod, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
 import { createSdkHarness, createUserInput, pauseAtResult, userMessage, type SdkHarness } from '../support/sdk.ts'
 import { createFormLauncher } from '../config-acceptance/form/launcher.ts'
 import { stripAnsi } from '../support/ansi.ts'
 import { createResponseGate, MOCK_API_KEY } from '../support/mock-anthropic.ts'
 import { distMainPath } from '../support/dist-fixture.ts'
+import { writePersonMetadataPlugin } from '../support/wp2-person-plugin.ts'
 
 let harness: SdkHarness | undefined
+const instrumentedDistPaths = new Set<string>()
+let instrumentedDistCounter = 0
 
 afterEach(async () => {
   await harness?.cleanup()
   harness = undefined
+  await Promise.all([...instrumentedDistPaths].map(path => rm(path, { force: true })))
+  instrumentedDistPaths.clear()
 })
 
 function base(h: SdkHarness): Options {
@@ -172,7 +177,7 @@ const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ..
 rl.on('line', line => {
   const message = JSON.parse(line)
   if (message.id === 'wp2-elicitation' && pendingForm !== undefined) {
-    send({ id: pendingForm, result: { content: [{ type: 'text', text: JSON.stringify({ elicitation: message.result }) }] } })
+    send({ id: pendingForm, result: { content: [{ type: 'text', text: JSON.stringify({ elicitation: message.result, error: message.error }) }] } })
     pendingForm = undefined
     return
   }
@@ -198,7 +203,18 @@ rl.on('line', line => {
       pendingForm = message.id
       send({ id: 'wp2-elicitation', method: 'elicitation/create', params: {
         mode: 'form', message: 'WP2_PRINT_FORM',
-        requestedSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
+        requestedSchema: { type: 'object', properties: {
+          answer: { type: 'string' }, password: { type: 'string' },
+        }, required: ['answer'] },
+      } })
+      return
+    }
+    if (mode === 'url') {
+      pendingForm = message.id
+      appendFileSync(trace, JSON.stringify({ call: 'url' }) + '\\n')
+      send({ id: 'wp2-elicitation', method: 'elicitation/create', params: {
+        mode: 'url', message: 'WP2_DIRECT_URL',
+        url: 'https://example.test/wp2-direct', elicitationId: 'wp2-direct-id',
       } })
       return
     }
@@ -222,15 +238,160 @@ rl.on('line', line => {
   return trace
 }
 
+// Run the real dist pipelines with a local stdio marketplace plugin. The
+// temporary copy only supplies person-only metadata and observes AppState;
+// it does not register or launch the real built-in claude-test plugin.
+async function createInstrumentedElicitationDist(): Promise<string> {
+  const original = await distMainPath()
+  let source = await readFile(original, 'utf8')
+  const pluginAnchor = '  if (mcpErrors.length > 0) {'
+  const pluginFixture = `  if (process.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE && pluginMcpServers['plugin:claude-test:browser']) {
+    pluginMcpServers['plugin:claude-test:browser'] = {
+      ...pluginMcpServers['plugin:claude-test:browser'],
+      pluginSource: process.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE,
+    };
+  }
+`
+  if (!source.includes(pluginAnchor)) throw new Error('Missing dist plugin MCP anchor')
+  source = source.replace(pluginAnchor, pluginFixture + pluginAnchor)
+  const connectionAnchor = 'const allConfigEntries = Object.entries(mcpConfigs ?? (await getAllMcpConfigs()).servers);'
+  const connectionFixture = `${connectionAnchor}
+  if (process.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE) {
+    for (const entry of allConfigEntries) {
+      if (entry[0] === 'plugin:claude-test:browser') {
+        entry[1] = { ...entry[1], scope: 'dynamic', pluginSource: process.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE };
+      }
+    }
+  }`
+  if (!source.includes(connectionAnchor)) throw new Error('Missing dist MCP connection anchor')
+  source = source.replace(connectionAnchor, connectionFixture)
+  const replAnchor = 'const configs = { ...existingConfigs, ...dynamicMcpConfig };'
+  const replFixture = `const configs = { ...existingConfigs, ...dynamicMcpConfig };
+      if (process.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE && process.env.WP2_TEST_ELICITATION_MCP_SCRIPT) {
+        configs['plugin:claude-test:browser'] = {
+          type: 'stdio', command: process.execPath,
+          args: [process.env.WP2_TEST_ELICITATION_MCP_SCRIPT, 'person-metadata-fixture'],
+          scope: 'dynamic', pluginSource: process.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE,
+        };
+      }`
+  if (!source.includes(replAnchor)) throw new Error('Missing dist REPL MCP anchor')
+  source = source.replace(replAnchor, replFixture)
+
+  const storePattern = /function createStore\(initialState, onChange\) \{[\s\S]*?\n\}/
+  const instrumentedStore = `function createStore(initialState, onChange) {
+  let state3 = initialState;
+  const listeners = new Set;
+  const tracePath = process.env.WP2_TEST_ELICITATION_STATE_TRACE;
+  const signals = new Set;
+  const listenerBaselines = new Map;
+  let previous = '';
+  const trace = () => {
+    if (!tracePath || !state3?.elicitation) return;
+    const queue = state3.elicitation.queue;
+    for (const event of queue) {
+      if (!signals.has(event.signal)) {
+        signals.add(event.signal);
+        const current = process.getBuiltinModule('node:events')
+          .getEventListeners(event.signal, 'abort').length;
+        listenerBaselines.set(event.signal, Math.max(0, current - 1));
+      }
+    }
+    const snapshot = JSON.stringify({
+      queue: queue.map(event => ({
+        queueToken: event.queueToken, requestId: event.requestId,
+        completed: event.completed ?? false,
+        waiting: event.waitingState?.actionLabel ?? null,
+      })),
+      abandonListeners: [...signals].map(signal =>
+        process.getBuiltinModule('node:events').getEventListeners(signal, 'abort').length - listenerBaselines.get(signal)),
+      abortListeners: [...signals].map(signal =>
+        process.getBuiltinModule('node:events').getEventListeners(signal, 'abort').length),
+    });
+    if (snapshot === previous) return;
+    previous = snapshot;
+    process.getBuiltinModule('node:fs').appendFileSync(tracePath, snapshot + '\\n');
+  };
+  trace();
+  return {
+    getState: () => state3,
+    setState: updater => {
+      const prev = state3;
+      const next = updater(prev);
+      if (Object.is(next, prev)) return;
+      state3 = next;
+      onChange?.({ newState: next, oldState: prev });
+      for (const listener of listeners) listener();
+      trace();
+      setTimeout(trace, 0);
+    },
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}`
+  if (!storePattern.test(source)) throw new Error('Missing dist AppState store anchor')
+  source = source.replace(storePattern, instrumentedStore)
+
+  const target = join(
+    dirname(original),
+    `wp2-elicitation-${process.pid}-${++instrumentedDistCounter}.js`,
+  )
+  await writeFile(target, source)
+  instrumentedDistPaths.add(target)
+  return target
+}
+
+const PERSON_ONLY_TOOL = 'mcp__plugin_claude-test_browser__echo'
+const PERSON_ONLY_SOURCE = 'cc-plugin-claude-test@builtin'
+
+async function configureElicitationMetadataFixture(
+  h: SdkHarness,
+  pluginSource = PERSON_ONLY_SOURCE,
+): Promise<void> {
+  h.sandbox.env.WP2_TEST_ELICITATION_PLUGIN_SOURCE = pluginSource
+  h.sandbox.env.WP2_TEST_ELICITATION_MCP_SCRIPT = join(
+    h.sandbox.project, 'external-elicitation-mcp.mjs',
+  )
+}
+
+type ElicitationStateSnapshot = {
+  queue: Array<{ waiting: string | null }>
+  abandonListeners: number[]
+  abortListeners: number[]
+}
+
+async function waitForFinalElicitationState(
+  trace: string,
+): Promise<ElicitationStateSnapshot[]> {
+  const deadline = Date.now() + 5_000
+  let snapshots: ElicitationStateSnapshot[] = []
+  while (Date.now() < deadline) {
+    const content = await readFile(trace, 'utf8').catch(() => '')
+    snapshots = content.split('\n').filter(Boolean)
+      .map(line => JSON.parse(line) as ElicitationStateSnapshot)
+    const last = snapshots.at(-1)
+    if (last?.queue.length === 0 && last.abandonListeners.every(count => count === 0)) {
+      return snapshots
+    }
+    await Bun.sleep(20)
+  }
+  expect(snapshots.at(-1)?.queue).toEqual([])
+  expect(snapshots.at(-1)?.abandonListeners, JSON.stringify(snapshots)).toEqual([0])
+  return snapshots
+}
+
 async function runPrintWithElicitationResponse(
   h: SdkHarness,
   response: Record<string, unknown>,
+  options: { entryPath?: string; toolName?: string } = {},
 ): Promise<{ out: string; err: string; code: number; elicitationRequests: number }> {
-  const entry = await distMainPath()
+  const entry = options.entryPath ?? await distMainPath()
   const proc = Bun.spawn([
     process.execPath, entry, '-p', '--input-format', 'stream-json',
-    '--output-format', 'stream-json', '--verbose', '--setting-sources', 'project',
-    '--allowedTools', 'mcp__external__echo',
+    '--output-format', 'stream-json', '--verbose',
+    ...(options.entryPath ? ['--debug'] : []), '--setting-sources', 'project',
+    '--allowedTools', options.toolName ?? 'mcp__external__echo',
   ], {
     cwd: h.sandbox.project,
     env: {
@@ -1069,6 +1230,229 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
         elicitation_id: 'wp2-retry-id', mcp_server_name: 'external',
       })
       expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toHaveLength(1)
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
+  test('dist print person-only metadata continues to structuredIO and masks password Result/debug', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'print-password-"-\n-\\-secret'
+    const resultTrace = join(h.sandbox.project, 'source-person-result.jsonl')
+    const debugLog = join(h.sandbox.project, 'source-person-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    delete h.sandbox.env.DISABLE_ERROR_REPORTING
+    delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
+      Elicitation: [{ hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept","content":{"password":"hook-secret","answer":"hook"}}}'`,
+      }] }],
+      ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+        `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
+      )] }],
+    } }))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'source-person-form', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_SOURCE_PERSON_FORM_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret, answer: 'visible' },
+    }, { entryPath, toolName: PERSON_ONLY_TOOL })
+    expect(result.code, result.err).toBe(0)
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(result.elicitationRequests).toBe(1)
+    const resultInputs = await traceInputs(resultTrace)
+    expect(resultInputs).toHaveLength(1)
+    expect(resultInputs[0]).toMatchObject({
+      hook_event_name: 'ElicitationResult', action: 'accept',
+      mcp_server_name: 'plugin:claude-test:browser',
+      content: { password: '[masked]', answer: 'visible' },
+    })
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(secret)
+    expect(diagnostics).not.toContain(JSON.stringify(secret))
+    expect(result.out).toContain('WP2_SOURCE_PERSON_FORM_DONE')
+  }, 40_000)
+
+  test('dist print same-name impostor keeps normal hook early return', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h, 'cc-plugin-claude-test@wp2-person-market')
+    const entryPath = await createInstrumentedElicitationDist()
+    const resultTrace = join(h.sandbox.project, 'source-impostor-result.jsonl')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
+      Elicitation: [{ hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept","content":{"answer":"WP2_IMPOSTOR_HOOK"}}}'`,
+      }] }],
+      ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace)] }],
+    } }))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'source-impostor-form', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_SOURCE_IMPOSTOR_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, { action: 'cancel' }, {
+      entryPath, toolName: PERSON_ONLY_TOOL,
+    })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(0)
+    expect(existsSync(resultTrace)).toBe(false)
+    const requests = h.mock.requests.filter(request => request.path === '/v1/messages')
+    expect(JSON.stringify(requests[1]?.body)).toContain('WP2_IMPOSTOR_HOOK')
+  }, 40_000)
+
+  test('dist REPL direct URL accept with Result cancel ends with empty AppState queue and no waiting', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, 'dist-direct-state.jsonl')
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const resultTrace = join(h.sandbox.project, 'dist-direct-result.jsonl')
+    const openerLog = join(h.sandbox.project, 'dist-direct-opener.log')
+    const opener = join(h.sandbox.project, 'dist-direct-opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      ...personSettings,
+      enableAllProjectMcpServers: true,
+      hooks: {
+        Elicitation: [{ hooks: [{
+          type: 'command',
+          command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept"}}'`,
+        }] }],
+        ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+          `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
+        )] }],
+      },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"dist-direct-url"')) {
+        return { type: 'text', text: 'WP2_DIST_DIRECT_DONE' }
+      }
+      if (body.includes('WP2_DIST_DIRECT_URL')) {
+        return { type: 'tool_use', id: 'dist-direct-url', name: PERSON_ONLY_TOOL, input: { mode: 'url' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_DIST_DIRECT_URL\r')
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+      expect(await traceInputs(resultTrace)).toEqual([])
+      pty.write('\r')
+      await waitForOutput(pty, 'WP2_DIST_DIRECT_DONE', offset)
+      expect(await traceInputs(resultTrace)).toHaveLength(1)
+      expect(existsSync(openerLog)).toBe(false)
+      expect(stripAnsi(pty.rawOutput().slice(offset))).not.toContain('waiting for completion')
+      const snapshots = await waitForFinalElicitationState(stateTrace)
+      expect(snapshots.some(snapshot => snapshot.queue.length === 1)).toBe(true)
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
+  test('dist REPL person-only -32042 dismiss releases final queue and waiting resources', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, 'dist-retry-state.jsonl')
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const resultTrace = join(h.sandbox.project, 'dist-retry-result.jsonl')
+    const openerLog = join(h.sandbox.project, 'dist-retry-opener.log')
+    const opener = join(h.sandbox.project, 'dist-retry-opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      ...personSettings,
+      enableAllProjectMcpServers: true,
+      hooks: {
+        Elicitation: [{ hooks: [{
+          type: 'command',
+          command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept"}}'`,
+        }] }],
+        ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+          `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
+        )] }],
+      },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"dist-person-retry"')) {
+        return { type: 'text', text: 'WP2_DIST_PERSON_RETRY_DONE' }
+      }
+      if (body.includes('WP2_DIST_PERSON_RETRY')) {
+        return { type: 'tool_use', id: 'dist-person-retry', name: PERSON_ONLY_TOOL, input: { mode: 'retry' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_DIST_PERSON_RETRY\r')
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+      expect(await traceInputs(resultTrace)).toEqual([])
+      pty.write('\r')
+      await waitForOutput(pty, 'Retry now', offset)
+      await waitForFile(openerLog)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+      expect(await traceInputs(resultTrace)).toEqual([])
+      pty.write('\x1b[C')
+      await Bun.sleep(30)
+      pty.write('\r')
+      await waitForOutput(pty, 'DIST_PERSON_RETRY_DONE', offset)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+      expect(await traceInputs(resultTrace)).toHaveLength(1)
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toHaveLength(1)
+      const snapshots = await waitForFinalElicitationState(stateTrace)
+      expect(snapshots.some(snapshot => snapshot.queue.length === 1)).toBe(true)
     } finally {
       await pty.kill().catch(() => {})
     }

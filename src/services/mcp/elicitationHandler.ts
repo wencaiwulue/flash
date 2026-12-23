@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import {
   ElicitationCompleteNotificationSchema,
@@ -35,8 +36,8 @@ export type ElicitationRequestEvent = {
   serverName: string
   /** The JSON-RPC request ID, unique per server connection. */
   requestId: string | number
-  /** Stable identity across immutable queue updates; unique per queued event. */
-  queueToken: object
+  /** Stable scalar identity across immutable queue updates; unique per queued event. */
+  queueToken: string
   params: ElicitRequestParams
   signal: AbortSignal
   /**
@@ -168,7 +169,7 @@ export function registerElicitationHandler(
               const waitingState: ElicitationWaitingState | undefined =
                 elicitationId ? { actionLabel: 'Skip confirmation' } : undefined
               queuedEvent = {
-                queueToken: {},
+                queueToken: randomUUID(),
                 serverName,
                 requestId: extra.requestId,
                 params,

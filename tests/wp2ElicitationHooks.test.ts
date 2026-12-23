@@ -327,6 +327,34 @@ describe('WP2-D real direct Elicitation handlers', () => {
     expect(allDiagnostics()).not.toContain(secret)
   })
 
+  test('person-only onElicitation errors use a fixed masked diagnostic before a result exists', async () => {
+    const secret = 'before-return-"-\n-\\-secret'
+    const { server } = await createDirect({
+      serverName: PERSON_SERVER, pluginSource: PERSON_SOURCE,
+      onUser: async () => {
+        throw new Error(JSON.stringify({ password: secret }))
+      },
+    })
+    expect(await server.elicitInput(formParams(PASSWORD_SCHEMA))).toEqual({ action: 'cancel' })
+    const diagnostics = allDiagnostics()
+    expect(diagnostics).not.toContain(secret)
+    expect(diagnostics).not.toContain(JSON.stringify(secret))
+    expect(errorEvents.join('\n')).toContain('Elicitation error: [masked]')
+  })
+
+  test('person-only result diagnostics never depend on substring replacement', async () => {
+    const { maskPersonOnlyDiagnostic } = await import('../src/services/mcp/elicitationResponse.ts')
+    const secret = 'result-"-\n-\\-secret'
+    const error = new Error(JSON.stringify({ password: secret }))
+    const result: ElicitResult = {
+      action: 'accept', content: { password: secret, answer: 'visible' },
+    }
+    expect(maskPersonOnlyDiagnostic(
+      PERSON_SERVER, PERSON_SOURCE, error, result, PASSWORD_SCHEMA,
+    )).toBe('[masked]')
+    expect(maskPersonOnlyDiagnostic('mock', undefined, error, result, PASSWORD_SCHEMA)).toBe(error)
+  })
+
   test('same-name impostors and ordinary plugins retain normal early return and unmasked user logs', async () => {
     for (const options of [
       { serverName: PERSON_SERVER, pluginSource: 'impostor@market' },
@@ -400,6 +428,89 @@ describe('WP2-D real direct Elicitation handlers', () => {
     expect(getEventListeners(event.signal, 'abort')).toHaveLength(0)
     expect(await event.respond({ action: 'accept', content: { answer: 'late' } })).toEqual({ action: 'cancel' })
     expect(resultCalls).toBe(0)
+  })
+
+  test('abort during an in-flight Result settles cancel without late final side effects', async () => {
+    const controller = new AbortController()
+    let releaseResult!: (output: HookJSONOutput) => void
+    let resultStarted = false
+    let resultFinished = false
+    const resultGate = new Promise<HookJSONOutput>(resolve => { releaseResult = resolve })
+    const notifications: string[] = []
+    registerHookCallbacks({
+      ElicitationResult: [{ hooks: [callbackHook(async () => {
+        resultStarted = true
+        const output = await resultGate
+        resultFinished = true
+        return output
+      })] }],
+      Notification: [{ matcher: 'elicitation_response', hooks: [callbackHook(async input => {
+        notifications.push((input as { message: string }).message)
+        return {}
+      })] }],
+    })
+    const analytics = await import('../src/services/analytics/index.ts')
+    analytics._resetForTesting()
+    const analyticsEvents: string[] = []
+    analytics.attachAnalyticsSink({
+      logEvent: name => { analyticsEvents.push(name) },
+      logEventAsync: async name => { analyticsEvents.push(name) },
+    })
+    cleanups.push(() => analytics._resetForTesting())
+
+    const appState = getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => {
+      Object.assign(appState, update(appState))
+    }
+    type RequestHandler = (
+      request: { method: 'elicitation/create'; params: ElicitRequestParams },
+      extra: { signal: AbortSignal; requestId: string },
+    ) => Promise<ElicitResult>
+    let requestHandler: RequestHandler | undefined
+    const client = {
+      setRequestHandler: (_schema: unknown, handler: unknown) => {
+        requestHandler = handler as RequestHandler
+      },
+      setNotificationHandler: () => {},
+    } as unknown as Client
+    registerElicitationHandler(client, 'mock', setAppState)
+    const pending = requestHandler!({
+      method: 'elicitation/create', params: formParams(),
+    }, { signal: controller.signal, requestId: 'result-abort' })
+    try {
+      await waitFor(() => appState.elicitation.queue.length === 1)
+      const event = appState.elicitation.queue[0]!
+      const response = event.respond({ action: 'accept', content: { answer: 'user' } })
+      await waitFor(() => resultStarted)
+      debugEvents = []
+      controller.abort()
+      expect(await response).toEqual({ action: 'cancel' })
+      const settled = await Promise.race([
+        pending,
+        Bun.sleep(100).then(() => ({ action: 'timeout' }) as const),
+      ])
+      expect(settled).toEqual({ action: 'cancel' })
+      expect(appState.elicitation.queue).toEqual([])
+      expect(getEventListeners(event.signal, 'abort')).toHaveLength(0)
+
+      const debugAtAbort = [...debugEvents]
+      const analyticsAtAbort = analyticsEvents.filter(
+        name => name === 'tengu_mcp_elicitation_response',
+      ).length
+      const notificationsAtAbort = notifications.length
+      releaseResult({})
+      await waitFor(() => resultFinished)
+      await Bun.sleep(50)
+      expect(debugEvents).toEqual(debugAtAbort)
+      expect(analyticsEvents.filter(
+        name => name === 'tengu_mcp_elicitation_response',
+      )).toHaveLength(analyticsAtAbort)
+      expect(notifications).toHaveLength(notificationsAtAbort)
+    } finally {
+      releaseResult({})
+      controller.abort()
+      await pending
+    }
   })
 
   test('abort removes only the matching server event when request IDs collide', async () => {
@@ -523,7 +634,7 @@ describe('WP2-D direct URL and -32042 consumers', () => {
     const final = await appState.elicitation.queue[0]!.respond({ action: 'accept' })
     expect(final).toEqual({ action: 'cancel' })
     expect(await pending).toEqual({ action: 'cancel' })
-    expect(appState.elicitation.queue).toHaveLength(1)
+    // The real REPL integration test owns the final queue-removal assertion.
   })
 
   function retryHarness(options: {
@@ -611,6 +722,37 @@ describe('WP2-D direct URL and -32042 consumers', () => {
     expect(getEventListeners(event.signal, 'abort')).toHaveLength(0)
   })
 
+  test('-32042 late Result cannot overwrite an abort cancellation', async () => {
+    const controller = new AbortController()
+    let releaseResult!: (output: HookJSONOutput) => void
+    let resultStarted = false
+    const resultGate = new Promise<HookJSONOutput>(resolve => { releaseResult = resolve })
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => {
+      resultStarted = true
+      return resultGate
+    })] }] })
+    const harness = retryHarness({ signal: controller.signal })
+    const pending = harness.run()
+    try {
+      await waitFor(() => harness.appState.elicitation.queue.length === 1)
+      const event = harness.appState.elicitation.queue[0]!
+      await event.respond({ action: 'accept' })
+      const dismissal = event.onWaitingDismiss!('retry')
+      await waitFor(() => resultStarted)
+      controller.abort()
+      await pending
+      releaseResult({})
+      expect(await dismissal).toEqual({ action: 'cancel' })
+      expect(await event.onWaitingDismiss!('retry')).toEqual({ action: 'cancel' })
+      expect(harness.calls()).toBe(1)
+      expect(harness.appState.elicitation.queue).toEqual([])
+    } finally {
+      releaseResult({})
+      controller.abort()
+      await pending
+    }
+  })
+
   test('person-only -32042 hook accept requires user completion and honors result cancellation', async () => {
     registerHookCallbacks({
       Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
@@ -650,6 +792,38 @@ describe('WP2-D direct URL and -32042 consumers', () => {
     expect(b.calls()).toBe(2)
     expect(appState.elicitation.queue).toEqual([])
   })
+
+  test('repeated -32042 events have unique scalar queue tokens that survive cloning', async () => {
+    const appState = getDefaultAppState()
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    const a = retryHarness({ appState, signal: controllerA.signal })
+    const pendingA = a.run()
+    try {
+      await waitFor(() => appState.elicitation.queue.length === 1)
+      const first = appState.elicitation.queue[0]!
+      controllerA.abort()
+      await pendingA
+
+      const b = retryHarness({ appState, signal: controllerB.signal })
+      const pendingB = b.run()
+      try {
+        await waitFor(() => appState.elicitation.queue.length === 1)
+        const second = appState.elicitation.queue[0]!
+        expect(second.requestId).toBe(first.requestId)
+        expect(typeof first.queueToken).toBe('string')
+        expect(typeof second.queueToken).toBe('string')
+        expect(second.queueToken).not.toBe(first.queueToken)
+        expect({ ...second }.queueToken).toBe(second.queueToken)
+      } finally {
+        controllerB.abort()
+        await pendingB
+      }
+    } finally {
+      controllerA.abort()
+      await pendingA
+    }
+  })
 })
 
 describe('WP2-D real ElicitationDialog final-action behavior', () => {
@@ -670,7 +844,7 @@ describe('WP2-D real ElicitationDialog final-action behavior', () => {
     let finish!: (result: ElicitResult) => void
     let queueLength = 1
     const event: ElicitationRequestEvent = {
-      serverName: 'mock', requestId: 'dialog-url', queueToken: {}, params: urlParams(),
+      serverName: 'mock', requestId: 'dialog-url', queueToken: 'dialog-url', params: urlParams(),
       signal: new AbortController().signal,
       respond: async () => ({ action: 'cancel' }),
       waitingState: { actionLabel: 'Skip confirmation' },
@@ -706,5 +880,104 @@ describe('WP2-D real ElicitationDialog final-action behavior', () => {
     finish({ action: 'cancel' })
     await waitFor(() => queueLength === 0)
     expect(await readFile(openerLog, 'utf8').catch(() => '')).toBe('')
+  })
+
+  test('queueToken keys remount consent for same-ID direct URL events', async () => {
+    const appState = getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => {
+      Object.assign(appState, update(appState))
+    }
+    type RequestHandler = (
+      request: { method: 'elicitation/create'; params: ElicitRequestParams },
+      extra: { signal: AbortSignal; requestId: string | number },
+    ) => Promise<ElicitResult>
+    const controllers: AbortController[] = []
+    const pendingRequests: Promise<ElicitResult>[] = []
+    const start = (requestId: string | number, signal: AbortSignal) => {
+      let requestHandler: RequestHandler | undefined
+      const client = {
+        setRequestHandler: (_schema: unknown, handler: unknown) => {
+          requestHandler = handler as RequestHandler
+        },
+        setNotificationHandler: () => {},
+      } as unknown as Client
+      registerElicitationHandler(client, 'mock', setAppState)
+      const pending = requestHandler!({
+        method: 'elicitation/create', params: urlParams(),
+      }, { signal, requestId })
+      pendingRequests.push(pending)
+      return pending
+    }
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    controllers.push(controllerA, controllerB)
+    cleanups.push(async () => {
+      controllerA.abort()
+      controllerB.abort()
+      await Promise.allSettled(pendingRequests)
+    })
+
+    const pendingA = start(1, controllerA.signal)
+    await waitFor(() => appState.elicitation.queue.length === 1)
+    const first = appState.elicitation.queue[0]!
+    let second: ElicitationRequestEvent | undefined
+    let secondResponses = 0
+    const element = (event: ElicitationRequestEvent) => React.createElement(ElicitationDialog, {
+      key: event.queueToken as unknown as string,
+      event,
+      onResponse: (action: ElicitResult['action'], content?: Record<string, unknown>) => {
+        if (event === second) secondResponses++
+        return event.respond({ action, content })
+      },
+      onWaitingDismiss: event.onWaitingDismiss,
+    })
+
+    const previousBrowser = process.env.BROWSER
+    process.env.BROWSER = '/bin/true'
+    cleanups.push(() => {
+      if (previousBrowser === undefined) delete process.env.BROWSER
+      else process.env.BROWSER = previousBrowser
+    })
+    const stdout = new PassThrough()
+    Object.assign(stdout, { columns: 120, rows: 40 })
+    const stdin = new PassThrough()
+    Object.assign(stdin, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} })
+    let output = ''
+    stdout.on('data', chunk => { output += chunk.toString() })
+    const instance = await render(element(first), {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stderr: stdout as unknown as NodeJS.WriteStream,
+      patchConsole: false, exitOnCtrlC: false,
+    })
+    cleanups.push(() => { instance.unmount(); instance.cleanup() })
+
+    stdin.write('\r')
+    await waitFor(() => stripAnsi(output).includes('waiting for completion'))
+    expect(await pendingA).toEqual({ action: 'accept', content: undefined })
+    setAppState(prev => ({
+      ...prev,
+      elicitation: {
+        queue: prev.elicitation.queue.filter(event => event.queueToken !== first.queueToken),
+      },
+    }))
+    await waitFor(() => appState.elicitation.queue.length === 0)
+
+    start('1', controllerB.signal)
+    await waitFor(() => appState.elicitation.queue.length === 1)
+    second = appState.elicitation.queue[0]!
+    expect(String(second.requestId)).toBe(String(first.requestId))
+    output = ''
+    instance.rerender(element(second))
+    await Bun.sleep(50)
+    const frame = stripAnsi(output)
+    expect(frame).toContain('wants to open a URL')
+    expect(frame).not.toContain('waiting for completion')
+    expect(typeof first.queueToken).toBe('string')
+    expect(typeof second.queueToken).toBe('string')
+    expect(second.queueToken).not.toBe(first.queueToken)
+    expect(secondResponses).toBe(0)
+    stdin.write('\r')
+    await waitFor(() => secondResponses === 1)
   })
 })

@@ -6674,11 +6674,7 @@ export function REPL({
                 )}
                 {focusedInputDialog === 'elicitation' && (
                   <ElicitationDialog
-                    key={
-                      elicitation.queue[0]!.serverName +
-                      ':' +
-                      String(elicitation.queue[0]!.requestId)
-                    }
+                    key={elicitation.queue[0]!.queueToken}
                     event={elicitation.queue[0]!}
                     onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
