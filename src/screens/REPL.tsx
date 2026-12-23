@@ -6679,9 +6679,6 @@ export function REPL({
                     onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
                       if (!currentRequest) return { action: 'cancel' }
-                      const originalIndex = elicitation.queue.findIndex(
-                        event => event.queueToken === currentRequest.queueToken,
-                      )
                       const dequeue = () => {
                         setAppState(prev => ({
                           ...prev,
@@ -6699,7 +6696,7 @@ export function REPL({
                       dequeue()
                       const result = await response
                       // Only the final accept restores direct URL completion waiting.
-                      // Reinsert at its original position and deduplicate late retries
+                      // Insert by stable enqueue sequence and deduplicate late retries
                       // by queueToken rather than unconditionally prepending it.
                       if (
                         currentRequest.params.mode === 'url' &&
@@ -6714,7 +6711,10 @@ export function REPL({
                             return prev
                           }
                           const queue = [...prev.elicitation.queue]
-                          queue.splice(Math.min(originalIndex, queue.length), 0, {
+                          const index = queue.findIndex(
+                            event => event.queueSequence > currentRequest.queueSequence,
+                          )
+                          queue.splice(index === -1 ? queue.length : index, 0, {
                             ...currentRequest,
                             completionWaiting: true,
                           })
@@ -6726,7 +6726,7 @@ export function REPL({
                     onWaitingDismiss={async action => {
                       const currentRequest = elicitation.queue[0]
                       if (!currentRequest) return undefined
-                      const result = await currentRequest.onWaitingDismiss?.(action)
+                      const dismissal = currentRequest.onWaitingDismiss?.(action)
                       setAppState(prev => ({
                         ...prev,
                         elicitation: {
@@ -6735,7 +6735,7 @@ export function REPL({
                           ),
                         },
                       }))
-                      return result
+                      return await dismissal
                     }}
                   />
                 )}

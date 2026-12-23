@@ -1969,7 +1969,7 @@ describe('WP2-D real ElicitationDialog final-action behavior', () => {
   test('form accept submits a password schema default unchanged', async () => {
     const secret = 'dialog-password-default-secret'
     const event: ElicitationRequestEvent = {
-      serverName: PERSON_SERVER, requestId: 'dialog-default', queueToken: 'dialog-default',
+      serverName: PERSON_SERVER, requestId: 'dialog-default', queueToken: 'dialog-default', queueSequence: 1,
       params: formParams({
         type: 'object',
         properties: { password: { type: 'string', default: secret } },
@@ -2030,7 +2030,7 @@ describe('WP2-D real ElicitationDialog final-action behavior', () => {
     let finish!: (result: ElicitResult) => void
     let queueLength = 1
     const event: ElicitationRequestEvent = {
-      serverName: 'mock', requestId: 'dialog-url', queueToken: 'dialog-url', params: urlParams(),
+      serverName: 'mock', requestId: 'dialog-url', queueToken: 'dialog-url', queueSequence: 1, params: urlParams(),
       signal: new AbortController().signal,
       respond: async () => ({ action: 'cancel' }),
       waitingState: { actionLabel: 'Skip confirmation' },

@@ -109,9 +109,10 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../analytics/index.js'
-import type {
-  ElicitationRequestEvent,
-  ElicitationWaitingState,
+import {
+  nextElicitationQueueSequence,
+  type ElicitationRequestEvent,
+  type ElicitationWaitingState,
 } from './elicitationHandler.js'
 import {
   isPersonOnlyElicitation,
@@ -3124,6 +3125,7 @@ export async function callMCPToolWithUrlElicitationRetry({
             signal.addEventListener('abort', onAbort, { once: true })
             queuedEvent = {
               queueToken: randomUUID(),
+              queueSequence: nextElicitationQueueSequence(),
               serverName,
               requestId,
               params: elicitation,

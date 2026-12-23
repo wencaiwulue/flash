@@ -190,7 +190,11 @@ const ready = ${JSON.stringify(join(h.sandbox.project, 'external-mcp-ready'))}
 const rl = readline.createInterface({ input: process.stdin })
 let pendingForm
 let retryCalls = 0
+let reentryRetryCalls = 0
 let reentryBSent = false
+let pendingIndependentTool
+const independentAResolved = process.env.WP2_TEST_INDEPENDENT_A_RESOLVED
+const independentBResolved = process.env.WP2_TEST_INDEPENDENT_B_RESOLVED
 const reentryTrigger = process.env.WP2_TEST_REENTRY_TRIGGER
 const reentryResolved = process.env.WP2_TEST_REENTRY_RESOLVED
 setInterval(() => {
@@ -207,6 +211,16 @@ setInterval(() => {
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
 rl.on('line', line => {
   const message = JSON.parse(line)
+  if (message.id === 'wp2-independent-a' || message.id === 'wp2-independent-b') {
+    const resolved = message.id === 'wp2-independent-a' ? independentAResolved : independentBResolved
+    if (resolved) writeFileSync(resolved, 'resolved')
+    if (pendingIndependentTool !== undefined && independentAResolved && independentBResolved &&
+        existsSync(independentAResolved) && existsSync(independentBResolved)) {
+      send({ id: pendingIndependentTool, result: { content: [{ type: 'text', text: 'WP2_INDEPENDENT_TOOL_RESULT' }] } })
+      pendingIndependentTool = undefined
+    }
+    return
+  }
   if (message.id === 'wp2-reentry-b') {
     writeFileSync(reentryResolved, 'resolved')
     return
@@ -289,6 +303,29 @@ rl.on('line', line => {
       } })
       return
     }
+    if (mode === 'independent-url') {
+      pendingIndependentTool = message.id
+      send({ id: 'wp2-independent-a', method: 'elicitation/create', params: {
+        mode: 'url', message: 'WP2_INDEPENDENT_A',
+        url: 'https://example.test/wp2-independent-a', elicitationId: 'wp2-independent-a',
+      } })
+      send({ id: 'wp2-independent-b', method: 'elicitation/create', params: {
+        mode: 'url', message: 'WP2_INDEPENDENT_B',
+        url: 'https://example.test/wp2-independent-b', elicitationId: 'wp2-independent-b',
+      } })
+      return
+    }
+    if (mode === 'reentry-retry') {
+      reentryRetryCalls++
+      appendFileSync(trace, JSON.stringify({ call: reentryRetryCalls }) + '\\n')
+      if (reentryRetryCalls === 1) {
+        pendingForm = message.id
+        send({ id: message.id, error: { code: -32042, message: 'URL required', data: { elicitations: [{
+          mode: 'url', message: 'WP2_RETRY_REENTRY_A', url: 'https://example.test/wp2-retry-reentry-a', elicitationId: 'wp2-retry-reentry-a',
+        }] } } })
+        return
+      }
+    }
     if (mode === 'retry') {
       retryCalls++
       appendFileSync(trace, JSON.stringify({ call: retryCalls }) + '\\n')
@@ -370,6 +407,7 @@ async function createInstrumentedElicitationDist(): Promise<string> {
     const snapshot = JSON.stringify({
       queue: queue.map(event => ({
         queueToken: event.queueToken, requestId: event.requestId,
+        queueSequence: event.queueSequence,
         completed: event.completed ?? false,
         waiting: event.waitingState?.actionLabel ?? null,
       })),
@@ -431,6 +469,7 @@ type ElicitationStateSnapshot = {
     waiting: string | null
     queueToken: string
     requestId: string | number
+    queueSequence?: number
   }>
   abandonListeners: number[]
   abortListeners: number[]
@@ -1946,6 +1985,113 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     }
   }, 60_000)
 
+  test('real REPL Retry now dequeues -32042 A so reentrant B can display and complete', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, 'retry-reentry-state.jsonl')
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const trigger = join(h.sandbox.project, 'retry-reentry-trigger')
+    const resolved = join(h.sandbox.project, 'retry-reentry-b-resolved')
+    const hookTimeout = join(h.sandbox.project, 'retry-reentry-hook-timeout')
+    const resultTrace = join(h.sandbox.project, 'retry-reentry-result-hooks.jsonl')
+    const openerLog = join(h.sandbox.project, 'retry-reentry-opener.log')
+    const opener = join(h.sandbox.project, 'retry-reentry-opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    h.sandbox.env.WP2_TEST_REENTRY_TRIGGER = trigger
+    h.sandbox.env.WP2_TEST_REENTRY_RESOLVED = resolved
+    const hook = join(h.sandbox.project, 'retry-reentry-result-hook.sh')
+    await writeFile(hook, `#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$input" >> '${resultTrace}'
+case "$input" in
+  *'"elicitation_id":"wp2-retry-reentry-a"'*)
+    printf trigger > '${trigger}'
+    attempts=0
+    while [ ! -f '${resolved}' ] && [ "$attempts" -lt 200 ]; do
+      sleep 0.05
+      attempts=$((attempts + 1))
+    done
+    if [ ! -f '${resolved}' ]; then
+      printf timeout > '${hookTimeout}'
+      exit 2
+    fi
+    ;;
+esac
+printf '{}'
+`)
+    await chmod(hook, 0o755)
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"repl-retry-reentry"')) {
+        return { type: 'text', text: 'WP2_RETRY_REENTRY_DONE' }
+      }
+      if (body.includes('WP2_RETRY_REENTRY_START')) {
+        return { type: 'tool_use', id: 'repl-retry-reentry', name: 'mcp__external__echo', input: { mode: 'reentry-retry' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_RETRY_REENTRY_START\r')
+      await waitForOutput(pty, 'WP2_RETRY_REENTRY_A', offset)
+      pty.write('\r')
+      await waitForOutput(pty, 'Retry now', offset)
+      await waitForFile(openerLog)
+      pty.write('\x1b[C')
+      await Bun.sleep(30)
+      pty.write('\r')
+      await waitForOutput(pty, 'WP2_REENTRY_B', offset, 2_500)
+      pty.write('\r')
+      await Bun.sleep(50)
+      pty.write('\r')
+      await waitForOutput(pty, 'WP2_RETRY_REENTRY_DONE', offset)
+      expect(existsSync(hookTimeout)).toBe(false)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(2)
+      expect((await traceInputs(resultTrace)).map(input => input.elicitation_id)).toEqual([
+        'wp2-retry-reentry-a', undefined,
+      ])
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
+        'https://example.test/wp2-retry-reentry-a',
+      ])
+      let snapshots: ElicitationStateSnapshot[] = []
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        snapshots = content.split('\n').filter(Boolean)
+          .map(line => JSON.parse(line) as ElicitationStateSnapshot)
+        return snapshots.at(-1)?.queue.length === 0
+      }, 5_000)
+      for (const snapshot of snapshots) {
+        const tokens = snapshot.queue.map(event => event.queueToken)
+        expect(new Set(tokens).size).toBe(tokens.length)
+      }
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
   test('real REPL dequeues a non-URL form while its Result hook waits for reentrant elicitation B', async () => {
     harness = await createSdkHarness({ globalConfig: {
       customApiKeyResponses: { approved: ['mock-key'] },
@@ -2139,6 +2285,160 @@ printf '{}'
         snapshot.queue[0]!.waiting === 'Skip confirmation'
       )).toBe(true)
     } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
+  test('real REPL restores independent direct URL waiting in enqueue order after A then B complete', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, 'independent-url-state.jsonl')
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const resolvedA = join(h.sandbox.project, 'independent-url-a-resolved')
+    const resolvedB = join(h.sandbox.project, 'independent-url-b-resolved')
+    h.sandbox.env.WP2_TEST_INDEPENDENT_A_RESOLVED = resolvedA
+    h.sandbox.env.WP2_TEST_INDEPENDENT_B_RESOLVED = resolvedB
+    const startedA = join(h.sandbox.project, 'independent-url-a-started')
+    const startedB = join(h.sandbox.project, 'independent-url-b-started')
+    const releaseA = join(h.sandbox.project, 'independent-url-a-release')
+    const releaseB = join(h.sandbox.project, 'independent-url-b-release')
+    const resultTrace = join(h.sandbox.project, 'independent-url-result-hooks.jsonl')
+    const openerLog = join(h.sandbox.project, 'independent-url-opener.log')
+    const opener = join(h.sandbox.project, 'independent-url-opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    const hook = join(h.sandbox.project, 'independent-url-result-hook.sh')
+    await writeFile(hook, `#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$input" >> '${resultTrace}'
+case "$input" in
+  *'"elicitation_id":"wp2-independent-a"'*)
+    printf started > '${startedA}'
+    while [ ! -f '${releaseA}' ]; do sleep 0.02; done
+    ;;
+  *'"elicitation_id":"wp2-independent-b"'*)
+    printf started > '${startedB}'
+    while [ ! -f '${releaseB}' ]; do sleep 0.02; done
+    ;;
+esac
+printf '{}'
+`)
+    await chmod(hook, 0o755)
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"repl-independent-url"')) {
+        return { type: 'text', text: 'WP2_INDEPENDENT_URL_DONE' }
+      }
+      if (body.includes('WP2_INDEPENDENT_URL_START')) {
+        return { type: 'tool_use', id: 'repl-independent-url', name: 'mcp__external__echo', input: { mode: 'independent-url' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_INDEPENDENT_URL_START\r')
+      await waitForOutput(pty, 'WP2_INDEPENDENT_A', offset)
+      pty.write('\r')
+      await waitForFile(startedA)
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        return final !== undefined &&
+          (JSON.parse(final) as ElicitationStateSnapshot).queue[0]?.requestId === 'wp2-independent-b'
+      }, 5_000)
+      await Bun.sleep(100)
+      pty.write('\r')
+      await waitForFile(startedB)
+
+      await writeFile(releaseA, 'release')
+      await waitForFile(resolvedA)
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        if (final === undefined) return false
+        const queue = (JSON.parse(final) as ElicitationStateSnapshot).queue
+        return queue.length === 1 && queue[0]!.requestId === 'wp2-independent-a' &&
+          queue[0]!.waiting === 'Skip confirmation'
+      }, 5_000)
+      await writeFile(releaseB, 'release')
+      await waitForFile(resolvedB)
+
+      let snapshots: ElicitationStateSnapshot[] = []
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        snapshots = content.split('\n').filter(Boolean)
+          .map(line => JSON.parse(line) as ElicitationStateSnapshot)
+        return snapshots.at(-1)?.queue.length === 2
+      }, 5_000)
+      const waiting = snapshots.at(-1)!.queue
+      expect(waiting.map(event => event.requestId)).toEqual([
+        'wp2-independent-a', 'wp2-independent-b',
+      ])
+      expect(waiting.map(event => event.waiting)).toEqual([
+        'Skip confirmation', 'Skip confirmation',
+      ])
+      expect(typeof waiting[0]!.queueSequence).toBe('number')
+      expect(typeof waiting[1]!.queueSequence).toBe('number')
+      expect(waiting[0]!.queueSequence!).toBeLessThan(waiting[1]!.queueSequence!)
+      expect(waiting[0]!.queueSequence).toBe(
+        snapshots.find(snapshot => snapshot.queue[0]?.requestId === 'wp2-independent-a')
+          ?.queue[0]!.queueSequence,
+      )
+      await h.waitFor(async () =>
+        (await readFile(openerLog, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length === 2,
+      5_000)
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n').sort()).toEqual([
+        'https://example.test/wp2-independent-a',
+        'https://example.test/wp2-independent-b',
+      ])
+
+      pty.write('\x1b[C')
+      await Bun.sleep(30)
+      pty.write('\r')
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        if (final === undefined) return false
+        const queue = (JSON.parse(final) as ElicitationStateSnapshot).queue
+        return queue.length === 1 && queue[0]!.requestId === 'wp2-independent-b'
+      }, 5_000)
+      pty.write('\x1b[C')
+      await Bun.sleep(30)
+      pty.write('\r')
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        return final !== undefined && (JSON.parse(final) as ElicitationStateSnapshot).queue.length === 0
+      }, 5_000)
+      for (const snapshot of snapshots) {
+        const tokens = snapshot.queue.map(event => event.queueToken)
+        expect(new Set(tokens).size).toBe(tokens.length)
+      }
+    } finally {
+      await writeFile(releaseA, 'release').catch(() => {})
+      await writeFile(releaseB, 'release').catch(() => {})
       await pty.kill().catch(() => {})
     }
   }, 60_000)

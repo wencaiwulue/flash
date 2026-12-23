@@ -35,12 +35,20 @@ export type ElicitationWaitingState = {
   showCancel?: boolean
 }
 
+let elicitationQueueSequence = 0
+
+export function nextElicitationQueueSequence(): number {
+  return ++elicitationQueueSequence
+}
+
 export type ElicitationRequestEvent = {
   serverName: string
   /** The JSON-RPC request ID, unique per server connection. */
   requestId: string | number
   /** Stable scalar identity across immutable queue updates; unique per queued event. */
   queueToken: string
+  /** Stable monotonic order assigned when the event is first enqueued. */
+  queueSequence: number
   params: ElicitRequestParams
   signal: AbortSignal
   /**
@@ -180,6 +188,7 @@ export function registerElicitationHandler(
                 elicitationId ? { actionLabel: 'Skip confirmation' } : undefined
               queuedEvent = {
                 queueToken: randomUUID(),
+                queueSequence: nextElicitationQueueSequence(),
                 serverName,
                 requestId: extra.requestId,
                 params,
