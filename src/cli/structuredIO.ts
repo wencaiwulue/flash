@@ -28,6 +28,11 @@ import type { Tool, ToolUseContext } from 'src/Tool.js'
 import { type HookCallback, hookJSONOutputSchema } from 'src/types/hooks.js'
 import { logForDebugging } from 'src/utils/debug.js'
 import { logForDiagnosticsNoPII } from 'src/utils/diagLogs.js'
+import {
+  MASKED_ELICITATION_DIAGNOSTIC,
+  maskElicitationDiagnostic,
+  shouldMaskElicitationDiagnostic,
+} from 'src/utils/elicitationDiagnosticScope.js'
 import { AbortError } from 'src/utils/errors.js'
 import {
   type Output as PermissionToolOutput,
@@ -125,6 +130,7 @@ type PendingRequest<T> = {
   reject: (error: unknown) => void
   schema?: z.Schema
   request: SDKControlRequest
+  maskDiagnostic: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -327,7 +333,11 @@ export class StructuredIO {
       request_id: requestId,
     })
     if (response.response.subtype === 'error') {
-      request.reject(new Error(response.response.error))
+      request.reject(new Error(
+        request.maskDiagnostic
+          ? MASKED_ELICITATION_DIAGNOSTIC
+          : response.response.error,
+      ))
     } else {
       const result = response.response.response
       if (request.schema) {
@@ -443,7 +453,11 @@ export class StructuredIO {
         }
 
         if (message.response.subtype === 'error') {
-          request.reject(new Error(message.response.error))
+          request.reject(new Error(
+            request.maskDiagnostic
+              ? MASKED_ELICITATION_DIAGNOSTIC
+              : message.response.error,
+          ))
           return undefined
         }
         const result = message.response.response
@@ -560,6 +574,7 @@ export class StructuredIO {
           },
           reject,
           schema,
+          maskDiagnostic: shouldMaskElicitationDiagnostic(),
         })
       })
     } finally {
@@ -721,7 +736,10 @@ export class StructuredIO {
           return result
         } catch (error) {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.error(`Error in hook callback ${callbackId}:`, error)
+          console.error(
+            `Error in hook callback ${callbackId}:`,
+            maskElicitationDiagnostic(error),
+          )
           return {}
         }
       },

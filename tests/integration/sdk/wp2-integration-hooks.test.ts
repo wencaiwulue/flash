@@ -384,8 +384,21 @@ async function waitForFinalElicitationState(
 async function runPrintWithElicitationResponse(
   h: SdkHarness,
   response: Record<string, unknown>,
-  options: { entryPath?: string; toolName?: string } = {},
-): Promise<{ out: string; err: string; code: number; elicitationRequests: number }> {
+  options: {
+    entryPath?: string
+    toolName?: string
+    sdkResultCallbacks?: Record<string, {
+      response?: Record<string, unknown>
+      error?: string
+    }>
+  } = {},
+): Promise<{
+  out: string
+  err: string
+  code: number
+  elicitationRequests: number
+  sdkHookInputs: Array<Record<string, unknown>>
+}> {
   const entry = options.entryPath ?? await distMainPath()
   const proc = Bun.spawn([
     process.execPath, entry, '-p', '--input-format', 'stream-json',
@@ -402,8 +415,14 @@ async function runPrintWithElicitationResponse(
     stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   })
   const timer = setTimeout(() => proc.kill(), 30_000)
+  const callbackIds = Object.keys(options.sdkResultCallbacks ?? {})
   const messages = [
-    { type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } },
+    { type: 'control_request', request_id: 'init', request: {
+      subtype: 'initialize',
+      ...(callbackIds.length > 0 ? { hooks: {
+        ElicitationResult: [{ hookCallbackIds: callbackIds }],
+      } } : {}),
+    } },
     { type: 'user', session_id: '', parent_tool_use_id: null, message: {
       role: 'user', content: 'WP2_PRINT_RETRY',
     } },
@@ -411,6 +430,7 @@ async function runPrintWithElicitationResponse(
   await proc.stdin.write(`${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
   let out = ''
   let elicitationRequests = 0
+  const sdkHookInputs: Array<Record<string, unknown>> = []
   const stdout = (async () => {
     const decoder = new TextDecoder()
     let buffered = ''
@@ -423,6 +443,25 @@ async function runPrintWithElicitationResponse(
       for (const line of lines) {
         if (!line.trim()) continue
         const message = JSON.parse(line) as Record<string, unknown>
+        if (message.type === 'control_request' &&
+          (message.request as { subtype?: string })?.subtype === 'hook_callback') {
+          const request = message.request as {
+            callback_id: string
+            input: Record<string, unknown>
+          }
+          sdkHookInputs.push(request.input)
+          const callback = options.sdkResultCallbacks?.[request.callback_id]
+          if (!callback) throw new Error(`Unexpected SDK hook callback ${request.callback_id}`)
+          await proc.stdin.write(JSON.stringify({
+            type: 'control_response', response: callback.error === undefined ? {
+              subtype: 'success', request_id: message.request_id,
+              response: callback.response ?? {},
+            } : {
+              subtype: 'error', request_id: message.request_id,
+              error: callback.error,
+            },
+          }) + '\n')
+        }
         if (message.type === 'control_request' &&
           (message.request as { subtype?: string })?.subtype === 'elicitation') {
           elicitationRequests++
@@ -442,7 +481,7 @@ async function runPrintWithElicitationResponse(
       new Response(proc.stderr).text(), proc.exited,
     ])
     await stdout
-    return { out, err, code, elicitationRequests }
+    return { out, err, code, elicitationRequests, sdkHookInputs }
   } finally {
     clearTimeout(timer)
     try { await proc.stdin.end() } catch {}
@@ -1133,6 +1172,30 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     expect(JSON.stringify(requests[1]?.body)).not.toContain('WP2_PRINT_WRONG_RESULT')
   }, 40_000)
 
+  test('print SDK Result callback errors keep their original diagnostic for ordinary servers', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const secret = 'ordinary-callback-"-\n-\\-secret'
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-ordinary-callback', name: 'mcp__external__echo', input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_ORDINARY_CALLBACK_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret },
+    }, {
+      sdkResultCallbacks: {
+        'sdk-ordinary-result': { error: JSON.stringify({ password: secret }) },
+      },
+    })
+    expect(result.code, result.err).toBe(0)
+    expect(result.sdkHookInputs).toHaveLength(1)
+    expect(result.sdkHookInputs[0]).toMatchObject({ content: { password: secret } })
+    expect(result.err).toContain('Error in hook callback sdk-ordinary-result:')
+    expect(result.err).toContain(JSON.stringify({ password: secret }))
+    expect(result.out).toContain('WP2_PRINT_ORDINARY_CALLBACK_DONE')
+  }, 40_000)
+
   test('print -32042 applies Result to the structuredIO user response and does not retry cancellation', async () => {
     harness = await createSdkHarness()
     const h = harness
@@ -1251,7 +1314,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
       Elicitation: [{ hooks: [{
         type: 'command',
-        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept","content":{"password":"hook-secret","answer":"hook"}}}'`,
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept","content":{"answer":"hook"}}}'`,
       }] }],
       ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
         `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
@@ -1263,7 +1326,13 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     )
     const result = await runPrintWithElicitationResponse(h, {
       action: 'accept', content: { password: secret, answer: 'visible' },
-    }, { entryPath, toolName: PERSON_ONLY_TOOL })
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      sdkResultCallbacks: {
+        'sdk-person-result': { error: JSON.stringify({ password: secret }) },
+      },
+    })
     expect(result.code, result.err).toBe(0)
     const diagnostics = await readFile(debugLog, 'utf8')
     expect(result.elicitationRequests).toBe(1)
@@ -1274,9 +1343,15 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
       mcp_server_name: 'plugin:claude-test:browser',
       content: { password: '[masked]', answer: 'visible' },
     })
+    expect(result.sdkHookInputs).toHaveLength(1)
+    expect(result.sdkHookInputs[0]).toMatchObject({
+      content: { password: '[masked]', answer: 'visible' },
+    })
+    expect(result.err).toContain('Error in hook callback sdk-person-result: [masked]')
+    const diagnosticSinks = `${diagnostics}\n${result.err}`
     expect(diagnostics).toContain('[masked]')
-    expect(diagnostics).not.toContain(secret)
-    expect(diagnostics).not.toContain(JSON.stringify(secret))
+    expect(diagnosticSinks).not.toContain(secret)
+    expect(diagnosticSinks).not.toContain(JSON.stringify(secret))
     expect(result.out).toContain('WP2_SOURCE_PERSON_FORM_DONE')
   }, 40_000)
 

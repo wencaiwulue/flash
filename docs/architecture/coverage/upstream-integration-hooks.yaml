@@ -13,6 +13,7 @@ groups:
       - src/tools/AgentTool/subagentStartContext.ts
       - src/utils/hooks/stopHookPayload.ts
       - src/services/mcp/elicitationResponse.ts
+      - src/utils/elicitationDiagnosticScope.ts
       - src/utils/worktreeHookPath.ts
   - id: wp2-integration-tests
     kind: test

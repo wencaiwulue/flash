@@ -8,6 +8,9 @@ import {
   executeNotificationHooks,
 } from '../../utils/hooks.js'
 import { logMCPDebug, logMCPError } from '../../utils/log.js'
+import {
+  runWithElicitationDiagnosticScope,
+} from '../../utils/elicitationDiagnosticScope.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 
 const PERSON_ONLY_SERVER = 'plugin:claude-test:browser'
@@ -197,14 +200,17 @@ export async function runElicitationResultHooks(
   const execution = (async (): Promise<ElicitResult> => {
     try {
       const { elicitationResultResponse, blockingError } =
-        await executeElicitationResultHooks({
-          serverName,
-          action: masked.action,
-          content: masked.content as Record<string, unknown> | undefined,
-          signal,
-          mode,
-          elicitationId,
-        })
+        await runWithElicitationDiagnosticScope(
+          isPersonOnlyElicitation(serverName, metadata.pluginSource),
+          () => executeElicitationResultHooks({
+            serverName,
+            action: masked.action,
+            content: masked.content as Record<string, unknown> | undefined,
+            signal,
+            mode,
+            elicitationId,
+          }),
+        )
       if (settled) return { action: 'cancel' }
       const override = blockingError
         ? ({ action: 'decline' } as const)
