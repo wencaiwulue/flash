@@ -153,6 +153,10 @@ import { registerPendingAsyncHook } from './hooks/AsyncHookRegistry.js'
 import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { getAgentId } from './teammate.js'
 import { buildStopHookPayload } from './hooks/stopHookPayload.js'
+import {
+  parseWorktreeCreateResults,
+  validateWorktreeHookPath,
+} from './worktreeHookPath.js'
 import { enqueuePendingNotification } from './messageQueueManager.js'
 import {
   extractTextContent,
@@ -5885,14 +5889,13 @@ export function hasWorktreeCreateHook(): boolean {
 }
 
 /**
- * Execute WorktreeCreate hooks.
- * Returns the worktree path from hook stdout.
- * Throws if hooks fail or produce no output.
- * Callers should check hasWorktreeCreateHook() before calling this.
+ * Execute WorktreeCreate hooks and validate the emitted directory before the
+ * caller commits any session or project configuration.
  */
 export async function executeWorktreeCreateHook(
   name: string,
 ): Promise<{ worktreePath: string }> {
+  const cwd = getCwd()
   const hookInput = {
     ...createBaseHookInput(undefined),
     hook_event_name: 'WorktreeCreate' as const,
@@ -5903,41 +5906,49 @@ export async function executeWorktreeCreateHook(
     hookInput,
     timeoutMs: TOOL_HOOK_EXECUTION_TIMEOUT_MS,
   })
-
-  // Find the first successful result with non-empty output
-  const successfulResult = results.find(
-    r => r.succeeded && r.output.trim().length > 0,
-  )
-
-  if (!successfulResult) {
-    const failedOutputs = results
-      .filter(r => !r.succeeded)
-      .map(r => `${r.command}: ${r.output.trim() || 'no output'}`)
+  if (results.length === 0) {
     throw new Error(
-      `WorktreeCreate hook failed: ${failedOutputs.join('; ') || 'no successful output'}`,
+      'WorktreeCreate hook failed: hook is configured but did not run (workspace not trusted or matcher mismatch)',
     )
   }
 
-  const worktreePath = successfulResult.output.trim()
+  const rawPath = parseWorktreeCreateResults(results)
+  // Loaded lazily to keep the hooks/git module graph acyclic during startup.
+  const { findGitRoot } = await import('./git.js')
+  const repoRoot = findGitRoot(cwd)
+  const worktreePath = await validateWorktreeHookPath(rawPath, {
+    cwd,
+    boundary: repoRoot
+      ? { kind: 'git', repoRoot }
+      : { kind: 'non-git', baseCwd: cwd },
+  })
   return { worktreePath }
 }
 
-/**
- * Execute WorktreeRemove hooks if configured.
- * Returns true if hooks were configured and ran, false if no hooks are configured.
- *
- * Checks both settings-file hooks (getHooksConfigFromSnapshot) and registered
- * hooks (plugin hooks + SDK callback hooks via registerHookCallbacks).
- */
+/** Check for a WorktreeRemove hook using the same managed-only filter as Create. */
+export function hasWorktreeRemoveHook(): boolean {
+  const snapshotHooks = getHooksConfigFromSnapshot()?.['WorktreeRemove']
+  if (snapshotHooks && snapshotHooks.length > 0) return true
+  const registeredHooks = getRegisteredHooks()?.['WorktreeRemove']
+  if (!registeredHooks || registeredHooks.length === 0) return false
+  const managedOnly = shouldAllowManagedHooksOnly()
+  return registeredHooks.some(
+    matcher => !(managedOnly && 'pluginRoot' in matcher),
+  )
+}
+
+export type WorktreeRemoveResult = {
+  kind: 'not_configured' | 'removed' | 'kept' | 'failed'
+  path: string
+  error?: string
+}
+
+/** Execute WorktreeRemove hooks and classify the observable directory state. */
 export async function executeWorktreeRemoveHook(
   worktreePath: string,
-): Promise<boolean> {
-  const snapshotHooks = getHooksConfigFromSnapshot()?.['WorktreeRemove']
-  const registeredHooks = getRegisteredHooks()?.['WorktreeRemove']
-  const hasSnapshotHooks = snapshotHooks && snapshotHooks.length > 0
-  const hasRegisteredHooks = registeredHooks && registeredHooks.length > 0
-  if (!hasSnapshotHooks && !hasRegisteredHooks) {
-    return false
+): Promise<WorktreeRemoveResult> {
+  if (!hasWorktreeRemoveHook()) {
+    return { kind: 'not_configured', path: worktreePath }
   }
 
   const hookInput = {
@@ -5952,19 +5963,34 @@ export async function executeWorktreeRemoveHook(
   })
 
   if (results.length === 0) {
-    return false
-  }
-
-  for (const result of results) {
-    if (!result.succeeded) {
-      logForDebugging(
-        `WorktreeRemove hook failed [${result.command}]: ${result.output.trim()}`,
-        { level: 'error' },
-      )
+    return {
+      kind: 'failed',
+      path: worktreePath,
+      error: 'WorktreeRemove hook is configured but did not run (workspace not trusted or matcher mismatch)',
     }
   }
 
-  return true
+  const failures = results.filter(result => !result.succeeded)
+  for (const result of failures) {
+    logForDebugging(
+      `WorktreeRemove hook failed [${result.command}]: ${result.output.trim()}`,
+      { level: 'error' },
+    )
+  }
+  const exists = await pathExists(worktreePath)
+  if (failures.length > 0) {
+    if (!exists) return { kind: 'removed', path: worktreePath }
+    const detail = failures
+      .map(result => `${result.command}: ${result.output.trim() || 'no output'}`)
+      .join('; ')
+      .slice(0, 240)
+    return {
+      kind: 'failed',
+      path: worktreePath,
+      error: `WorktreeRemove hook failed and the directory still exists: ${detail}`,
+    }
+  }
+  return { kind: exists ? 'kept' : 'removed', path: worktreePath }
 }
 
 function getHookDefinitionsForTelemetry(

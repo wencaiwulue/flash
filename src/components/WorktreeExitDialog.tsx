@@ -77,15 +77,16 @@ export function WorktreeExitDialog({
               recordWorktreeExit()
               getPlansDirectory.cache.clear?.()
               setResultMessage('Worktree removed (no changes)')
+              setStatus('done')
             })
             .catch(error => {
               logForDebugging(`Failed to clean up worktree: ${error}`, {
                 level: 'error',
               })
-              setResultMessage('Worktree cleanup failed, exiting anyway')
-            })
-            .then(() => {
-              setStatus('done')
+              process.chdir(worktreeSession.worktreePath)
+              setCwd(worktreeSession.worktreePath)
+              setResultMessage(`Worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+              setStatus('asking')
             })
           return
         } else {
@@ -159,25 +160,27 @@ export function WorktreeExitDialog({
       setStatus('done')
     } else if (value === 'remove' || value === 'remove-with-tmux') {
       setStatus('removing')
-      logEvent('tengu_worktree_removed', {
-        commits: commitCount,
-        changed_files: changes.length,
-      })
-      if (worktreeSession.tmuxSessionName) {
-        await killTmuxSession(worktreeSession.tmuxSessionName)
-      }
       try {
         await cleanupWorktree()
+        if (worktreeSession.tmuxSessionName) {
+          await killTmuxSession(worktreeSession.tmuxSessionName)
+        }
         process.chdir(worktreeSession.originalCwd)
         setCwd(worktreeSession.originalCwd)
         recordWorktreeExit()
         getPlansDirectory.cache.clear?.()
+        logEvent('tengu_worktree_removed', {
+          commits: commitCount,
+          changed_files: changes.length,
+        })
       } catch (error) {
         logForDebugging(`Failed to clean up worktree: ${error}`, {
           level: 'error',
         })
-        setResultMessage('Worktree cleanup failed, exiting anyway')
-        setStatus('done')
+        process.chdir(worktreeSession.worktreePath)
+        setCwd(worktreeSession.worktreePath)
+        setResultMessage(`Worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+        setStatus('asking')
         return
       }
       const tmuxNote = hasTmux ? ' Tmux session terminated.' : ''
@@ -232,6 +235,9 @@ export function WorktreeExitDialog({
   } else {
     subtitle =
       'You are working in a worktree. Keep it to continue working there, or remove it to clean up.'
+  }
+  if (status === 'asking' && resultMessage) {
+    subtitle = resultMessage
   }
 
   function handleCancel() {

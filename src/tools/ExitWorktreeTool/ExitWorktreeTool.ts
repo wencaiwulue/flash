@@ -283,11 +283,18 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
       }
     }
 
-    // action === 'remove'
+    // action === 'remove': do not kill tmux or commit the exit until cleanup
+    // has succeeded. A failed hook leaves a live, retryable worktree session.
+    try {
+      await cleanupWorktree()
+    } catch (error) {
+      process.chdir(worktreePath)
+      setCwd(worktreePath)
+      throw error
+    }
     if (tmuxSessionName) {
       await killTmuxSession(tmuxSessionName)
     }
-    await cleanupWorktree()
     restoreSessionToOriginalCwd(originalCwd, projectRootIsWorktree)
 
     logEvent('tengu_worktree_removed', {
