@@ -6,7 +6,7 @@ groups:
   - id: wp2-integration-adapters
     kind: source
     section: 4
-    summary: WP2-D 新增 workspace/config 代际、SubagentStart 去重、Stop 快照、Elicitation 响应与 worktree 路径辅助；既有消费者仍由原 spec 主责
+    summary: WP2-D 新增 workspace/config 代际、SubagentStart 去重、Stop 快照、Elicitation 响应、独立异步/异常诊断 scope 与 worktree 路径辅助；既有消费者和 sink 仍由原 spec 主责
     files:
       - src/utils/hooks/workspaceEventState.ts
       - src/utils/settings/configChangeGate.ts

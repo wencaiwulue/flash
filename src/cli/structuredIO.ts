@@ -509,8 +509,15 @@ export class StructuredIO {
       }
       return message
     } catch (error) {
+      const maskDiagnostic = Array.from(this.pendingRequests.values()).some(
+        request => request.maskDiagnostic,
+      )
       // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.error(`Error parsing streaming input line: ${line}: ${error}`)
+      console.error(
+        `Error parsing streaming input line: ${
+          maskDiagnostic ? MASKED_ELICITATION_DIAGNOSTIC : `${line}: ${error}`
+        }`,
+      )
       // eslint-disable-next-line custom-rules/no-process-exit
       process.exit(1)
     }

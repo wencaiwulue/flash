@@ -17,6 +17,7 @@ import {
 } from '../types/logs.js'
 import { CACHE_PATHS } from './cachePaths.js'
 import { stripDisplayTags, stripDisplayTagsAllowEmpty } from './displayTags.js'
+import { maskElicitationDiagnostic } from './elicitationDiagnosticScope.js'
 import { isEnvTruthy } from './envUtils.js'
 import { toError } from './errors.js'
 import { isEssentialTrafficOnly } from './privacyLevel.js'
@@ -157,7 +158,7 @@ const isHardFailMode = memoize((): boolean => {
 })
 
 export function logError(error: unknown): void {
-  const err = toError(error)
+  const err = toError(maskElicitationDiagnostic(error))
   if (feature('HARD_FAIL') && isHardFailMode()) {
     // biome-ignore lint/suspicious/noConsole:: intentional crash output
     console.error('[HARD FAIL] logError called with:', err.stack || err.message)

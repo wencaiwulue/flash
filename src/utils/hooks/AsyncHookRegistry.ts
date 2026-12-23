@@ -5,6 +5,12 @@ import type {
   SyncHookJSONOutput,
 } from 'src/entrypoints/agentSdkTypes.js'
 import { logForDebugging } from '../debug.js'
+import {
+  MASKED_ELICITATION_DIAGNOSTIC,
+  maskElicitationDiagnostic,
+  runWithElicitationDiagnosticScope,
+  shouldMaskElicitationDiagnostic,
+} from '../elicitationDiagnosticScope.js'
 import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import type { ShellCommand } from '../ShellCommand.js'
 import { invalidateSessionEnvCache } from '../sessionEnvironment.js'
@@ -26,6 +32,7 @@ export type PendingAsyncHook = {
   timeout: number
   command: string
   responseAttachmentSent: boolean
+  maskDiagnostic: boolean
   pollInFlight?: boolean
   finalization?: Promise<void>
   shellCommand?: ShellCommand
@@ -87,6 +94,7 @@ export function registerPendingAsyncHook({
 }): void {
   const ownerId = getQueryScopeCacheKey()
   const ownerHooks = hooksForOwner(ownerId)
+  const maskDiagnostic = shouldMaskElicitationDiagnostic()
   const timeout = asyncResponse.asyncTimeout || 15000 // Default 15s
   logForDebugging(
     `Hooks: Registering async hook ${processId} (${hookName}) with timeout ${timeout}ms`,
@@ -95,15 +103,19 @@ export function registerPendingAsyncHook({
     hookId,
     hookName,
     hookEvent,
-    getOutput: async () => {
+    getOutput: () => runWithElicitationDiagnosticScope(maskDiagnostic, async () => {
       const taskOutput = ownerHooks.get(processId)?.shellCommand?.taskOutput
       if (!taskOutput) {
         return { stdout: '', stderr: '', output: '' }
       }
       const stdout = await taskOutput.getStdout()
       const stderr = taskOutput.getStderr()
-      return { stdout, stderr, output: stdout + stderr }
-    },
+      return {
+        stdout: maskElicitationDiagnostic(stdout),
+        stderr: maskElicitationDiagnostic(stderr),
+        output: maskElicitationDiagnostic(stdout + stderr),
+      }
+    }),
   })
   ownerHooks.set(processId, {
     processId,
@@ -116,6 +128,7 @@ export function registerPendingAsyncHook({
     startTime: Date.now(),
     timeout,
     responseAttachmentSent: false,
+    maskDiagnostic,
     shellCommand,
     stopProgressInterval,
   })
@@ -168,23 +181,26 @@ function finalizeHook(
 ): Promise<void> {
   if (hook.finalization) return hook.finalization
 
-  const finalization = (async () => {
-    hook.stopProgressInterval()
-    const taskOutput = hook.shellCommand?.taskOutput
-    const stdout = taskOutput ? await readFinalizeStdout(taskOutput) : ''
-    const stderr = taskOutput?.getStderr() ?? ''
-    hook.shellCommand?.cleanup()
-    emitHookResponse({
-      hookId: hook.hookId,
-      hookName: hook.hookName,
-      hookEvent: hook.hookEvent,
-      output: stdout + stderr,
-      stdout,
-      stderr,
-      exitCode,
-      outcome,
-    })
-  })()
+  const finalization = runWithElicitationDiagnosticScope(
+    hook.maskDiagnostic,
+    async () => {
+      hook.stopProgressInterval()
+      const taskOutput = hook.shellCommand?.taskOutput
+      const stdout = taskOutput ? await readFinalizeStdout(taskOutput) : ''
+      const stderr = taskOutput?.getStderr() ?? ''
+      hook.shellCommand?.cleanup()
+      emitHookResponse({
+        hookId: hook.hookId,
+        hookName: hook.hookName,
+        hookEvent: hook.hookEvent,
+        output: stdout + stderr,
+        stdout,
+        stderr,
+        exitCode,
+        outcome,
+      })
+    },
+  )
   hook.finalization = finalization
   void finalization.catch(() => {
     if (hook.finalization === finalization) {
@@ -205,6 +221,7 @@ export async function checkForAsyncHookResponses(
   pluginId?: string
   stdout: string
   stderr: string
+  maskDiagnostic: boolean
   exitCode?: number
 }>> {
   const responses: Array<{
@@ -216,6 +233,7 @@ export async function checkForAsyncHookResponses(
     pluginId?: string
     stdout: string
     stderr: string
+    maskDiagnostic: boolean
     exitCode?: number
   }> = []
 
@@ -231,7 +249,7 @@ export async function checkForAsyncHookResponses(
   )
 
   const settled = await Promise.allSettled(
-    hooks.map(async hook => {
+    hooks.map(hook => runWithElicitationDiagnosticScope(hook.maskDiagnostic, async () => {
       if (hook.pollInFlight) return { type: 'skip' as const }
       hook.pollInFlight = true
       try {
@@ -333,13 +351,14 @@ export async function checkForAsyncHookResponses(
           isSessionStart: hook.hookEvent === 'SessionStart',
           payload: {
             processId: hook.processId,
-            response,
+            response: hook.maskDiagnostic ? {} : response,
             hookName: hook.hookName,
             hookEvent: hook.hookEvent,
             toolName: hook.toolName,
             pluginId: hook.pluginId,
-            stdout,
-            stderr,
+            stdout: hook.maskDiagnostic ? MASKED_ELICITATION_DIAGNOSTIC : stdout,
+            stderr: hook.maskDiagnostic ? MASKED_ELICITATION_DIAGNOSTIC : stderr,
+            maskDiagnostic: hook.maskDiagnostic,
             exitCode,
           },
         }
@@ -347,18 +366,20 @@ export async function checkForAsyncHookResponses(
         hook.pollInFlight = false
         throw error
       }
-    }),
+    })),
   )
 
   // allSettled — isolate failures so one throwing callback doesn't orphan
   // already-applied side effects (responseAttachmentSent, finalizeHook) from others.
   let sessionStartCompleted = false
-  for (const s of settled) {
+  for (const [index, s] of settled.entries()) {
     if (s.status !== 'fulfilled') {
-      logForDebugging(
-        `Hooks: checkForAsyncHookResponses callback rejected: ${s.reason}`,
-        { level: 'error' },
-      )
+      runWithElicitationDiagnosticScope(hooks[index]!.maskDiagnostic, () => {
+        logForDebugging(
+          `Hooks: checkForAsyncHookResponses callback rejected: ${s.reason}`,
+          { level: 'error' },
+        )
+      })
       continue
     }
     const r = s.value
@@ -409,7 +430,7 @@ export async function finalizePendingAsyncHooks(
     hook => hook.hookEvent !== filter.excludeHookEvent,
   )
   const settled = await Promise.allSettled(
-    hooks.map(async hook => {
+    hooks.map(hook => runWithElicitationDiagnosticScope(hook.maskDiagnostic, async () => {
       if (hook.shellCommand?.status === 'completed') {
         const finalization = hook.finalization
         const result = await withFinalizeIoGrace(hook.shellCommand.result)
@@ -432,11 +453,16 @@ export async function finalizePendingAsyncHooks(
       if (ownerHooks.get(hook.processId) === hook) {
         ownerHooks.delete(hook.processId)
       }
-    }),
+    })),
   )
   if (ownerHooks.size === 0) pendingHooks.delete(ownerId)
-  const errors = settled.flatMap(result =>
-    result.status === 'rejected' ? [result.reason] : [],
+  const errors = settled.flatMap((result, index) =>
+    result.status === 'rejected'
+      ? [runWithElicitationDiagnosticScope(
+          hooks[index]!.maskDiagnostic,
+          () => maskElicitationDiagnostic(result.reason),
+        )]
+      : [],
   )
   if (errors.length > 0) {
     throw new AggregateError(errors, 'Failed to finalize async hooks')

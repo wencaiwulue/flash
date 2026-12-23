@@ -184,6 +184,7 @@ async function writeExternalElicitationMcp(h: SdkHarness): Promise<string> {
 import readline from 'node:readline'
 import { appendFileSync, writeFileSync } from 'node:fs'
 const trace = ${JSON.stringify(trace)}
+const initializeTrace = ${JSON.stringify(join(h.sandbox.project, 'legacy-initialize.jsonl'))}
 const ready = ${JSON.stringify(join(h.sandbox.project, 'external-mcp-ready'))}
 const rl = readline.createInterface({ input: process.stdin })
 let pendingForm
@@ -198,6 +199,16 @@ rl.on('line', line => {
   }
   if (message.id === undefined || !message.method) return
   if (message.method === 'initialize') {
+    if (process.env.WP2_TEST_STRICT_LEGACY_ELICITATION) {
+      const elicitation = message.params.capabilities.elicitation
+      appendFileSync(initializeTrace, JSON.stringify({ elicitation }) + '\\n')
+      if (elicitation && Object.keys(elicitation).length > 0) {
+        send({ id: message.id, error: {
+          code: -32602, message: 'Legacy Spring AI Elicitation rejects unknown members',
+        } })
+        return
+      }
+    }
     send({ id: message.id, result: {
       protocolVersion: '2025-06-18', capabilities: { tools: {} },
       serverInfo: { name: 'external', version: '1.0.0' },
@@ -406,6 +417,7 @@ async function runPrintWithElicitationResponse(
       response?: Record<string, unknown>
       error?: string
     }>
+    malformedCallbackSecret?: string
   } = {},
 ): Promise<{
   out: string
@@ -465,6 +477,12 @@ async function runPrintWithElicitationResponse(
             input: Record<string, unknown>
           }
           sdkHookInputs.push(request.input)
+          if (options.malformedCallbackSecret !== undefined) {
+            const truncatedLine = `{"type":"control_response","response":{"request_id":${JSON.stringify(message.request_id)},"password":${JSON.stringify(options.malformedCallbackSecret)}`
+            await proc.stdin.write(truncatedLine + '\n')
+            await proc.stdin.end()
+            continue
+          }
           const callback = options.sdkResultCallbacks?.[request.callback_id]
           if (!callback) throw new Error(`Unexpected SDK hook callback ${request.callback_id}`)
           await proc.stdin.write(JSON.stringify({
@@ -1210,6 +1228,76 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     expect(result.err).toContain(JSON.stringify({ password: secret }))
     expect(result.out).toContain('WP2_PRINT_ORDINARY_CALLBACK_DONE')
   }, 40_000)
+
+  test('ordinary malformed SDK callback NDJSON preserves the original line diagnostic', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const secret = 'ordinary-truncated-"-\n-\\-secret'
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-ordinary-truncated', name: 'mcp__external__echo', input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_ORDINARY_TRUNCATED_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret },
+    }, {
+      sdkResultCallbacks: { 'sdk-ordinary-truncated': {} },
+      malformedCallbackSecret: secret,
+    })
+    expect(result.code).toBe(1)
+    expect(result.err).toContain('Error parsing streaming input line:')
+    expect(result.err).toContain(JSON.stringify(secret))
+  }, 40_000)
+
+  test('person-only malformed SDK callback NDJSON uses a fixed masked diagnostic', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-truncated-"-\n-\\-secret'
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-truncated', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_TRUNCATED_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      sdkResultCallbacks: { 'sdk-person-truncated': {} },
+      malformedCallbackSecret: secret,
+    })
+    expect(result.code).toBe(1)
+    expect(result.err).toContain('Error parsing streaming input line: [masked]')
+    expect(result.err).not.toContain(secret)
+    expect(result.err).not.toContain(JSON.stringify(secret))
+  }, 40_000)
+
+  test('legacy empty elicitation capability initializes ordinary servers and keeps form and URL handlers runnable', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    h.sandbox.env.WP2_TEST_STRICT_LEGACY_ELICITATION = '1'
+    for (const mode of ['form', 'retry'] as const) {
+      const done = `WP2_LEGACY_${mode.toUpperCase()}_DONE`
+      h.mock.enqueue(
+        { type: 'tool_use', id: `legacy-${mode}`, name: 'mcp__external__echo', input: { mode } },
+        { type: 'text', text: done },
+      )
+      const result = await runPrintWithElicitationResponse(h, {
+        action: 'accept', content: { answer: 'legacy-user' },
+      })
+      expect(result.code, result.err).toBe(0)
+      expect(result.elicitationRequests).toBe(1)
+      expect(result.out).toContain(done)
+    }
+    const initializeTrace = (await readFile(join(h.sandbox.project, 'legacy-initialize.jsonl'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(initializeTrace).toEqual([{ elicitation: {} }, { elicitation: {} }])
+  }, 60_000)
 
   test('print -32042 applies Result to the structuredIO user response and does not retry cancellation', async () => {
     harness = await createSdkHarness()

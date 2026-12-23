@@ -20,6 +20,9 @@ import type { ConnectedMCPServer } from '../src/services/mcp/types.ts'
 import type { ElicitationRequestEvent } from '../src/services/mcp/elicitationHandler.ts'
 import type { AppState } from '../src/state/AppState.ts'
 import type { HookInput, HookJSONOutput } from '../src/types/hooks.ts'
+import type { ToolUseContext } from '../src/Tool.ts'
+import type { AttachmentMessage } from '../src/types/message.ts'
+import type { ShellCommand } from '../src/utils/ShellCommand.ts'
 
 Object.assign(globalThis, { MACRO: {
   VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
@@ -40,6 +43,15 @@ const {
 } = await import('../src/utils/log.ts')
 const { ElicitationDialog } = await import('../src/components/mcp/ElicitationDialog.tsx')
 const { render } = await import('../src/ink.ts')
+const { getAttachmentMessages } = await import('../src/utils/attachments.ts')
+const { createFileStateCacheWithSizeLimit } = await import('../src/utils/fileStateCache.ts')
+const {
+  checkForAsyncHookResponses,
+  clearAllAsyncHooks,
+  finalizePendingAsyncHooks,
+  getPendingAsyncHooks,
+  registerPendingAsyncHook,
+} = await import('../src/utils/hooks/AsyncHookRegistry.ts')
 
 const PERSON_SERVER = 'plugin:claude-test:browser'
 const PERSON_SOURCE = 'cc-plugin-claude-test@builtin'
@@ -70,6 +82,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   clearRegisteredHooks()
+  clearAllAsyncHooks()
   _resetErrorLogForTesting()
   while (cleanups.length) await cleanups.pop()!()
 })
@@ -233,6 +246,34 @@ async function captureHookDiagnostics(run: () => Promise<void>): Promise<string>
   } finally {
     events.clearHookEventState()
   }
+}
+
+function attachmentContext(): ToolUseContext {
+  const appState = getDefaultAppState()
+  return {
+    options: {
+      commands: [], debug: false, mainLoopModel: 'test-model', tools: [], verbose: false,
+      thinkingConfig: { type: 'disabled' }, mcpClients: [], mcpResources: {},
+      isNonInteractiveSession: false, agentDefinitions: { activeAgents: [] },
+    },
+    abortController: new AbortController(),
+    readFileState: createFileStateCacheWithSizeLimit(),
+    getAppState: () => appState,
+    setAppState: (updater: (previous: AppState) => AppState) => {
+      Object.assign(appState, updater(appState))
+    },
+    messages: [],
+  } as unknown as ToolUseContext
+}
+
+async function collectAsyncHookAttachments(): Promise<AttachmentMessage[]> {
+  const messages: AttachmentMessage[] = []
+  for await (const message of getAttachmentMessages(
+    null, attachmentContext(), null, [], [], 'sdk',
+  )) {
+    if (message.attachment.type === 'async_hook_response') messages.push(message)
+  }
+  return messages
 }
 
 describe('WP2-D Elicitation response helpers', () => {
@@ -562,6 +603,104 @@ describe('WP2-D real direct Elicitation handlers', () => {
     expect(ordinaryDiagnostics).toContain(JSON.stringify(ordinarySecret))
     expect(ordinaryDiagnostics).not.toContain('[masked]')
   })
+
+  test('person-only async command attachment masks late stdout, stderr, final JSON, and hook responses', async () => {
+    const secret = 'async-attachment-"-\n-\\-secret'
+    const userSecret = 'async-attachment-user-secret'
+    const finalJSON = Buffer.from(JSON.stringify({ systemMessage: secret })).toString('base64')
+    const stderr = Buffer.from(secret).toString('base64')
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [{
+      type: 'command',
+      command: `bun -e 'console.log(JSON.stringify({async:true})); setTimeout(() => { console.log(Buffer.from("${finalJSON}", "base64").toString()); process.stderr.write(Buffer.from("${stderr}", "base64").toString()); }, 30)'`,
+    }] }] })
+    const original: ElicitResult = {
+      action: 'accept', content: { password: userSecret, answer: 'visible' },
+    }
+    let attachments: AttachmentMessage[] = []
+    const diagnostics = await captureHookDiagnostics(async () => {
+      expect(await runElicitationResultHooks(
+        PERSON_SERVER, original, new AbortController().signal, 'form', undefined,
+        { pluginSource: PERSON_SOURCE, requestedSchema: PASSWORD_SCHEMA },
+      )).toEqual(original)
+      await waitFor(() => getPendingAsyncHooks().length === 1)
+      await Bun.sleep(100)
+      attachments = await collectAsyncHookAttachments()
+      expect(getPendingAsyncHooks()).toEqual([])
+    })
+    expect(diagnostics).toContain('[masked]')
+    expectNoSecretRepresentations(diagnostics, [secret, userSecret])
+    expect(attachments).toHaveLength(1)
+    expect(attachments[0]?.attachment).toMatchObject({
+      type: 'async_hook_response', response: {},
+      stdout: '[masked]', stderr: '[masked]',
+    })
+    expectNoSecretRepresentations(JSON.stringify(attachments), [secret, userSecret])
+  }, 15_000)
+
+  test.each(['timeout', 'shutdown'] as const)('person-only async hook %s re-enters its registration diagnostic scope', async terminal => {
+    const secret = `async-${terminal}-"-\n-\\-secret`
+    let status = 'running'
+    const shellCommand = {
+      get status() { return status },
+      result: Promise.resolve({ code: 0, stdout: '', stderr: '' }),
+      taskOutput: {
+        getStdout: async () => secret,
+        getStderr: () => secret,
+      },
+      kill() { status = 'killed' },
+      cleanup() {},
+    } as unknown as ShellCommand
+    const diagnostics = await captureHookDiagnostics(async () => {
+      const { runWithElicitationDiagnosticScope } = await import('../src/utils/elicitationDiagnosticScope.ts')
+      runWithElicitationDiagnosticScope(true, () => {
+        registerPendingAsyncHook({
+          processId: `person-${terminal}`, hookId: `person-${terminal}-hook`,
+          asyncResponse: { async: true, asyncTimeout: 1 },
+          hookName: 'ElicitationResult:plugin:claude-test:browser',
+          hookEvent: 'ElicitationResult', command: 'async-test', shellCommand,
+        })
+      })
+      if (terminal === 'timeout') {
+        getPendingAsyncHooks()[0]!.startTime = Date.now() - 10
+        await checkForAsyncHookResponses()
+      } else {
+        await finalizePendingAsyncHooks()
+      }
+      expect(getPendingAsyncHooks()).toEqual([])
+    })
+    expect(diagnostics).toContain('[masked]')
+    expectNoSecretRepresentations(diagnostics, [secret])
+  })
+
+  test('ordinary async command attachments preserve late output and final JSON', async () => {
+    const secret = 'ordinary-async-"-\n-\\-secret'
+    const finalJSON = Buffer.from(JSON.stringify({ systemMessage: secret })).toString('base64')
+    const stderr = Buffer.from(secret).toString('base64')
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [{
+      type: 'command',
+      command: `bun -e 'console.log(JSON.stringify({async:true})); setTimeout(() => { console.log(Buffer.from("${finalJSON}", "base64").toString()); process.stderr.write(Buffer.from("${stderr}", "base64").toString()); }, 30)'`,
+    }] }] })
+    let attachments: AttachmentMessage[] = []
+    const diagnostics = await captureHookDiagnostics(async () => {
+      const original: ElicitResult = {
+        action: 'accept', content: { password: secret, answer: 'visible' },
+      }
+      expect(await runElicitationResultHooks(
+        'mock', original, new AbortController().signal, 'form', undefined,
+        { requestedSchema: PASSWORD_SCHEMA },
+      )).toEqual(original)
+      await waitFor(() => getPendingAsyncHooks().length === 1)
+      await Bun.sleep(100)
+      attachments = await collectAsyncHookAttachments()
+    })
+    expect(attachments).toHaveLength(1)
+    expect(attachments[0]?.attachment).toMatchObject({
+      type: 'async_hook_response', response: { systemMessage: secret },
+    })
+    expect((attachments[0]?.attachment as { stdout: string }).stdout).toContain(secret)
+    expect(diagnostics).toContain(JSON.stringify(secret))
+    expect(diagnostics).not.toContain('[masked]')
+  }, 15_000)
 
   test('abort cancels once, removes queue and listener, and skips result hooks', async () => {
     const controller = new AbortController()

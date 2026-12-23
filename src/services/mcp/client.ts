@@ -24,6 +24,7 @@ import {
   CallToolResultSchema,
   CreateTaskResultSchema,
   ElicitRequestSchema,
+  type ClientCapabilities,
   type ElicitRequestURLParams,
   type ElicitResult,
   ErrorCode,
@@ -1012,6 +1013,9 @@ export const connectToServer = memoize(
         }
       }
 
+      const elicitationCapabilities: NonNullable<
+        ClientCapabilities['elicitation']
+      > = {}
       const client = new Client(
         {
           name: 'claude-code',
@@ -1023,8 +1027,9 @@ export const connectToServer = memoize(
         {
           capabilities: {
             roots: {},
-            // The MCP SDK checks URL-mode support before sending the request.
-            elicitation: { form: {}, url: {} },
+            // Spring AI/Java SDK's zero-field Elicitation model rejects unknown
+            // members during initialize, so keep the on-wire capability empty.
+            elicitation: elicitationCapabilities,
           },
         },
       )
@@ -1181,6 +1186,11 @@ export const connectToServer = memoize(
         }
         throw error
       }
+
+      // Client retains this object for request-handler mode validation. Expand
+      // it only after initialize so legacy form/URL handlers remain usable
+      // without sending unknown capability members to old Java deserializers.
+      Object.assign(elicitationCapabilities, { form: {}, url: {} })
 
       const capabilities = client.getServerCapabilities()
       const serverVersion = client.getServerVersion()

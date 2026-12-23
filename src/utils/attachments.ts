@@ -183,6 +183,7 @@ import {
   checkForAsyncHookResponses,
   removeDeliveredAsyncHooks,
 } from './hooks/AsyncHookRegistry.js'
+import { runWithElicitationDiagnosticScope } from './elicitationDiagnosticScope.js'
 import {
   checkForLSPDiagnostics,
   clearAllLSPDiagnostics,
@@ -3484,18 +3485,18 @@ async function getAsyncHookResponseAttachments(
     `Hooks: getAsyncHookResponseAttachments found ${responses.length} responses`,
   )
 
-  const attachments = responses.map(
-    ({
-      processId,
-      response,
-      hookName,
-      hookEvent,
-      toolName,
-      pluginId,
-      stdout,
-      stderr,
-      exitCode,
-    }) => {
+  const attachments = responses.map(item =>
+    runWithElicitationDiagnosticScope(item.maskDiagnostic, () => {
+      const {
+        processId,
+        response,
+        hookName,
+        hookEvent,
+        toolName,
+        stdout,
+        stderr,
+        exitCode,
+      } = item
       logForDebugging(
         `Hooks: Creating attachment for ${processId} (${hookName}): ${jsonStringify(response)}`,
       )
@@ -3510,7 +3511,7 @@ async function getAsyncHookResponseAttachments(
         stderr,
         exitCode,
       }
-    },
+    }),
   )
 
   // Remove delivered hooks from registry to prevent re-processing

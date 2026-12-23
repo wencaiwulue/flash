@@ -108,4 +108,84 @@ describe('conversation and error log handlers', () => {
     expect(stdout).toContain('isolated log assertions passed')
     expect(exitCode).toBe(0)
   }, 30_000)
+
+  test('Ink console.error masks person-only persistence and preserves ordinary stacks', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'w6-ink-errors-'))
+    roots.push(root)
+    const script = join(root, 'fixture.ts')
+    await writeFile(script, `
+      import assert from 'node:assert/strict'
+      import { readFile } from 'node:fs/promises'
+      import { join } from 'node:path'
+      Object.assign(globalThis, { MACRO: {
+        VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
+        VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
+      } })
+      const { default: Ink } = await import(${JSON.stringify(join(process.cwd(), 'src/ink/ink.tsx'))})
+      const { runWithElicitationDiagnosticScope } = await import(${JSON.stringify(join(process.cwd(), 'src/utils/elicitationDiagnosticScope.ts'))})
+      const sink = await import(${JSON.stringify(join(process.cwd(), 'src/utils/errorLogSink.ts'))})
+      const { getInMemoryErrors, _resetErrorLogForTesting } = await import(${JSON.stringify(join(process.cwd(), 'src/utils/log.ts'))})
+      const personSecret = 'ink-person-"-\\n-\\\\-secret'
+      const ordinarySecret = 'ink-ordinary-"-\\n-\\\\-secret'
+      _resetErrorLogForTesting()
+      sink.initializeErrorLogSink()
+      const ink = Object.create(Ink.prototype) as Ink
+      const restore = ink.patchConsole()
+      try {
+        runWithElicitationDiagnosticScope(true, () => {
+          console.error(personSecret)
+          sink._flushLogWritersForTesting()
+        })
+        console.error(ordinarySecret)
+        sink._flushLogWritersForTesting()
+      } finally {
+        restore()
+      }
+      const errorPath = sink.getErrorsPath()
+      const personPersisted = await readFile(errorPath, 'utf8')
+      assert.equal(personPersisted.includes('ink-person-'), false, 'persistent error log leaked the person-only token')
+      assert.equal(personPersisted.includes(personSecret), false, 'persistent error log leaked the person-only value')
+      assert.equal(personPersisted.includes(JSON.stringify(personSecret)), false, 'persistent error log leaked the JSON value')
+      assert.ok(personPersisted.includes('[masked]'), personPersisted)
+      const personMemory = getInMemoryErrors().map(entry => entry.error).join('\\n')
+      assert.equal(personMemory.includes('ink-person-'), false, 'in-memory error log leaked the person-only token')
+      assert.equal(personMemory.includes(personSecret), false, 'in-memory error log leaked the person-only value')
+      assert.ok(personMemory.includes('[masked]'))
+
+      const ordinaryPersisted = await readFile(errorPath, 'utf8')
+      assert.ok(ordinaryPersisted.includes('console.error: ink-ordinary-'))
+      assert.ok(ordinaryPersisted.includes('Error: console.error:'))
+      const ordinaryMemory = getInMemoryErrors().at(-1)?.error ?? ''
+      assert.ok(ordinaryMemory.includes(ordinarySecret))
+      assert.ok(ordinaryMemory.includes('Error: console.error:'))
+      assert.ok(ordinaryMemory.includes('at '))
+      sink._clearLogWritersForTesting()
+      process.stdout.write('ink console persistence assertions passed\\n')
+    `)
+    const child = Bun.spawn([process.execPath, script], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        HOME: root,
+        USERPROFILE: root,
+        XDG_CACHE_HOME: join(root, 'cache'),
+        CLAUDE_CONFIG_DIR: join(root, 'config'),
+        ANTHROPIC_API_KEY: 'offline-test-placeholder',
+        DISABLE_ERROR_REPORTING: '',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '',
+        DISABLE_TELEMETRY: '',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    if (exitCode !== 0) throw new Error(`fixture failed:\n${stdout}\n${stderr}`)
+    expect(stderr).toBe('')
+    expect(stdout).toContain('ink console persistence assertions passed')
+    expect(exitCode).toBe(0)
+  }, 30_000)
 })
