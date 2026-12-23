@@ -69,6 +69,47 @@ export type ElicitationRequestEvent = {
   completed?: boolean
 }
 
+const dequeuedElicitationCompletions = new Map<string, boolean>()
+
+function elicitationCompletionKey(
+  serverName: string,
+  elicitationId: string,
+): string {
+  return JSON.stringify([serverName, elicitationId])
+}
+
+function elicitationIdFor(
+  event: Pick<ElicitationRequestEvent, 'params'>,
+): string | undefined {
+  return event.params.mode === 'url' && 'elicitationId' in event.params
+    ? event.params.elicitationId
+    : undefined
+}
+
+/** Preserve completion identity while Result hooks keep an event outside the queue. */
+export function trackDequeuedElicitation(
+  event: Pick<ElicitationRequestEvent, 'serverName' | 'params'>,
+): void {
+  const elicitationId = elicitationIdFor(event)
+  if (!elicitationId) return
+  const key = elicitationCompletionKey(event.serverName, elicitationId)
+  if (!dequeuedElicitationCompletions.has(key)) {
+    dequeuedElicitationCompletions.set(key, false)
+  }
+}
+
+/** Consume completion saved while a direct URL event was outside the queue. */
+export function consumeElicitationCompletion(
+  event: Pick<ElicitationRequestEvent, 'serverName' | 'params'>,
+): boolean {
+  const elicitationId = elicitationIdFor(event)
+  if (!elicitationId) return false
+  const key = elicitationCompletionKey(event.serverName, elicitationId)
+  const completed = dequeuedElicitationCompletions.get(key) ?? false
+  dequeuedElicitationCompletions.delete(key)
+  return completed
+}
+
 /** Find a queued elicitation event by server name and elicitationId. */
 function findElicitationInQueue(
   queue: ElicitationRequestEvent[],
@@ -265,19 +306,27 @@ export function registerElicitationHandler(
           notificationType: 'elicitation_complete',
         })
         let found = false
+        let saved = false
         setAppState(prev => {
           const idx = findElicitationInQueue(
             prev.elicitation.queue,
             serverName,
             elicitationId,
           )
-          if (idx === -1) return prev
+          if (idx === -1) {
+            const key = elicitationCompletionKey(serverName, elicitationId)
+            if (dequeuedElicitationCompletions.has(key)) {
+              dequeuedElicitationCompletions.set(key, true)
+              saved = true
+            }
+            return prev
+          }
           found = true
           const queue = [...prev.elicitation.queue]
           queue[idx] = { ...queue[idx]!, completed: true }
           return { ...prev, elicitation: { queue } }
         })
-        if (!found) {
+        if (!found && !saved) {
           logMCPDebug(
             serverName,
             `Ignoring completion notification for unknown elicitation: ${elicitationId}`,

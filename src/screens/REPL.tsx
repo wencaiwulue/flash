@@ -141,6 +141,10 @@ import {
   type ToolUseConfirm,
 } from '../components/permissions/PermissionRequest.js'
 import { ElicitationDialog } from '../components/mcp/ElicitationDialog.js'
+import {
+  consumeElicitationCompletion,
+  trackDequeuedElicitation,
+} from '../services/mcp/elicitationHandler.js'
 import { PromptDialog } from '../components/hooks/PromptDialog.js'
 import type { PromptRequest, PromptResponse } from '../types/hooks.js'
 import PromptInput from '../components/PromptInput/PromptInput.js'
@@ -6693,13 +6697,18 @@ export function REPL({
                       // Result hooks may synchronously re-enter this connection.
                       // Release this token before awaiting them so the next request
                       // can become visible without settling the original request.
+                      trackDequeuedElicitation(currentRequest)
                       dequeue()
                       const result = await response
-                      // Only the final accept restores direct URL completion waiting.
+                      const completed = consumeElicitationCompletion(currentRequest)
+                      // Only an original consent accept restored by a final accept
+                      // re-enters direct URL completion waiting. A Result override
+                      // from decline/cancel may retry the tool but has no URL opener.
                       // Insert by stable enqueue sequence and deduplicate late retries
                       // by queueToken rather than unconditionally prepending it.
                       if (
                         currentRequest.params.mode === 'url' &&
+                        action === 'accept' &&
                         result.action === 'accept'
                       ) {
                         setAppState(prev => {
@@ -6717,6 +6726,7 @@ export function REPL({
                           queue.splice(index === -1 ? queue.length : index, 0, {
                             ...currentRequest,
                             completionWaiting: true,
+                            completed: completed || currentRequest.completed,
                           })
                           return { ...prev, elicitation: { queue } }
                         })

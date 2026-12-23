@@ -192,12 +192,23 @@ let pendingForm
 let retryCalls = 0
 let reentryRetryCalls = 0
 let reentryBSent = false
+let earlyCompletionSent = false
 let pendingIndependentTool
 const independentAResolved = process.env.WP2_TEST_INDEPENDENT_A_RESOLVED
 const independentBResolved = process.env.WP2_TEST_INDEPENDENT_B_RESOLVED
 const reentryTrigger = process.env.WP2_TEST_REENTRY_TRIGGER
 const reentryResolved = process.env.WP2_TEST_REENTRY_RESOLVED
+const earlyCompletionTrigger = process.env.WP2_TEST_EARLY_COMPLETION_TRIGGER
+const earlyCompletionSentPath = process.env.WP2_TEST_EARLY_COMPLETION_SENT
 setInterval(() => {
+  if (!earlyCompletionSent && earlyCompletionTrigger && earlyCompletionSentPath &&
+      existsSync(earlyCompletionTrigger) && pendingForm !== undefined) {
+    earlyCompletionSent = true
+    send({ method: 'notifications/elicitation/complete', params: {
+      elicitationId: 'wp2-early-completion',
+    } })
+    writeFileSync(earlyCompletionSentPath, 'sent')
+  }
   if (!reentryBSent && reentryTrigger && existsSync(reentryTrigger) && pendingForm !== undefined) {
     reentryBSent = true
     send({ id: 'wp2-reentry-b', method: 'elicitation/create', params: {
@@ -211,6 +222,11 @@ setInterval(() => {
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
 rl.on('line', line => {
   const message = JSON.parse(line)
+  if (message.id === 'wp2-early-completion' && pendingForm !== undefined) {
+    send({ id: pendingForm, result: { content: [{ type: 'text', text: 'WP2_EARLY_COMPLETION_TOOL_RESULT' }] } })
+    pendingForm = undefined
+    return
+  }
   if (message.id === 'wp2-independent-a' || message.id === 'wp2-independent-b') {
     const resolved = message.id === 'wp2-independent-a' ? independentAResolved : independentBResolved
     if (resolved) writeFileSync(resolved, 'resolved')
@@ -291,6 +307,14 @@ rl.on('line', line => {
       send({ id: 'wp2-reentry-a', method: 'elicitation/create', params: {
         mode: 'url', message: 'WP2_REENTRY_URL_A',
         url: 'https://example.test/wp2-reentry-url-a', elicitationId: 'wp2-reentry-url-a',
+      } })
+      return
+    }
+    if (mode === 'early-completion-url') {
+      pendingForm = message.id
+      send({ id: 'wp2-early-completion', method: 'elicitation/create', params: {
+        mode: 'url', message: 'WP2_EARLY_COMPLETION',
+        url: 'https://example.test/wp2-early-completion', elicitationId: 'wp2-early-completion',
       } })
       return
     }
@@ -470,6 +494,7 @@ type ElicitationStateSnapshot = {
     queueToken: string
     requestId: string | number
     queueSequence?: number
+    completed: boolean
   }>
   abandonListeners: number[]
   abortListeners: number[]
@@ -1985,6 +2010,94 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     }
   }, 60_000)
 
+  test.each(['decline', 'cancel'] as const)('real REPL -32042 original %s overridden to accept retries without phantom waiting', async originalAction => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, `override-${originalAction}-state.jsonl`)
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const resultTrace = join(h.sandbox.project, `override-${originalAction}-result.jsonl`)
+    const openerLog = join(h.sandbox.project, `override-${originalAction}-opener.log`)
+    const opener = join(h.sandbox.project, `override-${originalAction}-opener.sh`)
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: { ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+        `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"accept"}}'`,
+      )] }] },
+    }))
+    const startMarker = `WP2_REPL_OVERRIDE_${originalAction.toUpperCase()}`
+    const doneMarker = `WP2_REPL_OVERRIDE_DONE_${originalAction.toUpperCase()}`
+    const toolUseId = `repl-override-${originalAction}`
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes(`"tool_use_id":"${toolUseId}"`)) {
+        return { type: 'text', text: doneMarker }
+      }
+      if (body.includes(startMarker)) {
+        return { type: 'tool_use', id: toolUseId, name: 'mcp__external__echo', input: { mode: 'retry' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write(`${startMarker}\r`)
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      if (originalAction === 'decline') {
+        pty.write('\x1b[C')
+        await Bun.sleep(30)
+        pty.write('\r')
+      } else {
+        pty.write('\x1b')
+      }
+      await waitForOutput(pty, doneMarker.slice(1), offset)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(2)
+      const resultInputs = await traceInputs(resultTrace)
+      expect(resultInputs).toHaveLength(1)
+      expect(resultInputs[0]).toMatchObject({
+        hook_event_name: 'ElicitationResult', mode: 'url', action: originalAction,
+        elicitation_id: 'wp2-retry-id', mcp_server_name: 'external',
+      })
+      expect(existsSync(openerLog)).toBe(false)
+      let snapshots: ElicitationStateSnapshot[] = []
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        snapshots = content.split('\n').filter(Boolean)
+          .map(line => JSON.parse(line) as ElicitationStateSnapshot)
+        return snapshots.at(-1)?.queue.length === 0
+      }, 5_000)
+      await Bun.sleep(100)
+      snapshots = (await readFile(stateTrace, 'utf8')).split('\n').filter(Boolean)
+        .map(line => JSON.parse(line) as ElicitationStateSnapshot)
+      const firstDequeue = snapshots.findIndex((snapshot, index) =>
+        index > 0 && snapshots[index - 1]!.queue.length > 0 && snapshot.queue.length === 0
+      )
+      expect(firstDequeue, JSON.stringify(snapshots)).toBeGreaterThan(0)
+      expect(snapshots.slice(firstDequeue).every(snapshot => snapshot.queue.length === 0),
+        JSON.stringify(snapshots)).toBe(true)
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
   test('real REPL Retry now dequeues -32042 A so reentrant B can display and complete', async () => {
     harness = await createSdkHarness({ globalConfig: {
       customApiKeyResponses: { approved: ['mock-key'] },
@@ -2285,6 +2398,96 @@ printf '{}'
         snapshot.queue[0]!.waiting === 'Skip confirmation'
       )).toBe(true)
     } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
+  test('real REPL merges completion received while direct URL is dequeued for its Result hook', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, 'early-completion-state.jsonl')
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const trigger = join(h.sandbox.project, 'early-completion-trigger')
+    const sent = join(h.sandbox.project, 'early-completion-sent')
+    const release = join(h.sandbox.project, 'early-completion-release')
+    const resultTrace = join(h.sandbox.project, 'early-completion-result.jsonl')
+    const openerLog = join(h.sandbox.project, 'early-completion-opener.log')
+    const opener = join(h.sandbox.project, 'early-completion-opener.sh')
+    h.sandbox.env.WP2_TEST_EARLY_COMPLETION_TRIGGER = trigger
+    h.sandbox.env.WP2_TEST_EARLY_COMPLETION_SENT = sent
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    const hook = join(h.sandbox.project, 'early-completion-result-hook.sh')
+    await writeFile(hook, `#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$input" >> '${resultTrace}'
+printf trigger > '${trigger}'
+while [ ! -f '${release}' ]; do sleep 0.02; done
+printf '{}'
+`)
+    await chmod(hook, 0o755)
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"repl-early-completion"')) {
+        return { type: 'text', text: 'WP2_EARLY_COMPLETION_DONE' }
+      }
+      if (body.includes('WP2_EARLY_COMPLETION_START')) {
+        return { type: 'tool_use', id: 'repl-early-completion', name: 'mcp__external__echo', input: { mode: 'early-completion-url' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_EARLY_COMPLETION_START\r')
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      pty.write('\r')
+      await waitForFile(trigger)
+      await waitForFile(sent)
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        return final !== undefined && (JSON.parse(final) as ElicitationStateSnapshot).queue.length === 0
+      }, 5_000)
+      await Bun.sleep(100)
+      await writeFile(release, 'release')
+
+      await waitForOutput(pty, 'WP2_EARLY_COMPLETION_DONE', offset)
+      await waitForFile(openerLog)
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
+        'https://example.test/wp2-early-completion',
+      ])
+      expect(await traceInputs(resultTrace)).toHaveLength(1)
+      const snapshots = await waitForFinalElicitationState(stateTrace)
+      expect(snapshots.some(snapshot =>
+        snapshot.queue.length === 1 &&
+        snapshot.queue[0]!.requestId === 'wp2-early-completion' &&
+        snapshot.queue[0]!.waiting === 'Skip confirmation' &&
+        snapshot.queue[0]!.completed
+      ), JSON.stringify(snapshots)).toBe(true)
+    } finally {
+      await writeFile(release, 'release').catch(() => {})
       await pty.kill().catch(() => {})
     }
   }, 60_000)
