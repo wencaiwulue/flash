@@ -340,6 +340,8 @@ describe('WP2-A execution isolation', () => {
     expect(results).toEqual([{
       command: 'callback', succeeded: true,
       output: 'OUTSIDE_SUCCESS_OUTPUT', blocked: false,
+      systemMessage: 'OUTSIDE_SUCCESS_OUTPUT',
+      blockingReason: undefined, watchPaths: undefined,
     }])
     expect(hookEvents.map(event => event.type)).toEqual(['started', 'response'])
     expect(hookEvents[1]).toMatchObject({
@@ -390,7 +392,7 @@ describe('WP2-A execution isolation', () => {
       expect(callbackSignal?.aborted).toBe(true)
       expect(results).toEqual([{
         command: 'callback', succeeded: false,
-        output: 'Hook cancelled', blocked: false,
+        output: 'Hook cancelled', blocked: false, cancelled: true,
       }])
       expect(JSON.stringify(results)).not.toContain('LATE_SYSTEM_MESSAGE')
       expect(JSON.stringify(results)).not.toContain('LATE_HSO')

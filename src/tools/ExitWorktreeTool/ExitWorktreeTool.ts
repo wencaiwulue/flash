@@ -224,7 +224,7 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
   },
   renderToolUseMessage,
   renderToolResultMessage,
-  async call(input) {
+  async call(input, toolUseContext) {
     const session = getCurrentWorktreeSession()
     if (!session) {
       // validateInput guards this, but the session is module-level mutable
@@ -287,7 +287,7 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
     // has succeeded. A failed hook leaves a live, retryable worktree session.
     let cleanupResult: Awaited<ReturnType<typeof cleanupWorktree>>
     try {
-      cleanupResult = await cleanupWorktree()
+      cleanupResult = await cleanupWorktree(toolUseContext.abortController?.signal)
     } catch (error) {
       process.chdir(worktreePath)
       setCwd(worktreePath)

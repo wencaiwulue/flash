@@ -46,7 +46,15 @@ export function WorktreeExitDialog({
   const [commitCount, setCommitCount] = useState<number>(0)
   const [resultMessage, setResultMessage] = useState<string | undefined>()
   const didComplete = useRef(false)
+  const cleanupOwner = useRef<AbortController | null>(null)
+  const cleanupSignal = (cleanupOwner.current ??= new AbortController()).signal
   const worktreeSession = getCurrentWorktreeSession()
+
+  useEffect(() => {
+    return () => {
+      cleanupOwner.current?.abort(new Error('Worktree exit dialog closed'))
+    }
+  }, [])
 
   useEffect(() => {
     async function loadChanges() {
@@ -71,7 +79,7 @@ export function WorktreeExitDialog({
         // If no changes and no commits, clean up silently
         if (changeLines.length === 0 && count === 0) {
           setStatus('removing')
-          void cleanupWorktree()
+          void cleanupWorktree(cleanupSignal)
             .then(async cleanupResult => {
               if (!cleanupResult) {
                 throw new Error('No active worktree session')
@@ -185,7 +193,7 @@ export function WorktreeExitDialog({
       setStatus('removing')
       let cleanupResult: Awaited<ReturnType<typeof cleanupWorktree>>
       try {
-        cleanupResult = await cleanupWorktree()
+        cleanupResult = await cleanupWorktree(cleanupSignal)
         if (!cleanupResult) {
           throw new Error('No active worktree session')
         }

@@ -1263,6 +1263,78 @@ describe('WP2-D RemoteIO diagnostic echoes', () => {
 })
 
 describe('WP2-D transport diagnostic details', () => {
+  test('SSE unexpected event types and untyped event IDs use the instance redactor in every sink', async () => {
+    const { SSETransport } = await import('../src/cli/transports/SSETransport.ts')
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-sse-frame-diagnostics-'))
+    const diagnosticsPath = join(directory, 'diagnostics.jsonl')
+    const previousDiagnosticsPath = process.env.CLAUDE_CODE_DIAGNOSTICS_FILE
+    process.env.CLAUDE_CODE_DIAGNOSTICS_FILE = diagnosticsPath
+    const person = new SSETransport(new URL('http://127.0.0.1:1/worker/events/stream'))
+    const ordinary = new SSETransport(new URL('http://127.0.0.1:1/worker/events/stream'))
+    person.setDiagnosticRedactor(() => '[masked]')
+    ordinary.setDiagnosticRedactor(diagnostic => diagnostic)
+    const personEvents: unknown[] = []
+    const ordinaryEvents: unknown[] = []
+    const delivered: string[] = []
+    person.setOnEvent(event => personEvents.push(event))
+    ordinary.setOnEvent(event => ordinaryEvents.push(event))
+    person.setOnData(data => delivered.push(data))
+    ordinary.setOnData(data => delivered.push(data))
+    const send = (
+      sse: InstanceType<typeof SSETransport>,
+      eventType: string,
+      eventId: string,
+    ) => {
+      ;(sse as unknown as {
+        handleSSEFrame: (eventType: string, data: string) => void
+      }).handleSSEFrame(eventType, JSON.stringify({
+        payload: {}, event_id: eventId, sequence_num: 1,
+        event_type: 'client_event', source: 'test', created_at: '',
+      }))
+    }
+    const personEventType = 'sse-unexpected-event-type-secret'
+    const personEventId = 'sse-untyped-event-id-secret'
+    const ordinaryEventType = 'sse-ordinary-unexpected-event-type'
+    const ordinaryEventId = 'sse-ordinary-untyped-event-id'
+    try {
+      const debugLogs = await captureDebugLogs(async () => {
+        send(person, personEventType, personEventId)
+        send(person, 'client_event', personEventId)
+        send(ordinary, ordinaryEventType, ordinaryEventId)
+        send(ordinary, 'client_event', ordinaryEventId)
+      })
+      const diagnosticLogs = await readFile(diagnosticsPath, 'utf8')
+      const sinks = debugLogs + diagnosticLogs
+      expect(sinks).not.toContain(personEventType)
+      expect(sinks).not.toContain(personEventId)
+      expect(sinks.match(/\[masked\]/g)).toHaveLength(3)
+      expect(sinks).toContain(ordinaryEventType)
+      expect(sinks).toContain(ordinaryEventId)
+      const diagnosticEntries = diagnosticLogs.trim().split('\n').map(line =>
+        JSON.parse(line) as { event: string; data: { event_type?: string } }
+      )
+      expect(diagnosticEntries.filter(entry =>
+        entry.event === 'cli_sse_unexpected_event_type'
+      ).map(entry => entry.data.event_type)).toEqual([
+        '[masked]', ordinaryEventType,
+      ])
+      expect(personEvents).toEqual([expect.objectContaining({
+        event_id: personEventId, payload: {},
+      })])
+      expect(ordinaryEvents).toEqual([expect.objectContaining({
+        event_id: ordinaryEventId, payload: {},
+      })])
+      expect(delivered).toEqual([])
+    } finally {
+      if (previousDiagnosticsPath === undefined) {
+        delete process.env.CLAUDE_CODE_DIAGNOSTICS_FILE
+      } else {
+        process.env.CLAUDE_CODE_DIAGNOSTICS_FILE = previousDiagnosticsPath
+      }
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('SSE payload type debug uses the instance redactor without changing delivered payloads', async () => {
     const { SSETransport } = await import('../src/cli/transports/SSETransport.ts')
     const sse = new SSETransport(new URL('http://127.0.0.1:1/worker/events/stream'))

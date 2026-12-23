@@ -43,6 +43,10 @@ const { SandboxManager } = await import(
   '../src/utils/sandbox/sandbox-adapter.ts'
 )
 const { runWithParentSnapshot } = await import('../src/utils/sdkQueryScope.ts')
+const { getParentManagedSettings } = await import(
+  '../src/utils/settings/managedSettingsRuntime.ts'
+)
+const { getCwdState } = await import('../src/bootstrap/state.ts')
 const { registerCleanup } = await import('../src/utils/cleanupRegistry.ts')
 
 type Owner = 'a' | 'b' | 'c'
@@ -59,6 +63,7 @@ let previousConfigDir: string | undefined
 let previousHome: string | undefined
 let previousApiKey: string | undefined
 let currentSettings: SettingsJson = { sandbox: { enabled: false } }
+let settingsResolver: () => SettingsJson = () => currentSettings
 
 function sandboxSettings(owner: Owner): SettingsJson {
   return {
@@ -77,12 +82,13 @@ function sandboxSettings(owner: Owner): SettingsJson {
 
 beforeEach(async () => {
   currentSettings = { sandbox: { enabled: false } }
+  settingsResolver = () => currentSettings
   spies.push(
     spyOn(settings, 'getSettings_DEPRECATED').mockImplementation(
-      () => currentSettings,
+      () => settingsResolver(),
     ),
     spyOn(settings, 'getInitialSettings').mockImplementation(
-      () => currentSettings,
+      () => settingsResolver(),
     ),
     spyOn(settings, 'getSettingsForSource').mockImplementation(source =>
       source === 'flagSettings' ? currentSettings : null,
@@ -258,6 +264,87 @@ test('enabled B waits for A cleanup and HTTP hooks and async wraps keep their ow
     await b.return(undefined).catch(() => {})
   }
 })
+
+test.each(['managedSettings', 'launchCwd'] as const)(
+  '%s initial sandbox acquires the FIFO lease after effective query settings are readable',
+  async kind => {
+    const initialized: Owner[] = []
+    const wrapped: Owner[] = []
+    spies.push(
+      spyOn(BaseSandboxManager, 'initialize').mockImplementation(async config => {
+        const domain = config.network?.allowedDomains?.[0]
+        initialized.push(domain?.startsWith('b.') ? 'b' : 'a')
+        BaseSandboxManager.updateConfig(config)
+      }),
+      spyOn(BaseSandboxManager, 'wrapWithSandbox').mockImplementation(
+        async command => {
+          wrapped.push(command as Owner)
+          return command
+        },
+      ),
+    )
+    const launchProject = join(root, 'launch-project')
+    await mkdir(launchProject)
+    const managed = sandboxSettings('b')
+    settingsResolver = () => {
+      const explicit = settings.getSdkFlagSettingsInline() as SettingsJson | null
+      if (explicit?.sandbox?.enabled !== undefined) {
+        return { ...currentSettings, ...explicit }
+      }
+      if (kind === 'managedSettings' && getParentManagedSettings()?.sandbox?.enabled) {
+        return managed
+      }
+      if (kind === 'launchCwd' && getCwdState() === launchProject) {
+        return sandboxSettings('b')
+      }
+      return currentSettings
+    }
+    const a = createSdkQuery({
+      prompt: (async function* () {})(),
+      options: {
+        tools: [],
+        sandbox: sandboxSettings('a').sandbox,
+        ...(kind === 'managedSettings' ? { managedSettings: managed } : {}),
+      },
+    })
+    const b = createSdkQuery({
+      prompt: (async function* () {})(),
+      options: {
+        tools: [],
+        ...(kind === 'managedSettings'
+          ? { managedSettings: managed }
+          : { cwd: launchProject }),
+        hooks: { SessionStart: [{ hooks: [async () => {
+          await SandboxManager.wrapWithSandbox('b')
+          return {}
+        }] }] },
+      },
+    })
+    let bSetup: ReturnType<typeof b.getSettings> | undefined
+    try {
+      await a.getSettings()
+      bSetup = b.getSettings()
+      const initialOutcome = await Promise.race([
+        bSetup.then(() => 'resolved' as const, error => error as unknown),
+        settle().then(() => 'pending' as const),
+      ])
+      expect(initialOutcome).toBe('pending')
+      expect(initialized).toEqual(['a'])
+
+      await a.return(undefined)
+      await bSetup
+      expect(initialized).toEqual(['a', 'b'])
+      expect(wrapped).toEqual(['b'])
+      expect(BaseSandboxManager.getNetworkRestrictionConfig().allowedHosts).toEqual([
+        'b.example',
+      ])
+    } finally {
+      await a.return(undefined).catch(() => {})
+      await Promise.allSettled([bSetup ?? Promise.resolve()])
+      await b.return(undefined).catch(() => {})
+    }
+  },
+)
 
 test('nested controls share one initialization and repeated return releases the query', async () => {
   let initializeCalls = 0

@@ -817,8 +817,6 @@ export function createSdkQuery({
     launchCwd,
     launchAdditionalDirectories,
   )
-  const initiallyRequiresSandboxLifecycleLease =
-    options.sandbox?.enabled ?? SandboxManager.isSandboxEnabledInSettings()
   const abortController = options.abortController ?? new AbortController()
   const directoryAddedOwner = new AbortController()
   const directoryAddedTasks = new Set<Promise<void>>()
@@ -922,9 +920,6 @@ export function createSdkQuery({
 
   const initialize = () => {
     setupPromise ??= runWithCleanupScope(queryCleanupScope, async () => {
-      if (initiallyRequiresSandboxLifecycleLease) {
-        await ensureSandboxLifecycle()
-      }
       parentScope = acquireManagedParentScope(options.managedSettings)
       parentScope.markRunning()
       return parentScope.withParent(async () => {
@@ -937,9 +932,14 @@ export function createSdkQuery({
       validateSdkQuerySessionOptions(options)
       const cwd = launchCwd
       const storageCwd = await canonicalizePath(cwd)
-      assertCompatibleQueryEnvironment(options, storageCwd)
       setOriginalCwd(storageCwd)
       setCwdState(cwd)
+      const requiresSandboxLifecycleLease =
+        options.sandbox?.enabled ?? SandboxManager.isSandboxEnabledInSettings()
+      if (requiresSandboxLifecycleLease) {
+        await ensureSandboxLifecycle()
+      }
+      assertCompatibleQueryEnvironment(options, storageCwd)
       setIsInteractive(false)
       setClientType('sdk')
       setSessionSource('sdk')
@@ -1095,7 +1095,7 @@ export function createSdkQuery({
           shouldAvoidPermissionPrompts: true,
         },
       })
-      if (initiallyRequiresSandboxLifecycleLease) {
+      if (requiresSandboxLifecycleLease) {
         // Permissions and launch directories are now visible to the config
         // conversion. No SessionStart hook or command can run before this.
         await SandboxManager.initialize()

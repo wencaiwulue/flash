@@ -49,6 +49,7 @@ let getCurrentWorktreeSession: typeof import('../src/utils/worktree.ts').getCurr
 let saveCurrentProjectConfig: typeof import('../src/utils/config.ts').saveCurrentProjectConfig
 let getCurrentProjectConfig: typeof import('../src/utils/config.ts').getCurrentProjectConfig
 let ExitWorktreeTool: typeof import('../src/tools/ExitWorktreeTool/ExitWorktreeTool.ts').ExitWorktreeTool
+let EnterWorktreeTool: typeof import('../src/tools/EnterWorktreeTool/EnterWorktreeTool.ts').EnterWorktreeTool
 let WorktreeExitDialog: typeof import('../src/components/WorktreeExitDialog.tsx').WorktreeExitDialog
 let createRoot: typeof import('../src/ink.ts').createRoot
 let AppStateProvider: typeof import('../src/state/AppState.tsx').AppStateProvider
@@ -68,6 +69,7 @@ beforeAll(async () => {
   ;({ createWorktreeForSession, cleanupWorktree, removeAgentWorktree, restoreWorktreeSession, getCurrentWorktreeSession } = await import('../src/utils/worktree.ts'))
   ;({ saveCurrentProjectConfig, getCurrentProjectConfig } = await import('../src/utils/config.ts'))
   ;({ ExitWorktreeTool } = await import('../src/tools/ExitWorktreeTool/ExitWorktreeTool.ts'))
+  ;({ EnterWorktreeTool } = await import('../src/tools/EnterWorktreeTool/EnterWorktreeTool.ts'))
   ;({ WorktreeExitDialog } = await import('../src/components/WorktreeExitDialog.tsx'))
   ;({ createRoot } = await import('../src/ink.ts'))
   ;({ AppStateProvider, getDefaultAppState } = await import('../src/state/AppState.tsx'))
@@ -345,6 +347,37 @@ describe('WP2-D worktree hook path validation', () => {
 })
 
 describe('WP2-D Create session commit', () => {
+  test('owner abort during a real command hook does not commit Enter session or config', async () => {
+    const worktree = join(directory, 'abort-create-worktree')
+    const started = join(directory, 'abort-create-started')
+    const completed = join(directory, 'abort-create-completed')
+    await mkdir(worktree)
+    const script = `
+      const fs = require("node:fs")
+      fs.writeFileSync(${JSON.stringify(started)}, "started")
+      setTimeout(() => {
+        fs.writeFileSync(${JSON.stringify(completed)}, "completed")
+        console.log(${JSON.stringify(worktree)})
+      }, 200)
+    `
+    registerHookCallbacks({ WorktreeCreate: [{ hooks: [{
+      type: 'command', command: `bun -e '${script}'`,
+    }] }] })
+    const owner = new AbortController()
+    const pending = EnterWorktreeTool.call(
+      { name: 'abort-create' },
+      { abortController: owner } as ToolUseContext,
+    )
+    await waitFor(() => existsSync(started), 'Create command did not start')
+    owner.abort(new Error('owner abort create'))
+    await expect(pending).rejects.toThrow('owner abort create')
+    await Bun.sleep(250)
+    expect(existsSync(completed)).toBe(false)
+    expect(getCurrentWorktreeSession()).toBeNull()
+    expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+    expect(process.cwd()).toBe(await realpath(directory))
+  })
+
   test('a hook path validation failure does not commit session or project config', async () => {
     const invalid = join(directory, 'missing')
     registerCreatePath(invalid)
@@ -382,6 +415,53 @@ describe('WP2-D WorktreeRemove state machine', () => {
     const result = await executeWorktreeRemoveHook(worktree)
     expect(result).toMatchObject({ kind, path: worktree })
     if (kind === 'failed') expect(result.error).toBeTruthy()
+  })
+
+  test('owner abort preserves Exit recovery state and a real command retry succeeds', async () => {
+    const worktree = join(directory, 'abort-remove-worktree')
+    const started = join(directory, 'abort-remove-started')
+    const completed = join(directory, 'abort-remove-completed')
+    await mkdir(worktree)
+    const script = `
+      const fs = require("node:fs")
+      if (!fs.existsSync(${JSON.stringify(started)})) {
+        fs.writeFileSync(${JSON.stringify(started)}, "started")
+        setTimeout(() => {
+          fs.writeFileSync(${JSON.stringify(completed)}, "completed")
+        }, 200)
+      } else {
+        fs.rmSync(${JSON.stringify(worktree)}, { recursive: true, force: true })
+      }
+    `
+    registerHookCallbacks({ WorktreeRemove: [{ hooks: [{
+      type: 'command', command: `bun -e '${script}'`,
+    }] }] })
+    const active = activate(worktree)
+    const owner = new AbortController()
+    const pending = ExitWorktreeTool.call(
+      { action: 'remove', discard_changes: true },
+      { abortController: owner } as ToolUseContext,
+    )
+    await waitFor(() => existsSync(started), 'Remove command did not start')
+    owner.abort(new Error('owner abort remove'))
+    await expect(pending).rejects.toThrow('owner abort remove')
+    await Bun.sleep(250)
+    expect(existsSync(completed)).toBe(false)
+    expect(existsSync(worktree)).toBe(true)
+    expect(getCurrentWorktreeSession()).toEqual(active)
+    expect(getCurrentProjectConfig().activeWorktreeSession).toEqual(active)
+    expect(process.cwd()).toBe(await realpath(worktree))
+
+    const retryOwner = new AbortController()
+    const result = await ExitWorktreeTool.call(
+      { action: 'remove', discard_changes: true },
+      { abortController: retryOwner } as ToolUseContext,
+    )
+    expect(result.data.action).toBe('remove')
+    expect(existsSync(worktree)).toBe(false)
+    expect(getCurrentWorktreeSession()).toBeNull()
+    expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+    expect(process.cwd()).toBe(await realpath(directory))
   })
 
   test('failed cleanup preserves config, restores the active cwd, and can retry exactly once', async () => {

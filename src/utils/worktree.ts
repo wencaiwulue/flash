@@ -680,6 +680,7 @@ export async function createWorktreeForSession(
   slug: string,
   tmuxSessionName?: string,
   options?: { prNumber?: number },
+  signal?: AbortSignal,
 ): Promise<WorktreeSession> {
   // Must run before the hook branch below — hooks receive the raw slug as an
   // argument, and the git branch builds a path from it via path.join.
@@ -689,7 +690,8 @@ export async function createWorktreeForSession(
 
   // Try hook-based worktree creation first (allows user-configured VCS)
   if (hasWorktreeCreateHook()) {
-    const hookResult = await executeWorktreeCreateHook(slug)
+    const hookResult = await executeWorktreeCreateHook(slug, signal)
+    signal?.throwIfAborted()
     logForDebugging(
       `Created hook-based worktree at: ${hookResult.worktreePath}`,
     )
@@ -791,7 +793,9 @@ export type WorktreeCleanupResult = {
   path: string
 }
 
-export async function cleanupWorktree(): Promise<WorktreeCleanupResult | undefined> {
+export async function cleanupWorktree(
+  signal?: AbortSignal,
+): Promise<WorktreeCleanupResult | undefined> {
   if (!currentWorktreeSession) {
     return undefined
   }
@@ -803,39 +807,45 @@ export async function cleanupWorktree(): Promise<WorktreeCleanupResult | undefin
   process.chdir(originalCwd)
 
   if (hookBased) {
-    const result = await executeWorktreeRemoveHook(worktreePath)
-    if (result.kind === 'failed') {
+    try {
+      const result = await executeWorktreeRemoveHook(worktreePath, signal)
+      signal?.throwIfAborted()
+      if (result.kind === 'failed') {
+        throw new Error(result.error ?? 'WorktreeRemove hook failed')
+      }
+      if (result.kind === 'removed') {
+        logForDebugging(`Removed hook-based worktree at: ${worktreePath}`)
+      } else if (result.kind === 'kept') {
+        logForDebugging(
+          `WorktreeRemove hook succeeded but kept the directory at: ${worktreePath}`,
+          { level: 'warn' },
+        )
+      } else {
+        // Only interactive session cleanup may try the documented git fallback.
+        // Agent/workflow cleanup never reaches this branch.
+        const { code: removeCode, stderr: removeError } =
+          await execFileNoThrowWithCwd(
+            gitExe(),
+            ['worktree', 'remove', '--force', worktreePath],
+            { cwd: originalCwd },
+          )
+        if (removeCode === 0) {
+          logForDebugging(
+            `No WorktreeRemove hook configured; removed the git worktree at: ${worktreePath}`,
+          )
+        } else {
+          logForDebugging(
+            `No WorktreeRemove hook configured and git did not recognize ${worktreePath}; worktree kept: ${removeError.trim()}`,
+            { level: 'warn' },
+          )
+        }
+      }
+      signal?.throwIfAborted()
+    } catch (error) {
       // Keep the in-memory and persisted recovery information, and put the
       // caller back in the active worktree so Exit can be retried safely.
       process.chdir(worktreePath)
-      throw new Error(result.error ?? 'WorktreeRemove hook failed')
-    }
-    if (result.kind === 'removed') {
-      logForDebugging(`Removed hook-based worktree at: ${worktreePath}`)
-    } else if (result.kind === 'kept') {
-      logForDebugging(
-        `WorktreeRemove hook succeeded but kept the directory at: ${worktreePath}`,
-        { level: 'warn' },
-      )
-    } else {
-      // Only interactive session cleanup may try the documented git fallback.
-      // Agent/workflow cleanup never reaches this branch.
-      const { code: removeCode, stderr: removeError } =
-        await execFileNoThrowWithCwd(
-          gitExe(),
-          ['worktree', 'remove', '--force', worktreePath],
-          { cwd: originalCwd },
-        )
-      if (removeCode === 0) {
-        logForDebugging(
-          `No WorktreeRemove hook configured; removed the git worktree at: ${worktreePath}`,
-        )
-      } else {
-        logForDebugging(
-          `No WorktreeRemove hook configured and git did not recognize ${worktreePath}; worktree kept: ${removeError.trim()}`,
-          { level: 'warn' },
-        )
-      }
+      throw error
     }
   } else {
     // Git-based worktree: use git worktree remove. Explicit cwd is required

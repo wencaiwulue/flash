@@ -425,12 +425,14 @@ export class SSETransport implements Transport {
    */
   private handleSSEFrame(eventType: string, data: string): void {
     if (eventType !== 'client_event') {
+      const redactedEventType =
+        this.diagnosticRedactor?.(eventType) ?? eventType
       logForDebugging(
-        `SSETransport: Unexpected SSE event type '${eventType}' on worker stream`,
+        `SSETransport: Unexpected SSE event type '${redactedEventType}' on worker stream`,
         { level: 'warn' },
       )
       logForDiagnosticsNoPII('warn', 'cli_sse_unexpected_event_type', {
-        event_type: eventType,
+        event_type: redactedEventType,
       })
       return
     }
@@ -459,9 +461,9 @@ export class SSETransport implements Transport {
       // matching the format that StructuredIO/WebSocketTransport consumers expect
       this.onData?.(jsonStringify(payload) + '\n')
     } else {
-      logForDebugging(
-        `SSETransport: Ignoring client_event with no type in payload: event_id=${ev.event_id}`,
-      )
+      const diagnostic =
+        `SSETransport: Ignoring client_event with no type in payload: event_id=${ev.event_id}`
+      logForDebugging(this.diagnosticRedactor?.(diagnostic) ?? diagnostic)
     }
 
     this.onEventCallback?.(ev)

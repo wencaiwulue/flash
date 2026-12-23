@@ -5912,6 +5912,7 @@ export function hasWorktreeCreateHook(): boolean {
  */
 export async function executeWorktreeCreateHook(
   name: string,
+  signal?: AbortSignal,
 ): Promise<{ worktreePath: string }> {
   const cwd = getCwd()
   const hookInput = {
@@ -5923,7 +5924,9 @@ export async function executeWorktreeCreateHook(
   const results = await executeHooksOutsideREPL({
     hookInput,
     timeoutMs: TOOL_HOOK_EXECUTION_TIMEOUT_MS,
+    signal,
   })
+  signal?.throwIfAborted()
   if (results.length === 0) {
     throw new Error(
       'WorktreeCreate hook failed: hook is configured but did not run (workspace not trusted or matcher mismatch)',
@@ -5964,6 +5967,7 @@ export type WorktreeRemoveResult = {
 /** Execute WorktreeRemove hooks and classify the observable directory state. */
 export async function executeWorktreeRemoveHook(
   worktreePath: string,
+  signal?: AbortSignal,
 ): Promise<WorktreeRemoveResult> {
   if (!hasWorktreeRemoveHook()) {
     return { kind: 'not_configured', path: worktreePath }
@@ -5978,7 +5982,9 @@ export async function executeWorktreeRemoveHook(
   const results = await executeHooksOutsideREPL({
     hookInput,
     timeoutMs: TOOL_HOOK_EXECUTION_TIMEOUT_MS,
+    signal,
   })
+  signal?.throwIfAborted()
 
   if (results.length === 0) {
     return {
