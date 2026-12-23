@@ -39,7 +39,7 @@ WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`
 | TeammateIdle | 无 matcher；block 反馈并继续，`continue:false` 可覆盖其他 block 后 idle | 输入为 teammate/team，通用 agent_id 可标识 teammate | 三类 Task/Teammate 输入保留 owner/getSessionId 的 session/transcript；稳定 agent_id 由 getAgentId() 的 TeammateContext→dynamicTeamContext 优先级解析，非 teammate subagent 回退 toolUseContext.agentId |
 | Elicitation | form/URL；hook accept/decline/cancel 早退，decline 优先；hook 应答后不跑 Result | 处理器 `if (hookResponse) return hookResponse`，明确绕过 dialog 与 Result | 当前 `registerElicitationHandler` 在 hookResponse 后仍跑 Result；必须改测试与实现 |
 | ElicitationResult | 只处理用户响应，可改 action/content；最终 accept content 受 requested schema 校验 | MCP SDK `elicitInput` 对 accept content 执行 validator，错误为协议错误 | 不回退原值、不伪报 accept；decline 不泄露用户值，Result 异常才保留原响应 |
-| Elicitation 诊断与初始化兼容 | hooks 文档不扩张宿主秘密出口或 Java 兼容语义；保持既定事件契约 | 二进制早退证据不包含 person-only 的独立异步/持久 sink，不能用同步 executor 代替这些出口 | 最终秘密复审 C5-C7/I6 与 NDJSON 复审 C8-C14、本仓既有 Spring AI 零字段兼容注释及 SDK `getSupportedElicitationModes()`：整个 direct 管线使用精确 scope，实例以单个 boolean 保留 tombstone；原始 NDJSON、processing/duplicate/orphan、RemoteIO debug echo 与 slow-parse sink 共用固定 mask；initialize 线上发送 `elicitation:{}`，握手后仅扩展本地 form/URL handler 校验 |
+| Elicitation 诊断与初始化兼容 | hooks 文档不扩张宿主秘密出口或 Java 兼容语义；保持既定事件契约 | 二进制早退证据不包含 person-only 的独立异步/持久 sink，不能用同步 executor 代替这些出口 | 最终秘密复审 C5-C7/I6、NDJSON 复审 C8-C14 与全量复审 C24-C25、本仓既有 Spring AI 零字段兼容注释及 SDK `getSupportedElicitationModes()`：整个 direct 管线使用精确 scope，实例以单个 boolean 保留 tombstone；原始 NDJSON、processing/duplicate/orphan、RemoteIO debug echo、executor 首次/后续 slow-parse 与初始化默认 handler 共用固定 mask；initialize 线上发送 `elicitation:{}`，握手后仅扩展本地 form/URL handler 校验 |
 | WorktreeCreate | hook 替代 git；command 最后非空行，HTTP/callback 为 worktreePath；路径校验失败即创建失败 | 有空 path、dot segment、symlink、非目录和 hook 未运行等固定诊断 | 当前取整个 trim stdout 且缺路径安全；必须 fail-closed，不运行 `.worktreeinclude`，不静默 git fallback |
 | WorktreeRemove | 只清理允许清理的 hook-created session worktree；非零且目录仍存在为失败；agent/workflow 保留 | 有 nonzero/directory-exists、无 git fallback、不删 hook 分支的诊断 | 当前失败仍返回 true 并清 session，agent 也错误调用 Remove；需保留恢复状态 |
 | owner 与释放 | hook 失败不能跨会话污染后续请求 | 二进制按 session 构造输入并处理控制流关闭 | watcher、配置代际、pending elicitation、cron 元数据和 cleanup 必须按 owner 隔离且幂等 |
@@ -95,7 +95,7 @@ Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
 - `src/tools/AgentTool/subagentStartContext.ts`（计划新增）：从 resumed transcript 判断既有 SubagentStart attachment，只追加当前缺失的 context；compact 后 attachment 不存在时允许重新注入。
 - `src/utils/hooks/stopHookPayload.ts`（计划新增）：把父 session 的 AppState background tasks 与 owner cron 记录转换为上游数组，过滤终态任务并裁剪文本。不得直接遍历另一 query 的全局状态。
 - `src/services/mcp/elicitationResponse.ts`（计划新增）：Elicitation 早退、用户响应、Result 改写与最终响应归并；MCP SDK 继续负责 requested-schema 协议校验。
-- `src/utils/elicitationDiagnosticScope.ts`：以独立 ALS 保存精确 person-only 诊断 scope，避免 MCP、StructuredIO、hook registry 与日志 sink 形成循环依赖。整个 direct elicitation（含初始 `handleElicitation`）均在该 scope 中执行；同步 executor 退出不删除 pending hook 的布尔快照，`AsyncHookRegistry` 后续阶段重入同一 scope。普通 server 显式保存 false，不套用全局 mask。
+- `src/utils/elicitationDiagnosticScope.ts`：以独立 ALS 保存精确 person-only 诊断 scope，避免 MCP、StructuredIO、hook registry 与日志 sink 形成循环依赖。整个 direct elicitation（含初始 `handleElicitation` 和初始化默认 cancel handler）均在该 scope 中执行；executor 首次首行解析与后续 validate/finalize 使用同一 redactor。同步 executor 退出不删除 pending hook 的布尔快照，`AsyncHookRegistry` 后续阶段重入同一 scope。普通 server 显式保存 false，不套用全局 mask。
 - `tests/integration/support/wp2-person-plugin.ts`：只生成本地 marketplace 的精确/仿冒 `pluginSource` metadata fixture，供 `tests/integration/sdk/wp2-integration-hooks.test.ts` 驱动真实 dist print；不注册或启动真实内建插件。其唯一 coverage 主责是 `wp2-integration-tests`，不属于生产 adapter。
 - `src/utils/worktreeHookPath.ts`（计划新增）：command 最后非空行/ANSI 处理、HTTP/callback path 提取、dot/symlink/目录安全校验；不擅自删除校验失败的目录。
 - 既有 `sdkControl.ts` 增加真实 `register_repo_root` 消费；`fileChangedWatcher.ts`、`changeDetector.ts`、`runAgent.ts`、`stopHooks.ts`、Task tools、`elicitationHandler.ts`、`worktree.ts` 接上述辅助模块，仍由原 coverage 主责。
@@ -144,8 +144,8 @@ MCP request → Elicitation hooks
 
 - Elicitation hook 异常回退用户；Result 异常保留用户原响应。abort 为 cancel，并移除 pending queue/listener。
 - built-in plugin 的 hook accept 不得替代人工确认；decline 优先于 accept/cancel，decline 不回传用户 content。
-- 精确 person-only 的整个 direct elicitation（含初始 `handleElicitation`）运行在诊断 scope 中。StructuredIO 首次捕获该身份后仅保留一个实例生命周期 boolean，settle/abort/有效响应后不复位、不积累 UUID；从未发生 person-only 请求的普通实例保留原诊断，混 owner 采用保守 mask，实例之间不共享状态。
-- StructuredIO 的 parse/processing/fatal、unknown-type、合法 duplicate 与 print late orphan 诊断统一经过 `maskInputDiagnostic()`；RemoteIO inbound 与非 control_request outbound 的 debug-only echo 复用同一 mask，协议必需的 control_request echo 不变。`jsonParse` 的可选 redactor 只替换 slow logger 的描述输入，StructuredIO 传入同一 mask，实际 JSON.parse 原文与普通调用不变；debug、in-memory slow-operation 和 bridge parent verbose stderr 均不得保存秘密。
+- 精确 person-only 的整个 direct elicitation（含初始 `handleElicitation`）运行在诊断 scope 中。`connectToServer` 初始化后、正式 handler 覆盖前的默认 cancel handler 也按 `serverName/pluginSource` 建立同一精确 scope，在 `jsonStringify(request)` 与 MCP 日志前固定 mask；默认 cancel 结果和普通 server 原文诊断不变。StructuredIO 首次捕获该身份后仅保留一个实例生命周期 boolean，settle/abort/有效响应后不复位、不积累 UUID；从未发生 person-only 请求的普通实例保留原诊断，混 owner 采用保守 mask，实例之间不共享状态。
+- StructuredIO 的 parse/processing/fatal、unknown-type、合法 duplicate 与 print late orphan 诊断统一经过 `maskInputDiagnostic()`；RemoteIO inbound 与非 control_request outbound 的 debug-only echo 复用同一 mask，协议必需的 control_request echo 不变。`jsonParse` 的可选 redactor 只替换 slow logger 的描述输入，StructuredIO 与 `execCommandHook` 首次同步/async 首行解析均传入同一 mask，实际 JSON.parse 原文与普通调用不变；debug、in-memory slow-operation 和 bridge parent verbose stderr 均不得保存秘密。
 - StructuredIO 普通 server 的原始 NDJSON 行错误保留。async command 的首行 `{"async":true}` 不终结诊断身份，后续 stdout/stderr/final JSON/hook_response/attachment 均由注册 scope mask。
 - `logError()` 在 `toError()`、stack 与 inMemoryErrorLog 构造前应用 scope；`errorLogSink.appendToLog()` 在最终 JSONL 写入前再次固定 mask。普通错误保留原 stack。
 - MCP initialize 的线上能力恢复为 `elicitation:{}`，避免 Spring AI/Java 零字段模型拒绝 `form` 成员；握手完成后扩展 SDK 保留的同一能力对象，仅用于本地 form/URL request-handler 校验。现代严格 server 仍只能按其实际收到的能力决定是否发 URL，本兼容路径不宣称改变远端能力协商。
@@ -168,7 +168,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 | ConfigChangeGate | scope/path 首个变更 | hook 前快照 | 决定可否 reload | 新事件递增 generation | 旧代际/内容变化不应用 | Promise 收尾删除无监听状态 |
 | SubagentStartContext | spawn/resume | Start hooks 完成 | 首 prompt 前注入 | resume 按 transcript 重算 | 失败则无 context 继续 | 随 initialMessages 释放，不写全局标记 |
 | StopPayloadSnapshot | Stop/SubagentStop 开始 | 构造输入前 | 父 session 在途快照 | 每次停止重新读取 | 无任务为空数组 | 请求结束释放，不写 task registry |
-| ElicitationPending | MCP request | 无 hook 早退后 | 等待用户/Result | abort/响应更新 | 异常按阶段回退或协议失败 | 移除 queue/listener，恰好一次 respond |
+| ElicitationPending | MCP request | 无 hook 早退后 | 等待用户/Result；URL Result 等待时按 token 暂时出队 | abort/响应更新；最终 accept 按原位置恢复 completion waiting | 异常按阶段回退或协议失败；最终非 accept 不重入 | 移除 queue/listener，恰好一次 respond |
 | ElicitationDiagnosticScope | 精确 person-only direct/executor 入口 | 初始 hooks、handleElicitation、Result 与 async hook 注册 | ALS 当前值 + pending hook 布尔快照 | 每次 poll/finalize/attachment 显式重入 | 原始异常与迟到输出固定 `[masked]`，普通 scope 为 false | pending hook finalize/remove 后释放快照，不设全局开关 |
 | StructuredIODiagnosticTombstone | 首次精确 person-only `sendRequest` | enqueue 前读取 ALS | 实例内单个 boolean，true 后保守 mask 不可归属诊断 | settle/abort/有效响应均不复位 | 迟到 raw/processing/duplicate/orphan/echo/slow sink 固定 `[masked]` | 随 StructuredIO 实例释放，不保存 UUID、不跨实例 |
 | Task/TeammateDecision | 工具调用/回合末 | hooks 执行 | block/continue 归并 | 每次调用独立 | Created 回滚，Completed 保持打开 | 工具结果/idle 提交后释放 |
@@ -195,7 +195,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 - TaskCreated 只有已 finalize 的成功创建才保留任务；TaskCompleted/TeammateIdle 失败不得误提交 completed/idle。
 - Elicitation hook 已应答即终止管线；Result 只处理真实用户/onElicitation 响应。无效 accept content 由 MCP SDK 产生协议错误，不偷偷改回原值。
 - 内建 person-only 精确身份为 `serverName='plugin:claude-test:browser'` 且 `pluginSource='cc-plugin-claude-test@builtin'`；同名其他来源和普通 plugin 不适用。其 hook accept 必须继续人工流程，decline/cancel 映射 cancel；Result 只能把人工 accept 改为 cancel，其他改写返回人工原结果。顶层 `password` 字符串字段（无 format/enum/oneOf）在 Result 输入中以 `[masked]` 替代，response debug、同步/异步 hook 输入输出、原始 NDJSON 异常、Ink console.error 的内存/持久 stack 均不得含原值或 JSON 转义值；普通 plugin 不套此规则，普通错误与 async attachment 保留原输出。
-- direct URL mode 必须在 UI 提交不可逆等待状态前完成 Result 归并；print external-MCP 与 interactive handler 共用同一阶段归并器和 pluginSource/mask。`-32042` 保留 consent→completion/retry 两阶段：phase-1 accept 不提前 retry 或执行 Result，onWaitingDismiss 后才归并最终响应，最终非 accept 清 waiting 且不 retry。浏览器、completion notification、queue、abandonWaiting 与重试次数均按最终 action 验收，测试只使用本地假 opener/服务。
+- direct URL mode 必须在 UI 提交不可逆等待状态前完成 Result 归并；调用 `respond()` 后先按 `queueToken` 出队，使 Result 等待期间重入请求可成为队首。只有最终 accept 才按原队列位置幂等恢复 `completionWaiting`，不以新事件无条件插入队首；最终非 accept 不重入。opener、Retry now 与 onWaitingDismiss 继续按 token 定位并清理同一事件，避免重复入队。print external-MCP 与 interactive handler 共用同一阶段归并器和 pluginSource/mask。`-32042` 保留 consent→completion/retry 两阶段：phase-1 accept 不提前 retry 或执行 Result，onWaitingDismiss 后才归并最终响应，最终非 accept 清 waiting 且不 retry。浏览器、completion notification、queue、abandonWaiting 与重试次数均按最终 action 验收，测试只使用本地假 opener/服务。
 
 ### 5.4 Worktree 与恢复
 
@@ -223,9 +223,9 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 |---|---|
 | `tests/wp2WorkspaceHooks.test.ts` | Instructions/Config/Cwd/File/Directory 的归并、generation、watchPaths、真实 watcher 与权限顺序 |
 | `tests/wp2AgentTaskHooks.test.ts` | Subagent/Stop/Task/Teammate 输入、resume 去重、快照、block/continue 与 A/B owner |
-| `tests/wp2ElicitationHooks.test.ts` | form/URL 早退、Result 改写、decline 优先级、abort、schema 与 plugin 边界 |
+| `tests/wp2ElicitationHooks.test.ts` | form/URL 早退、Result 改写、decline 优先级、abort、schema/plugin 边界、executor 首次 slow-parse 与初始化默认 handler 诊断 |
 | `tests/wp2WorktreeHooks.test.ts` | stdout/path、安全校验、Create/Remove 失败与恢复状态 |
-| `tests/integration/sdk/wp2-integration-hooks.test.ts` | 真实 dist SDK register_repo_root、Agent/Task、MCP form/URL、owner 隔离，以及初始/迟到 NDJSON、duplicate/orphan、RemoteIO 与 slow-parse 诊断 sink |
+| `tests/integration/sdk/wp2-integration-hooks.test.ts` | 真实 dist SDK register_repo_root、Agent/Task、MCP form/URL、owner 隔离、URL/form Result 重入与 waiting/retry，以及初始/迟到 NDJSON、duplicate/orphan、RemoteIO 与 slow-parse 诊断 sink |
 | `tests/integration/support/wp2-person-plugin.ts` | 本地 marketplace 精确/仿冒 pluginSource fixture；只提供 metadata，不冒充真实内建插件 live 证据 |
 | `tests/integration/config-acceptance/wp2-integration-hooks.test.ts` | 真实 dist CLI/PTY workspace、Task、MCP、临时 git/非 git worktree 副作用 |
 

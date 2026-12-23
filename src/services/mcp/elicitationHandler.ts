@@ -51,6 +51,8 @@ export type ElicitationRequestEvent = {
   respond: (response: ElicitResult) => Promise<ElicitResult>
   /** For URL elicitations: shown after user opens the browser. */
   waitingState?: ElicitationWaitingState
+  /** Restore a direct URL dialog in phase 2 after its Result hooks release the queue. */
+  completionWaiting?: boolean
   /** Called when phase 2 (waiting) is dismissed by user action or completion. */
   onWaitingDismiss?: (
     action: 'dismiss' | 'retry' | 'cancel',

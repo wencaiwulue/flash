@@ -272,6 +272,14 @@ rl.on('line', line => {
       } })
       return
     }
+    if (mode === 'reentry-url') {
+      pendingForm = message.id
+      send({ id: 'wp2-reentry-a', method: 'elicitation/create', params: {
+        mode: 'url', message: 'WP2_REENTRY_URL_A',
+        url: 'https://example.test/wp2-reentry-url-a', elicitationId: 'wp2-reentry-url-a',
+      } })
+      return
+    }
     if (mode === 'url') {
       pendingForm = message.id
       appendFileSync(trace, JSON.stringify({ call: 'url' }) + '\\n')
@@ -419,7 +427,11 @@ async function configureElicitationMetadataFixture(
 }
 
 type ElicitationStateSnapshot = {
-  queue: Array<{ waiting: string | null }>
+  queue: Array<{
+    waiting: string | null
+    queueToken: string
+    requestId: string | number
+  }>
   abandonListeners: number[]
   abortListeners: number[]
 }
@@ -2011,6 +2023,121 @@ printf '{}'
       expect(resultInputs.map(input => input.content)).toEqual([
         { answer: 'answer-a' }, { answer: 'answer-b' },
       ])
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
+  test('real REPL reenters direct URL A after reentrant B completes and preserves waiting dismissal', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const stateTrace = join(h.sandbox.project, 'reentry-url-state.jsonl')
+    h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+    const trigger = join(h.sandbox.project, 'reentry-url-trigger')
+    const resolved = join(h.sandbox.project, 'reentry-url-b-resolved')
+    const hookTimeout = join(h.sandbox.project, 'reentry-url-hook-timeout')
+    const resultTrace = join(h.sandbox.project, 'reentry-url-result-hooks.jsonl')
+    const openerLog = join(h.sandbox.project, 'reentry-url-opener.log')
+    const opener = join(h.sandbox.project, 'reentry-url-opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    h.sandbox.env.WP2_TEST_REENTRY_TRIGGER = trigger
+    h.sandbox.env.WP2_TEST_REENTRY_RESOLVED = resolved
+    const hook = join(h.sandbox.project, 'reentry-url-result-hook.sh')
+    await writeFile(hook, `#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$input" >> '${resultTrace}'
+case "$input" in
+  *'"elicitation_id":"wp2-reentry-url-a"'*)
+    printf trigger > '${trigger}'
+    attempts=0
+    while [ ! -f '${resolved}' ] && [ "$attempts" -lt 200 ]; do
+      sleep 0.05
+      attempts=$((attempts + 1))
+    done
+    if [ ! -f '${resolved}' ]; then
+      printf timeout > '${hookTimeout}'
+      exit 2
+    fi
+    ;;
+esac
+printf '{}'
+`)
+    await chmod(hook, 0o755)
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"repl-reentry-url"')) {
+        return { type: 'text', text: 'WP2_REENTRY_URL_DONE' }
+      }
+      if (body.includes('WP2_REENTRY_URL_START')) {
+        return { type: 'tool_use', id: 'repl-reentry-url', name: 'mcp__external__echo', input: { mode: 'reentry-url' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_REENTRY_URL_START\r')
+      await waitForOutput(pty, 'WP2_REENTRY_URL_A', offset)
+      expect(existsSync(openerLog)).toBe(false)
+      pty.write('\r')
+      await Bun.sleep(50)
+      expect(existsSync(openerLog)).toBe(false)
+      await waitForOutput(pty, 'WP2_REENTRY_B', offset, 2_500)
+      pty.write('\r')
+      await Bun.sleep(50)
+      pty.write('\r')
+      await waitForOutput(pty, 'waiting for completion', offset)
+      await waitForFile(openerLog)
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
+        'https://example.test/wp2-reentry-url-a',
+      ])
+      pty.write('\x1b[C')
+      await Bun.sleep(30)
+      pty.write('\r')
+      await waitForOutput(pty, 'WP2_REENTRY_URL_DONE', offset)
+      expect(existsSync(hookTimeout)).toBe(false)
+      const resultInputs = await traceInputs(resultTrace)
+      expect(resultInputs.map(input => ({
+        action: input.action,
+        elicitationId: input.elicitation_id,
+        content: input.content,
+      }))).toEqual([
+        { action: 'accept', elicitationId: 'wp2-reentry-url-a', content: undefined },
+        { action: 'accept', elicitationId: undefined, content: { answer: 'answer-b' } },
+      ])
+      const snapshots = await waitForFinalElicitationState(stateTrace)
+      expect(snapshots.at(-1)?.queue).toEqual([])
+      for (const snapshot of snapshots) {
+        const tokens = snapshot.queue.map(event => event.queueToken)
+        expect(new Set(tokens).size).toBe(tokens.length)
+      }
+      expect(snapshots.some(snapshot =>
+        snapshot.queue.length === 1 &&
+        snapshot.queue[0]!.requestId === 'wp2-reentry-a' &&
+        snapshot.queue[0]!.waiting === 'Skip confirmation'
+      )).toBe(true)
     } finally {
       await pty.kill().catch(() => {})
     }

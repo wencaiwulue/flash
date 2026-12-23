@@ -1337,7 +1337,11 @@ async function execCommandHook(
       initialResponseChecked = true
       logForDebugging(`Hooks: Checking first line for async: ${redactTerminalSequenceTextForDiagnostics(firstLine)}`)
       try {
-        const parsed = jsonParse(firstLine)
+        const parsed = jsonParse(
+          firstLine,
+          undefined,
+          maskElicitationDiagnostic,
+        )
         logForDebugging(
           `Hooks: Parsed initial response: ${jsonStringify(redactTerminalSequenceForDiagnostics(parsed))}`,
         )

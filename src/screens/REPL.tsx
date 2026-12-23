@@ -6679,6 +6679,9 @@ export function REPL({
                     onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
                       if (!currentRequest) return { action: 'cancel' }
+                      const originalIndex = elicitation.queue.findIndex(
+                        event => event.queueToken === currentRequest.queueToken,
+                      )
                       const dequeue = () => {
                         setAppState(prev => ({
                           ...prev,
@@ -6690,19 +6693,33 @@ export function REPL({
                         }))
                       }
                       const response = currentRequest.respond({ action, content })
-                      if (currentRequest.params.mode !== 'url') {
-                        // Result hooks may synchronously re-enter this connection
-                        // with another form that must become the visible queue head.
-                        dequeue()
-                      }
+                      // Result hooks may synchronously re-enter this connection.
+                      // Release this token before awaiting them so the next request
+                      // can become visible without settling the original request.
+                      dequeue()
                       const result = await response
-                      // URL completion waiting begins only after the final
-                      // post-hook action is known to be accept.
+                      // Only the final accept restores direct URL completion waiting.
+                      // Reinsert at its original position and deduplicate late retries
+                      // by queueToken rather than unconditionally prepending it.
                       if (
                         currentRequest.params.mode === 'url' &&
-                        result.action !== 'accept'
+                        result.action === 'accept'
                       ) {
-                        dequeue()
+                        setAppState(prev => {
+                          if (
+                            prev.elicitation.queue.some(
+                              event => event.queueToken === currentRequest.queueToken,
+                            )
+                          ) {
+                            return prev
+                          }
+                          const queue = [...prev.elicitation.queue]
+                          queue.splice(Math.min(originalIndex, queue.length), 0, {
+                            ...currentRequest,
+                            completionWaiting: true,
+                          })
+                          return { ...prev, elicitation: { queue } }
+                        })
                       }
                       return result
                     }}

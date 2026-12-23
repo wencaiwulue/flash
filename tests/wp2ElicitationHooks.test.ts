@@ -37,7 +37,11 @@ const {
   runElicitationHooks,
   runElicitationResultHooks,
 } = await import('../src/services/mcp/elicitationHandler.ts')
-const { callMCPToolWithUrlElicitationRetry } = await import('../src/services/mcp/client.ts')
+const {
+  callMCPToolWithUrlElicitationRetry,
+  connectToServer,
+  fetchToolsForClient,
+} = await import('../src/services/mcp/client.ts')
 const {
   _resetErrorLogForTesting,
   attachErrorLogSink,
@@ -954,6 +958,78 @@ describe('WP2-D password default diagnostics', () => {
     expect(diagnostics).not.toContain(personSecret)
     expect(diagnostics).toContain(ordinarySecret)
   })
+
+  test('initialization default handler masks password default and still cancels before the formal handler', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-init-elicitation-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const script = join(directory, 'initialization-server.mjs')
+    await writeFile(script, `
+      import readline from 'node:readline'
+      import { appendFileSync } from 'node:fs'
+      const rl = readline.createInterface({ input: process.stdin })
+      let toolsRequestId
+      const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
+      rl.on('line', line => {
+        const message = JSON.parse(line)
+        if (message.id === 'initialization-elicitation') {
+          appendFileSync(process.env.WP2_INIT_TRACE, JSON.stringify(message.result) + '\\n')
+          send({ id: toolsRequestId, result: { tools: [] } })
+          return
+        }
+        if (message.id === undefined || !message.method) return
+        if (message.method === 'initialize') {
+          send({ id: message.id, result: {
+            protocolVersion: '2025-06-18', capabilities: { tools: {} },
+            serverInfo: { name: 'initialization-window', version: '1.0.0' },
+          } })
+          return
+        }
+        if (message.method === 'tools/list') {
+          toolsRequestId = message.id
+          send({ id: 'initialization-elicitation', method: 'elicitation/create', params: {
+            mode: 'form', message: 'WP2_INITIALIZATION_DEFAULT',
+            requestedSchema: { type: 'object', properties: {
+              password: { type: 'string', default: process.env.WP2_INIT_PASSWORD },
+            }, required: ['password'] },
+          } })
+        }
+      })
+    `)
+    const run = async (serverName: string, pluginSource: string | undefined, secret: string) => {
+      const trace = join(directory, `${serverName.replaceAll(':', '-')}.jsonl`)
+      const config = {
+        type: 'stdio' as const,
+        command: process.execPath,
+        args: [script],
+        env: { WP2_INIT_TRACE: trace, WP2_INIT_PASSWORD: secret },
+        scope: 'dynamic' as const,
+        pluginSource,
+      }
+      const connection = await connectToServer(serverName, config)
+      expect(connection.type).toBe('connected')
+      if (connection.type !== 'connected') throw new Error('Initialization fixture did not connect')
+      cleanups.push(async () => {
+        await connection.client.close().catch(() => {})
+      })
+      expect(await fetchToolsForClient(connection)).toEqual([])
+      return (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    }
+
+    const personSecret = 'initialization-password-default-secret'
+    const ordinarySecret = 'initialization-ordinary-password-default'
+    let personResults: ElicitResult[] = []
+    const logs = await captureDebugLogs(async () => {
+      personResults = await run(PERSON_SERVER, PERSON_SOURCE, personSecret)
+      expect(await run('ordinary-initialization', undefined, ordinarySecret)).toEqual([
+        { action: 'cancel' },
+      ])
+    })
+    expect(personResults).toEqual([{ action: 'cancel' }])
+    const diagnostics = logs + allDiagnostics()
+    expect(debugEvents).toContain(`${PERSON_SERVER}:[masked]`)
+    expect(diagnostics).not.toContain(personSecret)
+    expect(diagnostics).toContain(ordinarySecret)
+  }, 15_000)
 })
 
 describe('WP2-D malformed action diagnostics', () => {
@@ -1497,7 +1573,7 @@ describe('WP2-D slow input diagnostics', () => {
         .replace(
           "import { jsonStringify, jsonParse } from './slowOperations.js'",
           `import { jsonStringify, jsonParse } from ${JSON.stringify(slowOperationsUrl)}`,
-        ) + '\nexport { validateHookJson }\n',
+        ) + '\nexport { validateHookJson, execCommandHook }\n',
     )
     cleanups.push(() => rm(instrumentedHooksPath, { force: true }))
     const registryPath = new URL(
@@ -1519,8 +1595,9 @@ describe('WP2-D slow input diagnostics', () => {
         VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
         VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
       } })
-      const { validateHookJson } = await import(${JSON.stringify(new URL(`file://${instrumentedHooksPath}`).href)})
+      const { validateHookJson, execCommandHook } = await import(${JSON.stringify(new URL(`file://${instrumentedHooksPath}`).href)})
       const registry = await import(${JSON.stringify(new URL(`file://${instrumentedRegistryPath}`).href)})
+      const { readFile } = await import('node:fs/promises')
       const { getSlowOperations } = await import(${JSON.stringify(stateUrl)})
       const { flushDebugLogs, enableDebugLogging } = await import(${JSON.stringify(debugUrl)})
       const { runWithElicitationDiagnosticScope } = await import(${JSON.stringify(diagnosticScopeUrl)})
@@ -1532,6 +1609,37 @@ describe('WP2-D slow input diagnostics', () => {
         validateHookJson(JSON.stringify({ systemMessage: syncPerson })),
       )
       validateHookJson(JSON.stringify({ systemMessage: syncOrdinary }))
+      const initialResults = []
+      const runFirstLine = async (label, secret, async, personOnly) => {
+        const firstLine = JSON.stringify(async
+          ? { async: true, password: secret, padding: 'x'.repeat(20_000) }
+          : { password: secret, padding: 'x'.repeat(20_000) })
+        const command = 'printf ' + JSON.stringify(firstLine + '\\n')
+        let result
+        let slowCount = 0
+        let slowLeaked = false
+        let debugLeaked = false
+        for (let attempt = 0; attempt < 5 && slowCount === 0; attempt++) {
+          const before = new Set(getSlowOperations())
+          result = await runWithElicitationDiagnosticScope(personOnly, () =>
+            execCommandHook(
+              { type: 'command', command }, 'ElicitationResult', label, '{}',
+              new AbortController().signal, label + '-id',
+              undefined, undefined, undefined, undefined, true,
+            ),
+          )
+          const newOperations = getSlowOperations().filter(operation => !before.has(operation))
+          slowCount = newOperations.length
+          slowLeaked ||= newOperations.some(operation => operation.operation.includes(secret))
+          await flushDebugLogs()
+          debugLeaked ||= (await readFile(process.env.CLAUDE_CODE_DEBUG_LOGS_DIR, 'utf8')).includes(secret)
+        }
+        initialResults.push({ status: result.status, slowCount, slowLeaked, debugLeaked })
+      }
+      await runFirstLine('initial-sync-person', 'initial-sync-person-secret', false, true)
+      await runFirstLine('initial-sync-ordinary', 'initial-sync-ordinary-secret', false, false)
+      await runFirstLine('initial-async-person', 'initial-async-person-secret', true, true)
+      await runFirstLine('initial-async-ordinary', 'initial-async-ordinary-secret', true, false)
       const runAsync = async (processId, secret, personOnly) => {
         const shellCommand = {
           status: 'completed',
@@ -1559,7 +1667,13 @@ describe('WP2-D slow input diagnostics', () => {
       await runAsync('ordinary-slow', asyncOrdinary, false)
       registry.clearAllAsyncHooks()
       await flushDebugLogs()
-      console.log('WP2_HOOK_SLOW=' + JSON.stringify(getSlowOperations()))
+      console.log('WP2_HOOK_SLOW=' + JSON.stringify({
+        slowOperations: getSlowOperations(),
+        initialResults: initialResults.map(result => ({
+          status: result.status, slowCount: result.slowCount,
+          slowLeaked: result.slowLeaked, debugLeaked: result.debugLeaked,
+        })),
+      }))
       process.exit(0)
     `
     const child = Bun.spawn([process.execPath, '-e', script], {
@@ -1582,12 +1696,42 @@ describe('WP2-D slow input diagnostics', () => {
     const slowOperations = out.split('\n').find(line => line.startsWith('WP2_HOOK_SLOW='))
     expect(slowOperations, out).toBeDefined()
     const sinks = (await readFile(debugLog, 'utf8')) + slowOperations
+    const result = JSON.parse(
+      slowOperations!.slice('WP2_HOOK_SLOW='.length),
+    ) as {
+      slowOperations: Array<{ operation: string }>
+      initialResults: Array<{
+        status: number
+        slowCount: number
+        slowLeaked: boolean
+        debugLeaked: boolean
+      }>
+    }
+    expect(result.initialResults.map(result => result.status)).toEqual([0, 0, 0, 0])
+    expect(result.initialResults.map(result => result.slowCount > 0)).toEqual([
+      true, true, true, true,
+    ])
+    expect(result.initialResults.map(result => result.slowLeaked)).toEqual([
+      false, true, false, true,
+    ])
+    expect(result.initialResults.map(result => result.debugLeaked)).toEqual([
+      false, true, false, true,
+    ])
     expect({
       syncPerson: sinks.includes('sync-hook-slow-person-secret'),
       asyncPerson: sinks.includes('async-hook-slow-person-secret'),
-    }).toEqual({ syncPerson: false, asyncPerson: false })
+      initialSyncPerson: sinks.includes('initial-sync-person-secret'),
+      initialAsyncPerson: sinks.includes('initial-async-person-secret'),
+    }).toEqual({
+      syncPerson: false,
+      asyncPerson: false,
+      initialSyncPerson: false,
+      initialAsyncPerson: false,
+    })
     expect(sinks).toContain('sync-hook-slow-ordinary')
     expect(sinks).toContain('async-hook-slow-ordinary')
+    expect(sinks).toContain('initial-sync-ordinary-secret')
+    expect(sinks).toContain('initial-async-ordinary-secret')
     expect(sinks).toContain('[masked]')
   }, 15_000)
 })

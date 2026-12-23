@@ -1229,9 +1229,14 @@ export const connectToServer = memoize(
       // window before registerElicitationHandler overwrites it in
       // onConnectionAttempt (useManageMCPConnections).
       client.setRequestHandler(ElicitRequestSchema, async request => {
-        logMCPDebug(
-          name,
-          `Elicitation request received during initialization: ${jsonStringify(request)}`,
+        runWithElicitationDiagnosticScope(
+          isPersonOnlyElicitation(name, serverRef.pluginSource),
+          () => {
+            logMCPDebug(
+              name,
+              `Elicitation request received during initialization: ${jsonStringify(request)}`,
+            )
+          },
         )
         return { action: 'cancel' as const }
       })

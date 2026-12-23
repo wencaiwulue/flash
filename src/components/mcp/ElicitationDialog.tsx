@@ -1333,11 +1333,12 @@ function ElicitationURLDialog({
   const { serverName, signal, waitingState } = event
   const urlParams = event.params as ElicitRequestURLParams
   const { message, url } = urlParams
-  const [phase, setPhase] = useState<'prompt' | 'waiting'>('prompt')
-  const phaseRef = useRef<'prompt' | 'waiting'>('prompt')
+  const initialPhase = event.completionWaiting ? 'waiting' : 'prompt'
+  const [phase, setPhase] = useState<'prompt' | 'waiting'>(initialPhase)
+  const phaseRef = useRef<'prompt' | 'waiting'>(initialPhase)
   const [focusedButton, setFocusedButton] = useState<
     'accept' | 'decline' | 'open' | 'action' | 'cancel'
-  >('accept')
+  >(event.completionWaiting ? 'open' : 'accept')
   const showCancel = waitingState?.showCancel ?? false
   const { responding, run } = useResponding()
   const submitPromptResponse = useCallback(
