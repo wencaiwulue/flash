@@ -451,9 +451,9 @@ export class SSETransport implements Transport {
     const payload = ev.payload
     if (payload && typeof payload === 'object' && 'type' in payload) {
       const sessionLabel = this.sessionId ? ` session=${this.sessionId}` : ''
-      logForDebugging(
-        `SSETransport: Event seq=${ev.sequence_num} event_id=${ev.event_id} event_type=${ev.event_type} payload_type=${String(payload.type)}${sessionLabel}`,
-      )
+      const diagnostic =
+        `SSETransport: Event seq=${ev.sequence_num} event_id=${ev.event_id} event_type=${ev.event_type} payload_type=${String(payload.type)}${sessionLabel}`
+      logForDebugging(this.diagnosticRedactor?.(diagnostic) ?? diagnostic)
       logForDiagnosticsNoPII('info', 'cli_sse_message_received')
       // Pass the unwrapped payload as newline-delimited JSON,
       // matching the format that StructuredIO/WebSocketTransport consumers expect

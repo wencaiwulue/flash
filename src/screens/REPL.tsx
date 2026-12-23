@@ -6679,13 +6679,7 @@ export function REPL({
                     onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
                       if (!currentRequest) return { action: 'cancel' }
-                      const result = await currentRequest.respond({ action, content })
-                      // URL completion waiting begins only after the final
-                      // post-hook action is known to be accept.
-                      const isUrlAccept =
-                        currentRequest.params.mode === 'url' &&
-                        result.action === 'accept'
-                      if (!isUrlAccept) {
+                      const dequeue = () => {
                         setAppState(prev => ({
                           ...prev,
                           elicitation: {
@@ -6694,6 +6688,21 @@ export function REPL({
                             ),
                           },
                         }))
+                      }
+                      const response = currentRequest.respond({ action, content })
+                      if (currentRequest.params.mode !== 'url') {
+                        // Result hooks may synchronously re-enter this connection
+                        // with another form that must become the visible queue head.
+                        dequeue()
+                      }
+                      const result = await response
+                      // URL completion waiting begins only after the final
+                      // post-hook action is known to be accept.
+                      if (
+                        currentRequest.params.mode === 'url' &&
+                        result.action !== 'accept'
+                      ) {
+                        dequeue()
                       }
                       return result
                     }}

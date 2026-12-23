@@ -16,8 +16,11 @@ import {
 } from '../analytics/index.js'
 import {
   maskPersonOnlyDiagnostic,
+  maskPersonOnlyResult,
   runDirectElicitationResponse,
+  isPersonOnlyElicitation,
 } from './elicitationResponse.js'
+import { runWithElicitationDiagnosticScope } from '../../utils/elicitationDiagnosticScope.js'
 
 export {
   runElicitationHooks,
@@ -86,9 +89,14 @@ export function registerElicitationHandler(
   // created with elicitation capability declared.
   try {
     client.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
-      logMCPDebug(
-        serverName,
-        `Received elicitation request: ${jsonStringify(request)}`,
+      runWithElicitationDiagnosticScope(
+        isPersonOnlyElicitation(serverName, pluginSource),
+        () => {
+          logMCPDebug(
+            serverName,
+            `Received elicitation request: ${jsonStringify(request)}`,
+          )
+        },
       )
 
       const mode = request.params.mode === 'url' ? 'url' : 'form'
@@ -206,8 +214,12 @@ export function registerElicitationHandler(
         })
         logEvent('tengu_mcp_elicitation_response', {
           mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          action:
-            result.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+          action: maskPersonOnlyResult(
+            serverName,
+            pluginSource,
+            result,
+            requestedSchema,
+          ).action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         })
         return result
       } catch (error) {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, writeFile, chmod, rm } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, writeFile, chmod, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
 import { createSdkHarness, createUserInput, pauseAtResult, userMessage, type SdkHarness } from '../support/sdk.ts'
@@ -161,8 +161,9 @@ async function waitForOutput(
   pty: { rawOutput(): string },
   expected: string,
   offset = 0,
+  timeoutMs = 30_000,
 ): Promise<void> {
-  const deadline = Date.now() + 30_000
+  const deadline = Date.now() + timeoutMs
   let output = ''
   while (Date.now() < deadline) {
     output = stripAnsi(pty.rawOutput().slice(offset))
@@ -182,16 +183,39 @@ async function writeExternalElicitationMcp(h: SdkHarness): Promise<string> {
   const script = join(h.sandbox.project, 'external-elicitation-mcp.mjs')
   await writeFile(script, `
 import readline from 'node:readline'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 const trace = ${JSON.stringify(trace)}
 const initializeTrace = ${JSON.stringify(join(h.sandbox.project, 'legacy-initialize.jsonl'))}
 const ready = ${JSON.stringify(join(h.sandbox.project, 'external-mcp-ready'))}
 const rl = readline.createInterface({ input: process.stdin })
 let pendingForm
 let retryCalls = 0
+let reentryBSent = false
+const reentryTrigger = process.env.WP2_TEST_REENTRY_TRIGGER
+const reentryResolved = process.env.WP2_TEST_REENTRY_RESOLVED
+setInterval(() => {
+  if (!reentryBSent && reentryTrigger && existsSync(reentryTrigger) && pendingForm !== undefined) {
+    reentryBSent = true
+    send({ id: 'wp2-reentry-b', method: 'elicitation/create', params: {
+      mode: 'form', message: 'WP2_REENTRY_B',
+      requestedSchema: { type: 'object', properties: {
+        answer: { type: 'string', default: 'answer-b' },
+      }, required: ['answer'] },
+    } })
+  }
+}, 20).unref()
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
 rl.on('line', line => {
   const message = JSON.parse(line)
+  if (message.id === 'wp2-reentry-b') {
+    writeFileSync(reentryResolved, 'resolved')
+    return
+  }
+  if (message.id === 'wp2-reentry-a' && pendingForm !== undefined) {
+    send({ id: pendingForm, result: { content: [{ type: 'text', text: 'WP2_REENTRY_TOOL_RESULT' }] } })
+    pendingForm = undefined
+    return
+  }
   if (message.id === 'wp2-elicitation' && pendingForm !== undefined) {
     send({ id: pendingForm, result: { content: [{ type: 'text', text: JSON.stringify({ elicitation: message.result, error: message.error }) }] } })
     pendingForm = undefined
@@ -230,7 +254,20 @@ rl.on('line', line => {
       send({ id: 'wp2-elicitation', method: 'elicitation/create', params: {
         mode: 'form', message: 'WP2_PRINT_FORM',
         requestedSchema: { type: 'object', properties: {
-          answer: { type: 'string' }, password: { type: 'string' },
+          answer: { type: 'string' }, password: {
+            type: 'string',
+            ...(process.env.WP2_TEST_PASSWORD_DEFAULT ? { default: process.env.WP2_TEST_PASSWORD_DEFAULT } : {}),
+          },
+        }, required: ['answer'] },
+      } })
+      return
+    }
+    if (mode === 'reentry') {
+      pendingForm = message.id
+      send({ id: 'wp2-reentry-a', method: 'elicitation/create', params: {
+        mode: 'form', message: 'WP2_REENTRY_A',
+        requestedSchema: { type: 'object', properties: {
+          answer: { type: 'string', default: 'answer-a' },
         }, required: ['answer'] },
       } })
       return
@@ -1896,6 +1933,124 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
       await pty.kill().catch(() => {})
     }
   }, 60_000)
+
+  test('real REPL dequeues a non-URL form while its Result hook waits for reentrant elicitation B', async () => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const trigger = join(h.sandbox.project, 'reentry-trigger')
+    const resolved = join(h.sandbox.project, 'reentry-b-resolved')
+    const hookTimeout = join(h.sandbox.project, 'reentry-hook-timeout')
+    const resultTrace = join(h.sandbox.project, 'reentry-result-hooks.jsonl')
+    h.sandbox.env.WP2_TEST_REENTRY_TRIGGER = trigger
+    h.sandbox.env.WP2_TEST_REENTRY_RESOLVED = resolved
+    const hook = join(h.sandbox.project, 'reentry-result-hook.sh')
+    await writeFile(hook, `#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$input" >> '${resultTrace}'
+case "$input" in
+  *'"answer":"answer-a"'*)
+    printf trigger > '${trigger}'
+    attempts=0
+    while [ ! -f '${resolved}' ] && [ "$attempts" -lt 200 ]; do
+      sleep 0.05
+      attempts=$((attempts + 1))
+    done
+    if [ ! -f '${resolved}' ]; then
+      printf timeout > '${hookTimeout}'
+      exit 2
+    fi
+    ;;
+esac
+printf '{}'
+`)
+    await chmod(hook, 0o755)
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
+    }))
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes('"tool_use_id":"repl-reentry"')) {
+        return { type: 'text', text: 'WP2_REENTRY_DONE' }
+      }
+      if (body.includes('WP2_REENTRY_START')) {
+        return { type: 'tool_use', id: 'repl-reentry', name: 'mcp__external__echo', input: { mode: 'reentry' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist').spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write('WP2_REENTRY_START\r')
+      await waitForOutput(pty, 'WP2_REENTRY_A', offset)
+      pty.write('\r')
+      await Bun.sleep(50)
+      pty.write('\r')
+      await waitForOutput(pty, 'WP2_REENTRY_B', offset, 2_500)
+      pty.write('\r')
+      await Bun.sleep(50)
+      pty.write('\r')
+      await waitForOutput(pty, 'WP2_REENTRY_DONE', offset)
+      expect(existsSync(hookTimeout)).toBe(false)
+      const resultInputs = await traceInputs(resultTrace)
+      expect(resultInputs.map(input => input.content)).toEqual([
+        { answer: 'answer-a' }, { answer: 'answer-b' },
+      ])
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
+
+  test('dist print masks an initial person-only password default in debug and MCP JSONL while accepting it', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    const secret = 'print-password-default-secret'
+    h.sandbox.env.WP2_TEST_PASSWORD_DEFAULT = secret
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const debugLog = join(h.sandbox.project, 'person-password-default-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    delete h.sandbox.env.DISABLE_ERROR_REPORTING
+    delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-password-default', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PASSWORD_DEFAULT_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret, answer: 'visible' },
+    }, { entryPath, toolName: PERSON_ONLY_TOOL })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(1)
+    expect(result.out).toContain('WP2_PRINT_PASSWORD_DEFAULT_DONE')
+    const cacheRoot = join(h.sandbox.home, 'Library', 'Caches', 'claude-cli-nodejs')
+    const logFiles = (await readdir(cacheRoot, { recursive: true }))
+      .filter(path => path.includes('mcp-logs-plugin-claude-test-browser') && path.endsWith('.jsonl'))
+    expect(logFiles).toHaveLength(1)
+    const mcpLog = await readFile(join(cacheRoot, logFiles[0]!), 'utf8')
+    const diagnostics = mcpLog + await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(secret)
+    expect(diagnostics).not.toContain(JSON.stringify(secret))
+  }, 40_000)
 
   test('dist print person-only metadata continues to structuredIO and masks password Result/debug', async () => {
     harness = await createSdkHarness()

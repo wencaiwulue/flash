@@ -80,12 +80,13 @@ export function maskPersonOnlyResult(
   result: ElicitResult,
   requestedSchema: Record<string, unknown> | undefined,
 ): ElicitResult {
-  if (
-    !isPersonOnlyElicitation(serverName, pluginSource) ||
-    result.action !== 'accept' ||
-    !result.content ||
-    typeof result.content.password !== 'string'
-  ) {
+  if (!isPersonOnlyElicitation(serverName, pluginSource)) return result
+  if (result.action !== 'accept') {
+    return result.action === 'decline' || result.action === 'cancel'
+      ? result
+      : { ...result, action: MASKED_ELICITATION_VALUE as ElicitResult['action'] }
+  }
+  if (!result.content || typeof result.content.password !== 'string') {
     return result
   }
   const properties = requestedSchema?.properties

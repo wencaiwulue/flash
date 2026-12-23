@@ -182,6 +182,7 @@ import {
 } from './hooks/sessionHooks.js'
 import type { AppState } from '../state/AppState.js'
 import { jsonStringify, jsonParse } from './slowOperations.js'
+import { maskElicitationDiagnostic } from './elicitationDiagnosticScope.js'
 import { isEnvTruthy } from './envUtils.js'
 import { errorMessage, getErrnoCode } from './errors.js'
 
@@ -458,7 +459,11 @@ export type AggregatedHookResult = {
 function validateHookJson(
   jsonString: string,
 ): { json: HookJSONOutput } | { validationError: string } {
-  const parsed = jsonParse(jsonString)
+  const parsed = jsonParse(
+    jsonString,
+    undefined,
+    maskElicitationDiagnostic,
+  )
   const validation = hookJSONOutputSchema().safeParse(parsed)
   if (validation.success) {
     logForDebugging('Successfully parsed and validated hook JSON output')

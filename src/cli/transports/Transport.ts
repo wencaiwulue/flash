@@ -6,6 +6,7 @@ export type Transport = {
   close(): void
   setOnData(callback: (data: string) => void): void
   setOnClose(callback: (closeCode?: number) => void): void
+  setDiagnosticRedactor?(redactor: (diagnostic: string) => string): void
   isConnectedStatus(): boolean
   isClosedStatus(): boolean
 }

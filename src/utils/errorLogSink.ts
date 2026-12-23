@@ -218,12 +218,13 @@ function logMCPErrorImpl(serverName: string, error: unknown): void {
  */
 function logMCPDebugImpl(serverName: string, message: string): void {
   if (!shouldPersistLocalLogs()) return
-  logForDebugging(`MCP server "${serverName}": ${message}`)
+  const diagnostic = maskElicitationDiagnostic(message)
+  logForDebugging(`MCP server "${serverName}": ${diagnostic}`)
 
   const logFile = getMCPLogsPath(serverName)
 
   const debugInfo = {
-    debug: message,
+    debug: diagnostic,
     timestamp: new Date().toISOString(),
     sessionId: getSessionId(),
     cwd: getFsImplementation().cwd(),

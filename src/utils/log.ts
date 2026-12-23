@@ -335,14 +335,15 @@ export function logMCPError(serverName: string, error: unknown): void {
 }
 
 export function logMCPDebug(serverName: string, message: string): void {
+  const diagnostic = maskElicitationDiagnostic(message)
   try {
     // If sink not attached, queue the event
     if (errorLogSink === null) {
-      errorQueue.push({ type: 'mcpDebug', serverName, message })
+      errorQueue.push({ type: 'mcpDebug', serverName, message: diagnostic })
       return
     }
 
-    errorLogSink.logMCPDebug(serverName, message)
+    errorLogSink.logMCPDebug(serverName, diagnostic)
   } catch {
     // Silently fail
   }

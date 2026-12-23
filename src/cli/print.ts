@@ -244,7 +244,11 @@ import {
   performMCPOAuthFlow,
   revokeServerTokens,
 } from 'src/services/mcp/auth.js'
-import { runDirectElicitationResponse } from 'src/services/mcp/elicitationResponse.js'
+import {
+  isPersonOnlyElicitation,
+  runDirectElicitationResponse,
+} from 'src/services/mcp/elicitationResponse.js'
+import { runWithElicitationDiagnosticScope } from 'src/utils/elicitationDiagnosticScope.js'
 import { executeDirectoryAddedHooks, executeNotificationHooks } from 'src/utils/hooks.js'
 import { CompletedMessageDisplay } from 'src/utils/hooks/messageDisplay.js'
 import {
@@ -1321,9 +1325,17 @@ function runHeadlessStreaming(
         connection.client.setRequestHandler(
           ElicitRequestSchema,
           async (request, extra) => {
-            logMCPDebug(
-              serverName,
-              `Elicitation request received in print mode: ${jsonStringify(request)}`,
+            runWithElicitationDiagnosticScope(
+              isPersonOnlyElicitation(
+                serverName,
+                connection.config.pluginSource,
+              ),
+              () => {
+                logMCPDebug(
+                  serverName,
+                  `Elicitation request received in print mode: ${jsonStringify(request)}`,
+                )
+              },
             )
 
             const mode = request.params.mode === 'url' ? 'url' : 'form'

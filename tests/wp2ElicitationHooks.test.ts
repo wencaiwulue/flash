@@ -919,6 +919,159 @@ describe('WP2-D real direct Elicitation handlers', () => {
   })
 })
 
+describe('WP2-D password default diagnostics', () => {
+  test('interactive initial password default is masked without changing the accepted result or ordinary logs', async () => {
+    const personSecret = 'interactive-password-default-secret'
+    const ordinarySecret = 'interactive-ordinary-password-default'
+    const schema = (value: string) => ({
+      type: 'object',
+      properties: { password: { type: 'string', default: value } },
+      required: ['password'],
+    })
+    const person = await createDirect({
+      serverName: PERSON_SERVER, pluginSource: PERSON_SOURCE,
+      onUser: async () => ({
+        action: 'accept', content: { password: personSecret },
+      }),
+    })
+    let personResult: ElicitResult | undefined
+    const logs = await captureDebugLogs(async () => {
+      personResult = await person.server.elicitInput(formParams(schema(personSecret)))
+      const ordinary = await createDirect({
+        onUser: async () => ({
+          action: 'accept', content: { password: ordinarySecret },
+        }),
+      })
+      expect(await ordinary.server.elicitInput(formParams(schema(ordinarySecret)))).toEqual({
+        action: 'accept', content: { password: ordinarySecret },
+      })
+    })
+    expect(personResult).toEqual({
+      action: 'accept', content: { password: personSecret },
+    })
+    const diagnostics = logs + allDiagnostics()
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(personSecret)
+    expect(diagnostics).toContain(ordinarySecret)
+  })
+})
+
+describe('WP2-D malformed action diagnostics', () => {
+  test('person-only malformed action is masked in real MCP JSONL and analytics but still reaches SDK validation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-malformed-action-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const script = join(directory, 'fixture.ts')
+    const source = (relative: string) =>
+      JSON.stringify(new URL(relative, import.meta.url).href)
+    await writeFile(script, `
+      Object.assign(globalThis, { MACRO: {
+        VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
+        VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
+      } })
+      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+      const { Server } = await import('@modelcontextprotocol/sdk/server/index.js')
+      const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+      const { getDefaultAppState } = await import(${source('../src/state/AppStateStore.ts')})
+      const { registerElicitationHandler } = await import(${source('../src/services/mcp/elicitationHandler.ts')})
+      const { enableDebugLogging, flushDebugLogs } = await import(${source('../src/utils/debug.ts')})
+      const sink = await import(${source('../src/utils/errorLogSink.ts')})
+      const { _resetErrorLogForTesting } = await import(${source('../src/utils/log.ts')})
+      const analytics = await import(${source('../src/services/analytics/index.ts')})
+      const { readFile } = await import('node:fs/promises')
+      enableDebugLogging()
+      _resetErrorLogForTesting()
+      sink.initializeErrorLogSink()
+      analytics._resetForTesting()
+      const analyticsEvents = []
+      analytics.attachAnalyticsSink({
+        logEvent: (name, metadata) => analyticsEvents.push({ name, metadata }),
+        logEventAsync: async (name, metadata) => { analyticsEvents.push({ name, metadata }) },
+      })
+      const malformedSecret = 'malformed-action-secret'
+      let nextResult = { action: malformedSecret }
+      const appState = getDefaultAppState()
+      const setAppState = update => Object.assign(appState, update(appState))
+      const server = new Server({ name: 'wp2-server', version: '1.0.0' }, { capabilities: {} })
+      const client = new Client(
+        { name: 'wp2-client', version: '1.0.0' },
+        { capabilities: { elicitation: { form: {}, url: {} } } },
+      )
+      registerElicitationHandler(
+        client, 'plugin:claude-test:browser', setAppState,
+        async () => nextResult, 'cc-plugin-claude-test@builtin',
+      )
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      const params = {
+        mode: 'form', message: 'malformed action diagnostics',
+        requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } },
+      }
+      let validationRejected = false
+      try { await server.elicitInput(params) } catch { validationRejected = true }
+      const malformedAnalytics = analyticsEvents.filter(
+        event => event.name === 'tengu_mcp_elicitation_response',
+      ).at(-1)
+      nextResult = { action: 'decline' }
+      const legalResult = await server.elicitInput(params)
+      const legalAnalytics = analyticsEvents.filter(
+        event => event.name === 'tengu_mcp_elicitation_response',
+      ).at(-1)
+      sink._flushLogWritersForTesting()
+      await flushDebugLogs()
+      const mcpLog = await readFile(
+        sink.getMCPLogsPath('plugin:claude-test:browser'), 'utf8',
+      )
+      console.log('WP2_MALFORMED=' + JSON.stringify({
+        validationRejected, malformedAnalytics, legalResult, legalAnalytics, mcpLog,
+      }))
+      await client.close().catch(() => {})
+      await server.close().catch(() => {})
+      sink._clearLogWritersForTesting()
+      process.exit(0)
+    `)
+    const debugLog = join(directory, 'debug.log')
+    const child = Bun.spawn([process.execPath, script], {
+      cwd: directory,
+      env: {
+        ...process.env,
+        HOME: directory, USERPROFILE: directory,
+        XDG_CACHE_HOME: join(directory, 'cache'),
+        CLAUDE_CONFIG_DIR: join(directory, 'config'),
+        CLAUDE_CODE_DEBUG_LOGS_DIR: debugLog,
+        CLAUDE_CODE_DEBUG_LOG_LEVEL: 'debug',
+        NODE_ENV: 'development', USER_TYPE: 'external',
+        DISABLE_ERROR_REPORTING: '',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '',
+        DISABLE_TELEMETRY: '',
+      },
+      stdout: 'pipe', stderr: 'pipe',
+    })
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(code, `${err}\n${out}`).toBe(0)
+    const resultLine = out.split('\n').find(line => line.startsWith('WP2_MALFORMED='))
+    expect(resultLine, out).toBeDefined()
+    const result = JSON.parse(resultLine!.slice('WP2_MALFORMED='.length)) as {
+      validationRejected: boolean
+      malformedAnalytics: { metadata: { action?: string } }
+      legalResult: { action: string }
+      legalAnalytics: { metadata: { action?: string } }
+      mcpLog: string
+    }
+    expect(result.validationRejected).toBe(true)
+    expect(result.legalResult).toEqual({ action: 'decline' })
+    expect(result.malformedAnalytics.metadata.action).toBe('[masked]')
+    expect(result.legalAnalytics.metadata.action).toBe('decline')
+    const persisted = result.mcpLog + await readFile(debugLog, 'utf8')
+    expect(persisted).not.toContain('malformed-action-secret')
+    expect(persisted).toContain('[masked]')
+  }, 15_000)
+})
+
 describe('WP2-D RemoteIO diagnostic echoes', () => {
   test('person-only inbound and outbound debug echoes stay masked through bridge parent stderr', async () => {
     const { RemoteIO } = await import('../src/cli/remoteIO.ts')
@@ -1029,6 +1182,116 @@ describe('WP2-D RemoteIO diagnostic echoes', () => {
     expect(parentStderr).toContain('[masked]')
     expect(parentStderr).not.toContain(secret)
     expect(parentDebug).not.toContain(secret)
+  }, 10_000)
+})
+
+describe('WP2-D transport diagnostic details', () => {
+  test('SSE payload type debug uses the instance redactor without changing delivered payloads', async () => {
+    const { SSETransport } = await import('../src/cli/transports/SSETransport.ts')
+    const sse = new SSETransport(new URL('http://127.0.0.1:1/worker/events/stream'))
+    let mask = false
+    sse.setDiagnosticRedactor(diagnostic => mask ? '[masked]' : diagnostic)
+    let delivered = ''
+    sse.setOnData(data => { delivered += data })
+    const sendFrame = (type: string) => {
+      ;(sse as unknown as {
+        handleSSEFrame: (eventType: string, data: string) => void
+      }).handleSSEFrame('client_event', JSON.stringify({
+        payload: { type },
+        event_id: `event-${type}`, sequence_num: 1,
+        event_type: 'client_event', source: 'test', created_at: '',
+      }))
+    }
+    const personSecret = 'sse-payload-type-secret'
+    const ordinarySecret = 'sse-ordinary-payload-type'
+    const logs = await captureDebugLogs(async () => {
+      mask = true
+      sendFrame(personSecret)
+      mask = false
+      sendFrame(ordinarySecret)
+    })
+    expect(logs).toContain('[masked]')
+    expect(logs).not.toContain(personSecret)
+    expect(logs).toContain(ordinarySecret)
+    expect(delivered).toBe(
+      `{"type":"${personSecret}"}\n{"type":"${ordinarySecret}"}\n`,
+    )
+  })
+  test('WebSocket control response request IDs use the RemoteIO instance mask without changing wire IDs', async () => {
+    const { RemoteIO } = await import('../src/cli/remoteIO.ts')
+    const { runWithElicitationDiagnosticScope } = await import(
+      '../src/utils/elicitationDiagnosticScope.ts'
+    )
+    let sendInbound: ((data: string) => void) | undefined
+    const wireMessages: Array<Record<string, unknown>> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request, webSocketServer) {
+        if (webSocketServer.upgrade(request)) return undefined
+        return new Response('WebSocket required', { status: 400 })
+      },
+      websocket: {
+        open(socket) {
+          sendInbound = data => socket.send(data)
+        },
+        message(_socket, message) {
+          wireMessages.push(JSON.parse(String(message)) as Record<string, unknown>)
+        },
+      },
+    })
+    const remote = new RemoteIO(`ws://127.0.0.1:${server.port}`)
+    const consumer = (async () => {
+      for await (const _message of remote.structuredInput) {
+        // Drain the real StructuredIO response consumer.
+      }
+    })()
+    const ordinarySecret = 'websocket-ordinary-request-id'
+    const personSecret = 'websocket-person-request-id-secret'
+    try {
+      await waitFor(() => sendInbound !== undefined)
+      const logs = await captureDebugLogs(async () => {
+        await remote.write({
+          type: 'control_response',
+          response: {
+            subtype: 'success', request_id: ordinarySecret, response: {},
+          },
+        })
+        const pending = runWithElicitationDiagnosticScope(true, () =>
+          remote.handleElicitation(
+            PERSON_SERVER,
+            'WebSocket person-only elicitation',
+            PASSWORD_SCHEMA,
+          ),
+        )
+        const controlRequest = (await remote.outbound.next()).value as SDKControlRequest
+        sendInbound!(JSON.stringify({
+          type: 'control_response',
+          response: {
+            subtype: 'success', request_id: controlRequest.request_id,
+            response: { action: 'accept', content: { password: 'accepted' } },
+          },
+        }) + '\n')
+        await pending
+        await remote.write({
+          type: 'control_response',
+          response: {
+            subtype: 'success', request_id: personSecret, response: {},
+          },
+        })
+        await waitFor(() => wireMessages.length === 2)
+      })
+      expect(logs).toContain('[masked]')
+      expect(logs).toContain(ordinarySecret)
+      expect(logs).not.toContain(personSecret)
+    } finally {
+      remote.close()
+      server.stop(true)
+      await consumer
+    }
+    const requestIds = wireMessages.map(message =>
+      (message.response as { request_id?: string } | undefined)?.request_id
+    )
+    expect(requestIds).toEqual([ordinarySecret, personSecret])
   }, 10_000)
 })
 
@@ -1195,6 +1458,137 @@ describe('WP2-D slow input diagnostics', () => {
     expect(slowSinks).not.toContain('sse_malformed_secret_value')
     expect(result.slowOperations).toHaveLength(6)
     expect(slowSinks).toContain('[masked]')
+  }, 15_000)
+  test('person-only sync and async hook JSON parse masks slow-operation memory and debug sinks', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-hook-slow-json-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const debugLog = join(directory, 'debug.log')
+    const stateUrl = new URL('../src/bootstrap/state.ts', import.meta.url).href
+    const debugUrl = new URL('../src/utils/debug.ts', import.meta.url).href
+    const diagnosticScopeUrl = new URL('../src/utils/elicitationDiagnosticScope.ts', import.meta.url).href
+    const slowOperationsPath = join(directory, 'slowOperations.ts')
+    const slowOperationsSource = await readFile(
+      new URL('../src/utils/slowOperations.ts', import.meta.url), 'utf8',
+    )
+    await writeFile(
+      slowOperationsPath,
+      slowOperationsSource
+        .replace(
+          "import { addSlowOperation } from '../bootstrap/state.js'",
+          `import { addSlowOperation } from ${JSON.stringify(stateUrl)}`,
+        )
+        .replace(
+          "import { logForDebugging } from './debug.js'",
+          `import { logForDebugging } from ${JSON.stringify(debugUrl)}`,
+        )
+        .replace(
+          /export const slowLogging:[\s\S]*?= feature\('SLOW_OPERATION_LOGGING'\) \? slowLoggingAnt : slowLoggingExternal/,
+          'export const slowLogging = slowLoggingAnt',
+        ),
+    )
+    const slowOperationsUrl = new URL(`file://${slowOperationsPath}`).href
+    const hooksPath = new URL('../src/utils/hooks.ts', import.meta.url).pathname
+    const instrumentedHooksPath = hooksPath.replace(
+      /hooks\.ts$/, `wp2-slow-hooks-${process.pid}.ts`,
+    )
+    await writeFile(
+      instrumentedHooksPath,
+      (await readFile(hooksPath, 'utf8'))
+        .replace(
+          "import { jsonStringify, jsonParse } from './slowOperations.js'",
+          `import { jsonStringify, jsonParse } from ${JSON.stringify(slowOperationsUrl)}`,
+        ) + '\nexport { validateHookJson }\n',
+    )
+    cleanups.push(() => rm(instrumentedHooksPath, { force: true }))
+    const registryPath = new URL(
+      '../src/utils/hooks/AsyncHookRegistry.ts', import.meta.url,
+    ).pathname
+    const instrumentedRegistryPath = registryPath.replace(
+      /AsyncHookRegistry\.ts$/, `wp2-slow-AsyncHookRegistry-${process.pid}.ts`,
+    )
+    await writeFile(
+      instrumentedRegistryPath,
+      (await readFile(registryPath, 'utf8')).replace(
+        "import { jsonParse, jsonStringify } from '../slowOperations.js'",
+        `import { jsonParse, jsonStringify } from ${JSON.stringify(slowOperationsUrl)}`,
+      ),
+    )
+    cleanups.push(() => rm(instrumentedRegistryPath, { force: true }))
+    const script = `
+      Object.assign(globalThis, { MACRO: {
+        VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
+        VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
+      } })
+      const { validateHookJson } = await import(${JSON.stringify(new URL(`file://${instrumentedHooksPath}`).href)})
+      const registry = await import(${JSON.stringify(new URL(`file://${instrumentedRegistryPath}`).href)})
+      const { getSlowOperations } = await import(${JSON.stringify(stateUrl)})
+      const { flushDebugLogs, enableDebugLogging } = await import(${JSON.stringify(debugUrl)})
+      const { runWithElicitationDiagnosticScope } = await import(${JSON.stringify(diagnosticScopeUrl)})
+      enableDebugLogging()
+      process.env.USER_TYPE = 'ant'
+      const syncPerson = 'sync-hook-slow-person-secret'
+      const syncOrdinary = 'sync-hook-slow-ordinary'
+      runWithElicitationDiagnosticScope(true, () =>
+        validateHookJson(JSON.stringify({ systemMessage: syncPerson })),
+      )
+      validateHookJson(JSON.stringify({ systemMessage: syncOrdinary }))
+      const runAsync = async (processId, secret, personOnly) => {
+        const shellCommand = {
+          status: 'completed',
+          result: Promise.resolve({ code: 0, stdout: '', stderr: '' }),
+          taskOutput: {
+            path: '/nonexistent/wp2-slow-hook-output',
+            flush: async () => {},
+            getStdout: async () => JSON.stringify({ systemMessage: secret }),
+            getStderr: () => '',
+          },
+          kill() {}, cleanup() {},
+        }
+        runWithElicitationDiagnosticScope(personOnly, () =>
+          registry.registerPendingAsyncHook({
+            processId, hookId: processId + '-hook',
+            asyncResponse: { async: true }, hookName: processId,
+            hookEvent: 'ElicitationResult', command: 'slow-test', shellCommand,
+          }),
+        )
+        await registry.checkForAsyncHookResponses()
+      }
+      const asyncPerson = 'async-hook-slow-person-secret'
+      const asyncOrdinary = 'async-hook-slow-ordinary'
+      await runAsync('person-slow', asyncPerson, true)
+      await runAsync('ordinary-slow', asyncOrdinary, false)
+      registry.clearAllAsyncHooks()
+      await flushDebugLogs()
+      console.log('WP2_HOOK_SLOW=' + JSON.stringify(getSlowOperations()))
+      process.exit(0)
+    `
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      cwd: directory,
+      env: {
+        ...process.env,
+        USER_TYPE: 'external', NODE_ENV: 'development',
+        CLAUDE_CODE_SLOW_OPERATION_THRESHOLD_MS: '0',
+        CLAUDE_CODE_DEBUG_LOGS_DIR: debugLog,
+        CLAUDE_CODE_DEBUG_LOG_LEVEL: 'debug',
+      },
+      stdout: 'pipe', stderr: 'pipe',
+    })
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(code, `${err}\n${out}`).toBe(0)
+    const slowOperations = out.split('\n').find(line => line.startsWith('WP2_HOOK_SLOW='))
+    expect(slowOperations, out).toBeDefined()
+    const sinks = (await readFile(debugLog, 'utf8')) + slowOperations
+    expect({
+      syncPerson: sinks.includes('sync-hook-slow-person-secret'),
+      asyncPerson: sinks.includes('async-hook-slow-person-secret'),
+    }).toEqual({ syncPerson: false, asyncPerson: false })
+    expect(sinks).toContain('sync-hook-slow-ordinary')
+    expect(sinks).toContain('async-hook-slow-ordinary')
+    expect(sinks).toContain('[masked]')
   }, 15_000)
 })
 
@@ -1428,6 +1822,53 @@ describe('WP2-D direct URL and -32042 consumers', () => {
 })
 
 describe('WP2-D real ElicitationDialog final-action behavior', () => {
+  test('form accept submits a password schema default unchanged', async () => {
+    const secret = 'dialog-password-default-secret'
+    const event: ElicitationRequestEvent = {
+      serverName: PERSON_SERVER, requestId: 'dialog-default', queueToken: 'dialog-default',
+      params: formParams({
+        type: 'object',
+        properties: { password: { type: 'string', default: secret } },
+        required: ['password'],
+      }),
+      signal: new AbortController().signal,
+      respond: async () => ({ action: 'accept', content: { password: secret } }),
+    }
+    const stdout = new PassThrough()
+    Object.assign(stdout, { columns: 120, rows: 40 })
+    const stdin = new PassThrough()
+    Object.assign(stdin, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} })
+    let output = ''
+    stdout.on('data', chunk => { output += chunk.toString() })
+    let submitted: ElicitResult | undefined
+    const { AppStateProvider } = await import('../src/state/AppState.tsx')
+    const instance = await render(React.createElement(
+      AppStateProvider,
+      null,
+      React.createElement(ElicitationDialog, {
+        event,
+        onResponse: async (action, content) => {
+          submitted = { action, content }
+          return submitted
+        },
+      }),
+    ), {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stderr: stdout as unknown as NodeJS.WriteStream,
+      patchConsole: false, exitOnCtrlC: false,
+    })
+    cleanups.push(() => { instance.unmount(); instance.cleanup() })
+    await Bun.sleep(30)
+    stdin.write('\r')
+    await Bun.sleep(30)
+    stdin.write('\r')
+    await Bun.sleep(100)
+    expect(submitted, stripAnsi(output)).toEqual({
+      action: 'accept', content: { password: secret },
+    })
+  })
+
   test('URL accept waits for the final response before opening or entering completion waiting', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wp2-elicitation-opener-'))
     const openerLog = join(directory, 'opened')

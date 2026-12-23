@@ -326,7 +326,11 @@ export async function checkForAsyncHookResponses(
               `Hooks: Found JSON line: ${diagnosticLine.substring(0, 100)}...`,
             )
             try {
-              const parsed = jsonParse(line.trim())
+              const parsed = jsonParse(
+                line.trim(),
+                undefined,
+                maskElicitationDiagnostic,
+              )
               if (!('async' in parsed)) {
                 logForDebugging(
                   `Hooks: Found sync response from ${hook.processId}: ${jsonStringify(redactTerminalSequenceForDiagnostics(parsed))}`,
