@@ -31,6 +31,7 @@ const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
 const {
   registerElicitationHandler,
   runElicitationHooks,
+  runElicitationResultHooks,
 } = await import('../src/services/mcp/elicitationHandler.ts')
 const { callMCPToolWithUrlElicitationRetry } = await import('../src/services/mcp/client.ts')
 const {
@@ -137,6 +138,101 @@ function allDiagnostics(): string {
   return [...debugEvents, ...errorEvents.map(error =>
     error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error),
   )].join('\n')
+}
+
+async function captureDebugLogs(run: () => Promise<void>): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'wp2-elicitation-diagnostics-'))
+  const logPath = join(directory, 'debug.log')
+  const previousNodeEnv = process.env.NODE_ENV
+  const previousLogPath = process.env.CLAUDE_CODE_DEBUG_LOGS_DIR
+  const previousLogLevel = process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL
+  const debug = await import('../src/utils/debug.ts')
+  process.env.NODE_ENV = 'development'
+  process.env.CLAUDE_CODE_DEBUG_LOGS_DIR = logPath
+  process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+  debug.enableDebugLogging()
+  debug.getMinDebugLogLevel.cache.clear?.()
+  try {
+    await run()
+    await debug.flushDebugLogs()
+    return await readFile(logPath, 'utf8')
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = previousNodeEnv
+    if (previousLogPath === undefined) delete process.env.CLAUDE_CODE_DEBUG_LOGS_DIR
+    else process.env.CLAUDE_CODE_DEBUG_LOGS_DIR = previousLogPath
+    if (previousLogLevel === undefined) delete process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL
+    else process.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = previousLogLevel
+    debug.getMinDebugLogLevel.cache.clear?.()
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+type SecretHookChannel = 'command' | 'http' | 'callback'
+type ElicitationHookEvent = 'Elicitation' | 'ElicitationResult'
+
+async function registerSecretHook(
+  channel: SecretHookChannel,
+  eventName: ElicitationHookEvent,
+  secret: string,
+): Promise<() => void> {
+  const output: HookJSONOutput = {
+    hookSpecificOutput: {
+      hookEventName: eventName,
+      action: 'accept',
+      content: { password: secret },
+    },
+  }
+  if (channel === 'callback') {
+    registerHookCallbacks({
+      [eventName]: [{ hooks: [callbackHook(async () => output)] }],
+    })
+    return () => {}
+  }
+  if (channel === 'command') {
+    const encoded = Buffer.from(JSON.stringify(output)).toString('base64')
+    registerHookCallbacks({
+      [eventName]: [{ hooks: [{
+        type: 'command',
+        command: `bun -e 'process.stdout.write(Buffer.from("${encoded}", "base64").toString())'`,
+      }] }],
+    })
+    return () => {}
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () => new Response(JSON.stringify(output)),
+  })
+  registerHookCallbacks({
+    [eventName]: [{ hooks: [{
+      type: 'http', url: `http://127.0.0.1:${server.port}/elicitation`,
+    }] }],
+  })
+  return () => server.stop(true)
+}
+
+function expectNoSecretRepresentations(sinks: string, secrets: string[]): void {
+  for (const secret of secrets) {
+    expect(sinks).not.toContain(secret)
+    expect(sinks).not.toContain(JSON.stringify(secret))
+  }
+}
+
+async function captureHookDiagnostics(run: () => Promise<void>): Promise<string> {
+  const events = await import('../src/utils/hooks/hookEvents.ts')
+  events.clearHookEventState()
+  const emitted: string[] = []
+  events.registerHookEventHandler(event => {
+    if (event.type !== 'started') emitted.push(JSON.stringify(event))
+  })
+  events.setAllHookEventsEnabled(true)
+  try {
+    const logs = await captureDebugLogs(run)
+    return `${logs}\n${emitted.join('\n')}`
+  } finally {
+    events.clearHookEventState()
+  }
 }
 
 describe('WP2-D Elicitation response helpers', () => {
@@ -391,6 +487,80 @@ describe('WP2-D real direct Elicitation handlers', () => {
       expect(debugEvents.join('\n')).toContain('secret')
       expect(debugEvents.join('\n')).not.toContain('[masked]')
     }
+  })
+
+  test.each(['command', 'http', 'callback'] as const)('person-only %s Elicitation diagnostics mask output while ordinary servers stay unchanged', async channel => {
+    const personSecret = `${channel}-hook-"-\n-\\-secret`
+    const personDiagnostics = await captureHookDiagnostics(async () => {
+      const dispose = await registerSecretHook(channel, 'Elicitation', personSecret)
+      try {
+        await runElicitationHooks(
+          PERSON_SERVER, formParams(PASSWORD_SCHEMA), new AbortController().signal, PERSON_SOURCE,
+        )
+      } finally {
+        dispose()
+      }
+    })
+    expect(personDiagnostics).toContain('[masked]')
+    expectNoSecretRepresentations(personDiagnostics, [personSecret])
+
+    clearRegisteredHooks()
+    const ordinarySecret = `${channel}-ordinary-"-\n-\\-secret`
+    const ordinaryDiagnostics = await captureHookDiagnostics(async () => {
+      const dispose = await registerSecretHook(channel, 'Elicitation', ordinarySecret)
+      try {
+        await runElicitationHooks('mock', formParams(PASSWORD_SCHEMA), new AbortController().signal)
+      } finally {
+        dispose()
+      }
+    })
+    expect(ordinaryDiagnostics).toContain(JSON.stringify(ordinarySecret))
+    expect(ordinaryDiagnostics).not.toContain('[masked]')
+  })
+
+  test.each(['command', 'http', 'callback'] as const)('person-only %s Result override diagnostics mask output while ordinary servers stay unchanged', async channel => {
+    const userSecret = `${channel}-user-"-\n-\\-secret`
+    const overrideSecret = `${channel}-override-"-\n-\\-secret`
+    const personDiagnostics = await captureHookDiagnostics(async () => {
+      const dispose = await registerSecretHook(channel, 'ElicitationResult', overrideSecret)
+      try {
+        const original: ElicitResult = {
+          action: 'accept', content: { password: userSecret, answer: 'visible' },
+        }
+        expect(await runElicitationResultHooks(
+          PERSON_SERVER,
+          original,
+          new AbortController().signal,
+          'form',
+          undefined,
+          { pluginSource: PERSON_SOURCE, requestedSchema: PASSWORD_SCHEMA },
+        )).toEqual(original)
+      } finally {
+        dispose()
+      }
+    })
+    expect(personDiagnostics).toContain('[masked]')
+    expectNoSecretRepresentations(personDiagnostics, [userSecret, overrideSecret])
+
+    clearRegisteredHooks()
+    const ordinarySecret = `${channel}-ordinary-result-"-\n-\\-secret`
+    const ordinaryDiagnostics = await captureHookDiagnostics(async () => {
+      const dispose = await registerSecretHook(channel, 'ElicitationResult', ordinarySecret)
+      try {
+        await runElicitationResultHooks(
+          'mock',
+          { action: 'accept', content: { password: ordinarySecret } },
+          new AbortController().signal,
+          'form',
+          undefined,
+          { requestedSchema: PASSWORD_SCHEMA },
+        )
+      } finally {
+        dispose()
+      }
+    })
+    expect(ordinaryDiagnostics).toContain(JSON.stringify(ordinarySecret))
+    expect(ordinaryDiagnostics).not.toContain('[masked]')
   })
 
   test('abort cancels once, removes queue and listener, and skips result hooks', async () => {

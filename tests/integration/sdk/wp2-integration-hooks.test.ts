@@ -116,6 +116,21 @@ function directoryTraceHook(trace: string, extra = '') {
   }
 }
 
+function elicitationPasswordCommand(
+  eventName: 'Elicitation' | 'ElicitationResult',
+  password: string,
+): string {
+  const output = {
+    hookSpecificOutput: {
+      hookEventName: eventName,
+      action: 'accept',
+      content: { password },
+    },
+  }
+  const encoded = Buffer.from(JSON.stringify(output)).toString('base64')
+  return `bun -e 'process.stdout.write(Buffer.from("${encoded}", "base64").toString())'`
+}
+
 async function traceInputs(trace: string): Promise<Array<Record<string, unknown>>> {
   const content = await readFile(trace, 'utf8').catch(() => '')
   return content.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
@@ -1306,15 +1321,17 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     await configureElicitationMetadataFixture(h)
     const entryPath = await createInstrumentedElicitationDist()
     const secret = 'print-password-"-\n-\\-secret'
+    const hookSecret = 'print-hook-password-"-\n-\\-secret'
     const resultTrace = join(h.sandbox.project, 'source-person-result.jsonl')
     const debugLog = join(h.sandbox.project, 'source-person-debug.log')
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
     delete h.sandbox.env.DISABLE_ERROR_REPORTING
     delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
       Elicitation: [{ hooks: [{
         type: 'command',
-        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept","content":{"answer":"hook"}}}'`,
+        command: elicitationPasswordCommand('Elicitation', hookSecret),
       }] }],
       ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
         `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
@@ -1348,11 +1365,79 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
       content: { password: '[masked]', answer: 'visible' },
     })
     expect(result.err).toContain('Error in hook callback sdk-person-result: [masked]')
-    const diagnosticSinks = `${diagnostics}\n${result.err}`
+    const diagnosticSinks = `${diagnostics}\n${result.err}\n${result.out}`
     expect(diagnostics).toContain('[masked]')
-    expect(diagnosticSinks).not.toContain(secret)
-    expect(diagnosticSinks).not.toContain(JSON.stringify(secret))
+    for (const value of [secret, hookSecret]) {
+      expect(diagnosticSinks).not.toContain(value)
+      expect(diagnosticSinks).not.toContain(JSON.stringify(value))
+    }
     expect(result.out).toContain('WP2_SOURCE_PERSON_FORM_DONE')
+  }, 40_000)
+
+  test('dist print person-only Result overrides mask command and SDK callback diagnostics', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const userSecret = 'print-result-user-"-\n-\\-secret'
+    const commandSecret = 'print-result-command-"-\n-\\-secret'
+    const sdkSecret = 'print-result-sdk-"-\n-\\-secret'
+    const resultTrace = join(h.sandbox.project, 'source-person-override-result.jsonl')
+    const debugLog = join(h.sandbox.project, 'source-person-override-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    delete h.sandbox.env.DISABLE_ERROR_REPORTING
+    delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
+      Elicitation: [{ hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept"}}'`,
+      }] }],
+      ElicitationResult: [{ hooks: [directoryTraceHook(
+        resultTrace,
+        elicitationPasswordCommand('ElicitationResult', commandSecret),
+      )] }],
+    } }))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'source-person-override', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_SOURCE_PERSON_OVERRIDE_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: userSecret, answer: 'visible' },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      sdkResultCallbacks: {
+        'sdk-person-override': { response: {
+          hookSpecificOutput: {
+            hookEventName: 'ElicitationResult',
+            action: 'accept',
+            content: { password: sdkSecret },
+          },
+        } },
+      },
+    })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(1)
+    expect(result.sdkHookInputs).toHaveLength(1)
+    expect(result.sdkHookInputs[0]).toMatchObject({
+      content: { password: '[masked]', answer: 'visible' },
+    })
+    const resultInputs = await traceInputs(resultTrace)
+    expect(resultInputs).toHaveLength(1)
+    expect(resultInputs[0]).toMatchObject({
+      content: { password: '[masked]', answer: 'visible' },
+    })
+    const diagnostics = await readFile(debugLog, 'utf8')
+    const diagnosticSinks = `${diagnostics}\n${result.err}\n${result.out}`
+    expect(diagnostics).toContain('[masked]')
+    for (const value of [userSecret, commandSecret, sdkSecret]) {
+      expect(diagnosticSinks).not.toContain(value)
+      expect(diagnosticSinks).not.toContain(JSON.stringify(value))
+    }
+    expect(result.out).toContain('WP2_SOURCE_PERSON_OVERRIDE_DONE')
   }, 40_000)
 
   test('dist print same-name impostor keeps normal hook early return', async () => {

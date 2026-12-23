@@ -131,6 +131,7 @@ export async function runElicitationHooks(
   serverName: string,
   params: ElicitRequestParams,
   signal: AbortSignal,
+  pluginSource?: string,
 ): Promise<ElicitResult | undefined> {
   try {
     const mode = params.mode === 'url' ? 'url' : 'form'
@@ -140,18 +141,21 @@ export async function runElicitationHooks(
         ? (params.elicitationId as string | undefined)
         : undefined
     const { elicitationResponse, blockingError } =
-      await executeElicitationHooks({
-        serverName,
-        message: params.message,
-        requestedSchema:
-          'requestedSchema' in params
-            ? (params.requestedSchema as Record<string, unknown>)
-            : undefined,
-        signal,
-        mode,
-        url,
-        elicitationId,
-      })
+      await runWithElicitationDiagnosticScope(
+        isPersonOnlyElicitation(serverName, pluginSource),
+        () => executeElicitationHooks({
+          serverName,
+          message: params.message,
+          requestedSchema:
+            'requestedSchema' in params
+              ? (params.requestedSchema as Record<string, unknown>)
+              : undefined,
+          signal,
+          mode,
+          url,
+          elicitationId,
+        }),
+      )
     if (blockingError) return { action: 'decline' }
     if (elicitationResponse) {
       return {
@@ -161,7 +165,20 @@ export async function runElicitationHooks(
     }
     return undefined
   } catch (error) {
-    logMCPError(serverName, `Elicitation hook error: ${error}`)
+    logMCPError(
+      serverName,
+      `Elicitation hook error: ${String(
+        maskPersonOnlyDiagnostic(
+          serverName,
+          pluginSource,
+          error,
+          { action: 'cancel' },
+          'requestedSchema' in params
+            ? (params.requestedSchema as Record<string, unknown>)
+            : undefined,
+        ),
+      )}`,
+    )
     return undefined
   }
 }
@@ -293,7 +310,12 @@ export async function runDirectElicitationResponse({
       : undefined
   const metadata = { pluginSource, requestedSchema, mode, elicitationId }
   try {
-    const hookResponse = await runElicitationHooks(serverName, params, signal)
+    const hookResponse = await runElicitationHooks(
+      serverName,
+      params,
+      signal,
+      pluginSource,
+    )
     const phase = resolveElicitationHookPhase(
       serverName,
       pluginSource,

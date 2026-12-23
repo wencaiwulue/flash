@@ -7,6 +7,7 @@ import { HOOK_EVENTS } from 'src/entrypoints/sdk/coreTypes.js'
 import type { StdoutMessage } from 'src/entrypoints/sdk/controlTypes.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import { logForDebugging } from '../debug.js'
+import { maskElicitationDiagnostic } from '../elicitationDiagnosticScope.js'
 import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
 import { redactTerminalSequenceTextForDiagnostics } from './terminalSequence.js'
 
@@ -181,7 +182,15 @@ export function emitHookProgress(data: {
   stderr: string
   output: string
 }): void {
-  if (shouldEmit(data.hookEvent)) emit({ type: 'progress', ...data })
+  if (shouldEmit(data.hookEvent)) {
+    emit({
+      type: 'progress',
+      ...data,
+      stdout: maskElicitationDiagnostic(data.stdout),
+      stderr: maskElicitationDiagnostic(data.stderr),
+      output: maskElicitationDiagnostic(data.output),
+    })
+  }
 }
 
 export function startHookProgressInterval(params: {
@@ -235,15 +244,23 @@ export function emitHookResponse(data: {
   exitCode?: number
   outcome: 'success' | 'error' | 'cancelled'
 }): void {
+  const diagnosticData = {
+    ...data,
+    stdout: maskElicitationDiagnostic(data.stdout),
+    stderr: maskElicitationDiagnostic(data.stderr),
+    output: maskElicitationDiagnostic(data.output),
+  }
   const outputToLog = redactTerminalSequenceTextForDiagnostics(
-    data.stdout || data.stderr || data.output,
+    diagnosticData.stdout || diagnosticData.stderr || diagnosticData.output,
   )
   if (outputToLog) {
     logForDebugging(
       `Hook ${data.hookName} (${data.hookEvent}) ${data.outcome}:\n${outputToLog}`,
     )
   }
-  if (shouldEmit(data.hookEvent)) emit({ type: 'response', ...data })
+  if (shouldEmit(data.hookEvent)) {
+    emit({ type: 'response', ...diagnosticData })
+  }
 }
 
 export function setAllHookEventsEnabled(enabled: boolean): void {

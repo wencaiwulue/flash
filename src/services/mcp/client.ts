@@ -2997,6 +2997,7 @@ export async function callMCPToolWithUrlElicitationRetry({
           serverName,
           elicitation,
           signal,
+          pluginSource,
         )
         const phase = resolveElicitationHookPhase(
           serverName,
