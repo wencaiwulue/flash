@@ -163,6 +163,11 @@ export class StructuredIO {
   readonly structuredInput: AsyncGenerator<StdinMessage | SDKMessage>
   private readonly pendingRequests = new Map<string, PendingRequest<unknown>>()
 
+  // Keep person-only request tombstones for the instance lifetime. Late NDJSON
+  // cannot be attributed after pendingRequests is cleaned up, so any such
+  // history conservatively masks raw input diagnostics, including mixed owners.
+  private readonly maskedDiagnosticRequestIds = new Set<string>()
+
   // CCR external_metadata read back on worker start; null when the
   // transport doesn't restore. Assigned by RemoteIO.
   restoredWorkerState: Promise<SessionExternalMetadata | null> =
@@ -489,7 +494,7 @@ export class StructuredIO {
       }
       if (message.type === 'control_request') {
         if (!message.request) {
-          exitWithMessage(`Error: Missing request on control_request`)
+          this.exitWithMessage(`Error: Missing request on control_request`)
         }
         return message
       }
@@ -500,27 +505,35 @@ export class StructuredIO {
         const role = isRecord(message.message)
           ? message.message.role
           : undefined
-        exitWithMessage(
+        this.exitWithMessage(
           `Error: Expected message role 'user', got '${String(role)}'`,
         )
       }
       if (!isUserMessagePayload(message.message)) {
-        exitWithMessage('Error: Invalid user message content')
+        this.exitWithMessage('Error: Invalid user message content')
       }
       return message
     } catch (error) {
-      const maskDiagnostic = Array.from(this.pendingRequests.values()).some(
-        request => request.maskDiagnostic,
-      )
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.error(
-        `Error parsing streaming input line: ${
-          maskDiagnostic ? MASKED_ELICITATION_DIAGNOSTIC : `${line}: ${error}`
-        }`,
+        `Error parsing streaming input line: ${this.maskInputDiagnostic(`${line}: ${error}`)}`,
       )
       // eslint-disable-next-line custom-rules/no-process-exit
       process.exit(1)
     }
+  }
+
+  private maskInputDiagnostic(diagnostic: string): string {
+    return this.maskedDiagnosticRequestIds.size > 0
+      ? MASKED_ELICITATION_DIAGNOSTIC
+      : diagnostic
+  }
+
+  private exitWithMessage(message: string): never {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.error(this.maskInputDiagnostic(message))
+    // eslint-disable-next-line custom-rules/no-process-exit
+    process.exit(1)
   }
 
   async write(message: StdoutMessage): Promise<void> {
@@ -543,6 +556,10 @@ export class StructuredIO {
     }
     if (signal?.aborted) {
       throw new Error('Request aborted')
+    }
+    const maskDiagnostic = shouldMaskElicitationDiagnostic()
+    if (maskDiagnostic) {
+      this.maskedDiagnosticRequestIds.add(requestId)
     }
     this.outbound.enqueue(message)
     if (request.subtype === 'can_use_tool' && this.onControlRequestSent) {
@@ -581,7 +598,7 @@ export class StructuredIO {
           },
           reject,
           schema,
-          maskDiagnostic: shouldMaskElicitationDiagnostic(),
+          maskDiagnostic,
         })
       })
     } finally {
@@ -836,13 +853,6 @@ export class StructuredIO {
     )
     return response.mcp_response
   }
-}
-
-function exitWithMessage(message: string): never {
-  // biome-ignore lint/suspicious/noConsole:: intentional console output
-  console.error(message)
-  // eslint-disable-next-line custom-rules/no-process-exit
-  process.exit(1)
 }
 
 /**

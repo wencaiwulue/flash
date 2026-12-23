@@ -418,6 +418,10 @@ async function runPrintWithElicitationResponse(
       error?: string
     }>
     malformedCallbackSecret?: string
+    callbackDiagnostic?: {
+      scenario: 'abort-late-malformed' | 'settled-duplicate-malformed' | 'fatal-role'
+      secret: string
+    }
   } = {},
 ): Promise<{
   out: string
@@ -447,7 +451,12 @@ async function runPrintWithElicitationResponse(
     { type: 'control_request', request_id: 'init', request: {
       subtype: 'initialize',
       ...(callbackIds.length > 0 ? { hooks: {
-        ElicitationResult: [{ hookCallbackIds: callbackIds }],
+        ElicitationResult: [{
+          hookCallbackIds: callbackIds,
+          ...(options.callbackDiagnostic?.scenario === 'abort-late-malformed'
+            ? { timeout: 0.05 }
+            : {}),
+        }],
       } } : {}),
     } },
     { type: 'user', session_id: '', parent_tool_use_id: null, message: {
@@ -457,7 +466,11 @@ async function runPrintWithElicitationResponse(
   await proc.stdin.write(`${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
   let out = ''
   let elicitationRequests = 0
+  let abortedCallbackRequestId: string | undefined
+  let abortedCallbackDiagnosticSent = false
   const sdkHookInputs: Array<Record<string, unknown>> = []
+  const truncatedCallbackLine = (requestId: string, secret: string) =>
+    `{"type":"control_response","response":{"request_id":${JSON.stringify(requestId)},"password":${JSON.stringify(secret)}`
   const stdout = (async () => {
     const decoder = new TextDecoder()
     let buffered = ''
@@ -477,8 +490,38 @@ async function runPrintWithElicitationResponse(
             input: Record<string, unknown>
           }
           sdkHookInputs.push(request.input)
+          const diagnostic = options.callbackDiagnostic
+          if (diagnostic?.scenario === 'abort-late-malformed') {
+            abortedCallbackRequestId = message.request_id
+            continue
+          }
+          if (diagnostic?.scenario === 'fatal-role') {
+            await proc.stdin.write(JSON.stringify({
+              type: 'user', session_id: '', parent_tool_use_id: null,
+              message: { role: diagnostic.secret, content: 'invalid role' },
+            }) + '\n')
+            await proc.stdin.end()
+            continue
+          }
+          if (diagnostic?.scenario === 'settled-duplicate-malformed') {
+            const validResponse = JSON.stringify({
+              type: 'control_response', response: {
+                subtype: 'success', request_id: message.request_id, response: {},
+              },
+            })
+            const truncatedLine = truncatedCallbackLine(
+              message.request_id,
+              diagnostic.secret,
+            )
+            await proc.stdin.write(`${validResponse}\n${truncatedLine}\n`)
+            await proc.stdin.end()
+            continue
+          }
           if (options.malformedCallbackSecret !== undefined) {
-            const truncatedLine = `{"type":"control_response","response":{"request_id":${JSON.stringify(message.request_id)},"password":${JSON.stringify(options.malformedCallbackSecret)}`
+            const truncatedLine = truncatedCallbackLine(
+              message.request_id,
+              options.malformedCallbackSecret,
+            )
             await proc.stdin.write(truncatedLine + '\n')
             await proc.stdin.end()
             continue
@@ -494,6 +537,21 @@ async function runPrintWithElicitationResponse(
               error: callback.error,
             },
           }) + '\n')
+        }
+        if (
+          message.type === 'control_cancel_request' &&
+          message.request_id === abortedCallbackRequestId &&
+          !abortedCallbackDiagnosticSent &&
+          options.callbackDiagnostic
+        ) {
+          abortedCallbackDiagnosticSent = true
+          await Bun.sleep(20)
+          const truncatedLine = truncatedCallbackLine(
+            String(message.request_id),
+            options.callbackDiagnostic.secret,
+          )
+          await proc.stdin.write(truncatedLine + '\n')
+          await proc.stdin.end()
         }
         if (message.type === 'control_request' &&
           (message.request as { subtype?: string })?.subtype === 'elicitation') {
@@ -1275,6 +1333,95 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     expect(result.err).not.toContain(secret)
     expect(result.err).not.toContain(JSON.stringify(secret))
   }, 40_000)
+
+  test.each(['abort-late-malformed', 'settled-duplicate-malformed'] as const)(
+    'person-only %s callback NDJSON keeps the fixed masked diagnostic',
+    async scenario => {
+      harness = await createSdkHarness()
+      const h = harness
+      await writeExternalElicitationMcp(h)
+      const personSettings = await writePersonMetadataPlugin(h)
+      await configureElicitationMetadataFixture(h)
+      const entryPath = await createInstrumentedElicitationDist()
+      const secret = `person-${scenario}-"-\n-\\-secret`
+      await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+      h.mock.enqueue(
+        { type: 'tool_use', id: `print-person-${scenario}`, name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+        { type: 'text', text: 'WP2_PRINT_PERSON_LATE_DONE' },
+      )
+      const result = await runPrintWithElicitationResponse(h, {
+        action: 'accept', content: { password: secret },
+      }, {
+        entryPath,
+        toolName: PERSON_ONLY_TOOL,
+        sdkResultCallbacks: { [`sdk-person-${scenario}`]: {} },
+        callbackDiagnostic: { scenario, secret },
+      })
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('Error parsing streaming input line: [masked]')
+      expect(result.err).not.toContain(secret)
+      expect(result.err).not.toContain(JSON.stringify(secret))
+    },
+    40_000,
+  )
+
+  test('person-only pending callback fatal role uses a fixed masked diagnostic', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-fatal-role-"-\n-\\-secret'
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-fatal-role', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_FATAL_ROLE_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      sdkResultCallbacks: { 'sdk-person-fatal-role': {} },
+      callbackDiagnostic: { scenario: 'fatal-role', secret },
+    })
+    expect(result.code).toBe(1)
+    expect(result.err).toContain('[masked]')
+    expect(result.err).not.toContain("Expected message role 'user'")
+    expect(result.err).not.toContain(secret)
+    expect(result.err).not.toContain(JSON.stringify(secret))
+  }, 40_000)
+
+  test.each(['settled-duplicate-malformed', 'fatal-role'] as const)(
+    'ordinary %s callback diagnostic preserves the original input',
+    async scenario => {
+      harness = await createSdkHarness()
+      const h = harness
+      await writeExternalElicitationMcp(h)
+      const secret = `ordinary-${scenario}-"-\n-\\-secret`
+      h.mock.enqueue(
+        { type: 'tool_use', id: `print-ordinary-${scenario}`, name: 'mcp__external__echo', input: { mode: 'form' } },
+        { type: 'text', text: 'WP2_PRINT_ORDINARY_LATE_DONE' },
+      )
+      const result = await runPrintWithElicitationResponse(h, {
+        action: 'accept', content: { password: secret },
+      }, {
+        sdkResultCallbacks: { [`sdk-ordinary-${scenario}`]: {} },
+        callbackDiagnostic: { scenario, secret },
+      })
+      expect(result.code).toBe(1)
+      if (scenario === 'fatal-role') {
+        expect(result.err).toContain("Error: Expected message role 'user'")
+        expect(result.err).toContain(secret)
+      } else {
+        expect(result.err).toContain('Error parsing streaming input line:')
+        expect(result.err).toContain(JSON.stringify(secret))
+      }
+      expect(result.err).not.toContain('[masked]')
+    },
+    40_000,
+  )
 
   test('legacy empty elicitation capability initializes ordinary servers and keeps form and URL handlers runnable', async () => {
     harness = await createSdkHarness()
