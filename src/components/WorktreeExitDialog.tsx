@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { CommandResultDisplay } from 'src/commands.js'
 import { logEvent } from 'src/services/analytics/index.js'
 import { logForDebugging } from 'src/utils/debug.js'
@@ -45,6 +45,7 @@ export function WorktreeExitDialog({
   const [changes, setChanges] = useState<string[]>([])
   const [commitCount, setCommitCount] = useState<number>(0)
   const [resultMessage, setResultMessage] = useState<string | undefined>()
+  const didComplete = useRef(false)
   const worktreeSession = getCurrentWorktreeSession()
 
   useEffect(() => {
@@ -71,12 +72,31 @@ export function WorktreeExitDialog({
         if (changeLines.length === 0 && count === 0) {
           setStatus('removing')
           void cleanupWorktree()
-            .then(() => {
+            .then(async cleanupResult => {
+              if (!cleanupResult) {
+                throw new Error('No active worktree session')
+              }
+              if (worktreeSession.tmuxSessionName) {
+                await killTmuxSession(worktreeSession.tmuxSessionName)
+              }
               process.chdir(worktreeSession.originalCwd)
               setCwd(worktreeSession.originalCwd)
               recordWorktreeExit()
               getPlansDirectory.cache.clear?.()
-              setResultMessage('Worktree removed (no changes)')
+              logEvent(
+                cleanupResult.kind === 'removed'
+                  ? 'tengu_worktree_removed'
+                  : 'tengu_worktree_kept',
+                {
+                  commits: commitCount,
+                  changed_files: changeLines.length,
+                },
+              )
+              setResultMessage(
+                cleanupResult.kind === 'removed'
+                  ? 'Worktree removed (no changes)'
+                  : `Worktree kept (no changes) at ${worktreeSession.worktreePath}; the directory still exists.`,
+              )
               setStatus('done')
             })
             .catch(error => {
@@ -100,13 +120,16 @@ export function WorktreeExitDialog({
   }, [worktreeSession])
 
   useEffect(() => {
-    if (status === 'done') {
+    if (status === 'done' && !didComplete.current) {
+      didComplete.current = true
       onDone(resultMessage)
     }
   }, [status, onDone, resultMessage])
 
   if (!worktreeSession) {
-    onDone('No active worktree session found', { display: 'system' })
+    if (status !== 'done') {
+      onDone('No active worktree session found', { display: 'system' })
+    }
     return null
   }
 
@@ -160,8 +183,12 @@ export function WorktreeExitDialog({
       setStatus('done')
     } else if (value === 'remove' || value === 'remove-with-tmux') {
       setStatus('removing')
+      let cleanupResult: Awaited<ReturnType<typeof cleanupWorktree>>
       try {
-        await cleanupWorktree()
+        cleanupResult = await cleanupWorktree()
+        if (!cleanupResult) {
+          throw new Error('No active worktree session')
+        }
         if (worktreeSession.tmuxSessionName) {
           await killTmuxSession(worktreeSession.tmuxSessionName)
         }
@@ -169,10 +196,15 @@ export function WorktreeExitDialog({
         setCwd(worktreeSession.originalCwd)
         recordWorktreeExit()
         getPlansDirectory.cache.clear?.()
-        logEvent('tengu_worktree_removed', {
-          commits: commitCount,
-          changed_files: changes.length,
-        })
+        logEvent(
+          cleanupResult.kind === 'removed'
+            ? 'tengu_worktree_removed'
+            : 'tengu_worktree_kept',
+          {
+            commits: commitCount,
+            changed_files: changes.length,
+          },
+        )
       } catch (error) {
         logForDebugging(`Failed to clean up worktree: ${error}`, {
           level: 'error',
@@ -184,7 +216,11 @@ export function WorktreeExitDialog({
         return
       }
       const tmuxNote = hasTmux ? ' Tmux session terminated.' : ''
-      if (commitCount > 0 && changes.length > 0) {
+      if (cleanupResult.kind === 'kept') {
+        setResultMessage(
+          `Worktree kept at ${worktreeSession.worktreePath}; the directory still exists.${tmuxNote}`,
+        )
+      } else if (commitCount > 0 && changes.length > 0) {
         setResultMessage(
           `Worktree removed. ${commitCount} ${commitCount === 1 ? 'commit' : 'commits'} and uncommitted changes were discarded.${tmuxNote}`,
         )

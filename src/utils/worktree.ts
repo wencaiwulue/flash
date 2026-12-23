@@ -19,6 +19,7 @@ import { getCwd } from './cwd.js'
 import { logForDebugging } from './debug.js'
 import { errorMessage, getErrnoCode } from './errors.js'
 import { execFileNoThrow, execFileNoThrowWithCwd } from './execFileNoThrow.js'
+import { pathExists } from './file.js'
 import { parseGitConfigValue } from './git/gitConfigParser.js'
 import {
   getCommonDir,
@@ -785,9 +786,14 @@ export async function keepWorktree(): Promise<void> {
   }
 }
 
-export async function cleanupWorktree(): Promise<void> {
+export type WorktreeCleanupResult = {
+  kind: 'removed' | 'kept'
+  path: string
+}
+
+export async function cleanupWorktree(): Promise<WorktreeCleanupResult | undefined> {
   if (!currentWorktreeSession) {
-    return
+    return undefined
   }
 
   const { worktreePath, originalCwd, worktreeBranch, hookBased } =
@@ -877,6 +883,10 @@ export async function cleanupWorktree(): Promise<void> {
   }
 
   logForDebugging('Linked worktree session cleanup committed')
+  return {
+    kind: (await pathExists(worktreePath)) ? 'kept' : 'removed',
+    path: worktreePath,
+  }
 }
 
 /**

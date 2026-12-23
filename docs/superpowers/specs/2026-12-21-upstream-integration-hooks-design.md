@@ -42,7 +42,7 @@ WP2-D 负责当前最后 14 个 ignored hook：`ConfigChange`、`CwdChanged`、`
 | Elicitation URL completion | completion 的 `elicitationId` 是 opaque string；hooks 文档不规定宿主 queue/opener 竞态 | 二进制早退分支不提供本仓 AppState/Ink 出队时序的直接证据 | C30–C32 真实 dist/Ink 回归：原始 accept + 最终 accept 才进入 opener/completion waiting；空字符串 ID 可 track/find/consume；出队按同 owner 的 queueToken 合并最新 completed clone，避免旧渲染快照覆盖 |
 | Elicitation 诊断与初始化兼容 | hooks 文档不扩张宿主秘密出口或 Java 兼容语义；保持既定事件契约 | 二进制早退证据不包含 person-only 的独立异步/持久 sink，不能用同步 executor 代替这些出口 | 最终秘密复审 C5-C7/I6、NDJSON 复审 C8-C14 与全量复审 C24-C25、本仓既有 Spring AI 零字段兼容注释及 SDK `getSupportedElicitationModes()`：整个 direct 管线使用精确 scope，实例以单个 boolean 保留 tombstone；原始 NDJSON、processing/duplicate/orphan、RemoteIO debug echo、executor 首次/后续 slow-parse 与初始化默认 handler 共用固定 mask；initialize 线上发送 `elicitation:{}`，握手后仅扩展本地 form/URL handler 校验 |
 | WorktreeCreate | hook 替代 git；command 最后非空行，HTTP/callback 为 worktreePath；路径校验失败即创建失败 | 有空 path、dot segment、symlink、非目录和 hook 未运行等固定诊断 | 当前取整个 trim stdout 且缺路径安全；必须 fail-closed，不运行 `.worktreeinclude`，不静默 git fallback |
-| WorktreeRemove | 只清理允许清理的 hook-created session worktree；非零且目录仍存在为失败；agent/workflow 保留 | 有 nonzero/directory-exists、无 git fallback、不删 hook 分支的诊断 | 当前失败仍返回 true 并清 session，agent 也错误调用 Remove；需保留恢复状态 |
+| WorktreeRemove | 只清理允许清理的 hook-created session worktree；非零且目录仍存在为失败；agent/workflow 保留 | 有 nonzero/directory-exists、无 git fallback、不删 hook 分支的诊断 | 当前失败仍返回 true 并清 session，agent 也错误调用 Remove；需保留恢复状态。既有 `tengu_worktree_removed/kept` 是唯一统计契约，最终目录仍存在时必须传播并显示 kept，不能伪报 removed |
 | owner 与释放 | hook 失败不能跨会话污染后续请求 | 二进制按 session 构造输入并处理控制流关闭 | watcher、配置代际、pending elicitation、cron 元数据和 cleanup 必须按 owner 隔离且幂等 |
 
 证据锚点：公开 `https://code.claude.com/docs/en/hooks` 的事件、matcher、输入输出与失败小节；冻结 `fixtures/upstream-config/2.1.311/inventory.json`；本机 2.1.311 二进制 `/tmp/wp1-upstream/package/claude`（SHA-256 `85d8c08707fcfd1e78ffa0204eefbc6ec9e4fe22f375fb2767ef85d957ed3161`）中的事件 schema、`D0/V0/IA/PA`、Elicitation 早退分支和 worktree 诊断；本仓库 `src/utils/hooks.ts`、`fileChangedWatcher.ts`、`settings/changeDetector.ts`、`claudemd.ts`、`AgentTool/*`、`query/stopHooks.ts`、`services/mcp/elicitationHandler.ts`、`utils/worktree.ts` 与现有 SDK/config 测试。当前证据不含真实远程、账号或 live-required 验证。
@@ -160,6 +160,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 
 - Create hook 取代 git 与 `.worktreeinclude`，任何失败均不静默 git fallback。agent/workflow 的 hook-created worktree 保留，不自动执行 Remove。
 - Remove 非零且目录仍存在为失败；hook 已删除目录可完成。退出 0 不补删、不 fallback、不删 hook 分支，目录仍存在时不得声称已删除。
+- `cleanupWorktree()` 在 hook 或交互 git fallback 后按最终可观察目录状态向 Tool/Dialog 返回 `removed/kept`；kept 使用既有 kept 文案与 `tengu_worktree_kept`，不生成 discarded/removed 结果。Dialog 自动与手动成功均按 cleanup → 终止 tmux → 恢复 original cwd → record exit → 对应 analytics → 成功消息/onDone 的顺序提交；session 清空后的 done render 不再误报无活动 session，完成回调恰好一次。
 
 ### 4.3 核心对象生命周期七列表
 
@@ -205,6 +206,7 @@ Remove hook → 观察退出与目录状态 → 成功才清 session；失败保
 - 路径校验失败不擅自删除未知目录；配置 hook 后不再静默回退 git，也不执行 `.worktreeinclude`。
 - Remove 非零且目录存在时向调用方返回失败并保留 session/config，修正当前“只写日志仍清空”的行为。Remove hook 已运行后不做 git fallback；未配置 Remove hook 时，只有交互 session cleanup 可按官方文档尝试 `git worktree remove --force`，git 不认识或非 git 路径保留，且绝不删除 hook 分支。agent/workflow 始终保留 hook-created worktree。
 - `ExitWorktreeTool` 与 `WorktreeExitDialog` 在失败时不得记录退出成功或显示 exiting anyway；恢复 active worktree cwd 与可重试 session/config，重试成功恰好一次提交。
+- cleanup 成功不等于目录已删除：最终目录仍存在时返回 kept，Tool/Dialog 均不得显示 removed/discarded 或记录 `tengu_worktree_removed`；自动和手动路径都以同一真实结果决定统计与文案，并在终止 tmux、恢复 cwd、record exit 后恰好提交一次成功 onDone。
 
 ## 6. 现状验收标准
 

@@ -173,6 +173,60 @@ async function waitFor(condition: () => boolean, message: string): Promise<void>
   }
 }
 
+async function mountWorktreeExitDialog(onDone: (message?: string) => void) {
+  const stdout = new PassThrough()
+  Object.assign(stdout, { columns: 120, rows: 40 })
+  const stdin = new PassThrough()
+  Object.assign(stdin, {
+    isTTY: true,
+    isRaw: false,
+    setRawMode: (mode: boolean) => {
+      Object.assign(stdin, { isRaw: mode })
+      return stdin
+    },
+    ref: () => stdin,
+    unref: () => stdin,
+  })
+  let output = ''
+  stdout.on('data', chunk => { output += chunk.toString() })
+  let selectOnChange: ((value: string) => void) | undefined
+  const selectModule = await import('../src/components/CustomSelect/select.tsx')
+  const selectSpy = spyOn(selectModule, 'Select').mockImplementation(((
+    props: { onChange?: (value: string) => void },
+  ) => {
+    selectOnChange = props.onChange
+    return null
+  }) as unknown as typeof selectModule.Select)
+  const dialog = () => React.createElement(
+    AppStateProvider,
+    { initialState: getDefaultAppState() },
+    React.createElement(
+      KeybindingSetup,
+      null,
+      React.createElement(WorktreeExitDialog, { onDone }),
+    ),
+  )
+  const root = await createRoot({
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stderr: stdout as unknown as NodeJS.WriteStream,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  })
+  root.render(dialog())
+  let closed = false
+  return {
+    output: () => output,
+    select: () => selectOnChange,
+    close: () => {
+      if (closed) return
+      closed = true
+      root.unmount()
+      selectSpy.mockRestore()
+    },
+  }
+}
+
 describe('WP2-D WorktreeCreate output parsing', () => {
   test('command output uses the last non-empty line after stripping ANSI', async () => {
     const { parseWorktreeCreateResults } = await import('../src/utils/worktreeHookPath.ts')
@@ -363,6 +417,29 @@ describe('WP2-D WorktreeRemove state machine', () => {
     expect(git(repo, 'branch', '--list', 'hook-branch')).toBe('hook-branch')
   })
 
+  test('cleanup returns kept when a successful Remove hook leaves the directory intact', async () => {
+    const worktree = join(directory, 'kept-worktree')
+    await mkdir(worktree)
+    registerRemove(async () => {})
+    activate(worktree)
+    const result = await cleanupWorktree()
+    expect(result).toMatchObject({ kind: 'kept', path: worktree })
+    expect(existsSync(worktree)).toBe(true)
+    expect(getCurrentWorktreeSession()).toBeNull()
+    expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+  })
+
+  test('cleanup returns kept when interactive git fallback does not recognize the directory', async () => {
+    const worktree = join(directory, 'fallback-kept-worktree')
+    await mkdir(worktree)
+    activate(worktree)
+    const result = await cleanupWorktree()
+    expect(result).toMatchObject({ kind: 'kept', path: worktree })
+    expect(existsSync(worktree)).toBe(true)
+    expect(getCurrentWorktreeSession()).toBeNull()
+    expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+  })
+
   test('agent/workflow cleanup never runs Remove hooks or git fallback for hook-created worktrees', async () => {
     const worktree = join(directory, 'agent-worktree')
     await mkdir(worktree)
@@ -375,6 +452,36 @@ describe('WP2-D WorktreeRemove state machine', () => {
 })
 
 describe('WP2-D real ExitWorktreeTool failure recovery', () => {
+  test.each(['hook', 'fallback'] as const)('%s-kept cleanup returns kept output and analytics without deleting the directory', async kind => {
+    const worktree = join(directory, `tool-${kind}-kept-worktree`)
+    await mkdir(worktree)
+    if (kind === 'hook') registerRemove(async () => {})
+    activate(worktree)
+    const analytics = await import('../src/services/analytics/index.ts')
+    const events: Array<{ name: string; metadata: Record<string, boolean | number | undefined> }> = []
+    const logSpy = spyOn(analytics, 'logEvent').mockImplementation((name, metadata) => {
+      if (name.startsWith('tengu_worktree_')) events.push({ name, metadata })
+    })
+    try {
+      const result = await ExitWorktreeTool.call(
+        { action: 'remove', discard_changes: true },
+        {} as ToolUseContext,
+      )
+      expect(result.data.message).toContain('kept')
+      expect(result.data.message).not.toContain('removed')
+      expect(existsSync(worktree)).toBe(true)
+      expect(getCurrentWorktreeSession()).toBeNull()
+      expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+      expect(process.cwd()).toBe(await realpath(directory))
+      expect(events).toEqual([{
+        name: 'tengu_worktree_kept',
+        metadata: { mid_session: true, commits: 0, changed_files: 0 },
+      }])
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
   test('a failed Remove preserves retry state and succeeds only after cleanup', async () => {
     const worktree = join(directory, 'tool-worktree')
     await mkdir(worktree)
@@ -398,8 +505,157 @@ describe('WP2-D real ExitWorktreeTool failure recovery', () => {
   })
 })
 
+describe('WP2-D real WorktreeExitDialog result reporting', () => {
+  test('manual hook-kept cleanup reports kept output and analytics without deleting the directory', async () => {
+    const worktree = await makeRepo()
+    const active = activate(worktree)
+    active.originalHeadCommit = git(worktree, 'rev-parse', 'HEAD')
+    await writeFile(join(worktree, 'uncommitted'), 'keep me')
+    registerRemove(async () => {})
+    const analytics = await import('../src/services/analytics/index.ts')
+    const events: Array<{ name: string; metadata: Record<string, boolean | number | undefined> }> = []
+    const logSpy = spyOn(analytics, 'logEvent').mockImplementation((name, metadata) => {
+      if (name.startsWith('tengu_worktree_')) events.push({ name, metadata })
+    })
+    const done: string[] = []
+    const mounted = await mountWorktreeExitDialog(message => {
+      done.push(message ?? '')
+    })
+    try {
+      await waitFor(
+        () => mounted.select() !== undefined,
+        'dialog did not reach the remove selection',
+      )
+      await mounted.select()!('remove')
+      await waitFor(
+        () => done.length > 0,
+        `dialog did not finish kept cleanup; output=${JSON.stringify(mounted.output())}`,
+      )
+      expect(done).toHaveLength(1)
+      expect(done[0]).toContain('Worktree kept')
+      expect(done[0]).toContain('directory still exists')
+      expect(done[0]).not.toContain('removed')
+      expect(done[0]).not.toContain('discarded')
+      expect(existsSync(worktree)).toBe(true)
+      expect(getCurrentWorktreeSession()).toBeNull()
+      expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+      expect(process.cwd()).toBe(await realpath(directory))
+      expect(events).toEqual([{
+        name: 'tengu_worktree_kept',
+        metadata: { commits: 0, changed_files: 1 },
+      }])
+    } finally {
+      mounted.close()
+      logSpy.mockRestore()
+    }
+  })
+
+  test('automatic fallback-kept cleanup reports kept output and analytics without deleting the directory', async () => {
+    const worktree = join(directory, 'dialog-fallback-kept-worktree')
+    await mkdir(worktree)
+    activate(worktree)
+    const analytics = await import('../src/services/analytics/index.ts')
+    const events: Array<{ name: string; metadata: Record<string, boolean | number | undefined> }> = []
+    const logSpy = spyOn(analytics, 'logEvent').mockImplementation((name, metadata) => {
+      if (name.startsWith('tengu_worktree_')) events.push({ name, metadata })
+    })
+    const done: string[] = []
+    const mounted = await mountWorktreeExitDialog(message => {
+      done.push(message ?? '')
+    })
+    try {
+      await waitFor(
+        () => done.length > 0,
+        `dialog did not finish fallback-kept cleanup; output=${JSON.stringify(mounted.output())}`,
+      )
+      expect(done).toHaveLength(1)
+      expect(done[0]).toContain('Worktree kept')
+      expect(done[0]).toContain('no changes')
+      expect(done[0]).toContain('directory still exists')
+      expect(done[0]).not.toContain('removed')
+      expect(existsSync(worktree)).toBe(true)
+      expect(getCurrentWorktreeSession()).toBeNull()
+      expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+      expect(process.cwd()).toBe(await realpath(directory))
+      expect(events).toEqual([{
+        name: 'tengu_worktree_kept',
+        metadata: { commits: 0, changed_files: 0 },
+      }])
+    } finally {
+      mounted.close()
+      logSpy.mockRestore()
+    }
+  })
+})
+
+describe('WP2-D real WorktreeExitDialog automatic completion', () => {
+  test('automatic removed cleanup terminates tmux and commits side effects in order', async () => {
+    const worktree = join(directory, 'dialog-auto-tmux-worktree')
+    await mkdir(worktree)
+    const order: string[] = []
+    const remove = registerRemove(async () => {
+      order.push('cleanup')
+      await rm(worktree, { recursive: true, force: true })
+    })
+    const active = activate(worktree)
+    active.tmuxSessionName = 'wp2-local-fake-tmux'
+    const worktreeModule = await import('../src/utils/worktree.ts')
+    const killSpy = spyOn(worktreeModule, 'killTmuxSession').mockImplementation(async name => {
+      order.push(`tmux:${name}`)
+      return true
+    })
+    const sessionStorage = await import('../src/utils/sessionStorage.ts')
+    const recordSpy = spyOn(sessionStorage, 'saveWorktreeState').mockImplementation(value => {
+      if (value === null) order.push('record')
+    })
+    const analytics = await import('../src/services/analytics/index.ts')
+    const events: Array<{ name: string; metadata: Record<string, boolean | number | undefined> }> = []
+    const logSpy = spyOn(analytics, 'logEvent').mockImplementation((name, metadata) => {
+      if (name.startsWith('tengu_worktree_')) {
+        events.push({ name, metadata })
+        order.push(`analytics:${name}`)
+      }
+    })
+    const done: string[] = []
+    const mounted = await mountWorktreeExitDialog(message => {
+      done.push(message ?? '')
+      order.push('onDone')
+    })
+    try {
+      await waitFor(
+        () => done.length > 0,
+        `automatic cleanup did not finish; order=${JSON.stringify(order)} output=${JSON.stringify(mounted.output())}`,
+      )
+      expect(done).toEqual(['Worktree removed (no changes)'])
+      expect(order).toEqual([
+        'cleanup',
+        'tmux:wp2-local-fake-tmux',
+        'record',
+        'analytics:tengu_worktree_removed',
+        'onDone',
+      ])
+      expect(killSpy).toHaveBeenCalledTimes(1)
+      expect(recordSpy).toHaveBeenCalledTimes(1)
+      expect(events).toEqual([{
+        name: 'tengu_worktree_removed',
+        metadata: { commits: 0, changed_files: 0 },
+      }])
+      expect(remove.calls()).toBe(1)
+      expect(existsSync(worktree)).toBe(false)
+      expect(getCurrentWorktreeSession()).toBeNull()
+      expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+      expect(process.cwd()).toBe(await realpath(directory))
+    } finally {
+      mounted.close()
+      logSpy.mockRestore()
+      recordSpy.mockRestore()
+      killSpy.mockRestore()
+    }
+  })
+})
+
 describe('WP2-D real WorktreeExitDialog failure recovery', () => {
-  test('a failed automatic cleanup stays retryable and a retry commits once', async () => {
+  test('a failed automatic cleanup stays retryable and a delayed-unmount retry commits success exactly once', async () => {
     const worktree = join(directory, 'dialog-worktree')
     await mkdir(worktree)
     let shouldFail = true
@@ -408,75 +664,66 @@ describe('WP2-D real WorktreeExitDialog failure recovery', () => {
       await rm(worktree, { recursive: true, force: true })
     })
     const active = activate(worktree)
-    const stdout = new PassThrough()
-    Object.assign(stdout, { columns: 120, rows: 40 })
-    const stdin = new PassThrough()
-    Object.assign(stdin, {
-      isTTY: true,
-      isRaw: false,
-      setRawMode: (mode: boolean) => {
-        Object.assign(stdin, { isRaw: mode })
-        return stdin
-      },
-      ref: () => stdin,
-      unref: () => stdin,
-    })
-    let output = ''
-    stdout.on('data', chunk => { output += chunk.toString() })
-    let selectOnChange: ((value: string) => void) | undefined
-    const selectModule = await import('../src/components/CustomSelect/select.tsx')
-    const selectSpy = spyOn(selectModule, 'Select').mockImplementation(((
-      props: { onChange?: (value: string) => void },
-    ) => {
-      selectOnChange = props.onChange
-      return null
-    }) as unknown as typeof selectModule.Select)
     const done: string[] = []
-    const dialog = () => React.createElement(
-      AppStateProvider,
-      { initialState: getDefaultAppState() },
-      React.createElement(
-        KeybindingSetup,
-        null,
-        React.createElement(WorktreeExitDialog, {
-          onDone: message => { done.push(message ?? '') },
-        }),
-      ),
-    )
-    const rootOptions = {
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      stdin: stdin as unknown as NodeJS.ReadStream,
-      stderr: stdout as unknown as NodeJS.WriteStream,
-      patchConsole: false,
-      exitOnCtrlC: false,
-    }
-    const root = await createRoot(rootOptions)
-    root.render(dialog())
+    const mounted = await mountWorktreeExitDialog(message => {
+      done.push(message ?? '')
+    })
     try {
       await waitFor(
-        () => remove.calls() === 1 && output.includes('cleanup failed'),
-        `dialog did not expose cleanup failure; calls=${remove.calls()} done=${JSON.stringify(done)} cwd=${process.cwd()} session=${JSON.stringify(getCurrentWorktreeSession())} output=${JSON.stringify(output)}`,
+        () => remove.calls() === 1 && mounted.output().includes('cleanup failed'),
+        `dialog did not expose cleanup failure; calls=${remove.calls()} done=${JSON.stringify(done)} cwd=${process.cwd()} session=${JSON.stringify(getCurrentWorktreeSession())} output=${JSON.stringify(mounted.output())}`,
       )
       expect(done).toEqual([])
-      expect(output).not.toContain('exiting anyway')
+      expect(mounted.output()).not.toContain('exiting anyway')
       expect(getCurrentWorktreeSession()).toEqual(active)
       expect(getCurrentProjectConfig().activeWorktreeSession).toEqual(active)
       expect(process.cwd()).toBe(await realpath(worktree))
       shouldFail = false
-      expect(selectOnChange).toBeDefined()
+      expect(mounted.select()).toBeDefined()
       // Drive the Dialog's actual selection handler while retaining the real
       // cleanup, hook executor, session store, and project config consumers.
-      await selectOnChange!('remove')
+      await mounted.select()!('remove')
       await waitFor(
-        () => remove.calls() === 2 && getCurrentWorktreeSession() === null,
-        `dialog retry did not commit; calls=${remove.calls()} cwd=${process.cwd()} session=${JSON.stringify(getCurrentWorktreeSession())} output=${JSON.stringify(output)}`,
+        () => remove.calls() === 2 && done.length > 0,
+        `dialog retry did not finish; calls=${remove.calls()} done=${JSON.stringify(done)} cwd=${process.cwd()} session=${JSON.stringify(getCurrentWorktreeSession())} output=${JSON.stringify(mounted.output())}`,
       )
+      expect(done).toEqual(['Worktree removed.'])
       expect(remove.calls()).toBe(2)
       expect(getCurrentWorktreeSession()).toBeNull()
       expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+      expect(process.cwd()).toBe(await realpath(directory))
+      await Bun.sleep(50)
+      expect(done).toEqual(['Worktree removed.'])
     } finally {
-      root.unmount()
-      selectSpy.mockRestore()
+      mounted.close()
+    }
+  })
+
+  test('automatic success commits exactly one success before an immediate parent unmount', async () => {
+    const worktree = join(directory, 'dialog-immediate-unmount-worktree')
+    await mkdir(worktree)
+    const remove = registerRemove(async () => {
+      await rm(worktree, { recursive: true, force: true })
+    })
+    activate(worktree)
+    const done: string[] = []
+    let mounted: Awaited<ReturnType<typeof mountWorktreeExitDialog>> | undefined
+    mounted = await mountWorktreeExitDialog(message => {
+      done.push(message ?? '')
+      mounted?.close()
+    })
+    try {
+      await waitFor(
+        () => remove.calls() === 1 && done.length > 0,
+        `dialog did not finish before unmount; calls=${remove.calls()} done=${JSON.stringify(done)} output=${JSON.stringify(mounted.output())}`,
+      )
+      expect(done).toEqual(['Worktree removed (no changes)'])
+      expect(existsSync(worktree)).toBe(false)
+      expect(getCurrentWorktreeSession()).toBeNull()
+      expect(getCurrentProjectConfig().activeWorktreeSession).toBeUndefined()
+      expect(process.cwd()).toBe(await realpath(directory))
+    } finally {
+      mounted.close()
     }
   })
 })
