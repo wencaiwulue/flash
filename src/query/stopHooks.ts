@@ -365,6 +365,23 @@ export async function* handleStopHooks(
         )
 
         for await (const result of taskCompletedGenerator) {
+          if (
+            result.outcome === 'cancelled' ||
+            result.outcome === 'non_blocking_error' ||
+            result.plainTextOutput !== undefined
+          ) {
+            const userMessage = createUserMessage({
+              content: getTaskCompletedHookMessage({
+                blockingError: result.outcome === 'cancelled'
+                  ? 'TaskCompleted hook timed out or was cancelled'
+                  : 'TaskCompleted hook failed',
+                command: 'TaskCompleted',
+              }),
+              isMeta: true,
+            })
+            teammateBlockingErrors.push(userMessage)
+            yield userMessage
+          }
           if (result.message) {
             if (
               result.message.type === 'progress' &&
@@ -412,6 +429,23 @@ export async function* handleStopHooks(
       )
 
       for await (const result of teammateIdleGenerator) {
+        if (
+          result.outcome === 'cancelled' ||
+          result.outcome === 'non_blocking_error' ||
+          result.plainTextOutput !== undefined
+        ) {
+          const userMessage = createUserMessage({
+            content: getTeammateIdleHookMessage({
+              blockingError: result.outcome === 'cancelled'
+                ? 'TeammateIdle hook timed out or was cancelled'
+                : 'TeammateIdle hook failed',
+              command: 'TeammateIdle',
+            }),
+            isMeta: true,
+          })
+          teammateBlockingErrors.push(userMessage)
+          yield userMessage
+        }
         if (result.message) {
           if (result.message.type === 'progress' && result.message.toolUseID) {
             teammateHookToolUseID = result.message.toolUseID

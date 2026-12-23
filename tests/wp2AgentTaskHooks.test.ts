@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -680,7 +681,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     }
   }, 15_000)
 
-  test('real inProcessRunner deduplicates its second prompt and re-injects after compaction', async () => {
+  test('injects SubagentStart context once across resume teammate and compact: real runner', async () => {
     const compactModule = await import('../src/services/compact/compact.ts')
     const requests: import('../src/types/message.ts').Message[][] = []
     let compactThreshold = Number.POSITIVE_INFINITY
@@ -1236,7 +1237,7 @@ describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
     }
   })
 
-  test('real inProcessRunner continues after idle block and commits continue:false override', async () => {
+  test('submits TeammateIdle decisions in real runner', async () => {
     const { createAssistantMessage } = await import('../src/utils/messages.ts')
     let active: {
       mode: 'block' | 'override'
@@ -1399,4 +1400,167 @@ describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
       }
     }
   }, 20_000)
+})
+
+type RunnerFailure = 'invalid-hook-failure' | 'exit-code-failure' | 'timeout-abort-failure' | 'resource-unregister-failure'
+
+function runnerFailureHook(event: 'SubagentStart' | 'TaskCompleted' | 'TeammateIdle', trace: string, failure: RunnerFailure) {
+  const output = event === 'SubagentStart'
+    ? { hookSpecificOutput: { hookEventName: event, additionalContext: 'LATE_RUNNER_CONTEXT' } }
+    : { decision: 'block', reason: 'LATE_RUNNER_FEEDBACK' }
+  const prefix = `input=$(cat); printf '%s\\n' "$input" >> '${trace}';`
+  if (failure === 'invalid-hook-failure') return { type: 'command' as const, command: `${prefix} printf not-json` }
+  if (failure === 'exit-code-failure') return { type: 'command' as const, command: `${prefix} printf WP2_RUNNER_EXIT >&2; exit 2` }
+  if (failure === 'timeout-abort-failure') return {
+    type: 'command' as const, timeout: 0.05,
+    command: `${prefix} sleep 0.3; printf '%s' '${JSON.stringify(output)}'`,
+  }
+  return {
+    type: 'command' as const,
+    command: `${prefix} : > '${trace}.started'; while [ ! -f '${trace}.release' ]; do sleep 0.02; done; printf '%s' '${JSON.stringify(output)}'`,
+  }
+}
+
+async function runRunnerFailure(
+  event: 'SubagentStart' | 'TaskCompleted' | 'TeammateIdle',
+  failure: RunnerFailure,
+): Promise<void> {
+  const restoreHome = await useTemporarySdkHome(`wp2-runner-${event}-${failure}-`)
+  const { createAssistantMessage } = await import('../src/utils/messages.ts')
+  const { runInProcessTeammate } = await import('../src/utils/swarm/inProcessRunner.ts')
+  const {
+    clearRegisteredHooks,
+    registerHookCallbacks,
+    setIsInteractive,
+  } = await import('../src/bootstrap/state.ts')
+  const { createTeammateContext, runWithTeammateContext } = await import('../src/utils/teammateContext.ts')
+  const { createTask, getTask, getTaskListId } = await import('../src/utils/tasks.ts')
+  const trace = join(process.env.HOME!, `${event}-${failure}.jsonl`)
+  const decisionMade = createGate()
+  const continueRound = createGate()
+  const requests: import('../src/types/message.ts').Message[][] = []
+  let decision: { blockingErrors: import('../src/types/message.ts').Message[]; preventContinuation: boolean } | undefined
+  mock.module('../src/services/compact/autoCompact.ts', () => ({
+    getAutoCompactThreshold: () => Number.POSITIVE_INFINITY,
+  }))
+  mock.module('../src/query.ts', () => ({
+    query: async function* (params: {
+      messages: import('../src/types/message.ts').Message[]
+      systemPrompt: import('../src/utils/systemPromptType.ts').SystemPrompt
+      userContext: Record<string, string>
+      systemContext: Record<string, string>
+      toolUseContext: ToolUseContext
+      querySource: import('../src/constants/querySource.ts').QuerySource
+    }) {
+      requests.push([...params.messages])
+      const conversation = [...params.messages]
+      const assistant = createAssistantMessage({ content: `RUNNER_${event}_${failure}` })
+      conversation.push(assistant)
+      yield assistant
+      if (event === 'SubagentStart') return
+      const iterator = handleStopHooks(
+        conversation, [assistant], params.systemPrompt,
+        params.userContext, params.systemContext,
+        params.toolUseContext, params.querySource,
+      )
+      while (true) {
+        const next = await iterator.next()
+        if (next.done) {
+          decision = next.value
+          break
+        }
+        conversation.push(next.value as import('../src/types/message.ts').Message)
+        yield next.value
+      }
+      decisionMade.release()
+      await continueRound.promise
+    },
+  }))
+  clearRegisteredHooks()
+  setIsInteractive(false)
+  const release = registerHookCallbacks({
+    [event]: [{ hooks: [runnerFailureHook(event, trace, failure)] }],
+  })
+  const abortController = new AbortController()
+  const teammate = createTeammateContext({
+    agentId: `worker-${event}-${failure}@wp2-task-team`,
+    agentName: 'worker', teamName: 'wp2-task-team', parentSessionId: 'parent',
+    planModeRequired: false, abortController,
+  })
+  const { context, setAppState, getAppState } = await createTaskToolContext('turn-local-agent@wp2-task-team')
+  context.abortController = abortController
+  const taskListId = await runWithTeammateContext(teammate, () => getTaskListId())
+  const taskId = event === 'SubagentStart' ? '' : await runWithTeammateContext(teammate, () => createTask(taskListId, {
+    subject: `RUNNER_${event}_${failure}`, description: 'real runner failure task',
+    status: 'in_progress', owner: teammate.agentName, blocks: [], blockedBy: [],
+  }))
+  const runnerTaskId = teammate.agentId
+  setAppState(previous => ({
+    ...previous,
+    tasks: {
+      ...previous.tasks,
+      [runnerTaskId]: {
+        id: runnerTaskId, type: 'in_process_teammate', status: 'running',
+        description: 'WP2 failure runner', toolUseId: 'tool', startTime: Date.now(),
+        identity: teammate, prompt: 'RUNNER_PROMPT', permissionMode: 'default',
+        awaitingPlanApproval: false, pendingUserMessages: [], isIdle: false,
+        shutdownRequested: false, lastReportedToolCount: 0, lastReportedTokenCount: 0,
+      },
+    },
+  }))
+  const runner = runInProcessTeammate({
+    identity: teammate, taskId: runnerTaskId, prompt: 'RUNNER_PROMPT',
+    description: 'WP2 failure runner', teammateContext: teammate, toolUseContext: context,
+    abortController, systemPrompt: 'WP2_RUNNER_SYSTEM', systemPromptMode: 'replace',
+  })
+  try {
+    if (failure === 'resource-unregister-failure') {
+      const deadline = Date.now() + 5_000
+      while (!existsSync(`${trace}.started`) && Date.now() < deadline) await Bun.sleep(10)
+      expect(existsSync(`${trace}.started`)).toBe(true)
+      release()
+      abortController.abort()
+      const { writeFile } = await import('node:fs/promises')
+      await writeFile(`${trace}.release`, 'release')
+      await runner
+    } else if (event === 'SubagentStart') {
+      const deadline = Date.now() + 5_000
+      while (requests.length === 0 && Date.now() < deadline) await Bun.sleep(10)
+      expect(requests).toHaveLength(1)
+      expect(JSON.stringify(requests[0])).not.toContain('LATE_RUNNER_CONTEXT')
+    } else {
+      await decisionMade.promise
+      expect(decision?.blockingErrors).toHaveLength(1)
+      expect(JSON.stringify(decision?.blockingErrors)).not.toContain('LATE_RUNNER_FEEDBACK')
+      expect(getAppState().tasks[runnerTaskId]).toMatchObject({ type: 'in_process_teammate', isIdle: false })
+      if (event === 'TaskCompleted') {
+        expect(await getTask(taskListId, taskId)).toMatchObject({ status: 'in_progress' })
+      }
+    }
+    const events = (await import('node:fs/promises')).readFile(trace, 'utf8')
+    const inputs = (await events).split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(inputs).toHaveLength(1)
+    expect(inputs[0]).toMatchObject(event === 'SubagentStart'
+      ? { hook_event_name: event, agent_id: expect.any(String), agent_type: teammate.agentName }
+      : { hook_event_name: event, agent_id: teammate.agentId })
+    if (event === 'TaskCompleted') expect(await getTask(taskListId, taskId)).toMatchObject({ status: 'in_progress' })
+    expect(JSON.stringify(requests)).not.toContain('LATE_RUNNER_CONTEXT')
+  } finally {
+    continueRound.release()
+    release()
+    abortController.abort()
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(`${trace}.release`, 'release').catch(() => {})
+    await runner.catch(() => {})
+    restoreHome()
+  }
+}
+
+describe('WP2-D real inProcessRunner failure consumers', () => {
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'SubagentStart failure still starts correct agent: runner %s', failure => runRunnerFailure('SubagentStart', failure), 15_000)
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'TaskCompleted failure preserves task state: runner %s', failure => runRunnerFailure('TaskCompleted', failure), 15_000)
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'TeammateIdle failure preserves idle ownership: %s', failure => runRunnerFailure('TeammateIdle', failure), 15_000)
 })

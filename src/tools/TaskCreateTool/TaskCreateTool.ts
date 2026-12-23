@@ -107,6 +107,9 @@ export const TaskCreateTool = buildTool({
         context,
       )
       for await (const result of generator) {
+        if (result.outcome === 'cancelled') {
+          throw new Error('Task creation aborted')
+        }
         if (result.blockingError) {
           blockingErrors.push(getTaskCreatedHookMessage(result.blockingError))
         }

@@ -550,7 +550,10 @@ export async function* runAgent({
   }
 
   // Add only context absent from the complete fork/resume transcript.
-  const contextsToAdd = missingSubagentStartContexts(initialMessages, additionalContexts)
+  const contextsToAdd = agentAbortController.signal.aborted ||
+    (toolUseContext.agentType === 'teammate' && toolUseContext.abortController.signal.aborted)
+    ? []
+    : missingSubagentStartContexts(initialMessages, additionalContexts)
   if (contextsToAdd.length > 0) {
     const contextMessage = createAttachmentMessage({
       type: 'hook_additional_context',

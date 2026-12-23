@@ -3127,10 +3127,19 @@ async function* executeHooks({
     }
 
     if (result.message) {
-      yield hookEvent === 'DirectoryAdded'
+      yield hookEvent === 'DirectoryAdded' ||
+        hookEvent === 'TaskCreated' ||
+        hookEvent === 'TaskCompleted' ||
+        hookEvent === 'TeammateIdle'
         ? { message: result.message, outcome: result.outcome }
         : { message: result.message }
-    } else if (hookEvent === 'DirectoryAdded' && result.outcome === 'cancelled') {
+    } else if (
+      (hookEvent === 'DirectoryAdded' ||
+        hookEvent === 'TaskCreated' ||
+        hookEvent === 'TaskCompleted' ||
+        hookEvent === 'TeammateIdle') &&
+      result.outcome === 'cancelled'
+    ) {
       // Callback cancellation has no attachment to carry its outcome.
       yield { outcome: 'cancelled' }
     }
@@ -3361,6 +3370,7 @@ export type HookOutsideReplResult = {
   succeeded: boolean
   output: string
   blocked: boolean
+  cancelled?: boolean
   blockingReason?: string
   watchPaths?: string[]
   systemMessage?: string
@@ -3597,7 +3607,7 @@ export async function executeHooksOutsideREPL({
             })
             return {
               command: 'callback', succeeded: false,
-              output: 'Hook cancelled', blocked: false,
+              output: 'Hook cancelled', blocked: false, cancelled: true,
             }
           }
 
@@ -3654,7 +3664,7 @@ export async function executeHooksOutsideREPL({
           })
           return {
             command: 'callback', succeeded: false,
-            output: diagnostic, blocked: false,
+            output: diagnostic, blocked: false, cancelled,
           }
         } finally {
           cleanup()
@@ -3767,6 +3777,7 @@ export async function executeHooksOutsideREPL({
               succeeded: false,
               output: 'Hook cancelled',
               blocked: false,
+              cancelled: true,
             }
           }
 
@@ -3930,6 +3941,7 @@ export async function executeHooksOutsideREPL({
             succeeded: false,
             output: 'Hook cancelled',
             blocked: false,
+            cancelled: true,
           }
         }
 
@@ -5326,12 +5338,14 @@ export async function executeInstructionsLoadedHooks(
 export type ElicitationHookResult = {
   elicitationResponse?: ElicitationResponse
   blockingError?: HookBlockingError
+  cancelled?: boolean
 }
 
 /** Result of an elicitation-result hook execution (non-REPL path). */
 export type ElicitationResultHookResult = {
   elicitationResultResponse?: ElicitationResponse
   blockingError?: HookBlockingError
+  cancelled?: boolean
 }
 
 /**
@@ -5462,8 +5476,10 @@ export async function executeElicitationHooks({
 
   let elicitationResponse: ElicitationResponse | undefined
   let blockingError: HookBlockingError | undefined
+  let cancelled = false
 
   for (const result of results) {
+    cancelled ||= result.cancelled === true
     const parsed = parseElicitationHookOutput(result, 'Elicitation')
     if (parsed.blockingError) {
       blockingError = parsed.blockingError
@@ -5473,7 +5489,7 @@ export async function executeElicitationHooks({
     }
   }
 
-  return { elicitationResponse, blockingError }
+  return { elicitationResponse, blockingError, cancelled }
 }
 
 export async function executeElicitationResultHooks({
@@ -5514,8 +5530,10 @@ export async function executeElicitationResultHooks({
 
   let elicitationResultResponse: ElicitationResponse | undefined
   let blockingError: HookBlockingError | undefined
+  let cancelled = false
 
   for (const result of results) {
+    cancelled ||= result.cancelled === true
     const parsed = parseElicitationHookOutput(result, 'ElicitationResult')
     if (parsed.blockingError) {
       blockingError = parsed.blockingError
@@ -5525,7 +5543,7 @@ export async function executeElicitationResultHooks({
     }
   }
 
-  return { elicitationResultResponse, blockingError }
+  return { elicitationResultResponse, blockingError, cancelled }
 }
 
 /**
@@ -5970,7 +5988,10 @@ export async function executeWorktreeRemoveHook(
     }
   }
 
-  const failures = results.filter(result => !result.succeeded)
+  const failures = results.filter(result =>
+    !result.succeeded ||
+    (result.output.trim().length > 0 && !result.output.trim().startsWith('{')),
+  )
   for (const result of failures) {
     logForDebugging(
       `WorktreeRemove hook failed [${result.command}]: ${result.output.trim()}`,

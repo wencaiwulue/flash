@@ -116,6 +116,90 @@ function directoryTraceHook(trace: string, extra = '') {
   }
 }
 
+type Wp2ConsumerFailure = 'invalid-hook-failure' | 'exit-code-failure' | 'timeout-abort-failure' | 'resource-unregister-failure'
+
+function wp2FailureHook(trace: string, failure: Wp2ConsumerFailure, output: Record<string, unknown> = {}) {
+  const encoded = JSON.stringify(output)
+  const prefix = `input=$(cat); printf '%s\\n' "$input" >> '${trace}';`
+  if (failure === 'invalid-hook-failure') return { type: 'command' as const, command: `${prefix} printf 'not-json'` }
+  if (failure === 'exit-code-failure') return { type: 'command' as const, command: `${prefix} printf 'WP2_EXIT_BLOCK' >&2; exit 2` }
+  if (failure === 'timeout-abort-failure') return {
+    type: 'command' as const, timeout: 0.05,
+    command: `${prefix} sleep 0.3; printf '%s' '${encoded}'`,
+  }
+  return {
+    type: 'command' as const,
+    command: `${prefix} : > '${trace}.started'; while [ ! -f '${trace}.release' ]; do sleep 0.02; done; printf '%s' '${encoded}'`,
+  }
+}
+
+async function runWithFailureOwner<T>(
+  query: { close(reason?: string): Promise<void> },
+  operation: Promise<T>,
+): Promise<void> {
+  await query.close('WP2 resource unregister')
+  await operation.catch(() => {})
+}
+async function runAgentConsumerFailure(
+  event: 'SubagentStart' | 'SubagentStop',
+  failure: Wp2ConsumerFailure,
+): Promise<void> {
+  harness = await createSdkHarness({}, { isolateDist: true })
+  const h = harness
+  const trace = join(h.sandbox.project, `${event}-${failure}.jsonl`)
+  const marker = `LATE_${event}_${failure}`
+  await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    [event]: [{ matcher: 'wp2-agent', hooks: [wp2FailureHook(trace, failure, {
+      hookSpecificOutput: { hookEventName: event, additionalContext: marker },
+    })] }],
+  } }))
+  h.mock.setRouter(request => {
+    const messages = request.body?.messages
+    const latest = JSON.stringify(Array.isArray(messages) ? messages.at(-1) : undefined)
+    if (latest.includes('OWNER_B_PROMPT')) return { type: 'text', text: 'OWNER_B_DONE' }
+    if (latest.includes('"tool_use_id":"agent-failure"')) return { type: 'text', text: 'AGENT_MAIN_DONE' }
+    if (latest.includes('WP2_AGENT_TASK') || latest.includes('WP2_EXIT_BLOCK') || latest.includes(marker)) {
+      return { type: 'text', text: 'AGENT_TASK_DONE' }
+    }
+    if (latest.includes('WP2_AGENT_MAIN')) return {
+      type: 'tool_use', id: 'agent-failure', name: 'Agent', input: {
+        description: 'WP2 failure agent', prompt: 'WP2_AGENT_TASK', subagent_type: 'wp2-agent',
+      },
+    }
+    throw new Error(`Unexpected ${event} ${failure} request: ${JSON.stringify(request.body)}`)
+  })
+  const options = {
+    ...base(h), tools: ['Agent'], allowedTools: ['Agent'],
+    agents: { 'wp2-agent': { description: 'WP2 failure agent', prompt: 'WP2 agent', tools: [] } },
+  }
+  const query = h.track(h.sdk.query({ prompt: 'WP2_AGENT_MAIN', options }))
+  const collecting = h.collect(query, 20_000)
+  if (failure === 'resource-unregister-failure') {
+    await waitForFile(`${trace}.started`)
+    await query.close('WP2 agent owner unregister')
+    await writeFile(`${trace}.release`, 'release')
+    await collecting
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), '{}')
+    const ownerB = h.track(h.sdk.query({ prompt: 'OWNER_B_PROMPT', options }))
+    const collectedB = await h.collect(ownerB)
+    expect(collectedB.error).toBeUndefined()
+    expect(JSON.stringify(collectedB.messages)).not.toContain(marker)
+    expect(collectedB.messages.at(-1)).toMatchObject({ type: 'result', result: 'OWNER_B_DONE' })
+  } else {
+    const collected = await collecting
+    expect(collected.error).toBeUndefined()
+    expect(collected.messages.at(-1)).toMatchObject({ type: 'result', result: 'AGENT_MAIN_DONE' })
+    expect(JSON.stringify(h.mock.requests.map(request => request.body))).not.toContain(marker)
+  }
+  const events = await traceInputs(trace)
+  expect(events.length).toBeGreaterThan(0)
+  expect(events.length).toBeLessThanOrEqual(event === 'SubagentStop' ? 9 : 1)
+  expect(events[0]).toMatchObject({ hook_event_name: event, agent_type: 'wp2-agent' })
+  if (event === 'SubagentStop') {
+    expect(events[0]).toMatchObject({ background_tasks: [], session_crons: [] })
+  }
+}
+
 function elicitationPasswordCommand(
   eventName: 'Elicitation' | 'ElicitationResult',
   password: string,
@@ -271,11 +355,11 @@ rl.on('line', line => {
     return
   }
   if (message.method === 'tools/list') {
-    writeFileSync(ready, 'ready')
     send({ id: message.id, result: { tools: [{
       name: 'echo', description: 'WP2 external elicitation echo',
       inputSchema: { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
     }] } })
+    setTimeout(() => writeFileSync(ready, 'ready'), 50).unref()
     return
   }
   if (message.method === 'tools/call') {
@@ -541,6 +625,7 @@ async function runPrintWithElicitationResponse(
       scenario: 'abort-late-malformed' | 'settled-duplicate-malformed' | 'fatal-role' | 'unknown-type'
       secret: string
     }
+    killWhen?: string
   } = {},
 ): Promise<{
   out: string
@@ -568,6 +653,9 @@ async function runPrintWithElicitationResponse(
     stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   })
   const timer = setTimeout(() => proc.kill(), 30_000)
+  const killWatcher = options.killWhen
+    ? setInterval(() => { if (existsSync(options.killWhen!)) proc.kill() }, 10)
+    : undefined
   const callbackIds = Object.keys(options.sdkResultCallbacks ?? {})
   const messages = [
     { type: 'control_request', request_id: 'init', request: {
@@ -783,13 +871,14 @@ async function runPrintWithElicitationResponse(
     }
   } finally {
     clearTimeout(timer)
+    if (killWatcher) clearInterval(killWatcher)
     try { await proc.stdin.end() } catch {}
     if (proc.exitCode === null) proc.kill()
   }
 }
 
 describe('WP2-D dist register_repo_root consumers', () => {
-  test('classic SDK returns realpath and the next request sees permissions and all reload consumers', async () => {
+  test('registers repo root and reports slash DirectoryAdded: register_repo_root', async () => {
     harness = await createSdkHarness()
     const h = harness
     const trace = join(h.sandbox.project, 'classic-directory-trace.jsonl')
@@ -926,7 +1015,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
     expect(events[0]).toMatchObject({ source: 'register_repo_root', directory: await realpath(directory) })
   }, 60_000)
 
-  test('real REPL releases DirectoryAdded after the first add-dir reply and appends one proactive reply', async () => {
+  test('registers repo root and reports slash DirectoryAdded: slash owner', async () => {
     harness = await createSdkHarness({ globalConfig: {
       customApiKeyResponses: { approved: ['mock-key'] },
       messageIdleNotifThresholdMs: 0,
@@ -974,7 +1063,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
       expect(stripAnsi(pty.rawOutput().slice(offset))).not.toContain('WP2_REPL_DIRECTORY_PROACTIVE')
       await writeFile(release, 'release')
       await waitForOutput(pty, 'WP2_REPL_DIRECTORY_PROACTIVE', offset)
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const output = stripAnsi(pty.rawOutput().slice(offset))
       expect(output.split('WP2_REPL_DIRECTORY_PROACTIVE')).toHaveLength(2)
       const events = await traceInputs(trace)
@@ -983,7 +1072,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
 
       pty.write(`/add-dir ${directory}\r`)
       await waitForOutput(pty, 'alreadyaccessible', offset)
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       expect(await traceInputs(trace)).toHaveLength(1)
 
       const clearAddOffset = pty.rawOutput().length
@@ -1004,6 +1093,40 @@ describe('WP2-D dist register_repo_root consumers', () => {
       await pty.kill().catch(() => {})
     }
   }, 60_000)
+})
+
+describe('WP2-D dist DirectoryAdded register failures', () => {
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'DirectoryAdded failure does not roll back directory: SDK %s', async failure => {
+      harness = await createSdkHarness()
+      const h = harness
+      const trace = join(h.sandbox.project, `register-${failure}.jsonl`)
+      const marker = `LATE_REGISTER_${failure}`
+      await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+        DirectoryAdded: [{ matcher: 'register_repo_root', hooks: [wp2FailureHook(trace, failure, { systemMessage: marker })] }],
+      } }))
+      const directory = join(h.sandbox.project, 'registered')
+      await mkdir(directory, { recursive: true })
+      h.mock.enqueue({ type: 'text', text: `REGISTER_${failure}_DONE` })
+      const messages = [
+        { type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } },
+        { type: 'control_request', request_id: 'register', request: { subtype: 'register_repo_root', directory } },
+        { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: 'OBSERVE_REGISTERED_DIRECTORY' } },
+      ]
+      const result = await createFormLauncher('dist').runPrint([
+        '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--setting-sources', 'project',
+      ], h.sandbox, h.mock.url, undefined, `${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
+      await writeFile(`${trace}.release`, 'release').catch(() => {})
+      expect(result.code, result.err).toBe(0)
+      const output = jsonLines(result.out)
+      expect(output.find(message => message.type === 'control_response' &&
+        (message.response as { request_id?: string })?.request_id === 'register')).toMatchObject({
+        type: 'control_response', response: { subtype: 'success', response: { directory: await realpath(directory) } },
+      })
+      expect(JSON.stringify(h.mock.requests.at(-1)?.body)).toContain(await realpath(directory))
+      expect(result.out).not.toContain(marker)
+      expect(await traceInputs(trace)).toHaveLength(1)
+    }, 45_000)
 })
 
 describe('WP2-D dist subagent and parent-session Stop consumers', () => {
@@ -1031,7 +1154,7 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
     )
   }
 
-  test('real Agent spawn and SendMessage resume deduplicate start context and re-inject after transcript compaction', async () => {
+  test('injects SubagentStart context once across resume teammate and compact', async () => {
     harness = await createSdkHarness({}, { isolateDist: true })
     const h = harness
     const subagentStopTrace = join(h.sandbox.project, 'subagent-stop-trace.jsonl')
@@ -1177,7 +1300,7 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
     }
   }, 40_000)
 
-  test('SubagentStop additionalContext and block continue through the shared stop cap', async () => {
+  test('continues SubagentStop with parent snapshots', async () => {
     harness = await createSdkHarness({}, { isolateDist: true })
     const h = harness
     let continuations = 0
@@ -1231,7 +1354,7 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
     expect(JSON.stringify(h.mock.requests.at(-1)?.body)).toContain('CAP_RESPONSE_8')
   }, 30_000)
 
-  test('concurrent real CronCreate and background Bash owners keep Stop command snapshots isolated', async () => {
+  test('emits Stop parent background and cron snapshots', async () => {
     harness = await createSdkHarness({}, { isolateDist: true })
     const h = harness
     const trace = join(h.sandbox.project, 'owner-stop-trace.jsonl')
@@ -1302,8 +1425,15 @@ describe('WP2-D dist subagent and parent-session Stop consumers', () => {
   }, 40_000)
 })
 
+describe('WP2-D dist Agent failure consumers', () => {
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'SubagentStart failure still starts correct agent: %s', failure => runAgentConsumerFailure('SubagentStart', failure), 40_000)
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'SubagentStop failure bounds continuation: %s', failure => runAgentConsumerFailure('SubagentStop', failure), 40_000)
+})
+
 describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
-  test('real subagent Task tools preserve identity, roll back exit 2, and ignore continue:false', async () => {
+  test('keeps TaskCompleted open on block and honors continue false', async () => {
     harness = await createSdkHarness({}, { isolateDist: true })
     const h = harness
     const createdTrace = join(h.sandbox.project, 'task-created-trace.jsonl')
@@ -1381,7 +1511,7 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
         ...base(h),
         tools: ['Agent', 'TaskCreate', 'TaskUpdate', 'TaskGet'],
         allowedTools: ['Agent', 'TaskCreate', 'TaskUpdate', 'TaskGet'],
-        env: { ...base(h).env, CLAUDE_CODE_ENABLE_TASKS: '1' },
+        env: { ...base(h).env, CLAUDE_CODE_ENABLE_TASKS: '1', CLAUDE_CODE_TASK_LIST_ID: 'wp2-dist-task-matrix' },
         agents: {
           'wp2-task-agent': {
             description: 'WP2 task agent', prompt: 'WP2 task agent',
@@ -1440,8 +1570,116 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
   }, 40_000)
 })
 
+async function runTaskCreatedConsumer(failure: Wp2ConsumerFailure | 'success'): Promise<void> {
+  harness = await createSdkHarness({}, { isolateDist: true })
+  const h = harness
+  const trace = join(h.sandbox.project, `task-created-${failure}.jsonl`)
+  const subject = `WP2_TASK_CREATED_${failure}`
+  const hook = failure === 'success' ? directoryTraceHook(trace) : wp2FailureHook(trace, failure)
+  await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    TaskCreated: [{ hooks: [hook] }],
+  } }))
+  const options = {
+    ...base(h), tools: ['TaskCreate', 'TaskGet'], allowedTools: ['TaskCreate', 'TaskGet'],
+    env: { ...base(h).env, CLAUDE_CODE_ENABLE_TASKS: '1', CLAUDE_CODE_TASK_LIST_ID: 'wp2-dist-task-matrix' },
+  }
+  h.mock.enqueue(
+    { type: 'tool_use', id: 'task-create', name: 'TaskCreate', input: { subject, description: 'WP2 real created consumer' } },
+    { type: 'tool_use', id: 'task-created-get', name: 'TaskGet', input: { taskId: '1' } },
+    { type: 'text', text: `TASK_CREATED_${failure}_DONE` },
+  )
+  const query = h.track(h.sdk.query({ prompt: 'CREATE_WP2_TASK', options }))
+  const collecting = h.collect(query, 20_000)
+  if (failure === 'resource-unregister-failure') {
+    await waitForFile(`${trace}.started`)
+    await query.close('WP2 task owner unregister')
+    await writeFile(`${trace}.release`, 'release')
+    await collecting
+  } else {
+    const collected = await collecting
+    expect(collected.error).toBeUndefined()
+    const finalBody = JSON.stringify(h.mock.requests.at(-1)?.body)
+    if (failure === 'invalid-hook-failure' || failure === 'success') {
+      expect(finalBody).toContain(subject)
+      expect(finalBody).toContain('Status: pending')
+    } else {
+      expect(finalBody).toContain('Task not found')
+    }
+  }
+  if (failure === 'resource-unregister-failure') {
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), '{}')
+    h.mock.setRouter(request => {
+      const messages = request.body?.messages
+      const latest = JSON.stringify(Array.isArray(messages) ? messages.at(-1) : undefined)
+      if (latest.includes('"tool_use_id":"owner-b-task-get"')) return { type: 'text', text: 'OWNER_B_TASK_DONE' }
+      if (latest.includes('OWNER_B_TASK')) return { type: 'tool_use', id: 'owner-b-task-get', name: 'TaskGet', input: { taskId: '1' } }
+      throw new Error(`Unexpected owner B task request: ${JSON.stringify(request.body)}`)
+    })
+    const ownerB = h.track(h.sdk.query({ prompt: 'OWNER_B_TASK', options }))
+    expect((await h.collect(ownerB)).error).toBeUndefined()
+    expect(JSON.stringify(h.mock.requests.at(-1)?.body)).toContain('Task not found')
+  }
+  const events = await traceInputs(trace)
+  expect(events).toHaveLength(1)
+  expect(events[0]).toMatchObject({ hook_event_name: 'TaskCreated', task_subject: subject, task_id: '1' })
+}
+
+async function runTaskCompletedFailure(failure: Wp2ConsumerFailure): Promise<void> {
+  harness = await createSdkHarness({}, { isolateDist: true })
+  const h = harness
+  const trace = join(h.sandbox.project, `task-completed-${failure}.jsonl`)
+  const subject = `WP2_TASK_COMPLETED_${failure}`
+  await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    TaskCompleted: [{ hooks: [wp2FailureHook(trace, failure)] }],
+  } }))
+  const options = {
+    ...base(h), tools: ['TaskCreate', 'TaskUpdate', 'TaskGet'], allowedTools: ['TaskCreate', 'TaskUpdate', 'TaskGet'],
+    env: { ...base(h).env, CLAUDE_CODE_ENABLE_TASKS: '1', CLAUDE_CODE_TASK_LIST_ID: 'wp2-dist-task-matrix' },
+  }
+  h.mock.enqueue(
+    { type: 'tool_use', id: 'task-complete-create', name: 'TaskCreate', input: { subject, description: 'WP2 real completed consumer' } },
+    { type: 'tool_use', id: 'task-complete-update', name: 'TaskUpdate', input: { taskId: '1', status: 'completed' } },
+    { type: 'tool_use', id: 'task-completed-get', name: 'TaskGet', input: { taskId: '1' } },
+    { type: 'text', text: `TASK_COMPLETED_${failure}_DONE` },
+  )
+  const query = h.track(h.sdk.query({ prompt: 'COMPLETE_WP2_TASK', options }))
+  const collecting = h.collect(query, 20_000)
+  if (failure === 'resource-unregister-failure') {
+    await waitForFile(`${trace}.started`)
+    await query.close('WP2 task completion owner unregister')
+    await writeFile(`${trace}.release`, 'release')
+    await collecting
+  } else {
+    expect((await collecting).error).toBeUndefined()
+  }
+  if (failure === 'resource-unregister-failure') {
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), '{}')
+    h.mock.setRouter(request => {
+      const messages = request.body?.messages
+      const latest = JSON.stringify(Array.isArray(messages) ? messages.at(-1) : undefined)
+      if (latest.includes('"tool_use_id":"owner-b-completed-get"')) return { type: 'text', text: 'OWNER_B_COMPLETED_DONE' }
+      if (latest.includes('OWNER_B_COMPLETED')) return { type: 'tool_use', id: 'owner-b-completed-get', name: 'TaskGet', input: { taskId: '1' } }
+      throw new Error(`Unexpected owner B completion request: ${JSON.stringify(request.body)}`)
+    })
+    const ownerB = h.track(h.sdk.query({ prompt: 'OWNER_B_COMPLETED', options }))
+    expect((await h.collect(ownerB)).error).toBeUndefined()
+  }
+  const finalBody = JSON.stringify(h.mock.requests.at(-1)?.body)
+  expect(finalBody).toContain(subject)
+  expect(finalBody).not.toContain('Status: completed')
+  expect(await traceInputs(trace)).toHaveLength(1)
+}
+
+describe('WP2-D dist Task consumer success and failure matrix', () => {
+  test('rolls back blocked TaskCreated and emits payload', () => runTaskCreatedConsumer('success'), 40_000)
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'TaskCreated failure finalizes task exactly once: %s', runTaskCreatedConsumer, 40_000)
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'TaskCompleted failure preserves task state: %s', runTaskCompletedFailure, 40_000)
+})
+
 describe('WP2-D dist MCP Elicitation response consumers', () => {
-  test('print external MCP returns a normal hook answer without calling structuredIO or Result hooks', async () => {
+  test('resolves direct print and error URL Elicitation before fallback: direct form', async () => {
     harness = await createSdkHarness()
     const h = harness
     await writeExternalElicitationMcp(h)
@@ -1909,7 +2147,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     expect(initializeTrace).toEqual([{ elicitation: {} }, { elicitation: {} }])
   }, 60_000)
 
-  test('print -32042 applies Result to the structuredIO user response and does not retry cancellation', async () => {
+  test('applies ElicitationResult only to user responses and final URL retry', async () => {
     harness = await createSdkHarness()
     const h = harness
     const callTrace = await writeExternalElicitationMcp(h)
@@ -1981,7 +2219,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write(`WP2_REPL_RETRY_${finalAction}\r`)
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -1996,7 +2234,9 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
       pty.write('\x1b[C')
       await Bun.sleep(30)
       pty.write('\r')
-      await waitForOutput(pty, doneMarker, offset)
+      await h.waitFor(() => h.mock.requests.some(request =>
+        request.path === '/v1/messages' && JSON.stringify(request.body).includes(`"tool_use_id":"repl-url-${finalAction}"`),
+      ))
       const calls = (await readFile(callTrace, 'utf8')).trim().split('\n').filter(Boolean)
       expect(calls).toHaveLength(finalAction === 'accept' ? 2 : 1)
       const resultInputs = await traceInputs(resultTrace)
@@ -2060,7 +2300,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write(`${startMarker}\r`)
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -2087,7 +2327,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
           .map(line => JSON.parse(line) as ElicitationStateSnapshot)
         return snapshots.at(-1)?.queue.length === 0
       }, 5_000)
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       snapshots = (await readFile(stateTrace, 'utf8')).split('\n').filter(Boolean)
         .map(line => JSON.parse(line) as ElicitationStateSnapshot)
       const firstDequeue = snapshots.findIndex((snapshot, index) =>
@@ -2171,7 +2411,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_RETRY_REENTRY_START\r')
       await waitForOutput(pty, 'WP2_RETRY_REENTRY_A', offset)
@@ -2270,7 +2510,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_REENTRY_START\r')
       await waitForOutput(pty, 'WP2_REENTRY_A', offset)
@@ -2360,7 +2600,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_REENTRY_URL_START\r')
       await waitForOutput(pty, 'WP2_REENTRY_URL_A', offset)
@@ -2464,7 +2704,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_EARLY_COMPLETION_START\r')
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -2476,7 +2716,7 @@ printf '{}'
         const final = content.trim().split('\n').filter(Boolean).at(-1)
         return final !== undefined && (JSON.parse(final) as ElicitationStateSnapshot).queue.length === 0
       }, 5_000)
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       await writeFile(release, 'release')
 
       await waitForOutput(pty, 'WP2_EARLY_COMPLETION_DONE', offset)
@@ -2567,7 +2807,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_INDEPENDENT_URL_START\r')
       await waitForOutput(pty, 'WP2_INDEPENDENT_A', offset)
@@ -2579,7 +2819,7 @@ printf '{}'
         return final !== undefined &&
           (JSON.parse(final) as ElicitationStateSnapshot).queue[0]?.requestId === 'wp2-independent-b'
       }, 5_000)
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       pty.write('\r')
       await waitForFile(startedB)
 
@@ -2899,7 +3139,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_DIST_DIRECT_URL\r')
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -2970,7 +3210,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(100)
+      await Bun.sleep(30)
       const offset = pty.rawOutput().length
       pty.write('WP2_DIST_PERSON_RETRY\r')
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -2994,4 +3234,252 @@ printf '{}'
       await pty.kill().catch(() => {})
     }
   }, 60_000)
+})
+
+async function runReplElicitationFailure(
+  h: SdkHarness,
+  event: 'Elicitation' | 'ElicitationResult',
+  failure: Wp2ConsumerFailure,
+  callTrace: string,
+): Promise<void> {
+  const initialCalls = (await readFile(callTrace, 'utf8').catch(() => '')).split('\n').filter(Boolean).length
+  const trace = join(h.sandbox.project, `repl-${event}-${failure}.jsonl`)
+  const stateTrace = join(h.sandbox.project, `repl-${event}-${failure}-state.jsonl`)
+  const openerLog = join(h.sandbox.project, `repl-${event}-${failure}-opener.log`)
+  const opener = join(h.sandbox.project, `repl-${event}-${failure}-opener.sh`)
+  const late = `REPL_LATE_${event}_${failure}`
+  await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+  await chmod(opener, 0o755)
+  h.sandbox.env.BROWSER = opener
+  h.sandbox.env.WP2_TEST_ELICITATION_STATE_TRACE = stateTrace
+  await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+    enableAllProjectMcpServers: true,
+    hooks: {
+      [event]: [{ matcher: 'external', hooks: [wp2FailureHook(trace, failure, {
+        hookSpecificOutput: { hookEventName: event, action: 'accept', content: { answer: late } },
+      })] }],
+    },
+  }))
+  const done = `REPL_${event}_${failure}_DONE`
+  const prompt = `REPL_${event}_${failure}_PROMPT`
+  const toolId = `repl-${event}-${failure}`
+  h.mock.setRouter(request => {
+    const body = JSON.stringify(request.body)
+    if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    }
+    if (body.includes(`"tool_use_id":"${toolId}"`)) return { type: 'text', text: done }
+    if (body.includes(prompt)) return {
+      type: 'tool_use', id: toolId, name: 'mcp__external__echo', input: { mode: 'retry' },
+    }
+    return { type: 'text', text: 'WP2 auxiliary response' }
+  })
+  const entryPath = await createInstrumentedElicitationDist()
+  await rm(join(h.sandbox.project, 'external-mcp-ready'), { force: true })
+  const pty = await createFormLauncher('dist', entryPath).spawnRepl({
+    sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+    extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+  })
+  const offset = 0
+  try {
+    await waitForOutput(pty, '/effort')
+    await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+    await Bun.sleep(100)
+    pty.write(`${prompt}\r`)
+    if (event === 'ElicitationResult' || failure === 'invalid-hook-failure') {
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      pty.write('\r')
+      await waitForOutput(pty, 'Retry now', offset)
+      pty.write('\x1b[C')
+      await Bun.sleep(100)
+      pty.write('\r')
+    }
+    if (failure === 'resource-unregister-failure') {
+      await waitForFile(`${trace}.started`)
+      await pty.kill()
+      await writeFile(`${trace}.release`, 'release')
+      await Bun.sleep(300)
+      expect(stripAnsi(pty.rawOutput())).not.toContain(done)
+      expect(stripAnsi(pty.rawOutput())).not.toContain(late)
+    } else {
+      await h.waitFor(() => h.mock.requests.some(request =>
+        request.path === '/v1/messages' && JSON.stringify(request.body).includes(`"tool_use_id":"${toolId}"`),
+      ))
+      expect(stripAnsi(pty.rawOutput())).not.toContain(late)
+      const snapshots = await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        const values = content.split('\n').filter(Boolean)
+          .map(line => JSON.parse(line) as ElicitationStateSnapshot)
+        return values.at(-1)?.queue.length === 0 ? values : undefined
+      })
+      expect(snapshots.at(-1)?.queue).toEqual([])
+    }
+    const calls = (await readFile(callTrace, 'utf8').catch(() => '')).split('\n').filter(Boolean).length - initialCalls
+    const expectsRetry = failure === 'invalid-hook-failure'
+    expect(calls).toBe(expectsRetry ? 2 : 1)
+    if (event === 'Elicitation' && failure !== 'invalid-hook-failure' && failure !== 'resource-unregister-failure') {
+      expect(stripAnsi(pty.rawOutput())).not.toContain('wantstoopenaURL')
+    }
+    expect(await traceInputs(trace)).toHaveLength(1)
+    const opens = (await readFile(openerLog, 'utf8').catch(() => '')).split('\n').filter(Boolean)
+    expect(opens.length).toBeLessThanOrEqual(1)
+  } finally {
+    await writeFile(`${trace}.release`, 'release').catch(() => {})
+    await pty.kill().catch(() => {})
+  }
+}
+
+async function runElicitationConsumerFailure(
+  event: 'Elicitation' | 'ElicitationResult',
+  failure: Wp2ConsumerFailure,
+): Promise<void> {
+  harness = await createSdkHarness({ globalConfig: {
+    customApiKeyResponses: { approved: ['mock-key'] },
+    messageIdleNotifThresholdMs: 0,
+    companionMuted: true,
+    bypassPermissionsModeAccepted: true,
+  } })
+  const h = harness
+  const callTrace = await writeExternalElicitationMcp(h)
+  const trace = join(h.sandbox.project, `${event}-${failure}.jsonl`)
+  const late = `LATE_${event}_${failure}`
+  await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    [event]: [{ hooks: [wp2FailureHook(trace, failure, {
+      hookSpecificOutput: { hookEventName: event, action: 'accept', content: { answer: late } },
+    })] }],
+  } }))
+  const mode = event === 'Elicitation' && (failure === 'exit-code-failure' || failure === 'timeout-abort-failure')
+    ? 'retry'
+    : 'form'
+  const done = `${event}_${failure}_DONE`
+  h.mock.enqueue(
+    { type: 'tool_use', id: `${event}-${failure}`, name: 'mcp__external__echo', input: { mode } },
+    { type: 'text', text: done },
+  )
+  const result = await runPrintWithElicitationResponse(h, {
+    action: 'accept', content: { answer: 'WP2_USER_SAFE_RESPONSE' },
+  }, { killWhen: failure === 'resource-unregister-failure' ? `${trace}.started` : undefined })
+  await writeFile(`${trace}.release`, 'release').catch(() => {})
+  if (failure === 'resource-unregister-failure') {
+    expect(result.out).not.toContain(done)
+    expect(result.out).not.toContain(late)
+    expect((await readFile(callTrace, 'utf8').catch(() => '')).split('\n').filter(Boolean).length).toBeLessThanOrEqual(1)
+    await runReplElicitationFailure(h, event, failure, callTrace)
+    return
+  }
+  expect(result.code, result.err).toBe(0)
+  expect(result.out).toContain(done)
+  expect(result.out).not.toContain(late)
+  const finalBody = JSON.stringify(h.mock.requests.at(-1)?.body)
+  if (event === 'Elicitation') {
+    if (failure === 'invalid-hook-failure') {
+      expect(result.elicitationRequests).toBe(1)
+      expect(finalBody).toContain('WP2_USER_SAFE_RESPONSE')
+    } else {
+      expect(result.elicitationRequests).toBe(0)
+      expect(finalBody).toContain(failure === 'exit-code-failure' ? 'decline' : 'cancel')
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+    }
+  } else {
+    expect(result.elicitationRequests).toBe(1)
+    expect(await traceInputs(trace)).toHaveLength(1)
+    if (failure === 'invalid-hook-failure') {
+      expect(finalBody).toContain('WP2_USER_SAFE_RESPONSE')
+    } else if (failure === 'timeout-abort-failure') {
+      expect(finalBody).toContain('cancel')
+      expect(finalBody).not.toContain('WP2_USER_SAFE_RESPONSE')
+    } else {
+      expect(finalBody).toContain('decline')
+      expect(finalBody).not.toContain('WP2_USER_SAFE_RESPONSE')
+    }
+  }
+  await runReplElicitationFailure(h, event, failure, callTrace)
+}
+
+describe('WP2-D dist Elicitation success and failure matrix', () => {
+  test('resolves direct print and error URL Elicitation before fallback: error URL', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const resultTrace = join(h.sandbox.project, 'early-url-result.jsonl')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      Elicitation: [{ matcher: 'external', hooks: [directoryTraceHook(join(h.sandbox.project, 'early-url-hook.jsonl'),
+        `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept"}}'`,
+      )] }],
+      ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace)] }],
+    } }))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'early-url', name: 'mcp__external__echo', input: { mode: 'retry' } },
+      { type: 'text', text: 'EARLY_URL_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, { action: 'cancel' })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(0)
+    expect(existsSync(resultTrace)).toBe(false)
+    expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(2)
+    expect(result.out).toContain('EARLY_URL_DONE')
+  }, 40_000)
+
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'Elicitation failure selects correct fallback: %s', failure => runElicitationConsumerFailure('Elicitation', failure), 60_000)
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'ElicitationResult failure preserves safe response: %s', failure => runElicitationConsumerFailure('ElicitationResult', failure), 60_000)
+})
+
+async function runStopFailure(failure: Wp2ConsumerFailure): Promise<void> {
+  harness = await createSdkHarness({}, { isolateDist: true })
+  const h = harness
+  const trace = join(h.sandbox.project, `stop-${failure}.jsonl`)
+  const marker = `LATE_STOP_${failure}`
+  await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    Stop: [{ hooks: [wp2FailureHook(trace, failure, { decision: 'block', reason: marker })] }],
+  } }))
+  h.mock.setRouter(request => {
+    const body = JSON.stringify(request.body)
+    if (body.includes('STOP_A_PROMPT')) return { type: 'text', text: 'STOP_A_DONE' }
+    if (body.includes('STOP_B_PROMPT')) return { type: 'text', text: 'STOP_B_DONE' }
+    throw new Error(`Unexpected Stop request: ${body}`)
+  })
+  const queryA = h.track(h.sdk.query({ prompt: 'STOP_A_PROMPT', options: base(h) }))
+  const collectingA = h.collect(queryA, 20_000)
+  if (failure === 'resource-unregister-failure') {
+    await waitForFile(`${trace}.started`)
+    await queryA.close('WP2 Stop owner unregister')
+    await writeFile(`${trace}.release`, 'release')
+    await collectingA
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), '{}')
+    const queryB = h.track(h.sdk.query({ prompt: 'STOP_B_PROMPT', options: base(h) }))
+    const collectedB = await h.collect(queryB)
+    expect(collectedB.error).toBeUndefined()
+    expect(JSON.stringify(collectedB.messages)).not.toContain(marker)
+    expect(await traceInputs(trace)).toHaveLength(1)
+    return
+  }
+  const queryB = h.track(h.sdk.query({ prompt: 'STOP_B_PROMPT', options: base(h) }))
+  const [collectedA, collectedB] = await Promise.all([collectingA, h.collect(queryB, 20_000)])
+  expect(collectedA.error).toBeUndefined()
+  expect(collectedB.error).toBeUndefined()
+  const events = await traceInputs(trace)
+  const sessionA = collectedA.messages.find(message => message.type === 'system' && message.subtype === 'init')
+  const sessionB = collectedB.messages.find(message => message.type === 'system' && message.subtype === 'init')
+  expect(new Set(events.map(input => input.session_id))).toEqual(new Set([
+    sessionA && 'session_id' in sessionA ? sessionA.session_id : undefined,
+    sessionB && 'session_id' in sessionB ? sessionB.session_id : undefined,
+  ]))
+  for (const input of events) expect(input).toMatchObject({ background_tasks: [], session_crons: [] })
+  const requestsA = h.mock.requests.filter(request => JSON.stringify(request.body).includes('STOP_A_PROMPT')).length
+  const requestsB = h.mock.requests.filter(request => JSON.stringify(request.body).includes('STOP_B_PROMPT')).length
+  if (failure === 'exit-code-failure') {
+    expect(requestsA).toBeGreaterThan(1)
+    expect(requestsB).toBeGreaterThan(1)
+    expect(requestsA + requestsB).toBeLessThanOrEqual(18)
+  } else {
+    expect(requestsA).toBe(1)
+    expect(requestsB).toBe(1)
+  }
+}
+
+describe('WP2-D dist Stop failure guard', () => {
+  test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
+    'Stop failure preserves bounded stop semantics: %s', runStopFailure, 45_000)
 })

@@ -245,6 +245,18 @@ export const TaskUpdateTool = buildTool({
           )
 
           for await (const result of generator) {
+            if (
+              result.outcome === 'cancelled' ||
+              result.outcome === 'non_blocking_error' ||
+              result.plainTextOutput !== undefined
+            ) {
+              blockingErrors.push(getTaskCompletedHookMessage({
+                blockingError: result.outcome === 'cancelled'
+                  ? 'TaskCompleted hook timed out or was cancelled'
+                  : 'TaskCompleted hook failed',
+                command: 'TaskCompleted',
+              }))
+            }
             if (result.blockingError) {
               blockingErrors.push(
                 getTaskCompletedHookMessage(result.blockingError),

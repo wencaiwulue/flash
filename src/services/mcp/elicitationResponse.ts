@@ -134,6 +134,7 @@ export async function runElicitationHooks(
   signal: AbortSignal,
   pluginSource?: string,
 ): Promise<ElicitResult | undefined> {
+  if (signal.aborted) return { action: 'cancel' }
   try {
     const mode = params.mode === 'url' ? 'url' : 'form'
     const url = 'url' in params ? (params.url as string) : undefined
@@ -141,7 +142,7 @@ export async function runElicitationHooks(
       'elicitationId' in params
         ? (params.elicitationId as string | undefined)
         : undefined
-    const { elicitationResponse, blockingError } =
+    const { elicitationResponse, blockingError, cancelled } =
       await runWithElicitationDiagnosticScope(
         isPersonOnlyElicitation(serverName, pluginSource),
         () => executeElicitationHooks({
@@ -158,6 +159,7 @@ export async function runElicitationHooks(
         }),
       )
     if (blockingError) return { action: 'decline' }
+    if (cancelled || signal.aborted) return { action: 'cancel' }
     if (elicitationResponse) {
       return {
         action: elicitationResponse.action,
@@ -217,7 +219,7 @@ export async function runElicitationResultHooks(
 
   const execution = (async (): Promise<ElicitResult> => {
     try {
-      const { elicitationResultResponse, blockingError } =
+      const { elicitationResultResponse, blockingError, cancelled } =
         await runWithElicitationDiagnosticScope(
           isPersonOnlyElicitation(serverName, metadata.pluginSource),
           () => executeElicitationResultHooks({
@@ -229,7 +231,7 @@ export async function runElicitationResultHooks(
             elicitationId,
           }),
         )
-      if (settled) return { action: 'cancel' }
+      if (settled || (cancelled && !blockingError)) return { action: 'cancel' }
       const override = blockingError
         ? ({ action: 'decline' } as const)
         : elicitationResultResponse
