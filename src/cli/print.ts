@@ -2787,6 +2787,7 @@ function runHeadlessStreaming(
       message,
       setAppState,
       handledToolUseIds: handledOrphanedToolUseIds,
+      maskDiagnostic: diagnostic => structuredIO.maskInputDiagnostic(diagnostic),
       onEnqueued: () => {
         // The first message of a session might be the orphaned permission
         // check rather than a user prompt, so kick off the loop.
@@ -5372,11 +5373,13 @@ export async function handleOrphanedPermissionResponse({
   setAppState,
   onEnqueued,
   handledToolUseIds,
+  maskDiagnostic = diagnostic => diagnostic,
 }: {
   message: SDKControlResponse
   setAppState: (f: (prev: AppState) => AppState) => void
   onEnqueued?: () => void
   handledToolUseIds: Set<string>
+  maskDiagnostic?: (diagnostic: string) => string
 }): Promise<boolean> {
   if (
     message.response.subtype === 'success' &&
@@ -5390,7 +5393,9 @@ export async function handleOrphanedPermissionResponse({
     }
 
     logForDebugging(
-      `handleOrphanedPermissionResponse: received orphaned control_response for toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+      maskDiagnostic(
+        `handleOrphanedPermissionResponse: received orphaned control_response for toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+      ),
     )
 
     // Prevent re-processing the same orphaned tool_use. Without this guard,
@@ -5400,7 +5405,9 @@ export async function handleOrphanedPermissionResponse({
     // Once corrupted, every retry accumulates more duplicates.
     if (handledToolUseIds.has(toolUseID)) {
       logForDebugging(
-        `handleOrphanedPermissionResponse: skipping duplicate orphaned permission for toolUseID=${toolUseID} (already handled)`,
+        maskDiagnostic(
+          `handleOrphanedPermissionResponse: skipping duplicate orphaned permission for toolUseID=${toolUseID} (already handled)`,
+        ),
       )
       return false
     }
@@ -5408,14 +5415,18 @@ export async function handleOrphanedPermissionResponse({
     const assistantMessage = await findUnresolvedToolUse(toolUseID)
     if (!assistantMessage) {
       logForDebugging(
-        `handleOrphanedPermissionResponse: no unresolved tool_use found for toolUseID=${toolUseID} (already resolved in transcript)`,
+        maskDiagnostic(
+          `handleOrphanedPermissionResponse: no unresolved tool_use found for toolUseID=${toolUseID} (already resolved in transcript)`,
+        ),
       )
       return false
     }
 
     handledToolUseIds.add(toolUseID)
     logForDebugging(
-      `handleOrphanedPermissionResponse: enqueuing orphaned permission for toolUseID=${toolUseID} messageID=${assistantMessage.message.id}`,
+      maskDiagnostic(
+        `handleOrphanedPermissionResponse: enqueuing orphaned permission for toolUseID=${toolUseID} messageID=${assistantMessage.message.id}`,
+      ),
     )
     enqueue({
       mode: 'orphaned-permission' as const,

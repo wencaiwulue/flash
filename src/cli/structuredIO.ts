@@ -163,10 +163,10 @@ export class StructuredIO {
   readonly structuredInput: AsyncGenerator<StdinMessage | SDKMessage>
   private readonly pendingRequests = new Map<string, PendingRequest<unknown>>()
 
-  // Keep person-only request tombstones for the instance lifetime. Late NDJSON
-  // cannot be attributed after pendingRequests is cleaned up, so any such
-  // history conservatively masks raw input diagnostics, including mixed owners.
-  private readonly maskedDiagnosticRequestIds = new Set<string>()
+  // Once any person-only request exists, late NDJSON cannot be attributed after
+  // pendingRequests is cleaned up. Keep one instance-lifetime bit rather than
+  // accumulating request UUIDs; mixed owners conservatively use the same mask.
+  private hasMaskedDiagnosticRequest = false
 
   // CCR external_metadata read back on worker start; null when the
   // transport doesn't restore. Assigned by RemoteIO.
@@ -387,7 +387,11 @@ export class StructuredIO {
       return undefined
     }
     try {
-      const message = normalizeControlMessageKeys(jsonParse(line)) as
+      const message = normalizeControlMessageKeys(
+        jsonParse(line, undefined, diagnostic =>
+          this.maskInputDiagnostic(diagnostic),
+        ),
+      ) as
         | StdinMessage
         | SDKMessage
       if (message.type === 'keep_alive') {
@@ -437,7 +441,9 @@ export class StructuredIO {
             this.resolvedToolUseIds.has(toolUseID)
           ) {
             logForDebugging(
-              `Ignoring duplicate control_response for already-resolved toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+              this.maskInputDiagnostic(
+                `Ignoring duplicate control_response for already-resolved toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+              ),
             )
             return undefined
           }
@@ -487,9 +493,12 @@ export class StructuredIO {
         message.type !== 'assistant' &&
         message.type !== 'system'
       ) {
-        logForDebugging(`Ignoring unknown message type: ${message.type}`, {
-          level: 'warn',
-        })
+        logForDebugging(
+          this.maskInputDiagnostic(
+            `Ignoring unknown message type: ${message.type}`,
+          ),
+          { level: 'warn' },
+        )
         return undefined
       }
       if (message.type === 'control_request') {
@@ -523,8 +532,8 @@ export class StructuredIO {
     }
   }
 
-  private maskInputDiagnostic(diagnostic: string): string {
-    return this.maskedDiagnosticRequestIds.size > 0
+  maskInputDiagnostic(diagnostic: string): string {
+    return this.hasMaskedDiagnosticRequest
       ? MASKED_ELICITATION_DIAGNOSTIC
       : diagnostic
   }
@@ -559,7 +568,7 @@ export class StructuredIO {
     }
     const maskDiagnostic = shouldMaskElicitationDiagnostic()
     if (maskDiagnostic) {
-      this.maskedDiagnosticRequestIds.add(requestId)
+      this.hasMaskedDiagnosticRequest = true
     }
     this.outbound.enqueue(message)
     if (request.subtype === 'can_use_tool' && this.onControlRequestSent) {

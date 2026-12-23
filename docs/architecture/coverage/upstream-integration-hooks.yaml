@@ -18,11 +18,12 @@ groups:
   - id: wp2-integration-tests
     kind: test
     section: 7
-    summary: 14 个剩余 hooks 与 Stop 守卫的真实 CLI/SDK/MCP/worktree 消费者、owner 隔离、失败路径和 dist 离线验收
+    summary: 14 个剩余 hooks 与 Stop 守卫的真实 CLI/SDK/MCP/worktree 消费者、owner 隔离、失败路径、dist 离线验收及精确/仿冒 pluginSource 本地 fixture
     files:
       - tests/wp2WorkspaceHooks.test.ts
       - tests/wp2AgentTaskHooks.test.ts
       - tests/wp2ElicitationHooks.test.ts
       - tests/wp2WorktreeHooks.test.ts
       - tests/integration/sdk/wp2-integration-hooks.test.ts
+      - tests/integration/support/wp2-person-plugin.ts
       - tests/integration/config-acceptance/wp2-integration-hooks.test.ts

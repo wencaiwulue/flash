@@ -281,14 +281,7 @@ type UserElicitationResponse = ElicitResult | {
   skipResultHooks?: boolean
 }
 
-export async function runDirectElicitationResponse({
-  serverName,
-  pluginSource,
-  params,
-  signal,
-  handleElicitation,
-  onFinalResponse,
-}: {
+type DirectElicitationResponseOptions = {
   serverName: string
   pluginSource?: string
   params: ElicitRequestParams
@@ -298,7 +291,28 @@ export async function runDirectElicitationResponse({
     signal: AbortSignal,
   ) => Promise<UserElicitationResponse>
   onFinalResponse?: (result: ElicitResult) => void
-}): Promise<{ result: ElicitResult; respondedBy: 'hook' | 'user' }> {
+}
+
+export async function runDirectElicitationResponse(
+  options: DirectElicitationResponseOptions,
+): Promise<{ result: ElicitResult; respondedBy: 'hook' | 'user' }> {
+  return runWithElicitationDiagnosticScope(
+    isPersonOnlyElicitation(options.serverName, options.pluginSource),
+    () => runDirectElicitationResponseInScope(options),
+  )
+}
+
+async function runDirectElicitationResponseInScope({
+  serverName,
+  pluginSource,
+  params,
+  signal,
+  handleElicitation,
+  onFinalResponse,
+}: DirectElicitationResponseOptions): Promise<{
+  result: ElicitResult
+  respondedBy: 'hook' | 'user'
+}> {
   const mode = params.mode === 'url' ? 'url' : 'form'
   const requestedSchema =
     'requestedSchema' in params

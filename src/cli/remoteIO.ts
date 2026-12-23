@@ -98,7 +98,8 @@ export class RemoteIO extends StructuredIO {
     this.transport.setOnData((data: string) => {
       this.inputStream.write(data)
       if (this.isBridge && this.isDebug) {
-        writeToStdout(data.endsWith('\n') ? data : data + '\n')
+        const echo = this.maskInputDiagnostic(data)
+        writeToStdout(echo.endsWith('\n') ? echo : echo + '\n')
       }
     })
 
@@ -235,8 +236,12 @@ export class RemoteIO extends StructuredIO {
       await this.transport.write(message)
     }
     if (this.isBridge) {
-      if (message.type === 'control_request' || this.isDebug) {
+      if (message.type === 'control_request') {
         writeToStdout(ndjsonSafeStringify(message) + '\n')
+      } else if (this.isDebug) {
+        writeToStdout(
+          this.maskInputDiagnostic(ndjsonSafeStringify(message)) + '\n',
+        )
       }
     }
   }

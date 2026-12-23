@@ -20,6 +20,7 @@ import type { ConnectedMCPServer } from '../src/services/mcp/types.ts'
 import type { ElicitationRequestEvent } from '../src/services/mcp/elicitationHandler.ts'
 import type { AppState } from '../src/state/AppState.ts'
 import type { HookInput, HookJSONOutput } from '../src/types/hooks.ts'
+import type { SDKControlRequest, SDKControlResponse } from '../src/entrypoints/sdk/controlTypes.ts'
 import type { ToolUseContext } from '../src/Tool.ts'
 import type { AttachmentMessage } from '../src/types/message.ts'
 import type { ShellCommand } from '../src/utils/ShellCommand.ts'
@@ -915,6 +916,265 @@ describe('WP2-D real direct Elicitation handlers', () => {
     } as unknown as ElicitRequestParams
     await expect(server.elicitInput(nested)).rejects.toThrow()
     expect(allDiagnostics()).not.toContain('secret')
+  })
+})
+
+describe('WP2-D RemoteIO diagnostic echoes', () => {
+  test('person-only inbound and outbound debug echoes stay masked through bridge parent stderr', async () => {
+    const { RemoteIO } = await import('../src/cli/remoteIO.ts')
+    const { runWithElicitationDiagnosticScope } = await import(
+      '../src/utils/elicitationDiagnosticScope.ts'
+    )
+    const { createSessionSpawner } = await import('../src/bridge/sessionRunner.ts')
+    const debug = await import('../src/utils/debug.ts')
+    const previousKind = process.env.CLAUDE_CODE_ENVIRONMENT_KIND
+    process.env.CLAUDE_CODE_ENVIRONMENT_KIND = 'bridge'
+    debug.enableDebugLogging()
+
+    let sendInbound: ((data: string) => void) | undefined
+    const server = Bun.serve({
+      port: 0,
+      fetch(request, webSocketServer) {
+        if (webSocketServer.upgrade(request)) return undefined
+        return new Response('WebSocket required', { status: 400 })
+      },
+      websocket: {
+        open(socket) {
+          sendInbound = data => socket.send(data)
+        },
+        message() {},
+      },
+    })
+    const remote = new RemoteIO(`ws://127.0.0.1:${server.port}`)
+    const consumer = (async () => {
+      for await (const _message of remote.structuredInput) {
+        // Drain real StructuredIO processing while asserting the transport echo.
+      }
+    })()
+    const originalStdoutWrite = process.stdout.write
+    let childStdout = ''
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      childStdout += String(chunk)
+      return true
+    }) as typeof process.stdout.write
+
+    const secret = 'remote-valid-response-"-\n-\\-secret'
+    try {
+      await waitFor(() => sendInbound !== undefined)
+      const pending = runWithElicitationDiagnosticScope(true, () =>
+        remote.handleElicitation(
+          PERSON_SERVER,
+          'Remote person-only elicitation',
+          PASSWORD_SCHEMA,
+        ),
+      )
+      const controlRequest = (await remote.outbound.next()).value as SDKControlRequest
+      const validResponse: SDKControlResponse = {
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: controlRequest.request_id,
+          response: { action: 'accept', content: { password: secret } },
+        },
+      }
+      sendInbound!(JSON.stringify(validResponse) + '\n')
+      expect(await pending).toEqual({
+        action: 'accept', content: { password: secret },
+      })
+      await remote.write(controlRequest)
+      await remote.write(validResponse)
+    } finally {
+      process.stdout.write = originalStdoutWrite
+      remote.close()
+      server.stop(true)
+      await consumer
+      if (previousKind === undefined) delete process.env.CLAUDE_CODE_ENVIRONMENT_KIND
+      else process.env.CLAUDE_CODE_ENVIRONMENT_KIND = previousKind
+    }
+
+    expect(childStdout).toContain('"type":"control_request"')
+    expect(childStdout).not.toContain(secret)
+    expect(childStdout).not.toContain(JSON.stringify(secret))
+    expect(childStdout.split('[masked]')).toHaveLength(3)
+
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-bridge-parent-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const childScript = join(directory, 'remote-echo-fixture.ts')
+    await writeFile(childScript, `process.stdout.write(${JSON.stringify(childStdout)})`)
+    const originalStderrWrite = process.stderr.write
+    let parentStderr = ''
+    let parentDebug = ''
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      parentStderr += String(chunk)
+      return true
+    }) as typeof process.stderr.write
+    try {
+      const spawner = createSessionSpawner({
+        execPath: process.execPath,
+        scriptArgs: [childScript],
+        env: { ...process.env },
+        verbose: true,
+        sandbox: false,
+        onDebug: message => { parentDebug += message + '\n' },
+      })
+      const handle = spawner.spawn({
+        sessionId: 'wp2-remote-mask',
+        sdkUrl: 'ws://127.0.0.1/unused',
+        accessToken: 'offline-test-token',
+      }, directory)
+      expect(await handle.done).toBe('completed')
+    } finally {
+      process.stderr.write = originalStderrWrite
+    }
+    expect(parentStderr).toContain('[masked]')
+    expect(parentStderr).not.toContain(secret)
+    expect(parentDebug).not.toContain(secret)
+  }, 10_000)
+})
+
+describe('WP2-D slow input diagnostics', () => {
+  test('jsonParse redactor covers StructuredIO slow logger sinks and leaves ordinary input unchanged', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-slow-json-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const debugLog = join(directory, 'debug.log')
+    const slowOperationsUrl = new URL('../src/utils/slowOperations.ts', import.meta.url).href
+    const structuredIOUrl = new URL('../src/cli/structuredIO.ts', import.meta.url).href
+    const diagnosticScopeUrl = new URL('../src/utils/elicitationDiagnosticScope.ts', import.meta.url).href
+    const stateUrl = new URL('../src/bootstrap/state.ts', import.meta.url).href
+    const debugUrl = new URL('../src/utils/debug.ts', import.meta.url).href
+    const instrumentedSlowOperationsPath = join(directory, 'slowOperations.ts')
+    const slowOperationsSource = await readFile(new URL(slowOperationsUrl), 'utf8')
+    const instrumentedSlowOperations = slowOperationsSource
+      .replace(
+        "import { addSlowOperation } from '../bootstrap/state.js'",
+        `import { addSlowOperation } from ${JSON.stringify(stateUrl)}`,
+      )
+      .replace(
+        "import { logForDebugging } from './debug.js'",
+        `import { logForDebugging } from ${JSON.stringify(debugUrl)}`,
+      )
+      .replace(
+        /export const slowLogging:[\s\S]*?= feature\('SLOW_OPERATION_LOGGING'\) \? slowLoggingAnt : slowLoggingExternal/,
+        'export const slowLogging = slowLoggingAnt',
+      )
+    expect(instrumentedSlowOperations).toContain('export const slowLogging = slowLoggingAnt')
+    await writeFile(instrumentedSlowOperationsPath, instrumentedSlowOperations)
+    const instrumentedSlowOperationsUrl = new URL(`file://${instrumentedSlowOperationsPath}`).href
+    const structuredIOPath = new URL(structuredIOUrl).pathname
+    const instrumentedStructuredIOPath = structuredIOPath.replace(
+      /structuredIO\.ts$/, `wp2-slow-structuredIO-${process.pid}.ts`,
+    )
+    const structuredIOSource = await readFile(structuredIOPath, 'utf8')
+    await writeFile(
+      instrumentedStructuredIOPath,
+      structuredIOSource
+        .replace(
+          "import { jsonStringify } from 'src/utils/slowOperations.js'",
+          `import { jsonStringify } from ${JSON.stringify(instrumentedSlowOperationsUrl)}`,
+        )
+        .replace(
+          "import { jsonParse } from '../utils/slowOperations.js'",
+          `import { jsonParse } from ${JSON.stringify(instrumentedSlowOperationsUrl)}`,
+        ),
+    )
+    cleanups.push(() => rm(instrumentedStructuredIOPath, { force: true }))
+    const instrumentedStructuredIOUrl = new URL(`file://${instrumentedStructuredIOPath}`).href
+    const script = `
+      Object.assign(globalThis, { MACRO: {
+        VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
+        VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
+      } })
+      const instrumentedSlowOperations = await import(${JSON.stringify(instrumentedSlowOperationsUrl)})
+      const { jsonParse } = instrumentedSlowOperations
+      const { getSlowOperations } = await import(${JSON.stringify(stateUrl)})
+      const { flushDebugLogs, enableDebugLogging } = await import(${JSON.stringify(debugUrl)})
+      enableDebugLogging()
+      const { StructuredIO } = await import(${JSON.stringify(instrumentedStructuredIOUrl)})
+      const { runWithElicitationDiagnosticScope } = await import(${JSON.stringify(diagnosticScopeUrl)})
+      process.env.USER_TYPE = 'ant'
+      const directSecret = 'direct-slow-secret-value'
+      try {
+        jsonParse('{"password":' + JSON.stringify(directSecret), undefined, () => '[masked]')
+      } catch {}
+      const ordinary = jsonParse('{"password":"ordinary-slow-secret"}')
+
+      const streamSecret = 'structured-slow-secret-value'
+      const input = (async function* () {
+        yield '{"type":"control_response","password":' + JSON.stringify(streamSecret) + '\\n'
+      })()
+      const io = new StructuredIO(input)
+      void runWithElicitationDiagnosticScope(true, () =>
+        io.handleElicitation('plugin:claude-test:browser', 'slow parse'),
+      )
+      await io.outbound.next()
+      let stderr = ''
+      let consumeError = ''
+      const originalError = console.error
+      const originalExit = process.exit
+      console.error = (...args) => { stderr += args.map(String).join(' ') + '\\n' }
+      process.exit = code => { throw new Error('TEST_PROCESS_EXIT_' + code) }
+      try {
+        for await (const _message of io.structuredInput) {}
+      } catch (error) {
+        consumeError = String(error)
+      } finally {
+        console.error = originalError
+        process.exit = originalExit
+      }
+      await flushDebugLogs()
+      console.log('WP2_SLOW_SINKS=' + JSON.stringify({
+        ordinary, stderr, consumeError, slowOperations: getSlowOperations(),
+      }))
+      process.exit(0)
+    `
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      cwd: directory,
+      env: {
+        ...process.env,
+        USER_TYPE: 'external',
+        NODE_ENV: 'development',
+        CLAUDE_CODE_SLOW_OPERATION_THRESHOLD_MS: '0',
+        CLAUDE_CODE_DEBUG_LOGS_DIR: debugLog,
+        CLAUDE_CODE_DEBUG_LOG_LEVEL: 'debug',
+      },
+      stdout: 'pipe', stderr: 'pipe',
+    })
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(code, `${err}\n${out}`).toBe(0)
+    const resultLine = out.split('\n').find(line => line.startsWith('WP2_SLOW_SINKS='))
+    expect(resultLine, out).toBeDefined()
+    const result = JSON.parse(resultLine!.slice('WP2_SLOW_SINKS='.length)) as {
+      ordinary: { password: string }
+      stderr: string
+      consumeError: string
+      slowOperations: Array<{ operation: string }>
+    }
+    const debugDiagnostics = await readFile(debugLog, 'utf8')
+    const slowSinks = debugDiagnostics + JSON.stringify(result.slowOperations)
+    expect(result.ordinary).toEqual({ password: 'ordinary-slow-secret' })
+    expect(result.consumeError).toContain('TEST_PROCESS_EXIT_1')
+    expect(result.stderr).toContain('Error parsing streaming input line: [masked]')
+    expect(slowSinks).toContain('ordinary-slow-secret')
+    expect(slowSinks).not.toContain('direct-slow-secret')
+    expect(slowSinks).not.toContain('structured-slow-secret')
+    expect(result.slowOperations).toHaveLength(3)
+    expect(slowSinks).toContain('[masked]')
+  }, 15_000)
+})
+
+describe('WP2-D bounded StructuredIO diagnostics', () => {
+  test('person-only tombstone stores one boolean and never accumulates request UUIDs', async () => {
+    const source = await readFile(
+      new URL('../src/cli/structuredIO.ts', import.meta.url), 'utf8',
+    )
+    expect(source).toContain('private hasMaskedDiagnosticRequest = false')
+    expect(source).toContain('this.hasMaskedDiagnosticRequest = true')
+    expect(source).not.toContain('maskedDiagnosticRequestIds')
+    expect(source).not.toContain('.add(requestId)')
   })
 })
 

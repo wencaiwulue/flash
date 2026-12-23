@@ -418,8 +418,13 @@ async function runPrintWithElicitationResponse(
       error?: string
     }>
     malformedCallbackSecret?: string
+    initialDiagnostic?: {
+      scenario: 'malformed' | 'settled-duplicate-malformed' | 'fatal-role' | 'orphan-response'
+      secret: string
+    }
+    permissionDiagnostic?: { scenario: 'duplicate'; secret: string }
     callbackDiagnostic?: {
-      scenario: 'abort-late-malformed' | 'settled-duplicate-malformed' | 'fatal-role'
+      scenario: 'abort-late-malformed' | 'settled-duplicate-malformed' | 'fatal-role' | 'unknown-type'
       secret: string
     }
   } = {},
@@ -428,6 +433,8 @@ async function runPrintWithElicitationResponse(
   err: string
   code: number
   elicitationRequests: number
+  duplicateResponses: number
+  orphanResponses: number
   sdkHookInputs: Array<Record<string, unknown>>
 }> {
   const entry = options.entryPath ?? await distMainPath()
@@ -436,6 +443,7 @@ async function runPrintWithElicitationResponse(
     '--output-format', 'stream-json', '--verbose',
     ...(options.entryPath ? ['--debug'] : []), '--setting-sources', 'project',
     '--allowedTools', options.toolName ?? 'mcp__external__echo',
+    ...(options.permissionDiagnostic ? ['--permission-prompt-tool', 'stdio'] : []),
   ], {
     cwd: h.sandbox.project,
     env: {
@@ -466,6 +474,8 @@ async function runPrintWithElicitationResponse(
   await proc.stdin.write(`${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
   let out = ''
   let elicitationRequests = 0
+  let duplicateResponses = 0
+  let orphanResponses = 0
   let abortedCallbackRequestId: string | undefined
   let abortedCallbackDiagnosticSent = false
   const sdkHookInputs: Array<Record<string, unknown>> = []
@@ -517,6 +527,18 @@ async function runPrintWithElicitationResponse(
             await proc.stdin.end()
             continue
           }
+          if (diagnostic?.scenario === 'unknown-type') {
+            const validResponse = JSON.stringify({
+              type: 'control_response', response: {
+                subtype: 'success', request_id: message.request_id, response: {},
+              },
+            })
+            await proc.stdin.write(`${validResponse}\n${JSON.stringify({
+              type: diagnostic.secret,
+            })}\n`)
+            await proc.stdin.end()
+            continue
+          }
           if (options.malformedCallbackSecret !== undefined) {
             const truncatedLine = truncatedCallbackLine(
               message.request_id,
@@ -554,13 +576,66 @@ async function runPrintWithElicitationResponse(
           await proc.stdin.end()
         }
         if (message.type === 'control_request' &&
+          (message.request as { subtype?: string })?.subtype === 'can_use_tool' &&
+          options.permissionDiagnostic) {
+          const validResponse = JSON.stringify({
+            type: 'control_response', response: {
+              subtype: 'success', request_id: message.request_id,
+              response: {
+                behavior: 'allow', updatedInput: {},
+                toolUseID: options.permissionDiagnostic.secret,
+              },
+            },
+          })
+          await proc.stdin.write(`${validResponse}\n${validResponse}\n`)
+          duplicateResponses++
+          continue
+        }
+        if (message.type === 'control_request' &&
           (message.request as { subtype?: string })?.subtype === 'elicitation') {
           elicitationRequests++
-          await proc.stdin.write(JSON.stringify({
+          const diagnostic = options.initialDiagnostic
+          if (diagnostic?.scenario === 'fatal-role') {
+            await proc.stdin.write(JSON.stringify({
+              type: 'user', session_id: '', parent_tool_use_id: null,
+              message: { role: diagnostic.secret, content: 'invalid role' },
+            }) + '\n')
+            await proc.stdin.end()
+            continue
+          }
+          if (diagnostic?.scenario === 'malformed') {
+            await proc.stdin.write(truncatedCallbackLine(
+              String(message.request_id), diagnostic.secret,
+            ) + '\n')
+            await proc.stdin.end()
+            continue
+          }
+          const validResponse = JSON.stringify({
             type: 'control_response', response: {
               subtype: 'success', request_id: message.request_id, response,
             },
-          }) + '\n')
+          })
+          if (diagnostic?.scenario === 'orphan-response') {
+            const orphan = JSON.stringify({
+              type: 'control_response', response: {
+                subtype: 'success', request_id: diagnostic.secret,
+                response: {
+                  behavior: 'allow', updatedInput: {}, toolUseID: diagnostic.secret,
+                },
+              },
+            })
+            await proc.stdin.write(`${validResponse}\n${orphan}\n`)
+            orphanResponses++
+            continue
+          }
+          if (diagnostic?.scenario === 'settled-duplicate-malformed') {
+            await proc.stdin.write(`${validResponse}\n${truncatedCallbackLine(
+              String(message.request_id), diagnostic.secret,
+            )}\n`)
+            await proc.stdin.end()
+            continue
+          }
+          await proc.stdin.write(validResponse + '\n')
         }
         if (message.type === 'result') await proc.stdin.end()
       }
@@ -572,7 +647,10 @@ async function runPrintWithElicitationResponse(
       new Response(proc.stderr).text(), proc.exited,
     ])
     await stdout
-    return { out, err, code, elicitationRequests, sdkHookInputs }
+    return {
+      out, err, code, elicitationRequests, duplicateResponses, orphanResponses,
+      sdkHookInputs,
+    }
   } finally {
     clearTimeout(timer)
     try { await proc.stdin.end() } catch {}
@@ -1334,6 +1412,38 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     expect(result.err).not.toContain(JSON.stringify(secret))
   }, 40_000)
 
+  test.each(['malformed', 'settled-duplicate-malformed', 'fatal-role'] as const)(
+    'initial person-only elicitation %s uses a fixed masked diagnostic without Result callbacks',
+    async scenario => {
+      harness = await createSdkHarness()
+      const h = harness
+      await writeExternalElicitationMcp(h)
+      const personSettings = await writePersonMetadataPlugin(h)
+      await configureElicitationMetadataFixture(h)
+      const entryPath = await createInstrumentedElicitationDist()
+      const secret = `person-initial-${scenario}-"-\n-\\-secret`
+      await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+      h.mock.enqueue(
+        { type: 'tool_use', id: `print-person-initial-${scenario}`, name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+        { type: 'text', text: 'WP2_PRINT_PERSON_INITIAL_DONE' },
+      )
+      const result = await runPrintWithElicitationResponse(h, {
+        action: 'accept', content: { password: secret },
+      }, {
+        entryPath,
+        toolName: PERSON_ONLY_TOOL,
+        initialDiagnostic: { scenario, secret },
+      })
+      expect(result.elicitationRequests).toBe(1)
+      expect(result.sdkHookInputs).toEqual([])
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('[masked]')
+      expect(result.err).not.toContain(secret)
+      expect(result.err).not.toContain(JSON.stringify(secret))
+    },
+    40_000,
+  )
+
   test.each(['abort-late-malformed', 'settled-duplicate-malformed'] as const)(
     'person-only %s callback NDJSON keeps the fixed masked diagnostic',
     async scenario => {
@@ -1364,6 +1474,124 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     },
     40_000,
   )
+
+  test('person-only late unknown-type NDJSON masks message.type in the debug sink', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-unknown-type-"-\n-\\-secret'
+    const debugLog = join(h.sandbox.project, 'person-unknown-type-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-unknown-type', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_UNKNOWN_TYPE_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      sdkResultCallbacks: { 'sdk-person-unknown-type': {} },
+      callbackDiagnostic: { scenario: 'unknown-type', secret },
+    })
+    expect(result.code, result.err).toBe(0)
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(secret)
+  }, 40_000)
+
+  test('ordinary late unknown-type NDJSON preserves message.type in the debug sink', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const secret = 'ordinary-unknown-type-secret'
+    const debugLog = join(h.sandbox.project, 'ordinary-unknown-type-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-ordinary-unknown-type', name: 'mcp__external__echo', input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_ORDINARY_UNKNOWN_TYPE_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: secret },
+    }, {
+      entryPath: await distMainPath(),
+      sdkResultCallbacks: { 'sdk-ordinary-unknown-type': {} },
+      callbackDiagnostic: { scenario: 'unknown-type', secret },
+    })
+    expect(result.code, result.err).toBe(0)
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain(`Ignoring unknown message type: ${secret}`)
+    expect(diagnostics).not.toContain('Ignoring unknown message type: [masked]')
+  }, 40_000)
+
+  test('person-only late orphan response masks toolUseID and request_id in print debug', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-late-orphan-id-secret'
+    const debugLog = join(h.sandbox.project, 'person-late-orphan-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-late-orphan', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_LATE_ORPHAN_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: 'initial-person-password' },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      initialDiagnostic: { scenario: 'orphan-response', secret },
+    })
+    expect(result.orphanResponses).toBe(1)
+    expect(result.code, result.err).toBe(0)
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(secret)
+  }, 40_000)
+
+  test('person-only resolved permission duplicate masks toolUseID and request_id in StructuredIO debug', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-resolved-duplicate-id-secret'
+    const debugLog = join(h.sandbox.project, 'person-resolved-duplicate-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-before-permission', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'tool_use', id: secret, name: 'Bash', input: { command: 'printf WP2_PERSON_PERMISSION_DONE' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_PERMISSION_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { password: 'initial-person-password' },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      permissionDiagnostic: { scenario: 'duplicate', secret },
+    })
+    expect(result.duplicateResponses, `${result.out}\n${result.err}`).toBe(1)
+    expect(result.code, result.err).toBe(0)
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(
+      `Ignoring duplicate control_response for already-resolved toolUseID=${secret}`,
+    )
+  }, 40_000)
 
   test('person-only pending callback fatal role uses a fixed masked diagnostic', async () => {
     harness = await createSdkHarness()
