@@ -936,6 +936,11 @@ export function createSdkQuery({
       setCwdState(cwd)
       const requiresSandboxLifecycleLease =
         options.sandbox?.enabled ?? SandboxManager.isSandboxEnabledInSettings()
+      if (options.sandbox?.enabled === undefined) {
+        // This probe runs before the query environment applies its config home.
+        // Do not let its cached host snapshot supply this query's hooks/session.
+        resetSettingsCache()
+      }
       if (requiresSandboxLifecycleLease) {
         await ensureSandboxLifecycle()
       }
