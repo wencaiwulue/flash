@@ -88,13 +88,21 @@ function elicitationIdFor(
 
 /** Preserve completion identity while Result hooks keep an event outside the queue. */
 export function trackDequeuedElicitation(
-  event: Pick<ElicitationRequestEvent, 'serverName' | 'params'>,
+  event: Pick<
+    ElicitationRequestEvent,
+    'serverName' | 'params' | 'queueToken' | 'completed'
+  >,
+  latestQueue?: readonly ElicitationRequestEvent[],
 ): void {
   const elicitationId = elicitationIdFor(event)
-  if (!elicitationId) return
+  if (elicitationId === undefined) return
   const key = elicitationCompletionKey(event.serverName, elicitationId)
-  if (!dequeuedElicitationCompletions.has(key)) {
-    dequeuedElicitationCompletions.set(key, false)
+  const latest = latestQueue?.find(
+    queued => queued.queueToken === event.queueToken,
+  ) ?? event
+  const completed = latest.completed ?? false
+  if (!dequeuedElicitationCompletions.has(key) || completed) {
+    dequeuedElicitationCompletions.set(key, completed)
   }
 }
 
@@ -103,7 +111,7 @@ export function consumeElicitationCompletion(
   event: Pick<ElicitationRequestEvent, 'serverName' | 'params'>,
 ): boolean {
   const elicitationId = elicitationIdFor(event)
-  if (!elicitationId) return false
+  if (elicitationId === undefined) return false
   const key = elicitationCompletionKey(event.serverName, elicitationId)
   const completed = dequeuedElicitationCompletions.get(key) ?? false
   dequeuedElicitationCompletions.delete(key)
@@ -226,7 +234,9 @@ export function registerElicitationHandler(
                   ? params.elicitationId
                   : undefined
               const waitingState: ElicitationWaitingState | undefined =
-                elicitationId ? { actionLabel: 'Skip confirmation' } : undefined
+                elicitationId !== undefined
+                  ? { actionLabel: 'Skip confirmation' }
+                  : undefined
               queuedEvent = {
                 queueToken: randomUUID(),
                 queueSequence: nextElicitationQueueSequence(),

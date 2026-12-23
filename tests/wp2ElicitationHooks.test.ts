@@ -36,6 +36,8 @@ const {
   registerElicitationHandler,
   runElicitationHooks,
   runElicitationResultHooks,
+  trackDequeuedElicitation,
+  consumeElicitationCompletion,
 } = await import('../src/services/mcp/elicitationHandler.ts')
 const {
   callMCPToolWithUrlElicitationRetry,
@@ -2066,6 +2068,182 @@ describe('WP2-D real ElicitationDialog final-action behavior', () => {
     finish({ action: 'cancel' })
     await waitFor(() => queueLength === 0)
     expect(await readFile(openerLog, 'utf8').catch(() => '')).toBe('')
+  })
+
+  test('direct URL original decline overridden to accept does not open or enter local waiting', async () => {
+    const originalAction = 'decline' as const
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-elicitation-direct-override-'))
+    const openerLog = join(directory, 'opened')
+    const opener = join(directory, 'opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    const previousBrowser = process.env.BROWSER
+    process.env.BROWSER = opener
+    cleanups.push(async () => {
+      if (previousBrowser === undefined) delete process.env.BROWSER
+      else process.env.BROWSER = previousBrowser
+      await rm(directory, { recursive: true, force: true })
+    })
+
+    const event: ElicitationRequestEvent = {
+      serverName: 'mock', requestId: `direct-override-${originalAction}`,
+      queueToken: `direct-override-${originalAction}`, queueSequence: 1,
+      params: urlParams(), signal: new AbortController().signal,
+      respond: async () => ({ action: originalAction }),
+      waitingState: { actionLabel: 'Skip confirmation' },
+    }
+    const stdout = new PassThrough()
+    Object.assign(stdout, { columns: 120, rows: 40 })
+    const stdin = new PassThrough()
+    Object.assign(stdin, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} })
+    let output = ''
+    stdout.on('data', chunk => { output += chunk.toString() })
+    let submitted: ElicitResult['action'] | undefined
+    const instance = await render(React.createElement(ElicitationDialog, {
+      event,
+      onResponse: async action => {
+        submitted = action
+        return { action: 'accept' }
+      },
+    }), {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stderr: stdout as unknown as NodeJS.WriteStream,
+      patchConsole: false, exitOnCtrlC: false,
+    })
+    cleanups.push(() => { instance.unmount(); instance.cleanup() })
+    await Bun.sleep(30)
+    stdin.write('\x1b[C')
+    await Bun.sleep(30)
+    stdin.write('\r')
+    await waitFor(() => submitted === originalAction)
+    await Bun.sleep(100)
+    expect(await readFile(openerLog, 'utf8').catch(() => '')).toBe('')
+    expect(stripAnsi(output)).not.toContain('waiting for completion')
+  })
+
+  test('stale accept merges the latest queue completion and auto-dismisses restored waiting', async () => {
+    const controller = new AbortController()
+    const appState = getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => {
+      Object.assign(appState, update(appState))
+    }
+    type RequestHandler = (
+      request: { method: 'elicitation/create'; params: ElicitRequestParams },
+      extra: { signal: AbortSignal; requestId: string },
+    ) => Promise<ElicitResult>
+    let requestHandler: RequestHandler | undefined
+    let notificationHandler: ((notification: {
+      params: { elicitationId: string }
+    }) => void) | undefined
+    const client = {
+      setRequestHandler: (_schema: unknown, handler: unknown) => {
+        requestHandler = handler as RequestHandler
+      },
+      setNotificationHandler: (_schema: unknown, handler: unknown) => {
+        notificationHandler = handler as typeof notificationHandler
+      },
+    } as unknown as Client
+    registerElicitationHandler(client, 'mock', setAppState)
+    const pending = requestHandler!({
+      method: 'elicitation/create', params: urlParams(),
+    }, { signal: controller.signal, requestId: 'stale-completion' })
+    cleanups.push(async () => {
+      controller.abort()
+      await pending
+    })
+    await waitFor(() => appState.elicitation.queue.length === 1)
+    const staleEvent = appState.elicitation.queue[0]!
+
+    const previousBrowser = process.env.BROWSER
+    process.env.BROWSER = '/bin/true'
+    cleanups.push(() => {
+      if (previousBrowser === undefined) delete process.env.BROWSER
+      else process.env.BROWSER = previousBrowser
+    })
+    const stdout = new PassThrough()
+    Object.assign(stdout, { columns: 120, rows: 40 })
+    const stdin = new PassThrough()
+    Object.assign(stdin, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} })
+    let output = ''
+    stdout.on('data', chunk => { output += chunk.toString() })
+    let submitted = false
+    let responseSettled = false
+    let finalResult: ElicitResult | undefined
+    let restoredCompleted: boolean | undefined
+    const element = (event: ElicitationRequestEvent) => React.createElement(ElicitationDialog, {
+      key: event.queueToken,
+      event,
+      onResponse: async action => {
+        submitted = true
+        const response = event.respond({ action })
+        const dequeue = () => {
+          setAppState(prev => {
+            trackDequeuedElicitation(event, prev.elicitation.queue)
+            return {
+              ...prev,
+              elicitation: {
+                queue: prev.elicitation.queue.filter(
+                  queued => queued.queueToken !== event.queueToken,
+                ),
+              },
+            }
+          })
+        }
+        dequeue()
+        const result = await response
+        finalResult = result
+        responseSettled = true
+        const completed = consumeElicitationCompletion(event)
+        if (action === 'accept' && result.action === 'accept') {
+          setAppState(prev => ({
+            ...prev,
+            elicitation: {
+              queue: [...prev.elicitation.queue, {
+                ...event,
+                completionWaiting: true,
+                completed: completed || event.completed,
+              }],
+            },
+          }))
+          restoredCompleted = appState.elicitation.queue[0]?.completed
+        }
+        return result
+      },
+      onWaitingDismiss: async () => {
+        setAppState(prev => ({
+          ...prev,
+          elicitation: {
+            queue: prev.elicitation.queue.filter(
+              queued => queued.queueToken !== event.queueToken,
+            ),
+          },
+        }))
+        return undefined
+      },
+    })
+    const instance = await render(element(staleEvent), {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stderr: stdout as unknown as NodeJS.WriteStream,
+      patchConsole: false, exitOnCtrlC: false,
+    })
+    cleanups.push(() => { instance.unmount(); instance.cleanup() })
+    await Bun.sleep(30)
+
+    notificationHandler!({ params: { elicitationId: 'wp2-url-1' } })
+    expect(appState.elicitation.queue[0]?.completed).toBe(true)
+    expect(appState.elicitation.queue[0]).not.toBe(staleEvent)
+    stdin.write('\r')
+    await waitFor(() => submitted)
+    await waitFor(() => responseSettled)
+    expect(finalResult).toEqual({ action: 'accept', content: undefined })
+    expect(restoredCompleted, `${stripAnsi(output)}\n${JSON.stringify(appState.elicitation.queue)}`).toBe(true)
+
+    const restored = appState.elicitation.queue[0]!
+    instance.rerender(element(restored))
+    await waitFor(() => appState.elicitation.queue.length === 0)
+    expect(await pending).toEqual({ action: 'accept', content: undefined })
   })
 
   test('queueToken keys remount consent for same-ID direct URL events', async () => {

@@ -1345,10 +1345,7 @@ function ElicitationURLDialog({
     (action: ElicitResult['action']) =>
       run(async () => {
         const result = await onResponse(action)
-        if (
-          result.action === 'accept' &&
-          (action === 'accept' || !showCancel)
-        ) {
+        if (result.action === 'accept' && action === 'accept') {
           void openBrowser(url)
           setPhase('waiting')
           phaseRef.current = 'waiting'

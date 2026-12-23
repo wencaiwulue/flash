@@ -200,12 +200,13 @@ const reentryTrigger = process.env.WP2_TEST_REENTRY_TRIGGER
 const reentryResolved = process.env.WP2_TEST_REENTRY_RESOLVED
 const earlyCompletionTrigger = process.env.WP2_TEST_EARLY_COMPLETION_TRIGGER
 const earlyCompletionSentPath = process.env.WP2_TEST_EARLY_COMPLETION_SENT
+const earlyCompletionId = process.env.WP2_TEST_EARLY_COMPLETION_ID ?? 'wp2-early-completion'
 setInterval(() => {
   if (!earlyCompletionSent && earlyCompletionTrigger && earlyCompletionSentPath &&
       existsSync(earlyCompletionTrigger) && pendingForm !== undefined) {
     earlyCompletionSent = true
     send({ method: 'notifications/elicitation/complete', params: {
-      elicitationId: 'wp2-early-completion',
+      elicitationId: earlyCompletionId,
     } })
     writeFileSync(earlyCompletionSentPath, 'sent')
   }
@@ -314,7 +315,7 @@ rl.on('line', line => {
       pendingForm = message.id
       send({ id: 'wp2-early-completion', method: 'elicitation/create', params: {
         mode: 'url', message: 'WP2_EARLY_COMPLETION',
-        url: 'https://example.test/wp2-early-completion', elicitationId: 'wp2-early-completion',
+        url: 'https://example.test/wp2-early-completion', elicitationId: earlyCompletionId,
       } })
       return
     }
@@ -2010,7 +2011,9 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     }
   }, 60_000)
 
-  test.each(['decline', 'cancel'] as const)('real REPL -32042 original %s overridden to accept retries without phantom waiting', async originalAction => {
+  test.each(['-32042:decline', '-32042:cancel', 'direct:decline', 'direct:cancel'] as const)('real REPL %s original action overridden to accept keeps queue, opener and retry consistent', async scenario => {
+    const isRetry = scenario.startsWith('-32042:')
+    const originalAction = scenario.split(':')[1] as 'decline' | 'cancel'
     harness = await createSdkHarness({ globalConfig: {
       customApiKeyResponses: { approved: ['mock-key'] },
       messageIdleNotifThresholdMs: 0,
@@ -2046,7 +2049,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
         return { type: 'text', text: doneMarker }
       }
       if (body.includes(startMarker)) {
-        return { type: 'tool_use', id: toolUseId, name: 'mcp__external__echo', input: { mode: 'retry' } }
+        return { type: 'tool_use', id: toolUseId, name: 'mcp__external__echo', input: { mode: isRetry ? 'retry' : 'url' } }
       }
       return { type: 'text', text: 'WP2 auxiliary response' }
     })
@@ -2069,12 +2072,12 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
         pty.write('\x1b')
       }
       await waitForOutput(pty, doneMarker.slice(1), offset)
-      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(2)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(isRetry ? 2 : 1)
       const resultInputs = await traceInputs(resultTrace)
       expect(resultInputs).toHaveLength(1)
       expect(resultInputs[0]).toMatchObject({
         hook_event_name: 'ElicitationResult', mode: 'url', action: originalAction,
-        elicitation_id: 'wp2-retry-id', mcp_server_name: 'external',
+        elicitation_id: isRetry ? 'wp2-retry-id' : 'wp2-direct-id', mcp_server_name: 'external',
       })
       expect(existsSync(openerLog)).toBe(false)
       let snapshots: ElicitationStateSnapshot[] = []
@@ -2093,6 +2096,8 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
       expect(firstDequeue, JSON.stringify(snapshots)).toBeGreaterThan(0)
       expect(snapshots.slice(firstDequeue).every(snapshot => snapshot.queue.length === 0),
         JSON.stringify(snapshots)).toBe(true)
+      expect(existsSync(openerLog)).toBe(false)
+      expect(stripAnsi(pty.rawOutput().slice(offset))).not.toContain('waiting for completion')
     } finally {
       await pty.kill().catch(() => {})
     }
@@ -2402,7 +2407,7 @@ printf '{}'
     }
   }, 60_000)
 
-  test('real REPL merges completion received while direct URL is dequeued for its Result hook', async () => {
+  test.each(['wp2-early-completion', ''] as const)('real REPL merges completion received while direct URL is dequeued for its Result hook with ID %s', async elicitationId => {
     harness = await createSdkHarness({ globalConfig: {
       customApiKeyResponses: { approved: ['mock-key'] },
       messageIdleNotifThresholdMs: 0,
@@ -2422,6 +2427,7 @@ printf '{}'
     const opener = join(h.sandbox.project, 'early-completion-opener.sh')
     h.sandbox.env.WP2_TEST_EARLY_COMPLETION_TRIGGER = trigger
     h.sandbox.env.WP2_TEST_EARLY_COMPLETION_SENT = sent
+    h.sandbox.env.WP2_TEST_EARLY_COMPLETION_ID = elicitationId
     await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
     await chmod(opener, 0o755)
     h.sandbox.env.BROWSER = opener
@@ -2478,7 +2484,9 @@ printf '{}'
       expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
         'https://example.test/wp2-early-completion',
       ])
-      expect(await traceInputs(resultTrace)).toHaveLength(1)
+      const resultInputs = await traceInputs(resultTrace)
+      expect(resultInputs).toHaveLength(1)
+      expect(resultInputs[0]?.elicitation_id).toBe(elicitationId)
       const snapshots = await waitForFinalElicitationState(stateTrace)
       expect(snapshots.some(snapshot =>
         snapshot.queue.length === 1 &&

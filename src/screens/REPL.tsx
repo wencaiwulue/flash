@@ -6684,14 +6684,22 @@ export function REPL({
                       const currentRequest = elicitation.queue[0]
                       if (!currentRequest) return { action: 'cancel' }
                       const dequeue = () => {
-                        setAppState(prev => ({
-                          ...prev,
-                          elicitation: {
-                            queue: prev.elicitation.queue.filter(
-                              event => event.queueToken !== currentRequest.queueToken,
-                            ),
-                          },
-                        }))
+                        setAppState(prev => {
+                          // The rendered event may predate a completion clone.
+                          // Merge the latest same-token state before removing it.
+                          trackDequeuedElicitation(
+                            currentRequest,
+                            prev.elicitation.queue,
+                          )
+                          return {
+                            ...prev,
+                            elicitation: {
+                              queue: prev.elicitation.queue.filter(
+                                event => event.queueToken !== currentRequest.queueToken,
+                              ),
+                            },
+                          }
+                        })
                       }
                       const response = currentRequest.respond({ action, content })
                       // Result hooks may synchronously re-enter this connection.
