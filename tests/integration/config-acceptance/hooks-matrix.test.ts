@@ -87,7 +87,9 @@ async function runEntries(entries: HookEntry[]): Promise<void> {
   toClose.push({ sandbox, mock })
   routeHaikuAux(mock)
 
-  const result = await runHookScenario(entry.trigger as never, { launcher, mock, sandbox, hookCommand: '' })
+  const result = await runHookScenario(entry.trigger as never, {
+    launcher, mock, sandbox, hookCommand: '', hookEvent: entry.event,
+  })
 
   for (const item of entries) {
     assertHookEntryResult(item, result)
@@ -102,21 +104,8 @@ describe('hook matrix', () => {
       console.log(skipLine(entry.status, entry.id))
       continue
     }
-    // Both events share one in-process query below. Besides exercising the real
-    // chain, this avoids reusing the process-global settings snapshot across sandboxes.
-    if (entry.trigger === 'mcp_elicitation') continue
     test(`${entry.id} [${entry.trigger}]`, { timeout: 120_000 }, async () => {
       await runEntries([entry])
-    })
-  }
-  const elicitationEntries = entries.filter(entry =>
-    !isBlocked(entry.status) && entry.trigger === 'mcp_elicitation',
-  )
-  if (elicitationEntries.length > 0) {
-    test('hook:Elicitation + hook:ElicitationResult [mcp_elicitation]', {
-      timeout: 120_000,
-    }, async () => {
-      await runEntries(elicitationEntries)
     })
   }
 })

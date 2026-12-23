@@ -6,55 +6,72 @@ import { join } from 'path'
 const hooksYaml = join(import.meta.dir, '..', 'fixtures', 'hooks.yaml')
 
 describe('mcp_elicitation result validation', () => {
-  const entry = loadHookEntries(hooksYaml).find(item => item.id === 'hook:Elicitation')!
-  const validResult = {
+  const entries = loadHookEntries(hooksYaml)
+  const elicitationEntry = entries.find(item => item.id === 'hook:Elicitation')!
+  const resultEntry = entries.find(item => item.id === 'hook:ElicitationResult')!
+  const validElicitation = {
     hookFired: true,
     marker: null,
     toolExecuted: true,
     stdout: 'CONFIG_MCP_ELICITATION_DONE_33B',
     markersByEvent: {
       Elicitation: { hook_event_name: 'Elicitation' },
+    },
+    elicitationFallbackCalls: 0,
+    finalElicitationResult: {
+      action: 'accept',
+      content: { answer: 'CONFIG_ELICITATION_ACCEPT_33B' },
+    },
+  } as ScenarioResult
+  const validResult = {
+    ...validElicitation,
+    markersByEvent: {
       ElicitationResult: {
         hook_event_name: 'ElicitationResult',
         action: 'accept',
-        content: { answer: 'CONFIG_ELICITATION_ACCEPT_33B' },
+        content: { answer: 'CONFIG_ELICITATION_FALLBACK_33B' },
       },
     },
-    elicitationFallbackCalls: 0,
+    elicitationFallbackCalls: 1,
     finalElicitationResult: {
       action: 'accept',
       content: { answer: 'CONFIG_ELICITATION_RESULT_ACCEPT_33B' },
     },
   } as ScenarioResult
 
-  test('accepts only independently valid first and final responses', () => {
-    expect(() => assertHookEntryResult(entry, validResult)).not.toThrow()
+  test('accepts independent Elicitation and ElicitationResult responses', () => {
+    expect(() => assertHookEntryResult(elicitationEntry, validElicitation)).not.toThrow()
+    expect(() => assertHookEntryResult(resultEntry, validResult)).not.toThrow()
   })
 
   test('never borrows the ElicitationResult marker for a missing Elicitation', () => {
     const result = {
-      ...validResult,
+      ...validElicitation,
       marker: validResult.markersByEvent!.ElicitationResult!,
       markersByEvent: {
         ElicitationResult: validResult.markersByEvent!.ElicitationResult!,
       },
     }
-    expect(() => assertHookEntryResult(entry, result)).toThrow(/hook:Elicitation hook_fired/)
+    expect(() => assertHookEntryResult(elicitationEntry, result)).toThrow(/hook:Elicitation hook_fired/)
   })
 
-  test('rejects ElicitationResult converting a fallback into an apparent first response', () => {
+  test('rejects ElicitationResult after an Elicitation hook already answered', () => {
     const result = {
-      ...validResult,
-      elicitationFallbackCalls: 1,
+      ...validElicitation,
       markersByEvent: {
-        ...validResult.markersByEvent,
-        ElicitationResult: {
-          ...validResult.markersByEvent!.ElicitationResult!,
-          content: { answer: 'CONFIG_ELICITATION_FALLBACK_33B' },
-        },
+        ...validElicitation.markersByEvent,
+        ElicitationResult: validResult.markersByEvent!.ElicitationResult!,
       },
     } as ScenarioResult
-    expect(() => assertHookEntryResult(entry, result)).toThrow(/first response|fallback/)
+    expect(() => assertHookEntryResult(elicitationEntry, result)).toThrow(/must not run/)
+  })
+
+  test('requires the fallback response before ElicitationResult', () => {
+    const result = {
+      ...validResult,
+      elicitationFallbackCalls: 0,
+    } as ScenarioResult
+    expect(() => assertHookEntryResult(resultEntry, result)).toThrow(/fallback/)
   })
 
   test('rejects content other than the ElicitationResult final response', () => {
@@ -65,7 +82,7 @@ describe('mcp_elicitation result validation', () => {
         content: { answer: 'WRONG_FINAL_CONTENT' },
       },
     } as ScenarioResult
-    expect(() => assertHookEntryResult(entry, result)).toThrow(/final response/)
+    expect(() => assertHookEntryResult(resultEntry, result)).toThrow(/final response/)
   })
 })
 
