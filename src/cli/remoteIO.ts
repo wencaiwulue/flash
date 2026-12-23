@@ -91,6 +91,11 @@ export class RemoteIO extends StructuredIO {
       getSessionId(),
       refreshHeaders,
     )
+    if (this.transport instanceof SSETransport) {
+      this.transport.setDiagnosticRedactor(diagnostic =>
+        this.maskInputDiagnostic(diagnostic),
+      )
+    }
 
     // Set up data callback
     this.isBridge = process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge'

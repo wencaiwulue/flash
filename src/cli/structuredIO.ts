@@ -408,7 +408,9 @@ export class StructuredIO {
           process.env[key] = value
         }
         logForDebugging(
-          `[structuredIO] applied update_environment_variables: ${keys.join(', ')}`,
+          this.maskInputDiagnostic(
+            `[structuredIO] applied update_environment_variables: ${keys.join(', ')}`,
+          ),
         )
         return undefined
       }

@@ -1033,12 +1033,13 @@ describe('WP2-D RemoteIO diagnostic echoes', () => {
 })
 
 describe('WP2-D slow input diagnostics', () => {
-  test('jsonParse redactor covers StructuredIO slow logger sinks and leaves ordinary input unchanged', async () => {
+  test('jsonParse redactor covers StructuredIO and SSE slow logger sinks and leaves ordinary input unchanged', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wp2-slow-json-'))
     cleanups.push(() => rm(directory, { recursive: true, force: true }))
     const debugLog = join(directory, 'debug.log')
     const slowOperationsUrl = new URL('../src/utils/slowOperations.ts', import.meta.url).href
     const structuredIOUrl = new URL('../src/cli/structuredIO.ts', import.meta.url).href
+    const sseTransportUrl = new URL('../src/cli/transports/SSETransport.ts', import.meta.url).href
     const diagnosticScopeUrl = new URL('../src/utils/elicitationDiagnosticScope.ts', import.meta.url).href
     const stateUrl = new URL('../src/bootstrap/state.ts', import.meta.url).href
     const debugUrl = new URL('../src/utils/debug.ts', import.meta.url).href
@@ -1079,6 +1080,20 @@ describe('WP2-D slow input diagnostics', () => {
     )
     cleanups.push(() => rm(instrumentedStructuredIOPath, { force: true }))
     const instrumentedStructuredIOUrl = new URL(`file://${instrumentedStructuredIOPath}`).href
+    const sseTransportPath = new URL(sseTransportUrl).pathname
+    const instrumentedSSETransportPath = sseTransportPath.replace(
+      /SSETransport\.ts$/, `wp2-slow-SSETransport-${process.pid}.ts`,
+    )
+    const sseTransportSource = await readFile(sseTransportPath, 'utf8')
+    await writeFile(
+      instrumentedSSETransportPath,
+      sseTransportSource.replace(
+        "import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'",
+        `import { jsonParse, jsonStringify } from ${JSON.stringify(instrumentedSlowOperationsUrl)}`,
+      ),
+    )
+    cleanups.push(() => rm(instrumentedSSETransportPath, { force: true }))
+    const instrumentedSSETransportUrl = new URL(`file://${instrumentedSSETransportPath}`).href
     const script = `
       Object.assign(globalThis, { MACRO: {
         VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
@@ -1107,6 +1122,19 @@ describe('WP2-D slow input diagnostics', () => {
         io.handleElicitation('plugin:claude-test:browser', 'slow parse'),
       )
       await io.outbound.next()
+
+      const { SSETransport } = await import(${JSON.stringify(instrumentedSSETransportUrl)})
+      const sse = new SSETransport(new URL('http://127.0.0.1:1/worker/events/stream'))
+      sse.setDiagnosticRedactor?.(diagnostic => io.maskInputDiagnostic(diagnostic))
+      let ssePayload = ''
+      sse.setOnData(data => { ssePayload += data })
+      sse.handleSSEFrame('client_event', JSON.stringify({
+        payload: { type: 'user', password: 'sse-valid-secret-value' },
+        event_id: 'sse-valid-event', sequence_num: 1,
+        event_type: 'client_event', source: 'test', created_at: '',
+      }))
+      sse.handleSSEFrame('client_event', 'sse_malformed_secret_value')
+
       let stderr = ''
       let consumeError = ''
       const originalError = console.error
@@ -1123,7 +1151,7 @@ describe('WP2-D slow input diagnostics', () => {
       }
       await flushDebugLogs()
       console.log('WP2_SLOW_SINKS=' + JSON.stringify({
-        ordinary, stderr, consumeError, slowOperations: getSlowOperations(),
+        ordinary, stderr, consumeError, ssePayload, slowOperations: getSlowOperations(),
       }))
       process.exit(0)
     `
@@ -1151,17 +1179,21 @@ describe('WP2-D slow input diagnostics', () => {
       ordinary: { password: string }
       stderr: string
       consumeError: string
+      ssePayload: string
       slowOperations: Array<{ operation: string }>
     }
     const debugDiagnostics = await readFile(debugLog, 'utf8')
     const slowSinks = debugDiagnostics + JSON.stringify(result.slowOperations)
     expect(result.ordinary).toEqual({ password: 'ordinary-slow-secret' })
+    expect(result.ssePayload).toBe('{"type":"user","password":"sse-valid-secret-value"}\n')
     expect(result.consumeError).toContain('TEST_PROCESS_EXIT_1')
     expect(result.stderr).toContain('Error parsing streaming input line: [masked]')
     expect(slowSinks).toContain('ordinary-slow-secret')
     expect(slowSinks).not.toContain('direct-slow-secret')
     expect(slowSinks).not.toContain('structured-slow-secret')
-    expect(result.slowOperations).toHaveLength(3)
+    expect(slowSinks).not.toContain('sse-valid-secret-value')
+    expect(slowSinks).not.toContain('sse_malformed_secret_value')
+    expect(result.slowOperations).toHaveLength(6)
     expect(slowSinks).toContain('[masked]')
   }, 15_000)
 })

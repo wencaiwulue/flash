@@ -2868,7 +2868,9 @@ function runHeadlessStreaming(
           sendControlResponseSuccess(message)
         } else if (message.request.subtype === 'end_session') {
           logForDebugging(
-            `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
+            structuredIO.maskInputDiagnostic(
+              `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
+            ),
           )
           if (abortController) {
             abortController.abort()

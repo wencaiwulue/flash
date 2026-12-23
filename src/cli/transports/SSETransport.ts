@@ -164,6 +164,7 @@ export class SSETransport implements Transport {
   private onData?: (data: string) => void
   private onCloseCallback?: (closeCode?: number) => void
   private onEventCallback?: (event: StreamClientEvent) => void
+  private diagnosticRedactor?: (diagnostic: string) => string
   private headers: Record<string, string>
   private sessionId?: string
   private refreshHeaders?: () => Record<string, string>
@@ -436,10 +437,12 @@ export class SSETransport implements Transport {
 
     let ev: StreamClientEvent
     try {
-      ev = jsonParse(data) as StreamClientEvent
+      ev = jsonParse(data, undefined, this.diagnosticRedactor) as StreamClientEvent
     } catch (error) {
+      const diagnostic =
+        `SSETransport: Failed to parse client_event data: ${errorMessage(error)}`
       logForDebugging(
-        `SSETransport: Failed to parse client_event data: ${errorMessage(error)}`,
+        this.diagnosticRedactor?.(diagnostic) ?? diagnostic,
         { level: 'error' },
       )
       return
@@ -662,6 +665,10 @@ export class SSETransport implements Transport {
 
   isClosedStatus(): boolean {
     return this.state === 'closed'
+  }
+
+  setDiagnosticRedactor(redactor: (diagnostic: string) => string): void {
+    this.diagnosticRedactor = redactor
   }
 
   setOnData(callback: (data: string) => void): void {

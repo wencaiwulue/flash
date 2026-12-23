@@ -419,7 +419,7 @@ async function runPrintWithElicitationResponse(
     }>
     malformedCallbackSecret?: string
     initialDiagnostic?: {
-      scenario: 'malformed' | 'settled-duplicate-malformed' | 'fatal-role' | 'orphan-response'
+      scenario: 'malformed' | 'settled-duplicate-malformed' | 'fatal-role' | 'orphan-response' | 'update-environment' | 'end-session'
       secret: string
     }
     permissionDiagnostic?: { scenario: 'duplicate'; secret: string }
@@ -615,6 +615,22 @@ async function runPrintWithElicitationResponse(
               subtype: 'success', request_id: message.request_id, response,
             },
           })
+          if (diagnostic?.scenario === 'update-environment') {
+            await proc.stdin.write(`${JSON.stringify({
+              type: 'update_environment_variables',
+              variables: { [diagnostic.secret]: 'environment-applied' },
+            })}\n${validResponse}\n`)
+            continue
+          }
+          if (diagnostic?.scenario === 'end-session') {
+            await proc.stdin.write(`${validResponse}\n${JSON.stringify({
+              type: 'control_request', request_id: 'late-end-session', request: {
+                subtype: 'end_session', reason: diagnostic.secret,
+              },
+            })}\n`)
+            await proc.stdin.end()
+            continue
+          }
           if (diagnostic?.scenario === 'orphan-response') {
             const orphan = JSON.stringify({
               type: 'control_response', response: {
@@ -1443,6 +1459,111 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     },
     40_000,
   )
+
+  test.each(['malformed', 'settled-duplicate-malformed', 'fatal-role'] as const)(
+    'initial person-only -32042 elicitation %s uses a fixed masked diagnostic',
+    async scenario => {
+      harness = await createSdkHarness()
+      const h = harness
+      await writeExternalElicitationMcp(h)
+      const personSettings = await writePersonMetadataPlugin(h)
+      await configureElicitationMetadataFixture(h)
+      const entryPath = await createInstrumentedElicitationDist()
+      const secret = `person-initial-retry-${scenario}-"-\n-\\-secret`
+      await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+      h.mock.enqueue(
+        { type: 'tool_use', id: `print-person-retry-${scenario}`, name: PERSON_ONLY_TOOL, input: { mode: 'retry' } },
+        { type: 'text', text: 'WP2_PRINT_PERSON_RETRY_DONE' },
+      )
+      const result = await runPrintWithElicitationResponse(h, {
+        action: 'accept', content: { password: secret },
+      }, {
+        entryPath,
+        toolName: PERSON_ONLY_TOOL,
+        initialDiagnostic: { scenario, secret },
+      })
+      expect(result.elicitationRequests).toBe(1)
+      expect(result.sdkHookInputs).toEqual([])
+      expect(result.code).toBe(1)
+      expect(result.err).toContain('[masked]')
+      expect(result.err).not.toContain(secret)
+      expect(result.err).not.toContain(JSON.stringify(secret))
+    },
+    40_000,
+  )
+
+  test('person-only update_environment_variables masks keys and still applies the update', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-environment-key-secret'
+    const keyFile = join(h.sandbox.project, 'environment-key.txt')
+    const appliedTrace = join(h.sandbox.project, 'environment-applied.txt')
+    const checkEnvironment = join(h.sandbox.project, 'check-environment.sh')
+    await writeFile(keyFile, secret)
+    await writeFile(checkEnvironment, `#!/bin/sh\nkey=$(cat '${keyFile}')\nif [ "$(printenv "$key")" = 'environment-applied' ]; then\n  printf applied > '${appliedTrace}'\nfi\nprintf '{}'\n`)
+    await chmod(checkEnvironment, 0o755)
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      ...personSettings,
+      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: checkEnvironment }] }] },
+    }))
+    const debugLog = join(h.sandbox.project, 'person-environment-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-environment', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_ENVIRONMENT_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { answer: 'visible' },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      initialDiagnostic: { scenario: 'update-environment', secret },
+    })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(1)
+    expect(await readFile(appliedTrace, 'utf8')).toBe('applied')
+    expect(result.out).toContain('WP2_PRINT_PERSON_ENVIRONMENT_DONE')
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(secret)
+    expect(diagnostics).not.toContain(JSON.stringify(secret))
+  }, 40_000)
+
+  test('person-only late end_session masks reason in print debug', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const personSettings = await writePersonMetadataPlugin(h)
+    await configureElicitationMetadataFixture(h)
+    const entryPath = await createInstrumentedElicitationDist()
+    const secret = 'person-end-session-reason-secret'
+    const debugLog = join(h.sandbox.project, 'person-end-session-debug.log')
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
+    h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-person-end-session', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_PERSON_END_SESSION_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, {
+      action: 'accept', content: { answer: 'visible' },
+    }, {
+      entryPath,
+      toolName: PERSON_ONLY_TOOL,
+      initialDiagnostic: { scenario: 'end-session', secret },
+    })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(1)
+    expect(result.out).toContain('late-end-session')
+    const diagnostics = await readFile(debugLog, 'utf8')
+    expect(diagnostics).toContain('[masked]')
+    expect(diagnostics).not.toContain(secret)
+  }, 40_000)
 
   test.each(['abort-late-malformed', 'settled-duplicate-malformed'] as const)(
     'person-only %s callback NDJSON keeps the fixed masked diagnostic',

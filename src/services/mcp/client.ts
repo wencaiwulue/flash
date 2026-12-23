@@ -98,6 +98,7 @@ import {
   getWebSocketProxyUrl,
 } from '../../utils/proxy.js'
 import { recursivelySanitizeUnicode } from '../../utils/sanitization.js'
+import { runWithElicitationDiagnosticScope } from '../../utils/elicitationDiagnosticScope.js'
 import { getSessionIngressAuthToken } from '../../utils/sessionIngressAuth.js'
 import { subprocessEnv } from '../../utils/subprocessEnv.js'
 import {
@@ -113,6 +114,7 @@ import type {
   ElicitationWaitingState,
 } from './elicitationHandler.js'
 import {
+  isPersonOnlyElicitation,
   maskPersonOnlyResult,
   resolveElicitationHookPhase,
   runElicitationHooks,
@@ -3038,18 +3040,23 @@ export async function callMCPToolWithUrlElicitationRetry({
         const resultMetadata = { pluginSource, requestedSchema: undefined }
         let finalResult: ElicitResult
         if (handleElicitation) {
-          const userResult = await handleElicitation(
-            serverName,
-            elicitation,
-            signal,
-          )
-          finalResult = await runElicitationResultHooks(
-            serverName,
-            userResult,
-            signal,
-            'url',
-            elicitationId,
-            resultMetadata,
+          finalResult = await runWithElicitationDiagnosticScope(
+            isPersonOnlyElicitation(serverName, pluginSource),
+            async () => {
+              const userResult = await handleElicitation(
+                serverName,
+                elicitation,
+                signal,
+              )
+              return runElicitationResultHooks(
+                serverName,
+                userResult,
+                signal,
+                'url',
+                elicitationId,
+                resultMetadata,
+              )
+            },
           )
         } else {
           const waitingState: ElicitationWaitingState = {
