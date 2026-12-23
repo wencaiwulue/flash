@@ -680,6 +680,131 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     }
   }, 15_000)
 
+  test('real inProcessRunner deduplicates its second prompt and re-injects after compaction', async () => {
+    const compactModule = await import('../src/services/compact/compact.ts')
+    const requests: import('../src/types/message.ts').Message[][] = []
+    let compactThreshold = Number.POSITIVE_INFINITY
+    const { createAssistantMessage, createCompactBoundaryMessage, createUserMessage } = await import('../src/utils/messages.ts')
+    mock.module('../src/query.ts', () => ({
+      query: async function* (params: { messages: import('../src/types/message.ts').Message[] }) {
+        requests.push([...params.messages])
+        yield createAssistantMessage({ content: `TEAMMATE_RESPONSE_${requests.length}` })
+      },
+    }))
+    mock.module('../src/services/compact/autoCompact.ts', () => ({
+      getAutoCompactThreshold: () => compactThreshold,
+    }))
+    mock.module('../src/services/compact/compact.ts', () => ({
+      ...compactModule,
+      compactConversation: async () => ({
+        boundaryMarker: createCompactBoundaryMessage('auto', 1),
+        summaryMessages: [createUserMessage({ content: 'WP2_COMPACT_SUMMARY' })],
+        attachments: [], hookResults: [],
+      }),
+    }))
+    const { runInProcessTeammate } = await import('../src/utils/swarm/inProcessRunner.ts')
+    const {
+      clearRegisteredHooks,
+      registerHookCallbacks,
+      setIsInteractive,
+    } = await import('../src/bootstrap/state.ts')
+    const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+    const { createFileStateCacheWithSizeLimit } = await import('../src/utils/fileStateCache.ts')
+    clearRegisteredHooks()
+    setIsInteractive(false)
+    let startCalls = 0
+    const release = registerHookCallbacks({
+      SubagentStart: [{ hooks: [{ type: 'callback', callback: async () => {
+        startCalls++
+        return { hookSpecificOutput: {
+          hookEventName: 'SubagentStart', additionalContext: 'TEAMMATE_START_CONTEXT',
+        } }
+      } }] }],
+    })
+    let appState = getDefaultAppState()
+    const abortController = new AbortController()
+    const identity = {
+      agentId: 'worker@wp2-team', agentName: 'worker', teamName: 'wp2-team',
+      parentSessionId: 'parent', planModeRequired: false,
+    }
+    const taskId = identity.agentId
+    appState.tasks[taskId] = {
+      id: taskId, type: 'in_process_teammate', status: 'running', description: 'WP2 teammate',
+      toolUseId: 'tool', startTime: Date.now(), identity, prompt: 'FIRST_PROMPT',
+      permissionMode: 'default', awaitingPlanApproval: false, pendingUserMessages: [],
+      isIdle: false, shutdownRequested: false, lastReportedToolCount: 0, lastReportedTokenCount: 0,
+    } as unknown as typeof appState.tasks[string]
+    const setAppState = (updater: (previous: typeof appState) => typeof appState) => {
+      appState = updater(appState)
+    }
+    const context = {
+      abortController,
+      getAppState: () => appState,
+      setAppState,
+      setAppStateForTasks: setAppState,
+      readFileState: createFileStateCacheWithSizeLimit(100),
+      messages: [],
+      options: {
+        tools: [], commands: [], debug: false, verbose: false,
+        mainLoopModel: 'claude-sonnet-4-6', isNonInteractiveSession: true,
+        thinkingConfig: { type: 'disabled' }, mcpClients: [], mcpResources: {},
+        agentDefinitions: { activeAgents: [], allAgents: [] },
+      },
+    } as unknown as ToolUseContext
+    const runner = runInProcessTeammate({
+      identity, taskId, prompt: 'FIRST_PROMPT', description: 'WP2 teammate',
+      teammateContext: { ...identity, isInProcess: true, abortController },
+      toolUseContext: context, abortController,
+      systemPrompt: 'WP2_TEAMMATE_SYSTEM', systemPromptMode: 'replace',
+    })
+    const waitFor = async (predicate: () => boolean) => {
+      const deadline = Date.now() + 5000
+      while (!predicate()) {
+        if (Date.now() >= deadline) throw new Error('Timed out waiting for in-process runner')
+        await Bun.sleep(10)
+      }
+    }
+    try {
+      await waitFor(() => requests.length === 1 &&
+        (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
+      setAppState(previous => {
+        const task = previous.tasks[taskId]
+        if (task?.type !== 'in_process_teammate') return previous
+        return { ...previous, tasks: { ...previous.tasks, [taskId]: {
+          ...task, isIdle: false, pendingUserMessages: ['SECOND_PROMPT'],
+        } } }
+      })
+      await waitFor(() => requests.length === 2 &&
+        (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
+      compactThreshold = 0
+      setAppState(previous => {
+        const task = previous.tasks[taskId]
+        if (task?.type !== 'in_process_teammate') return previous
+        return { ...previous, tasks: { ...previous.tasks, [taskId]: {
+          ...task, isIdle: false, pendingUserMessages: ['THIRD_PROMPT'],
+        } } }
+      })
+      await waitFor(() => requests.length === 3 &&
+        (appState.tasks[taskId]?.type !== 'in_process_teammate' || appState.tasks[taskId].isIdle))
+      abortController.abort()
+      const result = await runner
+      expect(result.success).toBe(true)
+      expect(startCalls).toBe(3)
+      const startAttachments = requests.map(messages => messages.filter(message =>
+        message.type === 'attachment' &&
+        message.attachment.type === 'hook_additional_context' &&
+        message.attachment.hookEvent === 'SubagentStart',
+      ))
+      expect(startAttachments.map(attachments => attachments.length)).toEqual([1, 1, 1])
+      expect(startAttachments[1]?.[0]).toBe(startAttachments[0]?.[0])
+      expect(startAttachments[2]?.[0]).not.toBe(startAttachments[0]?.[0])
+      expect(JSON.stringify(requests[2])).toContain('WP2_COMPACT_SUMMARY')
+    } finally {
+      release()
+      abortController.abort()
+      await runner.catch(() => {})
+    }
+  }, 15_000)
 })
 
 describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
@@ -862,28 +987,13 @@ describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
     }
   })
 
-  test.each(['abort', 'block'] as const)('TaskCreate %s rollback uses the creation snapshot before claim and release', async outcome => {
-    const restoreHome = await useTemporarySdkHome(`wp2-task-created-pre-snapshot-${outcome}-`)
+  test.each(['abort', 'block'] as const)('TaskCreate %s rollback preserves a task through revision CAS after claim and unassign in the hook', async outcome => {
+    const restoreHome = await useTemporarySdkHome(`wp2-task-created-hook-aba-${outcome}-`)
     const { clearRegisteredHooks, registerHookCallbacks, setIsInteractive } = await import('../src/bootstrap/state.ts')
     const { runWithTeammateContext } = await import('../src/utils/teammateContext.ts')
     const tasks = await import('../src/utils/tasks.ts')
-    const originalGetTask = tasks.getTask
-    const snapshotReadStarted = createGate()
-    const finishSnapshotRead = createGate()
     const enteredHook = createGate()
     const finishHook = createGate()
-    let interceptNextRead = true
-    mock.module('../src/utils/tasks.ts', () => ({
-      ...tasks,
-      getTask: async (...args: Parameters<typeof tasks.getTask>) => {
-        if (interceptNextRead) {
-          interceptNextRead = false
-          snapshotReadStarted.release()
-          await finishSnapshotRead.promise
-        }
-        return originalGetTask(...args)
-      },
-    }))
     const { TaskCreateTool } = await import('../src/tools/TaskCreateTool/TaskCreateTool.ts')
     clearRegisteredHooks()
     setIsInteractive(false)
@@ -895,82 +1005,36 @@ describe('WP2-D TaskCreated, TaskCompleted, and TeammateIdle decisions', () => {
         enteredHook.release()
         await finishHook.promise
         return outcome === 'block'
-          ? { decision: 'block', reason: 'WP2_PRE_SNAPSHOT_ABA_BLOCK' }
+          ? { decision: 'block', reason: 'WP2_HOOK_CLAIM_UNASSIGN_BLOCK' }
           : {}
       } }] }],
     })
     try {
       const creating = runWithTeammateContext(teammate, () => TaskCreateTool.call({
-        subject: 'WP2_PRE_SNAPSHOT_ABA_TASK', description: 'claimed and released before the post-create read',
+        subject: 'WP2_HOOK_CLAIM_UNASSIGN_TASK', description: 'claimed and unassigned while the creation hook is running',
       }, context))
-      await Promise.race([snapshotReadStarted.promise, enteredHook.promise])
-      interceptNextRead = false
+      await enteredHook.promise
       expect(await tasks.claimTask(taskListId, '1', 'worker-b')).toMatchObject({
         success: true,
         task: { id: '1', owner: 'worker-b', status: 'pending' },
       })
       await tasks.unassignTeammateTasks(taskListId, 'worker-b', 'Worker B', 'terminated')
-      const releasedTask = await originalGetTask(taskListId, '1')
-      expect(releasedTask).toMatchObject({ id: '1', status: 'pending' })
+      const releasedTask = await tasks.getTask(taskListId, '1')
+      expect(releasedTask).toMatchObject({ id: '1', status: 'pending', revision: 2 })
       expect(releasedTask?.owner).toBeUndefined()
       if (outcome === 'abort') context.abortController.abort()
-      finishSnapshotRead.release()
       finishHook.release()
       await expect(creating).rejects.toThrow(
-        outcome === 'abort' ? 'Task creation aborted' : 'WP2_PRE_SNAPSHOT_ABA_BLOCK',
+        outcome === 'abort' ? 'Task creation aborted' : 'WP2_HOOK_CLAIM_UNASSIGN_BLOCK',
       )
-      const retainedTask = await originalGetTask(taskListId, '1')
+      const retainedTask = await tasks.getTask(taskListId, '1')
       expect(retainedTask).toMatchObject({
-        id: '1', subject: 'WP2_PRE_SNAPSHOT_ABA_TASK', status: 'pending',
+        id: '1', subject: 'WP2_HOOK_CLAIM_UNASSIGN_TASK', status: 'pending', revision: 2,
       })
       expect(retainedTask?.owner).toBeUndefined()
     } finally {
-      finishSnapshotRead.release()
       finishHook.release()
       release()
-      mock.restore()
-      restoreHome()
-    }
-  })
-
-  test('TaskCreate blocked rollback does not depend on a transient post-create read', async () => {
-    const restoreHome = await useTemporarySdkHome('wp2-task-created-read-failure-')
-    const { clearRegisteredHooks, registerHookCallbacks, setIsInteractive } = await import('../src/bootstrap/state.ts')
-    const { runWithTeammateContext } = await import('../src/utils/teammateContext.ts')
-    const tasks = await import('../src/utils/tasks.ts')
-    const originalGetTask = tasks.getTask
-    let failNextRead = true
-    let hookStarted = false
-    mock.module('../src/utils/tasks.ts', () => ({
-      ...tasks,
-      getTask: async (...args: Parameters<typeof tasks.getTask>) => {
-        if (!hookStarted && failNextRead) {
-          failNextRead = false
-          return null
-        }
-        return originalGetTask(...args)
-      },
-    }))
-    const { TaskCreateTool } = await import('../src/tools/TaskCreateTool/TaskCreateTool.ts')
-    clearRegisteredHooks()
-    setIsInteractive(false)
-    const teammate = await createTeammate()
-    const { context } = await createTaskToolContext('turn-local-agent@wp2-task-team')
-    const taskListId = await runWithTeammateContext(teammate, () => tasks.getTaskListId())
-    const release = registerHookCallbacks({
-      TaskCreated: [{ hooks: [{ type: 'callback', callback: async () => {
-        hookStarted = true
-        return { decision: 'block', reason: 'WP2_CREATED_READ_FAILURE_BLOCK' }
-      } }] }],
-    })
-    try {
-      await runWithTeammateContext(teammate, () => expect(TaskCreateTool.call({
-        subject: 'WP2_READ_FAILURE_TASK', description: 'rollback must use the creation snapshot',
-      }, context)).rejects.toThrow('WP2_CREATED_READ_FAILURE_BLOCK'))
-      expect(await originalGetTask(taskListId, '1')).toBeNull()
-    } finally {
-      release()
-      mock.restore()
       restoreHome()
     }
   })
