@@ -1,0 +1,710 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import {
+  ErrorCode,
+  type ElicitRequestParams,
+  type ElicitResult,
+  McpError,
+} from '@modelcontextprotocol/sdk/types.js'
+import { getEventListeners } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile, chmod } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import React from 'react'
+import { PassThrough } from 'node:stream'
+import stripAnsi from 'strip-ansi'
+import type { ErrorLogSink } from '../src/utils/log.ts'
+import type { ConnectedMCPServer } from '../src/services/mcp/types.ts'
+import type { ElicitationRequestEvent } from '../src/services/mcp/elicitationHandler.ts'
+import type { AppState } from '../src/state/AppState.ts'
+import type { HookInput, HookJSONOutput } from '../src/types/hooks.ts'
+
+Object.assign(globalThis, { MACRO: {
+  VERSION: '1.0.0', BUILD_TIME: '', PACKAGE_URL: '', NATIVE_PACKAGE_URL: '',
+  VERSION_CHANGELOG: '', FEEDBACK_CHANNEL: '', ISSUES_EXPLAINER: '',
+} })
+
+const { clearRegisteredHooks, registerHookCallbacks } = await import('../src/bootstrap/state.ts')
+const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')
+const {
+  registerElicitationHandler,
+  runElicitationHooks,
+} = await import('../src/services/mcp/elicitationHandler.ts')
+const { callMCPToolWithUrlElicitationRetry } = await import('../src/services/mcp/client.ts')
+const {
+  _resetErrorLogForTesting,
+  attachErrorLogSink,
+} = await import('../src/utils/log.ts')
+const { ElicitationDialog } = await import('../src/components/mcp/ElicitationDialog.tsx')
+const { render } = await import('../src/ink.ts')
+
+const PERSON_SERVER = 'plugin:claude-test:browser'
+const PERSON_SOURCE = 'cc-plugin-claude-test@builtin'
+const PASSWORD_SCHEMA = {
+  type: 'object',
+  properties: { password: { type: 'string' }, answer: { type: 'string' } },
+  required: ['password'],
+} as const
+
+const cleanups: Array<() => Promise<void> | void> = []
+let debugEvents: string[] = []
+let errorEvents: unknown[] = []
+
+beforeEach(() => {
+  clearRegisteredHooks()
+  _resetErrorLogForTesting()
+  debugEvents = []
+  errorEvents = []
+  const sink: ErrorLogSink = {
+    logError: error => errorEvents.push(error),
+    logMCPError: (_server, error) => errorEvents.push(error),
+    logMCPDebug: (server, message) => debugEvents.push(`${server}:${message}`),
+    getErrorsPath: () => '/unused',
+    getMCPLogsPath: () => '/unused',
+  }
+  attachErrorLogSink(sink)
+})
+
+afterEach(async () => {
+  clearRegisteredHooks()
+  _resetErrorLogForTesting()
+  while (cleanups.length) await cleanups.pop()!()
+})
+
+function callbackHook(
+  callback: (input: HookInput) => Promise<HookJSONOutput>,
+): { type: 'callback'; callback: typeof callback } {
+  return { type: 'callback', callback: async (input, _id, _signal) => callback(input) }
+}
+
+function formParams(schema: Record<string, unknown> = {
+  type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'],
+}): ElicitRequestParams {
+  return {
+    mode: 'form', message: 'WP2 form elicitation', requestedSchema: schema,
+  } as ElicitRequestParams
+}
+
+function urlParams(): Extract<ElicitRequestParams, { mode: 'url' }> {
+  return {
+    mode: 'url', message: 'WP2 URL elicitation',
+    url: 'https://example.test/confirm', elicitationId: 'wp2-url-1',
+  }
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for elicitation state')
+    await Bun.sleep(10)
+  }
+}
+
+async function createDirect(options: {
+  serverName?: string
+  pluginSource?: string
+  onUser?: (params: ElicitRequestParams, signal: AbortSignal) => Promise<ElicitResult>
+} = {}) {
+  const appState = getDefaultAppState()
+  const setAppState = (update: (previous: AppState) => AppState) => {
+    Object.assign(appState, update(appState))
+  }
+  const server = new Server({ name: 'wp2-server', version: '1.0.0' }, { capabilities: {} })
+  const client = new Client(
+    { name: 'wp2-client', version: '1.0.0' },
+    { capabilities: { elicitation: { form: {}, url: {} } } },
+  )
+  registerElicitationHandler(
+    client,
+    options.serverName ?? 'mock',
+    setAppState,
+    options.onUser,
+    options.pluginSource,
+  )
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanups.push(async () => {
+    await client.close().catch(() => {})
+    await server.close().catch(() => {})
+  })
+  return { appState, server, client }
+}
+
+function allDiagnostics(): string {
+  return [...debugEvents, ...errorEvents.map(error =>
+    error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error),
+  )].join('\n')
+}
+
+describe('WP2-D Elicitation response helpers', () => {
+  test('resolves every explicit hook action and only needs a user for undefined', async () => {
+    const { resolveElicitationPhase } = await import('../src/services/mcp/elicitationResponse.ts')
+    expect(resolveElicitationPhase(undefined)).toEqual({ kind: 'needs-user' })
+    for (const action of ['accept', 'decline', 'cancel'] as const) {
+      const result = { action }
+      expect(resolveElicitationPhase(result)).toEqual({ kind: 'resolved', result })
+    }
+  })
+
+  test('applies only result overrides and inherits omitted content', async () => {
+    const { applyElicitationResultOverride } = await import('../src/services/mcp/elicitationResponse.ts')
+    const original: ElicitResult = { action: 'accept', content: { answer: 'user' } }
+    expect(applyElicitationResultOverride(original)).toBe(original)
+    expect(applyElicitationResultOverride(original, { action: 'cancel' })).toEqual({
+      action: 'cancel', content: { answer: 'user' },
+    })
+    expect(applyElicitationResultOverride(original, {
+      action: 'accept', content: { answer: 'hook' },
+    })).toEqual({ action: 'accept', content: { answer: 'hook' } })
+  })
+
+  test('masks only the exact built-in person server and plain top-level password strings', async () => {
+    const { maskPersonOnlyResult } = await import('../src/services/mcp/elicitationResponse.ts')
+    const original: ElicitResult = {
+      action: 'accept', content: { password: 'secret', answer: 'visible' },
+    }
+    expect(maskPersonOnlyResult(PERSON_SERVER, PERSON_SOURCE, original, PASSWORD_SCHEMA)).toEqual({
+      action: 'accept', content: { password: '[masked]', answer: 'visible' },
+    })
+    expect(original.content).toEqual({ password: 'secret', answer: 'visible' })
+    for (const [server, source] of [
+      [PERSON_SERVER, 'other@builtin'],
+      ['plugin:other:browser', PERSON_SOURCE],
+      ['mock', undefined],
+    ] as const) {
+      expect(maskPersonOnlyResult(server, source, original, PASSWORD_SCHEMA)).toBe(original)
+    }
+    for (const property of [
+      { type: 'string', format: 'password' },
+      { type: 'string', enum: ['secret'] },
+      { type: 'string', oneOf: [{ const: 'secret' }] },
+      { type: 'object', properties: { password: { type: 'string' } } },
+    ]) {
+      const schema = { type: 'object', properties: { password: property } }
+      expect(maskPersonOnlyResult(PERSON_SERVER, PERSON_SOURCE, original, schema)).toBe(original)
+    }
+  })
+})
+
+describe('WP2-D real direct Elicitation handlers', () => {
+  test.each(['accept', 'decline', 'cancel'] as const)('hook %s returns early without user or result hooks', async action => {
+    const resultInputs: HookInput[] = []
+    let userCalls = 0
+    registerHookCallbacks({
+      Elicitation: [{ hooks: [callbackHook(async () => ({
+        hookSpecificOutput: {
+          hookEventName: 'Elicitation', action,
+          ...(action === 'accept' ? { content: { answer: `hook-${action}` } } : {}),
+        },
+      }))] }],
+      ElicitationResult: [{ hooks: [callbackHook(async input => {
+        resultInputs.push(input)
+        return { hookSpecificOutput: { hookEventName: 'ElicitationResult', action: 'accept', content: { answer: 'wrong' } } }
+      })] }],
+    })
+    const { server, appState } = await createDirect({ onUser: async () => {
+      userCalls++
+      return { action: 'accept', content: { answer: 'user' } }
+    } })
+    const result = await server.elicitInput(formParams())
+    expect(result).toEqual(action === 'accept'
+      ? { action, content: { answer: `hook-${action}` } }
+      : { action })
+    expect(userCalls).toBe(0)
+    expect(resultInputs).toEqual([])
+    expect(appState.elicitation.queue).toEqual([])
+  })
+
+  test('exit 2, top-level block, and decline take priority over accept responses', async () => {
+    const accept = callbackHook(async () => ({ hookSpecificOutput: {
+      hookEventName: 'Elicitation', action: 'accept', content: { answer: 'wrong' },
+    } }))
+    for (const blocking of [
+      { type: 'command' as const, command: `printf 'blocked'; exit 2` },
+      callbackHook(async () => ({ decision: 'block', reason: 'top-level-block' })),
+      callbackHook(async () => ({ hookSpecificOutput: {
+        hookEventName: 'Elicitation', action: 'decline', content: { answer: 'must-not-leak' },
+      } })),
+    ]) {
+      clearRegisteredHooks()
+      registerHookCallbacks({ Elicitation: [{ hooks: [accept] }, { hooks: [blocking] }] })
+      expect(await runElicitationHooks('mock', formParams(), new AbortController().signal)).toEqual({
+        action: 'decline', content: undefined,
+      })
+    }
+  })
+
+  test('person-only hook accept continues to a masked user result and can only cancel it', async () => {
+    const resultInputs: HookInput[] = []
+    let userCalls = 0
+    registerHookCallbacks({
+      Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
+        hookEventName: 'Elicitation', action: 'accept', content: { password: 'hook-secret' },
+      } }))] }],
+      ElicitationResult: [{ hooks: [callbackHook(async input => {
+        resultInputs.push(structuredClone(input))
+        return { hookSpecificOutput: { hookEventName: 'ElicitationResult', action: 'decline' } }
+      })] }],
+    })
+    const { server } = await createDirect({
+      serverName: PERSON_SERVER,
+      pluginSource: PERSON_SOURCE,
+      onUser: async () => {
+        userCalls++
+        return { action: 'accept', content: { password: 'secret', answer: 'visible' } }
+      },
+    })
+    expect(await server.elicitInput(formParams(PASSWORD_SCHEMA))).toEqual({ action: 'cancel' })
+    expect(userCalls).toBe(1)
+    expect(resultInputs).toHaveLength(1)
+    expect(resultInputs[0]).toMatchObject({
+      action: 'accept', content: { password: '[masked]', answer: 'visible' },
+    })
+    expect(allDiagnostics()).not.toContain('secret')
+    expect(debugEvents.join('\n')).toContain('[masked]')
+  })
+
+  test.each(['decline', 'cancel'] as const)('person-only hook %s maps to cancel without user or result hooks', async action => {
+    let userCalls = 0
+    let resultCalls = 0
+    registerHookCallbacks({
+      Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
+        hookEventName: 'Elicitation', action,
+      } }))] }],
+      ElicitationResult: [{ hooks: [callbackHook(async () => {
+        resultCalls++
+        return {}
+      })] }],
+    })
+    const { server } = await createDirect({
+      serverName: PERSON_SERVER, pluginSource: PERSON_SOURCE,
+      onUser: async () => { userCalls++; return { action: 'accept' } },
+    })
+    expect(await server.elicitInput(formParams(PASSWORD_SCHEMA))).toEqual({ action: 'cancel' })
+    expect({ userCalls, resultCalls }).toEqual({ userCalls: 0, resultCalls: 0 })
+  })
+
+  test('person-only ignores accept content rewrites and never upgrades decline or cancel', async () => {
+    const cases = [
+      { raw: { action: 'accept', content: { password: 'secret', answer: 'user' } } as ElicitResult,
+        override: { action: 'accept', content: { password: 'hook', answer: 'hook' } }, expectedAction: 'accept' },
+      { raw: { action: 'decline', content: { password: 'secret' } } as ElicitResult,
+        override: { action: 'accept', content: { password: 'hook' } }, expectedAction: 'decline' },
+      { raw: { action: 'cancel' } as ElicitResult,
+        override: { action: 'accept', content: { password: 'hook' } }, expectedAction: 'cancel' },
+    ]
+    for (const { raw, override, expectedAction } of cases) {
+      clearRegisteredHooks()
+      registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => ({
+        hookSpecificOutput: { hookEventName: 'ElicitationResult', ...override },
+      }))] }] })
+      const { server } = await createDirect({
+        serverName: PERSON_SERVER, pluginSource: PERSON_SOURCE,
+        onUser: async () => raw,
+      })
+      const result = await server.elicitInput(formParams(PASSWORD_SCHEMA))
+      expect(result.action).toBe(expectedAction)
+      if (raw.action === 'accept') expect(result).toEqual(raw)
+      else expect(result.content).toBeUndefined()
+    }
+  })
+
+  test('person-only result errors preserve the user response without leaking secrets in diagnostics', async () => {
+    const secret = 'secret'
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => {
+      throw new Error(`diagnostic:${secret}`)
+    })] }] })
+    const { server } = await createDirect({
+      serverName: PERSON_SERVER, pluginSource: PERSON_SOURCE,
+      onUser: async () => ({ action: 'accept', content: { password: secret, answer: 'visible' } }),
+    })
+    expect(await server.elicitInput(formParams(PASSWORD_SCHEMA))).toEqual({
+      action: 'accept', content: { password: secret, answer: 'visible' },
+    })
+    expect(allDiagnostics()).not.toContain(secret)
+  })
+
+  test('same-name impostors and ordinary plugins retain normal early return and unmasked user logs', async () => {
+    for (const options of [
+      { serverName: PERSON_SERVER, pluginSource: 'impostor@market' },
+      { serverName: 'plugin:other:browser', pluginSource: PERSON_SOURCE },
+      { serverName: 'plugin:other:browser', pluginSource: 'other@market' },
+    ]) {
+      clearRegisteredHooks()
+      _resetErrorLogForTesting()
+      debugEvents = []
+      attachErrorLogSink({
+        logError: () => {}, logMCPError: () => {},
+        logMCPDebug: (server, message) => debugEvents.push(`${server}:${message}`),
+        getErrorsPath: () => '/unused', getMCPLogsPath: () => '/unused',
+      })
+      let userCalls = 0
+      const resultInputs: HookInput[] = []
+      registerHookCallbacks({
+        Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
+          hookEventName: 'Elicitation', action: 'accept', content: { password: 'hook', answer: 'hook' },
+        } }))] }],
+        ElicitationResult: [{ hooks: [callbackHook(async input => { resultInputs.push(input); return {} })] }],
+      })
+      const first = await createDirect({ ...options, onUser: async () => { userCalls++; return { action: 'cancel' } } })
+      expect((await first.server.elicitInput(formParams(PASSWORD_SCHEMA))).action).toBe('accept')
+      expect({ userCalls, resultCalls: resultInputs.length }).toEqual({ userCalls: 0, resultCalls: 0 })
+
+      clearRegisteredHooks()
+      registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async input => { resultInputs.push(input); return {} })] }] })
+      const second = await createDirect({ ...options,
+        onUser: async () => ({ action: 'accept', content: { password: 'secret', answer: 'visible' } }),
+      })
+      await second.server.elicitInput(formParams(PASSWORD_SCHEMA))
+      expect(resultInputs.at(-1)).toMatchObject({ content: { password: 'secret' } })
+      expect(debugEvents.join('\n')).toContain('secret')
+      expect(debugEvents.join('\n')).not.toContain('[masked]')
+    }
+  })
+
+  test('abort cancels once, removes queue and listener, and skips result hooks', async () => {
+    const controller = new AbortController()
+    let resultCalls = 0
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => {
+      resultCalls++
+      return {}
+    })] }] })
+    const appState = getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => {
+      Object.assign(appState, update(appState))
+    }
+    type RequestHandler = (
+      request: { method: 'elicitation/create'; params: ElicitRequestParams },
+      extra: { signal: AbortSignal; requestId: string },
+    ) => Promise<ElicitResult>
+    let requestHandler: RequestHandler | undefined
+    const client = {
+      setRequestHandler: (_schema: unknown, handler: unknown) => {
+        requestHandler = handler as RequestHandler
+      },
+      setNotificationHandler: () => {},
+    } as unknown as Client
+    registerElicitationHandler(client, 'mock', setAppState)
+    const pending = requestHandler!({
+      method: 'elicitation/create', params: formParams(),
+    }, { signal: controller.signal, requestId: 'abort-request' })
+    await waitFor(() => appState.elicitation.queue.length === 1)
+    const event = appState.elicitation.queue[0]!
+    expect(getEventListeners(event.signal, 'abort')).toHaveLength(1)
+    controller.abort()
+    expect(await pending).toEqual({ action: 'cancel' })
+    expect(appState.elicitation.queue).toEqual([])
+    expect(getEventListeners(event.signal, 'abort')).toHaveLength(0)
+    expect(await event.respond({ action: 'accept', content: { answer: 'late' } })).toEqual({ action: 'cancel' })
+    expect(resultCalls).toBe(0)
+  })
+
+  test('abort removes only the matching server event when request IDs collide', async () => {
+    const appState = getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => {
+      Object.assign(appState, update(appState))
+    }
+    type RequestHandler = (
+      request: { method: 'elicitation/create'; params: ElicitRequestParams },
+      extra: { signal: AbortSignal; requestId: number },
+    ) => Promise<ElicitResult>
+    const start = (serverName: string, signal: AbortSignal) => {
+      let requestHandler: RequestHandler | undefined
+      const client = {
+        setRequestHandler: (_schema: unknown, handler: unknown) => {
+          requestHandler = handler as RequestHandler
+        },
+        setNotificationHandler: () => {},
+      } as unknown as Client
+      registerElicitationHandler(client, serverName, setAppState)
+      return requestHandler!({
+        method: 'elicitation/create', params: formParams(),
+      }, { signal, requestId: 1 })
+    }
+    const controllerA = new AbortController()
+    const pendingA = start('server-a', controllerA.signal)
+    const pendingB = start('server-b', new AbortController().signal)
+    await waitFor(() => appState.elicitation.queue.length === 2)
+    controllerA.abort()
+    expect(await pendingA).toEqual({ action: 'cancel' })
+    expect(appState.elicitation.queue.map(event => event.serverName)).toEqual(['server-b'])
+    expect(await appState.elicitation.queue[0]!.respond({
+      action: 'accept', content: { answer: 'b-answer' },
+    })).toEqual({ action: 'accept', content: { answer: 'b-answer' } })
+    expect(await pendingB).toEqual({ action: 'accept', content: { answer: 'b-answer' } })
+  })
+
+  test('abort still removes an event replaced by a completion notification', async () => {
+    const controller = new AbortController()
+    const appState = getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => {
+      Object.assign(appState, update(appState))
+    }
+    type RequestHandler = (
+      request: { method: 'elicitation/create'; params: ElicitRequestParams },
+      extra: { signal: AbortSignal; requestId: string },
+    ) => Promise<ElicitResult>
+    let requestHandler: RequestHandler | undefined
+    let notificationHandler: ((notification: {
+      params: { elicitationId: string }
+    }) => void) | undefined
+    const client = {
+      setRequestHandler: (_schema: unknown, handler: unknown) => {
+        requestHandler = handler as RequestHandler
+      },
+      setNotificationHandler: (_schema: unknown, handler: unknown) => {
+        notificationHandler = handler as typeof notificationHandler
+      },
+    } as unknown as Client
+    registerElicitationHandler(client, 'mock', setAppState)
+    const pending = requestHandler!({
+      method: 'elicitation/create', params: urlParams(),
+    }, { signal: controller.signal, requestId: 'completion-race' })
+    await waitFor(() => appState.elicitation.queue.length === 1)
+    notificationHandler!({ params: { elicitationId: 'wp2-url-1' } })
+    expect(appState.elicitation.queue[0]?.completed).toBe(true)
+    controller.abort()
+    expect(await pending).toEqual({ action: 'cancel' })
+    expect(appState.elicitation.queue).toEqual([])
+  })
+
+  test('invalid Result accept content rejects in MCP validation without falling back to user content', async () => {
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => ({
+      hookSpecificOutput: {
+        hookEventName: 'ElicitationResult', action: 'accept', content: { answer: 42 },
+      },
+    }))] }] })
+    const { server } = await createDirect({ onUser: async () => ({
+      action: 'accept', content: { answer: 'valid-user-value' },
+    }) })
+    await expect(server.elicitInput(formParams())).rejects.toThrow()
+  })
+
+  test('nested requested schemas remain MCP protocol errors instead of being masked or repaired', async () => {
+    const { server } = await createDirect({ onUser: async () => ({
+      action: 'accept', content: { nested: { password: 'secret' } },
+    }) })
+    const nested = {
+      mode: 'form', message: 'nested schema',
+      requestedSchema: { type: 'object', properties: {
+        nested: { type: 'object', properties: { password: { type: 'string' } } },
+      } },
+    } as unknown as ElicitRequestParams
+    await expect(server.elicitInput(nested)).rejects.toThrow()
+    expect(allDiagnostics()).not.toContain('secret')
+  })
+})
+
+describe('WP2-D direct URL and -32042 consumers', () => {
+  test('URL hook accept opens no dialog and never runs result hooks', async () => {
+    let resultCalls = 0
+    registerHookCallbacks({
+      Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
+        hookEventName: 'Elicitation', action: 'accept',
+      } }))] }],
+      ElicitationResult: [{ hooks: [callbackHook(async () => { resultCalls++; return {} })] }],
+    })
+    const { server, appState } = await createDirect()
+    expect(await server.elicitInput(urlParams())).toEqual({ action: 'accept' })
+    expect(appState.elicitation.queue).toEqual([])
+    expect(resultCalls).toBe(0)
+  })
+
+  test('URL user accept with a result cancellation resolves cancel before completion waiting', async () => {
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => ({
+      hookSpecificOutput: { hookEventName: 'ElicitationResult', action: 'cancel' },
+    }))] }] })
+    const { server, appState } = await createDirect()
+    const pending = server.elicitInput(urlParams())
+    await waitFor(() => appState.elicitation.queue.length === 1)
+    const final = await appState.elicitation.queue[0]!.respond({ action: 'accept' })
+    expect(final).toEqual({ action: 'cancel' })
+    expect(await pending).toEqual({ action: 'cancel' })
+    expect(appState.elicitation.queue).toHaveLength(1)
+  })
+
+  function retryHarness(options: {
+    serverName?: string
+    pluginSource?: string
+    appState?: AppState
+    signal?: AbortSignal
+  } = {}) {
+    const appState = options.appState ?? getDefaultAppState()
+    const setAppState = (update: (previous: AppState) => AppState) => Object.assign(appState, update(appState))
+    let calls = 0
+    const callToolFn = async () => {
+      calls++
+      if (calls > 1) return { content: [{ type: 'text' as const, text: 'retried' }] }
+      throw new McpError(ErrorCode.UrlElicitationRequired, 'URL required', {
+        elicitations: [urlParams()],
+      })
+    }
+    const connection = {
+      type: 'connected', name: options.serverName ?? 'mock',
+      config: { type: 'sdk', scope: 'local', pluginSource: options.pluginSource },
+    } as ConnectedMCPServer
+    const run = () => callMCPToolWithUrlElicitationRetry({
+      client: connection, clientConnection: connection, tool: 'echo', args: {},
+      signal: options.signal ?? new AbortController().signal, setAppState, callToolFn,
+    })
+    return { appState, run, calls: () => calls }
+  }
+
+  test('ordinary -32042 hook accept retries once without waiting or result hooks', async () => {
+    let resultCalls = 0
+    registerHookCallbacks({
+      Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
+        hookEventName: 'Elicitation', action: 'accept',
+      } }))] }],
+      ElicitationResult: [{ hooks: [callbackHook(async () => { resultCalls++; return {} })] }],
+    })
+    const harness = retryHarness()
+    const result = await harness.run()
+    expect(result.content).toEqual([{ type: 'text', text: 'retried' }])
+    expect(harness.calls()).toBe(2)
+    expect(harness.appState.elicitation.queue).toEqual([])
+    expect(resultCalls).toBe(0)
+  })
+
+  test('phase-1 accept does not retry or run result hooks; Retry now runs exactly one final result', async () => {
+    const resultInputs: HookInput[] = []
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async input => {
+      resultInputs.push(input)
+      return {}
+    })] }] })
+    const harness = retryHarness()
+    const pending = harness.run()
+    await waitFor(() => harness.appState.elicitation.queue.length === 1)
+    const event = harness.appState.elicitation.queue[0]!
+    expect(await event.respond({ action: 'accept' })).toEqual({ action: 'accept' })
+    await Bun.sleep(30)
+    expect(harness.calls()).toBe(1)
+    expect(resultInputs).toEqual([])
+    expect(await event.onWaitingDismiss?.('retry')).toEqual({ action: 'accept' })
+    expect((await pending).content).toEqual([{ type: 'text', text: 'retried' }])
+    expect(harness.calls()).toBe(2)
+    expect(resultInputs).toHaveLength(1)
+    expect(harness.appState.elicitation.queue).toEqual([])
+  })
+
+  test('phase-1 accept followed by result cancellation neither retries nor leaks waiting resources', async () => {
+    let resultCalls = 0
+    registerHookCallbacks({ ElicitationResult: [{ hooks: [callbackHook(async () => {
+      resultCalls++
+      return { hookSpecificOutput: { hookEventName: 'ElicitationResult', action: 'cancel' } }
+    })] }] })
+    const harness = retryHarness()
+    const pending = harness.run()
+    await waitFor(() => harness.appState.elicitation.queue.length === 1)
+    const event = harness.appState.elicitation.queue[0]!
+    await event.respond({ action: 'accept' })
+    expect(harness.calls()).toBe(1)
+    expect(await event.onWaitingDismiss?.('retry')).toEqual({ action: 'cancel' })
+    const result = await pending
+    expect(JSON.stringify(result.content)).toContain('canceled')
+    expect(harness.calls()).toBe(1)
+    expect(resultCalls).toBe(1)
+    expect(harness.appState.elicitation.queue).toEqual([])
+    expect(getEventListeners(event.signal, 'abort')).toHaveLength(0)
+  })
+
+  test('person-only -32042 hook accept requires user completion and honors result cancellation', async () => {
+    registerHookCallbacks({
+      Elicitation: [{ hooks: [callbackHook(async () => ({ hookSpecificOutput: {
+        hookEventName: 'Elicitation', action: 'accept',
+      } }))] }],
+      ElicitationResult: [{ hooks: [callbackHook(async () => ({
+        hookSpecificOutput: { hookEventName: 'ElicitationResult', action: 'decline' },
+      }))] }],
+    })
+    const harness = retryHarness({ serverName: PERSON_SERVER, pluginSource: PERSON_SOURCE })
+    const pending = harness.run()
+    await waitFor(() => harness.appState.elicitation.queue.length === 1)
+    expect(harness.calls()).toBe(1)
+    const event = harness.appState.elicitation.queue[0]!
+    await event.respond({ action: 'accept' })
+    expect(await event.onWaitingDismiss?.('retry')).toEqual({ action: 'cancel' })
+    await pending
+    expect(harness.calls()).toBe(1)
+    expect(harness.appState.elicitation.queue).toEqual([])
+  })
+
+  test('-32042 abort preserves another server with the same elicitation ID', async () => {
+    const appState = getDefaultAppState()
+    const controllerA = new AbortController()
+    const a = retryHarness({ serverName: 'server-a', appState, signal: controllerA.signal })
+    const b = retryHarness({ serverName: 'server-b', appState })
+    const pendingA = a.run()
+    const pendingB = b.run()
+    await waitFor(() => appState.elicitation.queue.length === 2)
+    controllerA.abort()
+    await pendingA
+    expect(appState.elicitation.queue.map(event => event.serverName)).toEqual(['server-b'])
+    const eventB = appState.elicitation.queue[0]!
+    await eventB.respond({ action: 'accept' })
+    expect(await eventB.onWaitingDismiss?.('retry')).toEqual({ action: 'accept' })
+    expect((await pendingB).content).toEqual([{ type: 'text', text: 'retried' }])
+    expect(b.calls()).toBe(2)
+    expect(appState.elicitation.queue).toEqual([])
+  })
+})
+
+describe('WP2-D real ElicitationDialog final-action behavior', () => {
+  test('URL accept waits for the final response before opening or entering completion waiting', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wp2-elicitation-opener-'))
+    const openerLog = join(directory, 'opened')
+    const opener = join(directory, 'opener.sh')
+    await writeFile(opener, `#!/bin/sh\nprintf '%s' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    const previousBrowser = process.env.BROWSER
+    process.env.BROWSER = opener
+    cleanups.push(async () => {
+      if (previousBrowser === undefined) delete process.env.BROWSER
+      else process.env.BROWSER = previousBrowser
+      await rm(directory, { recursive: true, force: true })
+    })
+
+    let finish!: (result: ElicitResult) => void
+    let queueLength = 1
+    const event: ElicitationRequestEvent = {
+      serverName: 'mock', requestId: 'dialog-url', queueToken: {}, params: urlParams(),
+      signal: new AbortController().signal,
+      respond: async () => ({ action: 'cancel' }),
+      waitingState: { actionLabel: 'Skip confirmation' },
+    }
+    const stdout = new PassThrough()
+    Object.assign(stdout, { columns: 120, rows: 40 })
+    const stdin = new PassThrough()
+    Object.assign(stdin, { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} })
+    let output = ''
+    stdout.on('data', chunk => { output += chunk.toString() })
+    const instance = await render(React.createElement(ElicitationDialog, {
+      event,
+      onResponse: () => {
+        return new Promise<ElicitResult>(resolve => { finish = resolve }).then(result => {
+          queueLength = result.action === 'accept' ? 1 : 0
+          return result
+        })
+      },
+    }), {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stderr: stdout as unknown as NodeJS.WriteStream,
+      patchConsole: false, exitOnCtrlC: false,
+    })
+    cleanups.push(() => { instance.unmount(); instance.cleanup() })
+    await Bun.sleep(30)
+    stdin.write('\r')
+    await waitFor(() => typeof finish === 'function')
+    expect(stripAnsi(output)).toContain('Responding')
+    expect(stripAnsi(output)).not.toContain('waiting for completion')
+    await Bun.sleep(80)
+    expect(await readFile(openerLog, 'utf8').catch(() => '')).toBe('')
+    finish({ action: 'cancel' })
+    await waitFor(() => queueLength === 0)
+    expect(await readFile(openerLog, 'utf8').catch(() => '')).toBe('')
+  })
+})

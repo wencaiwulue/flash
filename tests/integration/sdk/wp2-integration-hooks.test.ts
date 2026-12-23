@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile, chmod } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
 import { createSdkHarness, createUserInput, pauseAtResult, userMessage, type SdkHarness } from '../support/sdk.ts'
 import { createFormLauncher } from '../config-acceptance/form/launcher.ts'
 import { stripAnsi } from '../support/ansi.ts'
-import { createResponseGate } from '../support/mock-anthropic.ts'
+import { createResponseGate, MOCK_API_KEY } from '../support/mock-anthropic.ts'
+import { distMainPath } from '../support/dist-fixture.ts'
 
 let harness: SdkHarness | undefined
 
@@ -154,6 +155,138 @@ async function waitForOutput(
 function jsonLines(output: string): Array<Record<string, unknown>> {
   return output.trim().split('\n').filter(Boolean)
     .map(line => JSON.parse(line) as Record<string, unknown>)
+}
+
+async function writeExternalElicitationMcp(h: SdkHarness): Promise<string> {
+  const trace = join(h.sandbox.project, 'external-mcp-calls.jsonl')
+  const script = join(h.sandbox.project, 'external-elicitation-mcp.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+import { appendFileSync, writeFileSync } from 'node:fs'
+const trace = ${JSON.stringify(trace)}
+const ready = ${JSON.stringify(join(h.sandbox.project, 'external-mcp-ready'))}
+const rl = readline.createInterface({ input: process.stdin })
+let pendingForm
+let retryCalls = 0
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
+rl.on('line', line => {
+  const message = JSON.parse(line)
+  if (message.id === 'wp2-elicitation' && pendingForm !== undefined) {
+    send({ id: pendingForm, result: { content: [{ type: 'text', text: JSON.stringify({ elicitation: message.result }) }] } })
+    pendingForm = undefined
+    return
+  }
+  if (message.id === undefined || !message.method) return
+  if (message.method === 'initialize') {
+    send({ id: message.id, result: {
+      protocolVersion: '2025-06-18', capabilities: { tools: {} },
+      serverInfo: { name: 'external', version: '1.0.0' },
+    } })
+    return
+  }
+  if (message.method === 'tools/list') {
+    writeFileSync(ready, 'ready')
+    send({ id: message.id, result: { tools: [{
+      name: 'echo', description: 'WP2 external elicitation echo',
+      inputSchema: { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
+    }] } })
+    return
+  }
+  if (message.method === 'tools/call') {
+    const mode = message.params.arguments.mode
+    if (mode === 'form') {
+      pendingForm = message.id
+      send({ id: 'wp2-elicitation', method: 'elicitation/create', params: {
+        mode: 'form', message: 'WP2_PRINT_FORM',
+        requestedSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
+      } })
+      return
+    }
+    if (mode === 'retry') {
+      retryCalls++
+      appendFileSync(trace, JSON.stringify({ call: retryCalls }) + '\\n')
+      if (retryCalls === 1) {
+        send({ id: message.id, error: { code: -32042, message: 'URL required', data: { elicitations: [{
+          mode: 'url', message: 'WP2_RETRY_URL', url: 'https://example.test/wp2-retry', elicitationId: 'wp2-retry-id',
+        }] } } })
+        return
+      }
+    }
+    send({ id: message.id, result: { content: [{ type: 'text', text: 'WP2_EXTERNAL_RETRY_SUCCESS' }] } })
+  }
+})
+`)
+  await writeFile(join(h.sandbox.project, '.mcp.json'), JSON.stringify({
+    mcpServers: { external: { command: process.execPath, args: [script] } },
+  }))
+  return trace
+}
+
+async function runPrintWithElicitationResponse(
+  h: SdkHarness,
+  response: Record<string, unknown>,
+): Promise<{ out: string; err: string; code: number; elicitationRequests: number }> {
+  const entry = await distMainPath()
+  const proc = Bun.spawn([
+    process.execPath, entry, '-p', '--input-format', 'stream-json',
+    '--output-format', 'stream-json', '--verbose', '--setting-sources', 'project',
+    '--allowedTools', 'mcp__external__echo',
+  ], {
+    cwd: h.sandbox.project,
+    env: {
+      ...h.sandbox.env,
+      ANTHROPIC_API_KEY: h.sandbox.env.ANTHROPIC_API_KEY ?? MOCK_API_KEY,
+      ANTHROPIC_BASE_URL: h.mock.url,
+    },
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+  })
+  const timer = setTimeout(() => proc.kill(), 30_000)
+  const messages = [
+    { type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } },
+    { type: 'user', session_id: '', parent_tool_use_id: null, message: {
+      role: 'user', content: 'WP2_PRINT_RETRY',
+    } },
+  ]
+  await proc.stdin.write(`${messages.map(message => JSON.stringify(message)).join('\n')}\n`)
+  let out = ''
+  let elicitationRequests = 0
+  const stdout = (async () => {
+    const decoder = new TextDecoder()
+    let buffered = ''
+    for await (const chunk of proc.stdout) {
+      const text = decoder.decode(chunk, { stream: true })
+      out += text
+      buffered += text
+      const lines = buffered.split('\n')
+      buffered = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const message = JSON.parse(line) as Record<string, unknown>
+        if (message.type === 'control_request' &&
+          (message.request as { subtype?: string })?.subtype === 'elicitation') {
+          elicitationRequests++
+          await proc.stdin.write(JSON.stringify({
+            type: 'control_response', response: {
+              subtype: 'success', request_id: message.request_id, response,
+            },
+          }) + '\n')
+        }
+        if (message.type === 'result') await proc.stdin.end()
+      }
+    }
+    out += decoder.decode()
+  })()
+  try {
+    const [err, code] = await Promise.all([
+      new Response(proc.stderr).text(), proc.exited,
+    ])
+    await stdout
+    return { out, err, code, elicitationRequests }
+  } finally {
+    clearTimeout(timer)
+    try { await proc.stdin.end() } catch {}
+    if (proc.exitCode === null) proc.kill()
+  }
 }
 
 describe('WP2-D dist register_repo_root consumers', () => {
@@ -806,4 +939,138 @@ describe('WP2-D dist TaskCreated and TaskCompleted consumers', () => {
     expect(JSON.stringify(finalMainRequest?.body)).toContain('Task not found')
     expect(collected.messages.at(-1)).toMatchObject({ type: 'result', subtype: 'success', result: 'WP2_DIST_MAIN_DONE' })
   }, 40_000)
+})
+
+describe('WP2-D dist MCP Elicitation response consumers', () => {
+  test('print external MCP returns a normal hook answer without calling structuredIO or Result hooks', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    await writeExternalElicitationMcp(h)
+    const resultTrace = join(h.sandbox.project, 'print-result-hooks.jsonl')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      Elicitation: [{ hooks: [{
+        type: 'command',
+        command: `printf '{"hookSpecificOutput":{"hookEventName":"Elicitation","action":"accept","content":{"answer":"WP2_PRINT_HOOK_ANSWER"}}}'`,
+      }] }],
+      ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+        `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"accept","content":{"answer":"WP2_PRINT_WRONG_RESULT"}}}'`,
+      )] }],
+    } }))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-form-hook', name: 'mcp__external__echo', input: { mode: 'form' } },
+      { type: 'text', text: 'WP2_PRINT_FORM_DONE' },
+    )
+    const result = await createFormLauncher('dist').runPrint([
+      '-p', 'WP2_PRINT_FORM_HOOK', '--setting-sources', 'project',
+      '--allowedTools', 'mcp__external__echo',
+    ], h.sandbox, h.mock.url)
+    expect(result.code, result.err).toBe(0)
+    expect(existsSync(resultTrace)).toBe(false)
+    const requests = h.mock.requests.filter(request => request.path === '/v1/messages')
+    expect(requests).toHaveLength(2)
+    expect(JSON.stringify(requests[1]?.body)).toContain('WP2_PRINT_HOOK_ANSWER')
+    expect(JSON.stringify(requests[1]?.body)).not.toContain('WP2_PRINT_WRONG_RESULT')
+  }, 40_000)
+
+  test('print -32042 applies Result to the structuredIO user response and does not retry cancellation', async () => {
+    harness = await createSdkHarness()
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const resultTrace = join(h.sandbox.project, 'print-retry-result-hooks.jsonl')
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+        `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
+      )] }],
+    } }))
+    h.mock.enqueue(
+      { type: 'tool_use', id: 'print-url-retry', name: 'mcp__external__echo', input: { mode: 'retry' } },
+      { type: 'text', text: 'WP2_PRINT_RETRY_DONE' },
+    )
+    const result = await runPrintWithElicitationResponse(h, { action: 'accept' })
+    expect(result.code, result.err).toBe(0)
+    expect(result.elicitationRequests).toBe(1)
+    expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+    const resultInputs = await traceInputs(resultTrace)
+    expect(resultInputs).toHaveLength(1)
+    expect(resultInputs[0]).toMatchObject({
+      hook_event_name: 'ElicitationResult', mode: 'url', action: 'accept',
+      elicitation_id: 'wp2-retry-id', mcp_server_name: 'external',
+    })
+    expect(result.out).toContain('WP2_PRINT_RETRY_DONE')
+  }, 40_000)
+
+  test.each(['accept', 'cancel'] as const)('real REPL -32042 waits for Retry now before one Result and final %s controls retry', async finalAction => {
+    harness = await createSdkHarness({ globalConfig: {
+      customApiKeyResponses: { approved: ['mock-key'] },
+      messageIdleNotifThresholdMs: 0,
+      companionMuted: true,
+      bypassPermissionsModeAccepted: true,
+    } })
+    const h = harness
+    const callTrace = await writeExternalElicitationMcp(h)
+    const resultTrace = join(h.sandbox.project, `repl-${finalAction}-result-hooks.jsonl`)
+    const openerLog = join(h.sandbox.project, `repl-${finalAction}-opener.log`)
+    const opener = join(h.sandbox.project, `repl-${finalAction}-opener.sh`)
+    await writeFile(opener, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${openerLog}'\n`)
+    await chmod(opener, 0o755)
+    h.sandbox.env.BROWSER = opener
+    await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
+      enableAllProjectMcpServers: true,
+      hooks: {
+      ElicitationResult: [{ hooks: [directoryTraceHook(resultTrace,
+        finalAction === 'accept'
+          ? `printf '{}'`
+          : `printf '{"hookSpecificOutput":{"hookEventName":"ElicitationResult","action":"cancel"}}'`,
+      )] }],
+    } }))
+    const doneMarker = `WP2_REPL_RETRY_DONE_${finalAction.toUpperCase()}`
+    h.mock.setRouter(request => {
+      const body = JSON.stringify(request.body)
+      if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
+        return { type: 'text', text: 'WP2 auxiliary response' }
+      }
+      if (body.includes(`"tool_use_id":"repl-url-${finalAction}"`)) {
+        return { type: 'text', text: doneMarker }
+      }
+      if (body.includes(`WP2_REPL_RETRY_${finalAction}`)) {
+        return { type: 'tool_use', id: `repl-url-${finalAction}`, name: 'mcp__external__echo', input: { mode: 'retry' } }
+      }
+      return { type: 'text', text: 'WP2 auxiliary response' }
+    })
+    const pty = await createFormLauncher('dist').spawnRepl({
+      sandbox: h.sandbox, mockUrl: h.mock.url, cols: 140, rows: 40,
+      extraArgs: ['--verbose', '--setting-sources', 'project', '--dangerously-skip-permissions'],
+    })
+    try {
+      await waitForOutput(pty, '/effort')
+      await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
+      await Bun.sleep(100)
+      const offset = pty.rawOutput().length
+      pty.write(`WP2_REPL_RETRY_${finalAction}\r`)
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      pty.write('\r')
+      await waitForOutput(pty, 'Retry now', offset)
+      await waitForFile(openerLog)
+      expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
+      expect(await traceInputs(resultTrace)).toEqual([])
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
+        'https://example.test/wp2-retry',
+      ])
+      pty.write('\x1b[C')
+      await Bun.sleep(30)
+      pty.write('\r')
+      await waitForOutput(pty, doneMarker, offset)
+      const calls = (await readFile(callTrace, 'utf8')).trim().split('\n').filter(Boolean)
+      expect(calls).toHaveLength(finalAction === 'accept' ? 2 : 1)
+      const resultInputs = await traceInputs(resultTrace)
+      expect(resultInputs).toHaveLength(1)
+      expect(resultInputs[0]).toMatchObject({
+        hook_event_name: 'ElicitationResult', mode: 'url', action: 'accept',
+        elicitation_id: 'wp2-retry-id', mcp_server_name: 'external',
+      })
+      expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toHaveLength(1)
+    } finally {
+      await pty.kill().catch(() => {})
+    }
+  }, 60_000)
 })

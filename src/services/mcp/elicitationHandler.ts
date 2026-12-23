@@ -6,17 +6,22 @@ import {
   type ElicitResult,
 } from '@modelcontextprotocol/sdk/types.js'
 import type { AppState } from '../../state/AppState.js'
-import {
-  executeElicitationHooks,
-  executeElicitationResultHooks,
-  executeNotificationHooks,
-} from '../../utils/hooks.js'
+import { executeNotificationHooks } from '../../utils/hooks.js'
 import { logMCPDebug, logMCPError } from '../../utils/log.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../analytics/index.js'
+import {
+  maskPersonOnlyDiagnostic,
+  runDirectElicitationResponse,
+} from './elicitationResponse.js'
+
+export {
+  runElicitationHooks,
+  runElicitationResultHooks,
+} from './elicitationResponse.js'
 
 /** Configuration for the waiting state shown after the user opens a URL. */
 export type ElicitationWaitingState = {
@@ -30,6 +35,8 @@ export type ElicitationRequestEvent = {
   serverName: string
   /** The JSON-RPC request ID, unique per server connection. */
   requestId: string | number
+  /** Stable identity across immutable queue updates; unique per queued event. */
+  queueToken: object
   params: ElicitRequestParams
   signal: AbortSignal
   /**
@@ -37,17 +44,15 @@ export type ElicitationRequestEvent = {
    * meaningful. For error-based retry (-32042), 'accept' is a no-op —
    * the retry is driven by onWaitingDismiss instead.
    */
-  respond: (response: ElicitResult) => void
+  respond: (response: ElicitResult) => Promise<ElicitResult>
   /** For URL elicitations: shown after user opens the browser. */
   waitingState?: ElicitationWaitingState
   /** Called when phase 2 (waiting) is dismissed by user action or completion. */
-  onWaitingDismiss?: (action: 'dismiss' | 'retry' | 'cancel') => void
+  onWaitingDismiss?: (
+    action: 'dismiss' | 'retry' | 'cancel',
+  ) => Promise<ElicitResult>
   /** Set to true by the completion notification handler when the server confirms completion. */
   completed?: boolean
-}
-
-function getElicitationMode(params: ElicitRequestParams): 'form' | 'url' {
-  return params.mode === 'url' ? 'url' : 'form'
 }
 
 /** Find a queued elicitation event by server name and elicitationId. */
@@ -73,6 +78,7 @@ export function registerElicitationHandler(
     params: ElicitRequestParams,
     signal: AbortSignal,
   ) => Promise<ElicitResult>,
+  pluginSource?: string,
 ): void {
   // Register the elicitation request handler.
   // Wrapped in try/catch because setRequestHandler throws if the client wasn't
@@ -84,100 +90,138 @@ export function registerElicitationHandler(
         `Received elicitation request: ${jsonStringify(request)}`,
       )
 
-      const mode = getElicitationMode(request.params)
+      const mode = request.params.mode === 'url' ? 'url' : 'form'
+      const requestedSchema =
+        'requestedSchema' in request.params
+          ? (request.params.requestedSchema as Record<string, unknown> | undefined)
+          : undefined
+      let lastUserResult: ElicitResult = { action: 'cancel' }
+      let finalizeQueuedResponse: ((result: ElicitResult) => void) | undefined
 
       logEvent('tengu_mcp_elicitation_shown', {
         mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
 
       try {
-        // Run elicitation hooks first - they can provide a response programmatically
-        const hookResponse = await runElicitationHooks(
-          serverName,
-          request.params,
-          extra.signal,
-        )
-
-        const elicitationId =
-          mode === 'url' && 'elicitationId' in request.params
-            ? (request.params.elicitationId as string | undefined)
-            : undefined
-
-        let rawResult: ElicitResult
-        if (hookResponse) {
-          logMCPDebug(
-            serverName,
-            `Elicitation resolved by hook: ${jsonStringify(hookResponse)}`,
-          )
-          logEvent('tengu_mcp_elicitation_response', {
-            mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-            action:
-              hookResponse.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          })
-          rawResult = hookResponse
-        } else if (handleElicitation) {
-          rawResult = await handleElicitation(request.params, extra.signal)
-          logEvent('tengu_mcp_elicitation_response', {
-            mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-            action:
-              rawResult.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          })
-        } else {
-          rawResult = await new Promise<ElicitResult>(resolve => {
-            const onAbort = () => {
-              resolve({ action: 'cancel' })
+        const requestUser = handleElicitation
+          ? async (params: ElicitRequestParams, signal: AbortSignal) => {
+              const result = await handleElicitation(params, signal)
+              lastUserResult = result
+              return result
             }
+          : (params: ElicitRequestParams, signal: AbortSignal) => {
+              type UserResponse = {
+                result: ElicitResult
+                skipResultHooks?: boolean
+              }
+              let resolveUser!: (response: UserResponse) => void
+              let resolveFinal!: (result: ElicitResult) => void
+              const userResponse = new Promise<UserResponse>(resolve => {
+                resolveUser = resolve
+              })
+              const finalResponse = new Promise<ElicitResult>(resolve => {
+                resolveFinal = resolve
+              })
+              let settled = false
+              let finalResult: ElicitResult | undefined
+              let queuedEvent: ElicitationRequestEvent | undefined
 
-            if (extra.signal.aborted) {
-              onAbort()
-              return
-            }
-
-            const waitingState: ElicitationWaitingState | undefined =
-              elicitationId ? { actionLabel: 'Skip confirmation' } : undefined
-
-            setAppState(prev => ({
-              ...prev,
-              elicitation: {
-                queue: [
-                  ...prev.elicitation.queue,
-                  {
-                    serverName,
-                    requestId: extra.requestId,
-                    params: request.params,
-                    signal: extra.signal,
-                    waitingState,
-                    respond: (result: ElicitResult) => {
-                      extra.signal.removeEventListener('abort', onAbort)
-                      logEvent('tengu_mcp_elicitation_response', {
-                        mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-                        action:
-                          result.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-                      })
-                      resolve(result)
-                    },
+              const removeFromQueue = () => {
+                if (!queuedEvent) return
+                const target = queuedEvent
+                setAppState(prev => ({
+                  ...prev,
+                  elicitation: {
+                    queue: prev.elicitation.queue.filter(
+                      event => event.queueToken !== target.queueToken,
+                    ),
                   },
-                ],
-              },
-            }))
+                }))
+              }
+              const onAbort = () => {
+                if (settled) return
+                settled = true
+                finalResult = { action: 'cancel' }
+                signal.removeEventListener('abort', onAbort)
+                removeFromQueue()
+                resolveUser({ result: finalResult, skipResultHooks: true })
+                resolveFinal(finalResult)
+              }
+              const onFinalResponse = (result: ElicitResult) => {
+                if (finalResult) return
+                settled = true
+                finalResult = result
+                signal.removeEventListener('abort', onAbort)
+                resolveFinal(result)
+              }
 
-            extra.signal.addEventListener('abort', onAbort, { once: true })
-          })
-        }
-        logMCPDebug(
+              finalizeQueuedResponse = onFinalResponse
+              if (signal.aborted) {
+                onAbort()
+                return userResponse
+              }
+
+              const elicitationId =
+                params.mode === 'url' && 'elicitationId' in params
+                  ? params.elicitationId
+                  : undefined
+              const waitingState: ElicitationWaitingState | undefined =
+                elicitationId ? { actionLabel: 'Skip confirmation' } : undefined
+              queuedEvent = {
+                queueToken: {},
+                serverName,
+                requestId: extra.requestId,
+                params,
+                signal,
+                waitingState,
+                respond: (result: ElicitResult) => {
+                  lastUserResult = result
+                  if (settled) {
+                    return Promise.resolve(
+                      finalResult ?? { action: 'cancel' },
+                    )
+                  }
+                  resolveUser({ result })
+                  return finalResponse
+                },
+              }
+              setAppState(prev => ({
+                ...prev,
+                elicitation: {
+                  queue: [...prev.elicitation.queue, queuedEvent!],
+                },
+              }))
+              signal.addEventListener('abort', onAbort, { once: true })
+              return userResponse
+            }
+
+        const { result } = await runDirectElicitationResponse({
           serverName,
-          `Elicitation response: ${jsonStringify(rawResult)}`,
-        )
-        const result = await runElicitationResultHooks(
-          serverName,
-          rawResult,
-          extra.signal,
-          mode,
-          elicitationId,
-        )
+          pluginSource,
+          params: request.params,
+          signal: extra.signal,
+          handleElicitation: requestUser,
+          onFinalResponse: result => finalizeQueuedResponse?.(result),
+        })
+        logEvent('tengu_mcp_elicitation_response', {
+          mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+          action:
+            result.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        })
         return result
       } catch (error) {
-        logMCPError(serverName, `Elicitation error: ${error}`)
+        logMCPError(
+          serverName,
+          `Elicitation error: ${String(
+            maskPersonOnlyDiagnostic(
+              serverName,
+              pluginSource,
+              error,
+              lastUserResult,
+              requestedSchema,
+            ),
+          )}`,
+        )
         return { action: 'cancel' as const }
       }
     })
@@ -220,106 +264,5 @@ export function registerElicitationHandler(
   } catch {
     // Client wasn't created with elicitation capability - nothing to register
     return
-  }
-}
-
-export async function runElicitationHooks(
-  serverName: string,
-  params: ElicitRequestParams,
-  signal: AbortSignal,
-): Promise<ElicitResult | undefined> {
-  try {
-    const mode = params.mode === 'url' ? 'url' : 'form'
-    const url = 'url' in params ? (params.url as string) : undefined
-    const elicitationId =
-      'elicitationId' in params
-        ? (params.elicitationId as string | undefined)
-        : undefined
-
-    const { elicitationResponse, blockingError } =
-      await executeElicitationHooks({
-        serverName,
-        message: params.message,
-        requestedSchema:
-          'requestedSchema' in params
-            ? (params.requestedSchema as Record<string, unknown>)
-            : undefined,
-        signal,
-        mode,
-        url,
-        elicitationId,
-      })
-
-    if (blockingError) {
-      return { action: 'decline' }
-    }
-
-    if (elicitationResponse) {
-      return {
-        action: elicitationResponse.action,
-        content: elicitationResponse.content,
-      }
-    }
-
-    return undefined
-  } catch (error) {
-    logMCPError(serverName, `Elicitation hook error: ${error}`)
-    return undefined
-  }
-}
-
-/**
- * Run ElicitationResult hooks after the user has responded, then fire a
- * `elicitation_response` notification. Returns a (potentially modified)
- * ElicitResult — hooks may override the action/content or block the response.
- */
-export async function runElicitationResultHooks(
-  serverName: string,
-  result: ElicitResult,
-  signal: AbortSignal,
-  mode?: 'form' | 'url',
-  elicitationId?: string,
-): Promise<ElicitResult> {
-  try {
-    const { elicitationResultResponse, blockingError } =
-      await executeElicitationResultHooks({
-        serverName,
-        action: result.action,
-        content: result.content as Record<string, unknown> | undefined,
-        signal,
-        mode,
-        elicitationId,
-      })
-
-    if (blockingError) {
-      void executeNotificationHooks({
-        message: `Elicitation response for server "${serverName}": decline`,
-        notificationType: 'elicitation_response',
-      })
-      return { action: 'decline' }
-    }
-
-    const finalResult = elicitationResultResponse
-      ? {
-          action: elicitationResultResponse.action,
-          content: elicitationResultResponse.content ?? result.content,
-        }
-      : result
-
-    // Fire a notification for observability
-    void executeNotificationHooks({
-      message: `Elicitation response for server "${serverName}": ${finalResult.action}`,
-      notificationType: 'elicitation_response',
-    })
-
-    return finalResult
-  } catch (error) {
-    logMCPError(serverName, `ElicitationResult hook error: ${error}`)
-    // Fire notification even on error
-    void executeNotificationHooks({
-      message: `Elicitation response for server "${serverName}": ${result.action}`,
-      notificationType: 'elicitation_response',
-    })
-    return result
   }
 }

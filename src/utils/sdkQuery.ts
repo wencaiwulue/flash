@@ -641,6 +641,7 @@ async function connectMcpConfigs({
             }
             return onElicitation({ ...params, serverName: name }, { signal })
           },
+          config.pluginSource,
         )
         await Promise.all([
           client.connect(clientTransport),

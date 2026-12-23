@@ -244,10 +244,7 @@ import {
   performMCPOAuthFlow,
   revokeServerTokens,
 } from 'src/services/mcp/auth.js'
-import {
-  runElicitationHooks,
-  runElicitationResultHooks,
-} from 'src/services/mcp/elicitationHandler.js'
+import { runDirectElicitationResponse } from 'src/services/mcp/elicitationResponse.js'
 import { executeDirectoryAddedHooks, executeNotificationHooks } from 'src/utils/hooks.js'
 import { CompletedMessageDisplay } from 'src/utils/hooks/messageDisplay.js'
 import {
@@ -1335,59 +1332,31 @@ function runHeadlessStreaming(
               mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
             })
 
-            // Run elicitation hooks first — they can provide a response programmatically
-            const hookResponse = await runElicitationHooks(
+            const { result } = await runDirectElicitationResponse({
               serverName,
-              request.params,
-              extra.signal,
-            )
-            if (hookResponse) {
-              logMCPDebug(
-                serverName,
-                `Elicitation resolved by hook: ${jsonStringify(hookResponse)}`,
-              )
-              logEvent('tengu_mcp_elicitation_response', {
-                mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-                action:
-                  hookResponse.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-              })
-              return hookResponse
-            }
-
-            // Delegate to SDK consumer via control protocol
-            const url =
-              'url' in request.params
-                ? (request.params.url as string)
-                : undefined
-            const requestedSchema =
-              'requestedSchema' in request.params
-                ? (request.params.requestedSchema as
-                    | Record<string, unknown>
-                    | undefined)
-                : undefined
-
-            const elicitationId =
-              'elicitationId' in request.params
-                ? (request.params.elicitationId as string | undefined)
-                : undefined
-
-            const rawResult = await structuredIO.handleElicitation(
-              serverName,
-              request.params.message,
-              requestedSchema,
-              extra.signal,
-              mode,
-              url,
-              elicitationId,
-            )
-
-            const result = await runElicitationResultHooks(
-              serverName,
-              rawResult,
-              extra.signal,
-              mode,
-              elicitationId,
-            )
+              pluginSource: connection.config.pluginSource,
+              params: request.params,
+              signal: extra.signal,
+              handleElicitation: async (params, signal) => {
+                const requestedSchema =
+                  'requestedSchema' in params
+                    ? (params.requestedSchema as
+                        | Record<string, unknown>
+                        | undefined)
+                    : undefined
+                return structuredIO.handleElicitation(
+                  serverName,
+                  params.message,
+                  requestedSchema,
+                  signal,
+                  mode,
+                  'url' in params ? params.url : undefined,
+                  'elicitationId' in params
+                    ? (params.elicitationId as string | undefined)
+                    : undefined,
+                )
+              },
+            })
 
             logEvent('tengu_mcp_elicitation_response', {
               mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,

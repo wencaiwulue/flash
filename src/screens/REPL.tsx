@@ -6680,34 +6680,40 @@ export function REPL({
                       String(elicitation.queue[0]!.requestId)
                     }
                     event={elicitation.queue[0]!}
-                    onResponse={(action, content) => {
+                    onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
-                      if (!currentRequest) return
-                      // Call respond callback to resolve Promise
-                      currentRequest.respond({ action, content })
-                      // For URL accept, keep in queue for phase 2
+                      if (!currentRequest) return { action: 'cancel' }
+                      const result = await currentRequest.respond({ action, content })
+                      // URL completion waiting begins only after the final
+                      // post-hook action is known to be accept.
                       const isUrlAccept =
                         currentRequest.params.mode === 'url' &&
-                        action === 'accept'
+                        result.action === 'accept'
                       if (!isUrlAccept) {
                         setAppState(prev => ({
                           ...prev,
                           elicitation: {
-                            queue: prev.elicitation.queue.slice(1),
+                            queue: prev.elicitation.queue.filter(
+                              event => event.queueToken !== currentRequest.queueToken,
+                            ),
                           },
                         }))
                       }
+                      return result
                     }}
-                    onWaitingDismiss={action => {
+                    onWaitingDismiss={async action => {
                       const currentRequest = elicitation.queue[0]
-                      // Remove from queue
+                      if (!currentRequest) return undefined
+                      const result = await currentRequest.onWaitingDismiss?.(action)
                       setAppState(prev => ({
                         ...prev,
                         elicitation: {
-                          queue: prev.elicitation.queue.slice(1),
+                          queue: prev.elicitation.queue.filter(
+                            event => event.queueToken !== currentRequest.queueToken,
+                          ),
                         },
                       }))
-                      currentRequest?.onWaitingDismiss?.(action)
+                      return result
                     }}
                   />
                 )}

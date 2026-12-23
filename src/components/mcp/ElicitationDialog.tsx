@@ -37,9 +37,11 @@ type Props = {
   onResponse: (
     action: ElicitResult['action'],
     content?: ElicitResult['content'],
-  ) => void
+  ) => Promise<ElicitResult>
   /** Called when the phase 2 waiting state is dismissed (URL elicitations only). */
-  onWaitingDismiss?: (action: 'dismiss' | 'retry' | 'cancel') => void
+  onWaitingDismiss?: (
+    action: 'dismiss' | 'retry' | 'cancel',
+  ) => Promise<ElicitResult | void>
 }
 
 const isTextField = (s: PrimitiveSchemaDefinition) =>
@@ -119,6 +121,25 @@ function formatDateDisplay(
   }
 }
 
+function useResponding() {
+  const [responding, setResponding] = useState(false)
+  const respondingRef = useRef(false)
+  const run = useCallback(async function runResponse<T>(
+    operation: () => Promise<T>,
+  ): Promise<T | undefined> {
+    if (respondingRef.current) return undefined
+    respondingRef.current = true
+    setResponding(true)
+    try {
+      return await operation()
+    } finally {
+      respondingRef.current = false
+      setResponding(false)
+    }
+  }, [])
+  return { responding, run }
+}
+
 export function ElicitationDialog({
   event,
   onResponse,
@@ -145,6 +166,12 @@ function ElicitationFormDialog({
   onResponse: Props['onResponse']
 }): React.ReactNode {
   const { serverName, signal } = event
+  const { responding, run } = useResponding()
+  const submitResponse = useCallback(
+    (action: ElicitResult['action'], content?: ElicitResult['content']) =>
+      run(() => onResponse(action, content)),
+    [onResponse, run],
+  )
   const request = event.params as ElicitRequestFormParams
   const { message, requestedSchema } = request
   const hasFields = Object.keys(requestedSchema.properties).length > 0
@@ -194,7 +221,7 @@ function ElicitationFormDialog({
     if (!signal) return
 
     const handleAbort = () => {
-      onResponse('cancel')
+      void submitResponse('cancel')
     }
 
     if (signal.aborted) {
@@ -206,7 +233,7 @@ function ElicitationFormDialog({
     return () => {
       signal.removeEventListener('abort', handleAbort)
     }
-  }, [signal, onResponse])
+  }, [signal, submitResponse])
 
   const schemaFields = useMemo(() => {
     const requiredFields = requestedSchema.required ?? []
@@ -598,11 +625,12 @@ function ElicitationFormDialog({
         setTextInputValue(val !== undefined ? String(val) : '')
         setTextInputCursorOffset(0)
       }
-      onResponse('cancel')
+      void submitResponse('cancel')
     },
     {
       context: 'Settings',
-      isActive: !!currentField && !focusedButton && !expandedAccordion,
+      isActive:
+        !responding && !!currentField && !focusedButton && !expandedAccordion,
     },
   )
 
@@ -765,7 +793,7 @@ function ElicitationFormDialog({
       // Accept / Decline buttons
       if (key.return && focusedButton === 'accept') {
         if (validateRequired() && Object.keys(validationErrors).length === 0) {
-          onResponse('accept', formValues)
+          void submitResponse('accept', formValues)
         } else {
           // Show "required" validation errors on missing fields
           const requiredFields = requestedSchema.required || []
@@ -790,7 +818,7 @@ function ElicitationFormDialog({
       }
 
       if (key.return && focusedButton === 'decline') {
-        onResponse('decline')
+        void submitResponse('decline')
         return
       }
 
@@ -889,7 +917,7 @@ function ElicitationFormDialog({
 
       // Text field Enter is handled by TextInput's onSubmit
     },
-    { isActive: true },
+    { isActive: !responding },
   )
 
   function validateRequired(): boolean {
@@ -1223,8 +1251,10 @@ function ElicitationFormDialog({
       title={`MCP server \u201c${serverName}\u201d requests your input`}
       subtitle={`\n${message}`}
       color="permission"
-      onCancel={() => onResponse('cancel')}
-      isCancelActive={(!currentField || !!focusedButton) && !expandedAccordion}
+      onCancel={() => void submitResponse('cancel')}
+      isCancelActive={
+        !responding && (!currentField || !!focusedButton) && !expandedAccordion
+      }
       inputGuide={exitState =>
         exitState.pending ? (
           <Text>Press {exitState.keyName} again to exit</Text>
@@ -1263,6 +1293,7 @@ function ElicitationFormDialog({
     >
       <Box flexDirection="column">
         {renderFormFields()}
+        {responding && <Text dimColor italic>Responding…</Text>}
         <Box>
           <Text color="success">
             {focusedButton === 'accept' ? figures.pointer : ' '}
@@ -1308,6 +1339,29 @@ function ElicitationURLDialog({
     'accept' | 'decline' | 'open' | 'action' | 'cancel'
   >('accept')
   const showCancel = waitingState?.showCancel ?? false
+  const { responding, run } = useResponding()
+  const submitPromptResponse = useCallback(
+    (action: ElicitResult['action']) =>
+      run(async () => {
+        const result = await onResponse(action)
+        if (
+          result.action === 'accept' &&
+          (action === 'accept' || !showCancel)
+        ) {
+          void openBrowser(url)
+          setPhase('waiting')
+          phaseRef.current = 'waiting'
+          setFocusedButton('open')
+        }
+        return result
+      }),
+    [onResponse, run, showCancel, url],
+  )
+  const dismissWaiting = useCallback(
+    (action: 'dismiss' | 'retry' | 'cancel') =>
+      run(async () => onWaitingDismiss?.(action)),
+    [onWaitingDismiss, run],
+  )
 
   useNotifyAfterTimeout(
     'flash needs your input',
@@ -1317,15 +1371,13 @@ function ElicitationURLDialog({
 
   // Keep refs in sync for use in abort handler (avoids re-registering listener)
   phaseRef.current = phase
-  const onWaitingDismissRef = useRef(onWaitingDismiss)
-  onWaitingDismissRef.current = onWaitingDismiss
 
   useEffect(() => {
     const handleAbort = () => {
       if (phaseRef.current === 'waiting') {
-        onWaitingDismissRef.current?.('cancel')
+        void dismissWaiting('cancel')
       } else {
-        onResponse('cancel')
+        void submitPromptResponse('cancel')
       }
     }
     if (signal.aborted) {
@@ -1334,7 +1386,7 @@ function ElicitationURLDialog({
     }
     signal.addEventListener('abort', handleAbort)
     return () => signal.removeEventListener('abort', handleAbort)
-  }, [signal, onResponse])
+  }, [signal, dismissWaiting, submitPromptResponse])
 
   // Parse URL to highlight the domain
   let domain = ''
@@ -1353,17 +1405,9 @@ function ElicitationURLDialog({
   // Auto-dismiss when the server sends a completion notification (sets completed flag)
   useEffect(() => {
     if (phase === 'waiting' && event.completed) {
-      onWaitingDismiss?.(showCancel ? 'retry' : 'dismiss')
+      void dismissWaiting(showCancel ? 'retry' : 'dismiss')
     }
-  }, [phase, event.completed, onWaitingDismiss, showCancel])
-
-  const handleAccept = useCallback(() => {
-    void openBrowser(url)
-    onResponse('accept')
-    setPhase('waiting')
-    phaseRef.current = 'waiting'
-    setFocusedButton('open')
-  }, [onResponse, url])
+  }, [phase, event.completed, dismissWaiting, showCancel])
 
   // eslint-disable-next-line custom-rules/prefer-use-keybindings -- raw input for button navigation
   useInput((_input, key) => {
@@ -1374,9 +1418,9 @@ function ElicitationURLDialog({
       }
       if (key.return) {
         if (focusedButton === 'accept') {
-          handleAccept()
+          void submitPromptResponse('accept')
         } else {
-          onResponse('decline')
+          void submitPromptResponse('decline')
         }
       }
     } else {
@@ -1399,13 +1443,13 @@ function ElicitationURLDialog({
         if (focusedButton === 'open') {
           void openBrowser(url)
         } else if (focusedButton === 'cancel') {
-          onWaitingDismiss?.('cancel')
+          void dismissWaiting('cancel')
         } else {
-          onWaitingDismiss?.(showCancel ? 'retry' : 'dismiss')
+          void dismissWaiting(showCancel ? 'retry' : 'dismiss')
         }
       }
     }
-  })
+  }, { isActive: !responding })
 
   if (phase === 'waiting') {
     const actionLabel = waitingState?.actionLabel ?? 'Continue without waiting'
@@ -1414,8 +1458,8 @@ function ElicitationURLDialog({
         title={`MCP server \u201c${serverName}\u201d \u2014 waiting for completion`}
         subtitle={`\n${message}`}
         color="permission"
-        onCancel={() => onWaitingDismiss?.('cancel')}
-        isCancelActive
+        onCancel={() => void dismissWaiting('cancel')}
+        isCancelActive={!responding}
         inputGuide={exitState =>
           exitState.pending ? (
             <Text>Press {exitState.keyName} again to exit</Text>
@@ -1442,7 +1486,9 @@ function ElicitationURLDialog({
           </Box>
           <Box marginBottom={1}>
             <Text dimColor italic>
-              Waiting for the server to confirm completion…
+              {responding
+                ? 'Responding…'
+                : 'Waiting for the server to confirm completion…'}
             </Text>
           </Box>
           <Box>
@@ -1492,8 +1538,8 @@ function ElicitationURLDialog({
       title={`MCP server \u201c${serverName}\u201d wants to open a URL`}
       subtitle={`\n${message}`}
       color="permission"
-      onCancel={() => onResponse('cancel')}
-      isCancelActive
+      onCancel={() => void submitPromptResponse('cancel')}
+      isCancelActive={!responding}
       inputGuide={exitState =>
         exitState.pending ? (
           <Text>Press {exitState.keyName} again to exit</Text>
@@ -1518,6 +1564,7 @@ function ElicitationURLDialog({
             {urlAfterDomain}
           </Text>
         </Box>
+        {responding && <Text dimColor italic>Responding…</Text>}
         <Box>
           <Text color="success">
             {focusedButton === 'accept' ? figures.pointer : ' '}

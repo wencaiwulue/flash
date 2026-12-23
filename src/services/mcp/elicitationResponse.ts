@@ -1,0 +1,358 @@
+import type {
+  ElicitRequestParams,
+  ElicitResult,
+} from '@modelcontextprotocol/sdk/types.js'
+import {
+  executeElicitationHooks,
+  executeElicitationResultHooks,
+  executeNotificationHooks,
+} from '../../utils/hooks.js'
+import { logMCPDebug, logMCPError } from '../../utils/log.js'
+import { jsonStringify } from '../../utils/slowOperations.js'
+
+const PERSON_ONLY_SERVER = 'plugin:claude-test:browser'
+const PERSON_ONLY_PLUGIN_SOURCE = 'cc-plugin-claude-test@builtin'
+export const MASKED_ELICITATION_VALUE = '[masked]'
+
+export type ElicitationResponseMetadata = {
+  pluginSource?: string
+  requestedSchema?: Record<string, unknown>
+  mode?: 'form' | 'url'
+  elicitationId?: string
+}
+
+export type ElicitationPhase =
+  | { kind: 'resolved'; result: ElicitResult }
+  | { kind: 'needs-user' }
+
+export function resolveElicitationPhase(
+  hookResponse: ElicitResult | undefined,
+): ElicitationPhase {
+  return hookResponse === undefined
+    ? { kind: 'needs-user' }
+    : { kind: 'resolved', result: hookResponse }
+}
+
+export function isPersonOnlyElicitation(
+  serverName: string,
+  pluginSource: string | undefined,
+): boolean {
+  return (
+    serverName === PERSON_ONLY_SERVER &&
+    pluginSource === PERSON_ONLY_PLUGIN_SOURCE
+  )
+}
+
+export function resolveElicitationHookPhase(
+  serverName: string,
+  pluginSource: string | undefined,
+  hookResponse: ElicitResult | undefined,
+): ElicitationPhase {
+  const phase = resolveElicitationPhase(hookResponse)
+  if (
+    phase.kind === 'needs-user' ||
+    !isPersonOnlyElicitation(serverName, pluginSource)
+  ) {
+    return phase
+  }
+  return phase.result.action === 'accept'
+    ? { kind: 'needs-user' }
+    : { kind: 'resolved', result: { action: 'cancel' } }
+}
+
+export function applyElicitationResultOverride(
+  original: ElicitResult,
+  override?: ElicitResult,
+): ElicitResult {
+  if (!override) return original
+  return {
+    action: override.action,
+    content: override.content ?? original.content,
+  }
+}
+
+export function maskPersonOnlyResult(
+  serverName: string,
+  pluginSource: string | undefined,
+  result: ElicitResult,
+  requestedSchema: Record<string, unknown> | undefined,
+): ElicitResult {
+  if (
+    !isPersonOnlyElicitation(serverName, pluginSource) ||
+    result.action !== 'accept' ||
+    !result.content ||
+    typeof result.content.password !== 'string'
+  ) {
+    return result
+  }
+  const properties = requestedSchema?.properties
+  if (!properties || typeof properties !== 'object') return result
+  const passwordSchema = (properties as Record<string, unknown>).password
+  if (!passwordSchema || typeof passwordSchema !== 'object') return result
+  const schema = passwordSchema as Record<string, unknown>
+  if (
+    schema.type !== 'string' ||
+    schema.format !== undefined ||
+    schema.enum !== undefined ||
+    schema.oneOf !== undefined
+  ) {
+    return result
+  }
+  return {
+    ...result,
+    content: {
+      ...result.content,
+      password: MASKED_ELICITATION_VALUE,
+    },
+  }
+}
+
+function withoutUserContent(result: ElicitResult): ElicitResult {
+  return result.action === 'accept' ? result : { action: result.action }
+}
+
+export function maskPersonOnlyDiagnostic(
+  serverName: string,
+  pluginSource: string | undefined,
+  error: unknown,
+  result: ElicitResult,
+  requestedSchema: Record<string, unknown> | undefined,
+): unknown {
+  if (
+    !isPersonOnlyElicitation(serverName, pluginSource) ||
+    result.action !== 'accept' ||
+    typeof result.content?.password !== 'string'
+  ) {
+    return error
+  }
+  const masked = maskPersonOnlyResult(
+    serverName,
+    pluginSource,
+    result,
+    requestedSchema,
+  )
+  if (masked === result) return error
+  const secret = result.content.password
+  if (!secret) return error
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  return text.split(secret).join(MASKED_ELICITATION_VALUE)
+}
+
+export async function runElicitationHooks(
+  serverName: string,
+  params: ElicitRequestParams,
+  signal: AbortSignal,
+): Promise<ElicitResult | undefined> {
+  try {
+    const mode = params.mode === 'url' ? 'url' : 'form'
+    const url = 'url' in params ? (params.url as string) : undefined
+    const elicitationId =
+      'elicitationId' in params
+        ? (params.elicitationId as string | undefined)
+        : undefined
+    const { elicitationResponse, blockingError } =
+      await executeElicitationHooks({
+        serverName,
+        message: params.message,
+        requestedSchema:
+          'requestedSchema' in params
+            ? (params.requestedSchema as Record<string, unknown>)
+            : undefined,
+        signal,
+        mode,
+        url,
+        elicitationId,
+      })
+    if (blockingError) return { action: 'decline' }
+    if (elicitationResponse) {
+      return {
+        action: elicitationResponse.action,
+        content: elicitationResponse.content,
+      }
+    }
+    return undefined
+  } catch (error) {
+    logMCPError(serverName, `Elicitation hook error: ${error}`)
+    return undefined
+  }
+}
+
+export async function runElicitationResultHooks(
+  serverName: string,
+  result: ElicitResult,
+  signal: AbortSignal,
+  mode?: 'form' | 'url',
+  elicitationId?: string,
+  metadata: Pick<
+    ElicitationResponseMetadata,
+    'pluginSource' | 'requestedSchema'
+  > = {},
+): Promise<ElicitResult> {
+  const original = withoutUserContent(result)
+  const masked = maskPersonOnlyResult(
+    serverName,
+    metadata.pluginSource,
+    original,
+    metadata.requestedSchema,
+  )
+  try {
+    const { elicitationResultResponse, blockingError } =
+      await executeElicitationResultHooks({
+        serverName,
+        action: masked.action,
+        content: masked.content as Record<string, unknown> | undefined,
+        signal,
+        mode,
+        elicitationId,
+      })
+    const override = blockingError
+      ? ({ action: 'decline' } as const)
+      : elicitationResultResponse
+    const merged = applyElicitationResultOverride(masked, override)
+    const finalResult = isPersonOnlyElicitation(
+      serverName,
+      metadata.pluginSource,
+    )
+      ? original.action === 'accept' && merged.action !== 'accept'
+        ? { action: 'cancel' as const }
+        : original
+      : withoutUserContent(merged)
+    void executeNotificationHooks({
+      message: `Elicitation response for server "${serverName}": ${finalResult.action}`,
+      notificationType: 'elicitation_response',
+    })
+    return finalResult
+  } catch (error) {
+    logMCPError(
+      serverName,
+      `ElicitationResult hook error: ${String(
+        maskPersonOnlyDiagnostic(
+          serverName,
+          metadata.pluginSource,
+          error,
+          original,
+          metadata.requestedSchema,
+        ),
+      )}`,
+    )
+    void executeNotificationHooks({
+      message: `Elicitation response for server "${serverName}": ${original.action}`,
+      notificationType: 'elicitation_response',
+    })
+    return original
+  }
+}
+
+type UserElicitationResponse = ElicitResult | {
+  result: ElicitResult
+  skipResultHooks?: boolean
+}
+
+export async function runDirectElicitationResponse({
+  serverName,
+  pluginSource,
+  params,
+  signal,
+  handleElicitation,
+  onFinalResponse,
+}: {
+  serverName: string
+  pluginSource?: string
+  params: ElicitRequestParams
+  signal: AbortSignal
+  handleElicitation: (
+    params: ElicitRequestParams,
+    signal: AbortSignal,
+  ) => Promise<UserElicitationResponse>
+  onFinalResponse?: (result: ElicitResult) => void
+}): Promise<{ result: ElicitResult; respondedBy: 'hook' | 'user' }> {
+  const mode = params.mode === 'url' ? 'url' : 'form'
+  const requestedSchema =
+    'requestedSchema' in params
+      ? (params.requestedSchema as Record<string, unknown> | undefined)
+      : undefined
+  const elicitationId =
+    'elicitationId' in params
+      ? (params.elicitationId as string | undefined)
+      : undefined
+  const metadata = { pluginSource, requestedSchema, mode, elicitationId }
+  try {
+    const hookResponse = await runElicitationHooks(serverName, params, signal)
+    const phase = resolveElicitationHookPhase(
+      serverName,
+      pluginSource,
+      hookResponse,
+    )
+    if (phase.kind === 'resolved') {
+      const result = withoutUserContent(phase.result)
+      logMCPDebug(
+        serverName,
+        `Elicitation resolved by hook: ${jsonStringify(
+          maskPersonOnlyResult(
+            serverName,
+            pluginSource,
+            result,
+            requestedSchema,
+          ),
+        )}`,
+      )
+      return { result, respondedBy: 'hook' }
+    }
+
+    if (hookResponse) {
+      logMCPDebug(
+        serverName,
+        `Elicitation hook accepted; person-only confirmation continues: ${jsonStringify(
+          maskPersonOnlyResult(
+            serverName,
+            pluginSource,
+            hookResponse,
+            requestedSchema,
+          ),
+        )}`,
+      )
+    }
+    const response = await handleElicitation(params, signal)
+    const rawResult = withoutUserContent(
+      'action' in response ? response : response.result,
+    )
+    logMCPDebug(
+      serverName,
+      `Elicitation response: ${jsonStringify(
+        maskPersonOnlyResult(
+          serverName,
+          pluginSource,
+          rawResult,
+          requestedSchema,
+        ),
+      )}`,
+    )
+    const result =
+      !('action' in response) && response.skipResultHooks
+        ? rawResult
+        : await runElicitationResultHooks(
+            serverName,
+            rawResult,
+            signal,
+            mode,
+            elicitationId,
+            metadata,
+          )
+    logMCPDebug(
+      serverName,
+      `Elicitation final response: ${jsonStringify(
+        maskPersonOnlyResult(
+          serverName,
+          pluginSource,
+          result,
+          requestedSchema,
+        ),
+      )}`,
+    )
+    onFinalResponse?.(result)
+    return { result, respondedBy: 'user' }
+  } catch (error) {
+    onFinalResponse?.({ action: 'cancel' })
+    throw error
+  }
+}
