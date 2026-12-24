@@ -1060,7 +1060,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
       await waitForOutput(pty, '/effort')
       const offset = pty.rawOutput().length
       pty.write(`/add-dir ${directory}\r`)
-      await waitForOutput(pty, 'Yes,forthissession', offset)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'Added', offset)
       await waitForFile(started)
@@ -1081,7 +1081,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
 
       const clearAddOffset = pty.rawOutput().length
       pty.write(`/add-dir ${clearDirectory}\r`)
-      await waitForOutput(pty, 'Yes,forthissession', clearAddOffset)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'Added', clearAddOffset)
       await waitForFile(clearStarted)

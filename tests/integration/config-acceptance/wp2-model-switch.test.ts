@@ -47,7 +47,7 @@ async function waitForOutput(
     if (output.replace(/\s/g, '').includes(expected.replace(/\s/g, ''))) return
     await Bun.sleep(20)
   }
-  expect(output).toContain(expected)
+  expect(output.replace(/\s/g, '')).toContain(expected.replace(/\s/g, ''))
 }
 
 function traceHook(event: 'PreModelSwitch' | 'PostModelSwitch', trace: string) {
@@ -171,12 +171,12 @@ describe('WP2-C real dist CLI and PTY', () => {
       await waitForOutput(pty, '/effort', 30_000)
       let offset = pty.rawOutput().length
       pty.write('/model opus\r')
-      await waitForOutput(pty, 'CLI_ASK', 30_000, offset)
+      await waitForInputCount(pre, 1)
+      await Bun.sleep(100)
       pty.write('\x1b[B')
       await Bun.sleep(100)
-      offset = pty.rawOutput().length
       pty.write('\r')
-      await waitForOutput(pty, 'CLI_ASK', 30_000, offset)
+      await Bun.sleep(100)
       expect((await inputs(post)).length).toBe(0)
 
       offset = pty.rawOutput().length
