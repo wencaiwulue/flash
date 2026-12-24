@@ -2,7 +2,7 @@ import { feature } from 'bun:bundle'
 import chalk from 'chalk'
 import { markPostCompaction } from 'src/bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
-import { getSystemContext, getUserContext } from '../../context.js'
+import { clearUserContextCache, getSystemContext, getUserContext } from '../../context.js'
 import { getShortcutDisplay } from '../../keybindings/shortcutFormat.js'
 import { notifyCompaction } from '../../services/api/promptCacheBreakDetection.js'
 import {
@@ -81,7 +81,7 @@ export const call: LocalCommandCall = async (args, context) => {
       if (sessionMemoryResult) {
         downstreamOwnsProgress = true
         endCompactProgress(context)
-        getUserContext.cache.clear?.()
+        clearUserContextCache()
         runPostCompactCleanup(undefined, context, { reloadMemory: true })
         // Reset cache read baseline so the post-compact drop isn't flagged
         // as a break. compactConversation does this internally; SM-compact doesn't.
@@ -145,7 +145,7 @@ export const call: LocalCommandCall = async (args, context) => {
     // Suppress the "Context left until auto-compact" warning after successful compaction
     suppressCompactWarning()
 
-    getUserContext.cache.clear?.()
+    clearUserContextCache()
     runPostCompactCleanup(undefined, context, { reloadMemory: true })
 
     return {
@@ -226,7 +226,6 @@ async function compactViaReactive(
     setLastSummarizedMessageId(undefined)
     runPostCompactCleanup(undefined, context, { reloadMemory: true })
     suppressCompactWarning()
-    getUserContext.cache.clear?.()
 
     // reactiveCompactOnPromptTooLong runs PostCompact hooks but not PreCompact.
     // The caller has already run PreCompact once, so merge its display with

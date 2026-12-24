@@ -57,6 +57,33 @@ describe('scheduled task file permissions and atomic writes', () => {
     expect(await readdir(join(root, '.claude'))).toEqual(['scheduled_tasks.json'])
   })
 
+  test('propagates a directory close error when sync succeeds', async () => {
+    const actualOpen = fsPromises.open
+    const directory = join(root, '.claude')
+    const close = mock(async () => {
+      throw new Error('close-primary')
+    })
+    const open = spyOn(fsPromises, 'open').mockImplementation((async (
+      path: Parameters<typeof actualOpen>[0],
+      flags: Parameters<typeof actualOpen>[1],
+      mode?: Parameters<typeof actualOpen>[2],
+    ) => {
+      if (path === directory && flags === 'r') {
+        return { sync: mock(async () => {}), close }
+      }
+      return actualOpen(path, flags, mode)
+    }) as typeof actualOpen)
+
+    try {
+      await expect(writeCronTasks([task('close-error')], root)).rejects.toThrow(
+        'close-primary',
+      )
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      open.mockRestore()
+    }
+  })
+
   test('preserves the directory sync error when close also fails', async () => {
     const actualOpen = fsPromises.open
     const directory = join(root, '.claude')

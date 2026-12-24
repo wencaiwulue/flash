@@ -810,6 +810,7 @@ export function explicitlyReloadDirectoryClaudeMd(directory: string): void {
 export const getMemoryFiles = memoizeWithQueryScope(
   async (forceIncludeExternal: boolean = false): Promise<MemoryFileInfo[]> => {
     const scope = getQueryScope()
+    const generation = getMemoryGeneration()
     const startTime = Date.now()
     const eagerLoadReason = forceIncludeExternal
       ? undefined
@@ -1085,6 +1086,7 @@ export const getMemoryFiles = memoizeWithQueryScope(
       if (
         eagerLoadReason !== undefined &&
         isQueryScopeActive(scope) &&
+        generation === getMemoryGeneration() &&
         hasInstructionsLoadedHook()
       ) {
         for (const file of result) {
@@ -1128,6 +1130,19 @@ type EagerLoadState = {
   shouldFireHook: boolean
 }
 const EAGER_LOAD_STATE = Symbol('eager-load-state')
+const MEMORY_GENERATION_STATE = Symbol('memory-generation-state')
+
+function memoryGenerationState(): { value: number } {
+  return getScopedStore(MEMORY_GENERATION_STATE, () => ({ value: 0 }))
+}
+
+export function getMemoryGeneration(): number {
+  return memoryGenerationState().value
+}
+
+export function invalidateMemoryGeneration(): void {
+  memoryGenerationState().value++
+}
 
 function eagerLoadState(): EagerLoadState {
   return getScopedStore(EAGER_LOAD_STATE, () => ({
@@ -1155,6 +1170,7 @@ function consumeNextEagerLoadReason(): InstructionsLoadReason | undefined {
  * compaction), use resetGetMemoryFilesCache() instead.
  */
 export function clearMemoryFileCaches(): void {
+  invalidateMemoryGeneration()
   // ?.cache because tests spyOn this, which replaces the memoize wrapper.
   if (getMemoryFiles.cache) clearQueryScopeMemoizedCache(getMemoryFiles.cache)
 }

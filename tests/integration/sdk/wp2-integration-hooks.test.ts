@@ -2865,7 +2865,8 @@ printf '{}'
         return final !== undefined &&
           (JSON.parse(final) as ElicitationStateSnapshot).queue[0]?.requestId === 'wp2-independent-b'
       }, 5_000)
-      await waitForOutput(pty, 'wantstoopenaURL', offset)
+      // The queue transition above is B-specific readiness evidence captured
+      // after A's accept; do not reuse A's historical prompt frame here.
       pty.write('\r')
       await waitForFile(startedB)
 
@@ -2910,23 +2911,34 @@ printf '{}'
           ? []
           : (JSON.parse(final) as ElicitationStateSnapshot).queue
       }
+      let manualDismissals = 0
       const dismissWaitingTo = async (target: 'b' | 'empty') => {
-        const reached = (queue: ElicitationStateSnapshot['queue']) =>
-          target === 'empty'
+        const before = await readWaitingQueue()
+        expect(before.map(event => event.requestId)).toEqual(
+          target === 'b'
+            ? ['wp2-independent-a', 'wp2-independent-b']
+            : ['wp2-independent-b'],
+        )
+        pty.write('\x1b[C')
+        await Bun.sleep(100)
+        pty.write('\r')
+        manualDismissals++
+        await h.waitFor(async () => {
+          const queue = await readWaitingQueue()
+          return target === 'empty'
             ? queue.length === 0
-            : queue.length === 0 ||
-              (queue.length === 1 && queue[0]!.requestId === 'wp2-independent-b')
-        if (!reached(await readWaitingQueue())) {
-          pty.write('\x1b[C')
-          await Bun.sleep(100)
-          if (!reached(await readWaitingQueue())) pty.write('\r')
-        }
-        await h.waitFor(async () => reached(await readWaitingQueue()), 5_000).catch(async error => {
+            : queue.length === 1 && queue[0]!.requestId === 'wp2-independent-b'
+        }, 5_000).catch(async error => {
           throw new Error(`${String(error)}\nqueue=${JSON.stringify(await readWaitingQueue())}\noutput=${stripAnsi(pty.rawOutput()).slice(-4000)}`)
         })
       }
       await dismissWaitingTo('b')
+      expect((await readWaitingQueue()).map(event => event.requestId)).toEqual([
+        'wp2-independent-b',
+      ])
       await dismissWaitingTo('empty')
+      expect(await readWaitingQueue()).toEqual([])
+      expect(manualDismissals).toBe(2)
       finalResponse.release()
       await h.waitFor(async () =>
         (await readFile(openerLog, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length === 2,

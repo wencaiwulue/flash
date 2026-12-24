@@ -135,7 +135,8 @@ export async function initialize(): Promise<void> {
   // Each owner subscribes with its own scope. A dynamic load in owner A must
   // never make owner B watch or delete A's directories (or vice versa).
   if (!state.unsubscribeDynamicSkills) {
-    state.unsubscribeDynamicSkills = onDynamicSkillsLoaded(() => {
+    state.unsubscribeDynamicSkills = onDynamicSkillsLoaded(sourceScope => {
+      if (sourceScope !== scope) return
       if (
         state.disposed ||
         !state.initialized ||

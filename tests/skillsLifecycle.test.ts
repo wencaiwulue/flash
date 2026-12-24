@@ -299,6 +299,35 @@ describe('skillsLifecycle', () => {
       })
     })
 
+    it('targets dynamic skill notifications to the emitting owner only', async () => {
+      await withDynamicSkillOwners({}, async ({ dirA, watchers, ownerA, ownerB }) => {
+        let notificationsA = 0
+        let notificationsB = 0
+        const unsubscribeA = await runWithParentSnapshot(
+          undefined,
+          () => skillChangeDetector.subscribe(() => { notificationsA++ }),
+          ownerA,
+        )
+        const unsubscribeB = await runWithParentSnapshot(
+          undefined,
+          () => skillChangeDetector.subscribe(() => { notificationsB++ }),
+          ownerB,
+        )
+        try {
+          await runWithParentSnapshot(undefined, () => addSkillDirectories([dirA]), ownerA)
+          expect(notificationsA).toBe(1)
+          expect(notificationsB).toBe(0)
+
+          watchers.find(value => value.owner === 'A')!.watcher.emit('unlinkDir', dirA)
+          expect(notificationsA).toBe(2)
+          expect(notificationsB).toBe(0)
+        } finally {
+          unsubscribeA()
+          unsubscribeB()
+        }
+      })
+    })
+
     it('closes only the finalized owner watcher and ignores its late unlinkDir', async () => {
       await withDynamicSkillOwners({}, async ({ dirA, watchers, skillNames, ownerA, ownerB }) => {
         const watcherA = watchers.find(value => value.owner === 'A')?.watcher

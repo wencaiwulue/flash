@@ -10,9 +10,9 @@ import {
 import { clearCommandsCache } from '../../commands.js'
 import { getSessionStartDate } from '../../constants/common.js'
 import {
+  clearUserContextCache,
   getGitStatus,
   getSystemContext,
-  getUserContext,
   setSystemPromptInjection,
 } from '../../context.js'
 import { clearFileSuggestionCaches } from '../../hooks/fileSuggestions.js'
@@ -67,7 +67,7 @@ export async function clearSessionCaches(
   const pending: Array<{ name: string; promise: Promise<void> }> = []
   const hasPreserved = preservedAgentIds.size > 0
   // Clear context caches
-  getUserContext.cache.clear?.()
+  clearUserContextCache()
   getSystemContext.cache.clear?.()
   getGitStatus.cache.clear?.()
   getSessionStartDate.cache.clear?.()

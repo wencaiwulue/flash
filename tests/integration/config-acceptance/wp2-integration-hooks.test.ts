@@ -346,7 +346,9 @@ describe('WP2-D real dist workspace consumers', () => {
         throw new Error(`${String(error)}\ntrace=${JSON.stringify(await hookInputs(trace))}\nrequests=${m.requests.map(request => JSON.stringify(request.body).includes('LAZY_MEMORY'))}`)
       })
       pty.write('/compact\r')
-      await pty.waitFor('Compacted', 30_000)
+      await pty.waitFor('Compacted', 30_000).catch(async error => {
+        throw new Error(`${String(error)}\ndebug=${await readFile(h.env.CLAUDE_CODE_DEBUG_LOGS_DIR!, 'utf8').catch(() => '')}`)
+      })
       await waitForConsumer(async () => (await hookInputs(trace)).some(input => input.load_reason === 'compact'))
       const events = await hookInputs(trace)
       expect(events.map(input => input.load_reason)).toEqual(expect.arrayContaining(['session_start', 'include', 'nested_traversal', 'compact']))

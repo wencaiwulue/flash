@@ -2404,6 +2404,104 @@ describe('WP2-D register_repo_root and DirectoryAdded consumers', () => {
     expect((events[0] as Record<string, unknown>).load_reason).toBe('session_start')
   })
 
+  test.each(['clear', 'resume'] as const)('compact load followed by %s keeps only the new generation', async kind => {
+    const { clearConversation } = await import('../src/commands/clear/conversation.ts')
+    const { clearSessionCaches } = await import('../src/commands/clear/caches.ts')
+    const { runPostCompactCleanup } = await import('../src/services/compact/postCompactCleanup.ts')
+    const { getUserContext, clearUserContextCache } = await import('../src/context.ts')
+    const { resetGetMemoryFilesCache } = await import('../src/utils/claudemd.ts')
+    const state = await import('../src/bootstrap/state.ts')
+    state.setOriginalCwd(root)
+    const memoryPath = join(root, 'CLAUDE.md')
+    await writeFile(memoryPath, 'INITIAL_HANDOFF_MEMORY')
+    clearUserContextCache()
+    resetGetMemoryFilesCache('session_start')
+    const events: Array<Record<string, unknown>> = []
+    const record = (event: string, input: unknown) => {
+      const value = input as Record<string, unknown>
+      events.push({
+        event,
+        reason: value.load_reason ?? value.source ?? value.reason,
+        sessionId: value.session_id,
+        transcriptPath: value.transcript_path,
+      })
+    }
+    registerHookCallbacks({
+      SessionEnd: [{ hooks: [async input => { record('SessionEnd', input); return {} }] }],
+      SessionStart: [{ hooks: [async input => { record('SessionStart', input); return {} }] }],
+      InstructionsLoaded: [{ hooks: [async input => { record('InstructionsLoaded', input); return {} }] }],
+    })
+    await getUserContext()
+    events.length = 0
+
+    const originalFs = getFsImplementation()
+    let reads = 0
+    let releaseFirst!: () => void
+    let releaseSecond!: () => void
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    const secondGate = new Promise<void>(resolve => { releaseSecond = resolve })
+    setFsImplementation({
+      ...originalFs,
+      readFile: async (path, options) => {
+        if (path === memoryPath) {
+          reads++
+          if (reads === 1) {
+            await firstGate
+            return 'P1_HANDOFF_MEMORY'
+          }
+          if (reads === 2) {
+            await secondGate
+            return 'P2_HANDOFF_MEMORY'
+          }
+        }
+        return originalFs.readFile(path, options)
+      },
+    })
+    const actualRegenerate = state.regenerateSessionId
+    const regenerate = spyOn(state, 'regenerateSessionId').mockImplementation(options => {
+      events.push({ event: 'regenerate' })
+      return actualRegenerate(options)
+    })
+    try {
+      runPostCompactCleanup(undefined, undefined, { reloadMemory: true })
+      const first = getUserContext()
+      expect(await eventually(() => reads === 1)).toBe(true)
+      if (kind === 'clear') {
+        await clearConversation({
+          setMessages: () => {},
+          readFileState: { clear: () => {} } as never,
+        })
+      } else {
+        await clearSessionCaches()
+      }
+      const second = getUserContext()
+      expect(await eventually(() => reads >= 2)).toBe(true)
+      releaseSecond()
+      await second
+      releaseFirst()
+      await first
+      await Bun.sleep(50)
+
+      expect(state.getCachedClaudeMdContent()).toContain('P2_HANDOFF_MEMORY')
+      expect(state.getCachedClaudeMdContent()).not.toContain('P1_HANDOFF_MEMORY')
+      expect(events.filter(value => value.reason === 'compact')).toEqual([])
+      expect(events.filter(value => value.event === 'InstructionsLoaded')).toHaveLength(1)
+      if (kind === 'clear') {
+        expect(events.map(value => value.event)).toEqual([
+          'SessionEnd', 'regenerate', 'SessionStart', 'InstructionsLoaded',
+        ])
+        expect(events[3]?.sessionId).toBe(events[2]?.sessionId)
+        expect(events[3]?.transcriptPath).toBe(events[2]?.transcriptPath)
+      }
+      expect(events.at(-1)?.reason).toBe('session_start')
+    } finally {
+      releaseFirst()
+      releaseSecond()
+      regenerate.mockRestore()
+      setFsImplementation(originalFs)
+    }
+  })
+
   test('clear or resume invalidates gated add-dir feedback for the old conversation', async () => {
     const { call, invalidateAddDirOwner } = await import('../src/commands/add-dir/add-dir.tsx')
     const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')

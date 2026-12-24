@@ -195,10 +195,16 @@ export async function writeCronTasks(
     handle = undefined
     await rename(temporaryPath, filePath)
     const directoryHandle = await open(directory, 'r')
+    let syncFailed = false
     try {
       await directoryHandle.sync()
+    } catch (error) {
+      syncFailed = true
+      throw error
     } finally {
-      await directoryHandle.close().catch(() => undefined)
+      await directoryHandle.close().catch(error => {
+        if (!syncFailed) throw error
+      })
     }
   } catch (error) {
     if (handle) await handle.close().catch(() => undefined)

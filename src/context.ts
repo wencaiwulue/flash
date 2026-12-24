@@ -9,6 +9,8 @@ import {
   filterInjectedMemoryFiles,
   getClaudeMds,
   getMemoryFiles,
+  getMemoryGeneration,
+  invalidateMemoryGeneration,
 } from './utils/claudemd.js'
 import { logForDiagnosticsNoPII } from './utils/diagLogs.js'
 import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
@@ -36,7 +38,7 @@ export function getSystemPromptInjection(): string | null {
 export function setSystemPromptInjection(value: string | null): void {
   systemPromptInjection = value
   // Clear context caches immediately when injection changes
-  getUserContext.cache.clear?.()
+  clearUserContextCache()
   getSystemContext.cache.clear?.()
 }
 
@@ -157,6 +159,7 @@ export const getSystemContext = memoize(
 )
 
 export function clearUserContextCache(): void {
+  invalidateMemoryGeneration()
   clearQueryScopeMemoizedCache(getUserContext.cache)
 }
 
@@ -168,6 +171,7 @@ export const getUserContext = memoizeWithQueryScope(
     [k: string]: string
   }> => {
     const scope = getQueryScope()
+    const generation = getMemoryGeneration()
     const startTime = Date.now()
     logForDiagnosticsNoPII('info', 'user_context_started')
 
@@ -185,7 +189,10 @@ export const getUserContext = memoizeWithQueryScope(
     // Cache for the auto-mode classifier (yoloClassifier.ts reads this
     // instead of importing claudemd.ts directly, which would create a
     // cycle through permissions/filesystem → permissions → yoloClassifier).
-    if (isQueryScopeActive(scope)) {
+    if (
+      isQueryScopeActive(scope) &&
+      generation === getMemoryGeneration()
+    ) {
       setCachedClaudeMdContent(claudeMd || null)
     }
 

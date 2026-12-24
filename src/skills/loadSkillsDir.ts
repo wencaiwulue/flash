@@ -24,9 +24,11 @@ import {
 } from '../utils/argumentSubstitution.js'
 import { logForDebugging } from '../utils/debug.js'
 import {
+  getQueryScope,
   getQueryScopeCacheKey,
   getScopedStore,
   memoizeWithQueryScope as memoize,
+  type SdkQueryScope,
 } from '../utils/sdkQueryScope.js'
 import {
   EFFORT_LEVELS,
@@ -846,21 +848,23 @@ function skillRuntime(): SkillRuntimeState {
 }
 
 // Signal fired when dynamic skills are loaded
-const skillsLoaded = createSignal()
+const skillsLoaded = createSignal<[SdkQueryScope]>()
 
 /**
  * Register a callback to be invoked when dynamic skills are loaded.
  * Used by other modules to clear caches without creating import cycles.
  * Returns an unsubscribe function.
  */
-export function onDynamicSkillsLoaded(callback: () => void): () => void {
+export function onDynamicSkillsLoaded(
+  callback: (sourceScope: SdkQueryScope) => void,
+): () => void {
   // Wrap at subscribe time so a throwing listener is logged and skipped
-  // rather than aborting skillsLoaded.emit() and breaking skill loading.
+  // rather than aborting skillsLoaded.emit(getQueryScope()) and breaking skill loading.
   // Same callSafe pattern as growthbook.ts — createSignal.emit() has no
   // per-listener try/catch.
-  return skillsLoaded.subscribe(() => {
+  return skillsLoaded.subscribe(sourceScope => {
     try {
-      callback()
+      callback(sourceScope)
     } catch (error) {
       logError(error)
     }
@@ -994,7 +998,7 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
   }
 
   // Notify listeners that skills were loaded (so they can clear caches)
-  skillsLoaded.emit()
+  skillsLoaded.emit(getQueryScope())
 }
 
 /**
@@ -1074,7 +1078,7 @@ export function activateConditionalSkillsForPaths(
     })
 
     // Notify listeners that skills were loaded (so they can clear caches)
-    skillsLoaded.emit()
+    skillsLoaded.emit(getQueryScope())
   }
 
   return activated
@@ -1132,7 +1136,7 @@ export function deactivateConditionalSkill(name: string): boolean {
  * Emit the skillsLoaded signal (called when skills are removed)
  */
 export function emitSkillsLoaded(): void {
-  skillsLoaded.emit()
+  skillsLoaded.emit(getQueryScope())
 }
 
 // Expose createSkillCommand + parseSkillFrontmatterFields to MCP skill
