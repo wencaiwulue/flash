@@ -3,7 +3,7 @@ id: upstream-integration-hooks
 batch: 2
 title: WP2-D：工作区、子代理、MCP 与 Worktree Hooks
 date: 2026-12-21
-status: draft
+status: approved
 ---
 
 # WP2-D：工作区、子代理、MCP 与 Worktree Hooks
@@ -254,6 +254,9 @@ Coverage：[`upstream-integration-hooks.yaml`](../../architecture/coverage/upstr
 
 ## 10. 终态验收
 
-当前状态为 **draft，等待用户书面 spec 审阅**。四节设计（架构、事件语义、失败路径、测试设计）已获用户分节批准；这不等于书面 spec 已 approved，也不授权实施或矩阵转换。
-
-后续只有在实现、真实 dist、全量门禁、独立 whole-branch 终审和 PR CI 均完成，且用户明确批准最终 spec 与精确 14 项转换后，才可登记最终 head、终审证据、CI run、**133 aligned / 580 ignored-by-design / 8 blocked / 10 excluded** 和离线证据边界。原始 620 个 gap IDs、四个既有 token-count fixture 与未执行的 live 范围不得被改写或冒充通过。
+- 用户于 **2026-12-24** 明确批准 WP2-D 最终 spec，并授权仅将本章第 1 节列出的精确 14 项从 ignored-by-design 转为 aligned；最终验收 HEAD 为 `f66b1ca226486c5e2fb2c1ec457ee0f44689c8cc`。
+- 独立 whole-branch 终审与最终 acceptance 复审均为 **Spec PASS / Code APPROVED / Ready YES / 0 findings**，Critical / Important / Minor 均为 0；最终复审证据为 `.superpowers/sdd/wp2d-final-acceptance-review.md`。
+- 已登记的全量顺序单测证据为 **183 files / 1902 pass / 0 fail / 1 existing skip**；全量真实 dist SDK integration 为 **159 pass / 0 fail**，config-acceptance integration 为 **127 pass / 0 fail / 41 explicit existing skips**。install、SDK types 生成、build、typecheck、CLI `--version`/`--help` 均通过；批准前 design gate 为 0 errors / 165 既有 draft warnings。
+- 矩阵终态为 **133 aligned / 580 ignored-by-design / 8 blocked / 10 excluded**；Stop 只追加守卫证据，不重复计数。原始 620 个唯一 gap IDs 不变，其他矩阵与 WP2 条目不因本批准转换。
+- 全部证据均为离线 local/mock/fake、真实 dist 与本地临时文件系统证据；真实 provider、真实账号、远程 managed 服务、live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行，不声明这些范围通过。
+- 本批准提交尚未 push，PR CI 由 controller 后续普通 push 后核验；本 spec 的 approved 不代表 PR CI 已通过或已合并 main。

@@ -9617,235 +9617,298 @@ entries:
       sourceAnchor: null
     ownerBatch: final
   - id: hook:ConfigChange
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/settings/changeDetector.ts
+      - src/utils/settings/configChangeGate.ts
+      - src/utils/skills/skillChangeDetector.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2WorkspaceHooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "ConfigChange 在 HOOK_EVENTS 与 coreSchemas 登记；settings/skills 的真实 changeDetector 在 reload 前调用 executeConfigChangeHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 source 与 file_path；source 覆盖 user/project/local/policy/skills，stdout additionalContext 进入后续真实模型请求"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无阻断时继续 reload；普通非 0/2 失败不阻断，policy_settings 始终应用，内部写入与远程 managed 刷新不触发"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "settings 与 skills watcher 提供真实来源和路径，复用统一 executor 的 command/callback/HTTP 等已注册 hook 来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "source matcher 先过滤；exit 2/JSON block 跳过非 policy reload，consumer lease、逐 path generation 与内容摘要防止慢 hook 旧结果覆盖新配置"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证 settings/skills reload、下一请求 context、连续写入 latest-only、exit/timeout/abort/dispose 与 A/B owner 隔离"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:CwdChanged
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/hooks/fileChangedWatcher.ts
+      - src/utils/hooks/workspaceEventState.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2WorkspaceHooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "CwdChanged 在 HOOK_EVENTS 与 coreSchemas 登记；真实 Shell cwd 变化经 fileChangedWatcher 调用 executeCwdChangedHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 old_cwd/new_cwd 与 owner-local base payload；stdout watchPaths 和 canonical CLAUDE_ENV_FILE 由真实 watcher/Bash 消费"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无输出时保留新 cwd 与现有 watcher；watchPaths 未出现表示保持，显式空数组表示清空，普通 hook 失败不回滚 cwd"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 Bash cd 触发，复用统一 executor 的已注册 command/callback/HTTP 等 hook 来源；CwdChanged 本身无 matcher"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "新 Cwd/dispose 使旧 Cwd generation 失效；过期 hook 结果不得覆盖较新的 cwd/env/watchPaths，也不得跨 owner 提交"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证 realpath cwd、后续 Bash env、动态 watchPaths、A→B→C latest-only 及 timeout/abort/dispose 无迟到副作用"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:DirectoryAdded
-    status: ignored-by-design
-    spec: upstream-config-b1-hooks-env
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
     implementation:
       - src/utils/hooks.ts
       - src/commands/add-dir/add-dir.tsx
+      - src/utils/sdkQuery.ts
+      - src/cli/print.ts
       - src/entrypoints/sdk/coreSchemas.ts
     tests:
-      - tests/b1HookEvents.test.ts
-      - tests/b1HookTriggers.test.ts
+      - tests/wp2WorkspaceHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
     evidence:
-      - fixtures/upstream-config/2.1.311/probes/b1-DirectoryAdded.json
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: "DirectoryAdded in HOOK_EVENTS; executeDirectoryAddedHooks wired in add-dir.tsx"
+        evidence: "DirectoryAdded 在 HOOK_EVENTS 与 coreSchemas 登记；/add-dir、SDK/print register_repo_root 均调用 executeDirectoryAddedHooks"
       type:
         status: aligned
-        evidence: "directory (abs path) + source enum slash_command/register_repo_root"
+        evidence: "输入含 resolved absolute directory 与 source=slash_command/register_repo_root；control 请求支持三个真实 reload 标志"
       default:
         status: aligned
-        evidence: "background, non-blocking after sandbox/permission refresh"
+        evidence: "权限、additionalDirectories 与 sandbox 更新后后台执行；重复目录不重复触发，hook 失败不回滚目录添加"
       source:
-        status: partial
-        evidence: "slash_command wired; register_repo_root has no flash implementation (gap)"
+        status: aligned
+        evidence: "slash /add-dir 与真实 SDK register_repo_root 均已接线；严格子目录、重复/嵌套、路径拼写和 symlink ancestry 负例 fail-closed"
       precedence:
         status: aligned
-        evidence: "matcher on source via getMatchingHooks switch"
+        evidence: "source matcher 先过滤；权限/sandbox 先提交，reload_claude_md/plugins/skills 分别进入真实消费者，SDK 仅 debug、slash 主动回复至多一次"
       runtime:
         status: aligned
-        evidence: "fires in background, results drained; cannot cancel the addition"
-    notes: "register_repo_root source not implemented in flash (single remaining gap)."
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        evidence: "离线单测及真实 dist SDK/CLI 验证 realpath control response、权限与可选 reload、stdout/systemMessage、失败不回滚及 clear/kill 无迟到反馈"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:Elicitation
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/mcp/elicitationHandler.ts
+      - src/services/mcp/elicitationResponse.ts
+      - src/utils/elicitationDiagnosticScope.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ElicitationHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "Elicitation 在 HOOK_EVENTS 与 coreSchemas 登记；本地 MCP form/URL 请求经 elicitationHandler 与 elicitationResponse 调用 executeElicitationHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含真实 MCP server/mode/schema 与 owner-local payload；hook 可返回 accept/decline/cancel action 和 content"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无有效 hook 响应才进入用户/onElicitation；普通异常回退用户，abort 映射 cancel，精确 person-only hook accept 仍需人工确认"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SDK、print 与 REPL -32042 的本地 MCP form/URL 管线复用统一 executor，支持 command/callback/HTTP 等已注册来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "decline 优先；首个有效普通 hook 响应直接返回且不执行 Result 或打开 dialog，URL completion 在最终 accept 前不 retry/opener"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist SDK/print/REPL 验证 direct form、-32042 最终 retry、decline/cancel/fallback、queue/listener 清理及无秘密诊断"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:ElicitationResult
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/services/mcp/elicitationHandler.ts
+      - src/services/mcp/elicitationResponse.ts
+      - src/utils/elicitationDiagnosticScope.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2ElicitationHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "ElicitationResult 在 HOOK_EVENTS 与 coreSchemas 登记；仅真实用户/onElicitation 响应经 elicitationResponse 调用 executeElicitationResultHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含用户 action/content 与原始 MCP 请求上下文；输出可改最终 action/content，accept content 继续由 MCP requested schema 校验"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "Elicitation hook 已应答时不执行；Result 异常保留用户原响应，decline/cancel 保持且不泄露用户 content，abort 清理 pending"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SDK、print 与 REPL -32042 的真实 fallback 响应复用统一 executor，普通 plugin 与精确 person-only 边界分别处理"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "仅原始 accept + 最终 accept 可打开 URL/恢复 completion waiting 或触发 -32042 retry；queueToken 防止旧渲染快照覆盖新 completed 状态"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist SDK/print/REPL 验证 Result 改写、schema 错误、无提前 retry、假 opener/queue 清理及 abort/unregister 无迟到 secret/UI"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:FileChanged
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/hooks/fileChangedWatcher.ts
+      - src/utils/hooks/workspaceEventState.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2WorkspaceHooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "FileChanged 在 HOOK_EVENTS 与 coreSchemas 登记；真实 chokidar 文件事件经 fileChangedWatcher 调用 executeFileChangedHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 file_path 与真实 event；matcher 提供字面 watch list 和 basename 过滤，stdout watchPaths 与 canonical env 由真实消费者应用"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无输出时保留有效 watcher；watchPaths 未出现表示保持，显式空数组可清空动态路径，hook 失败不清空当前 watcher"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "预存文件的真实新增/修改事件及 settings/registered matcher 路径统一进入 executor，支持已注册 command/callback/HTTP 等来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "matcher 与来源启用先过滤；静态路径始终归并保留，watcher generation 与 owner close 使旧结果失效，迟到事件不得跨 owner 提交"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证 literal/dynamic watcher、第二次真实修改仍触发、canonical env、exit/timeout/abort/unregister 无迟到通知"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:InstructionsLoaded
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/claudemd.ts
+      - src/utils/attachments.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2WorkspaceHooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "InstructionsLoaded 在 HOOK_EVENTS 与 coreSchemas 登记；claudemd/attachments 的 eager、lazy include 与 compact 加载路径调用真实事件"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 file_path、memory_type、load_reason、globs、trigger_file_path 与 parent_file_path；load_reason matcher 对应真实加载原因"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "事件异步观察且无 decision control；无输出或 hook 失败不改变已加载 instructions，也不阻断后续模型请求"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 CLAUDE.md eager/include、@lazy nested traversal 与 manual compact 均提供来源，复用统一 executor 的已注册 hook 类型"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "load_reason matcher 与来源启用先过滤；stdout systemMessage 按观察语义处理，不覆盖加载内容，session/include 事件不重复"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证 eager/lazy/compact 输入、lazy memory 进入模型请求、事件去重及 invalid/exit/timeout/abort/unregister 观察边界"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:MessageDisplay
     status: aligned
@@ -10509,9 +10572,12 @@ entries:
       - tests/wp2SdkHookMessageQueue.test.ts
       - tests/integration/sdk/wp2-hooks-core.test.ts
       - tests/integration/config-acceptance/wp2-hooks-core.test.ts
+      - tests/wp2AgentTaskHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
     evidence:
       - fixtures/upstream-config/2.1.311/inventory.json
       - docs/superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
@@ -10581,164 +10647,206 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:SubagentStart
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/tools/AgentTool/runAgent.ts
+      - src/tools/AgentTool/subagentStartContext.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2AgentTaskHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "SubagentStart 在 HOOK_EVENTS 与 coreSchemas 登记；runAgent 的真实 spawn/resume/in-process teammate 路径调用 executeSubagentStartHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含稳定 agent_id/agent_type 与 owner-local session/transcript；stdout additionalContext 作为首 prompt 前的 hook attachment"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无 context 或 hook 失败仍启动正确 agent；compact 后 attachment 不存在时允许重新注入，不用全局布尔值去重"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "SDK Agent spawn/resume/compact 与真实 inProcessRunner teammate 入口复用统一 executor，支持 command/callback/HTTP 等来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "agent_type matcher 先过滤；按 resumed transcript 去重，owner abort/cleanup 后迟到 context 不注入，事件不可 block 创建"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测、真实 dist SDK 与 Runner 验证 spawn/resume/compact context 次数、agent 启动、invalid/exit/timeout/abort/unregister 及 A/B owner 隔离"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:SubagentStop
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/tools/AgentTool/runAgent.ts
+      - src/utils/hooks/stopHookPayload.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2AgentTaskHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "SubagentStop 在 HOOK_EVENTS 与 coreSchemas 登记；runAgent 停止路径复用 stopHooks 并以 isAgent 选择 SubagentStop"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 stop_hook_active、agent 身份及父 session 的 background_tasks/session_crons 只读快照；支持 block 与 additionalContext"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无 blocking 时正常结束子代理；无在途任务时数组为空，hook 失败不产生无限 continuation，终态任务不进入快照"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 SDK Agent 停止与父 session background/cron 记录提供输入，复用统一 executor 的 command/callback/HTTP 等来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "父级取消与既有 stop cap 优先；blocking context 只进入所属子代理后续请求，A/B owner 快照与清理互不串值"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist SDK 验证父快照、stop cap、background/cron payload、invalid/exit/timeout/owner close 有界及无跨 owner context"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:TaskCompleted
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/tools/TaskUpdateTool/TaskUpdateTool.ts
+      - src/query/stopHooks.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2AgentTaskHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "TaskCompleted 在 HOOK_EVENTS 与 coreSchemas 登记；TaskUpdate completed 转换与 teammate 回合末均调用 executeTaskCompletedHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含真实 task id/subject/status、team/agent 字段及 owner-local session/transcript；block/continue 输出进入任务与 idle 决策"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无阻断时允许完成；invalid、普通失败、timeout 或 abort 不误提交 completed，TaskUpdate 本身忽略 continue:false"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 TaskUpdate 工具与 inProcessRunner 完成路径复用统一 executor，稳定 agent_id 按 TeammateContext/dynamicTeamContext 解析"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "exit 2/JSON block 保持任务打开并反馈；teammate 回合末 continue:false 可覆盖 block 后 idle，父级取消与迟到 hook 不提交状态"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测、真实 dist SDK 与 Runner 验证 TaskGet/任务文件非 completed、反馈恰好一次、idle 优先级及 invalid/exit/timeout/abort/unregister 清理"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:TaskCreated
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/tools/TaskCreateTool/TaskCreateTool.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2AgentTaskHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "TaskCreated 在 HOOK_EVENTS 与 coreSchemas 登记；真实 TaskCreate 在 finalize 前调用 executeTaskCreatedHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含新建 task id/subject、team/agent 字段及 owner-local session/transcript；stdout/block/continue 经统一结果归并"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无阻断时完成任务创建；invalid 非阻断保留，exit 2、abort、timeout 或未 finalize 异常不得留下幻影任务"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 SDK TaskCreate 工具提供任务文件与创建锁上下文，复用统一 executor 的 command/callback/HTTP 等已注册来源"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "阻断/取消以创建锁内原始 Task 快照做 revision CAS 回滚；claim→release 后不得误删已认领任务，父级取消优先于迟到 finalize"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist SDK 验证 TaskCreate/TaskGet、pending 文件、exit 2/abort 删除、invalid 保留及 timeout/unregister 无幻影任务"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:TeammateIdle
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/query/stopHooks.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2AgentTaskHooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "TeammateIdle 在 HOOK_EVENTS 与 coreSchemas 登记；真实 inProcessRunner 回合末经 stopHooks 调用 executeTeammateIdleHooks"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 teammate/team、稳定 agent_id 及 owner-local session/transcript；事件无 matcher，block/continue 输出形成真实反馈与 idle 决策"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "无阻断时允许 idle；invalid、普通失败、timeout 或 abort 不误 idle、不重复反馈，resource unregister 无迟到反馈"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 inProcessRunner teammate 身份与回合末触发复用统一 executor；动态 teammate 与普通 subagent 的 agent_id 回退边界有覆盖"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "block 生成一次反馈并继续回合，continue:false 可覆盖其他 block 后 idle；父级取消和 owner cleanup 优先于迟到决策"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "真实 Runner 离线验收覆盖 block 后继续、continue:false override、身份、反馈次数与 idle 状态，以及 invalid/exit/timeout/abort/unregister 失败路径"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:UserPromptExpansion
     status: aligned
@@ -10823,68 +10931,85 @@ entries:
     exclusion: null
     ownerBatch: 1
   - id: hook:WorktreeCreate
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/worktree.ts
+      - src/utils/worktreeHookPath.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2WorktreeHooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "WorktreeCreate 在 HOOK_EVENTS 与 coreSchemas 登记；EnterWorktreeTool/Dialog 的真实创建路径经 worktree.ts 执行 hook 并提交 session/config"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 name/cwd 与 owner-local payload；command 取 strip ANSI 后最后非空行，HTTP/callback 使用 worktreePath，输出必须是已验证目录"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "配置 hook 后由 hook 取代 git 与 .worktreeinclude；无有效路径、校验失败、timeout/abort 均不提交 session，也不静默 git fallback"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "临时 git 与非 git 根目录的真实 CLI 创建入口复用统一 executor，支持 command/HTTP/callback 路径返回形式"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "绝对路径 dot segment、repo 内 symlink escape、非目录与不可审查 ancestry fail-closed；owner abort 在提交前重验，未知目录不擅自删除"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证真实目录/cwd/active session、无 .claude/worktrees fallback、路径负例及 invalid/exit/timeout/abort/unregister 无迟到提交"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: hook:WorktreeRemove
-    status: ignored-by-design
-    implementation: []
-    tests: []
-    evidence: []
+    status: aligned
+    verifiedVersion: 2.1.311
+    currentReview:
+      by: kimi
+      at: 2026-12-24
+      baseline: 2.1.311
+    spec: upstream-integration-hooks
+    implementation:
+      - src/utils/hooks.ts
+      - src/utils/worktree.ts
+      - src/entrypoints/sdk/coreSchemas.ts
+    tests:
+      - tests/wp2WorktreeHooks.test.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts
+    evidence:
+      - fixtures/upstream-config/2.1.311/inventory.json
+      - docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
     dimensions:
       path:
         status: aligned
-        evidence: HOOK_EVENTS
+        evidence: "WorktreeRemove 在 HOOK_EVENTS 与 coreSchemas 登记；ExitWorktreeTool/Dialog 的 hook-created session 清理由 worktree.ts 执行"
       type:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "输入含 worktree path/cwd 与 owner-local payload；hook 退出码和最终目录是否存在共同决定 removed/kept，而非仅凭 stdout"
       default:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "仅清理允许清理的 hook-created session worktree；agent/workflow 保留，失败保留 cwd/session/config 供重试，无隐式 git fallback"
       source:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "真实 CLI 交互退出与本地临时目录 command hook 提供消费者；未配置 Remove 时才走既有交互 git fallback 边界"
       precedence:
-        status: missing
-        evidence: ""
+        status: aligned
+        evidence: "非零且目录仍存在为失败；hook 已删除目录可完成，退出 0 不补删、不删分支，owner abort 在清理前重验并恢复 active cwd"
       runtime:
-        status: missing
-        evidence: ""
-    notes: ""
-    exclusion:
-      reason: "B1 hooks/env 功能缺口：query 层 cache/token、27-hook audit、PostModelSwitch additionalContext 等未实现（超出本轮对齐范围）"
-      evidence: docs/superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md
-      lifecycle: null
-      replacement: null
-      sourceAnchor: null
+        status: aligned
+        evidence: "离线单测与真实 dist PTY 验证首次失败可恢复、第二次真实 command retry 仅 record 一次，invalid/exit/timeout/abort 无 removed/exiting anyway"
+    notes: "独立终审 Spec PASS / Code APPROVED / Ready YES / 0 findings，用户 2026-12-24 批准；真实 provider/账号、远程 managed/live SSH/tmux、桌面通知、真实内建插件及真实 OS sandbox 外部服务未执行"
+    exclusion: null
     ownerBatch: 1
   - id: env:ANTHROPIC_API_KEY
     status: ignored-by-design

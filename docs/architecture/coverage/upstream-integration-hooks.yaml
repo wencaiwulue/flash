@@ -1,7 +1,7 @@
 schema_version: 1
 spec_id: upstream-integration-hooks
 spec: ../../superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
-status: draft
+status: approved
 groups:
   - id: wp2-integration-adapters
     kind: source

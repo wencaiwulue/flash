@@ -5422,6 +5422,8 @@ entries:
     capability: present
     consumers:
       - src/utils/settings/changeDetector.ts
+      - src/utils/settings/configChangeGate.ts
+      - src/utils/skills/skillChangeDetector.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5432,12 +5434,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:CwdChanged
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/utils/hooks/fileChangedWatcher.ts
+      - src/utils/hooks/workspaceEventState.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5448,12 +5451,14 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:DirectoryAdded
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/commands/add-dir/add-dir.tsx
+      - src/utils/sdkQuery.ts
+      - src/cli/print.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5464,12 +5469,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:Elicitation
     workPackage: WP2
     capability: present
     consumers:
       - src/services/mcp/elicitationHandler.ts
+      - src/services/mcp/elicitationResponse.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5480,12 +5486,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:ElicitationResult
     workPackage: WP2
     capability: present
     consumers:
       - src/services/mcp/elicitationHandler.ts
+      - src/services/mcp/elicitationResponse.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5496,12 +5503,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:FileChanged
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/utils/hooks/fileChangedWatcher.ts
+      - src/utils/hooks/workspaceEventState.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5512,12 +5520,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:InstructionsLoaded
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/utils/claudemd.ts
+      - src/utils/attachments.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5528,7 +5537,7 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:Notification
     workPackage: WP2
     capability: partial
@@ -5774,9 +5783,10 @@ entries:
     owningSpec: upstream-query-hooks
   - id: hook:SubagentStart
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/tools/AgentTool/runAgent.ts
+      - src/tools/AgentTool/subagentStartContext.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5787,12 +5797,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:SubagentStop
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/tools/AgentTool/runAgent.ts
+      - src/utils/hooks/stopHookPayload.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5803,12 +5814,13 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:TaskCompleted
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/tools/TaskUpdateTool/TaskUpdateTool.ts
+      - src/query/stopHooks.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5819,10 +5831,10 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:TaskCreated
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/tools/TaskCreateTool/TaskCreateTool.ts
       - src/utils/hooks.ts
@@ -5835,10 +5847,10 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:TeammateIdle
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/query/stopHooks.ts
       - src/utils/hooks.ts
@@ -5851,7 +5863,7 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:UserPromptSubmit
     workPackage: WP2
     capability: present
@@ -5870,9 +5882,10 @@ entries:
     owningSpec: upstream-query-hooks
   - id: hook:WorktreeCreate
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/utils/worktree.ts
+      - src/utils/worktreeHookPath.ts
       - src/utils/hooks.ts
     acceptanceScenarios:
       - real-trigger-success
@@ -5883,10 +5896,10 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: hook:WorktreeRemove
     workPackage: WP2
-    capability: partial
+    capability: present
     consumers:
       - src/utils/worktree.ts
       - src/utils/hooks.ts
@@ -5899,7 +5912,7 @@ entries:
       - timeout-abort-failure
       - resource-unregister-failure
     externalEvidence: offline
-    owningSpec: upstream-query-hooks
+    owningSpec: upstream-integration-hooks
   - id: setting:advisorModel
     workPackage: WP3
     capability: partial

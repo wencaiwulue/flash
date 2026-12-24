@@ -9,6 +9,7 @@ import {
   loadRoadmapFragments,
   validateRoadmap,
   writeImplementationRoadmap,
+  WP2D_INTEGRATION_HOOK_IDS,
   type RoadmapEntry,
   type ValidateOptions,
 } from '../scripts/upstreamConfigImplementationRoadmap.ts'
@@ -22,6 +23,72 @@ const baseEntry: RoadmapEntry = {
   acceptanceScenarios: ['source-success', 'invalid-value-failure'],
   externalEvidence: 'none',
   owningSpec: 'upstream-settings-runtime',
+}
+
+const wp2dConsumers: Record<string, string[]> = {
+  'hook:ConfigChange': [
+    'src/utils/settings/changeDetector.ts',
+    'src/utils/settings/configChangeGate.ts',
+    'src/utils/skills/skillChangeDetector.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:CwdChanged': [
+    'src/utils/hooks/fileChangedWatcher.ts',
+    'src/utils/hooks/workspaceEventState.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:DirectoryAdded': [
+    'src/commands/add-dir/add-dir.tsx',
+    'src/utils/sdkQuery.ts',
+    'src/cli/print.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:FileChanged': [
+    'src/utils/hooks/fileChangedWatcher.ts',
+    'src/utils/hooks/workspaceEventState.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:InstructionsLoaded': [
+    'src/utils/claudemd.ts',
+    'src/utils/attachments.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:SubagentStart': [
+    'src/tools/AgentTool/runAgent.ts',
+    'src/tools/AgentTool/subagentStartContext.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:SubagentStop': [
+    'src/tools/AgentTool/runAgent.ts',
+    'src/utils/hooks/stopHookPayload.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:TaskCreated': [
+    'src/tools/TaskCreateTool/TaskCreateTool.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:TaskCompleted': [
+    'src/tools/TaskUpdateTool/TaskUpdateTool.ts',
+    'src/query/stopHooks.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:TeammateIdle': ['src/query/stopHooks.ts', 'src/utils/hooks.ts'],
+  'hook:Elicitation': [
+    'src/services/mcp/elicitationHandler.ts',
+    'src/services/mcp/elicitationResponse.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:ElicitationResult': [
+    'src/services/mcp/elicitationHandler.ts',
+    'src/services/mcp/elicitationResponse.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:WorktreeCreate': [
+    'src/utils/worktree.ts',
+    'src/utils/worktreeHookPath.ts',
+    'src/utils/hooks.ts',
+  ],
+  'hook:WorktreeRemove': ['src/utils/worktree.ts', 'src/utils/hooks.ts'],
 }
 
 function matrix(statuses = ['ignored-by-design']) {
@@ -255,9 +322,133 @@ describe('implementation roadmap generation', () => {
     const before = readFileSync(path, 'utf8')
     const matrix = loadCompatibilityMatrix(fixture)
     expect(matrix.baseline).toBe('2.1.311')
-    expect(matrix.entries.filter(entry => entry.status === 'ignored-by-design')).toHaveLength(594)
-    expect(matrix.entries.filter(entry => entry.status === 'aligned')).toHaveLength(119)
+    expect(matrix.entries.filter(entry => entry.status === 'ignored-by-design')).toHaveLength(580)
+    expect(matrix.entries.filter(entry => entry.status === 'aligned')).toHaveLength(133)
     expect(readFileSync(path, 'utf8')).toBe(before)
+  })
+})
+
+describe('WP2-D approved integration hook alignment', () => {
+  type RawMatrixEntry = {
+    id: string
+    status: string
+    verifiedVersion?: string
+    currentReview?: { by: string; at: string; baseline: string }
+    spec?: string
+    implementation: string[]
+    tests: string[]
+    evidence: string[]
+    notes: string
+    dimensions: Record<string, { status: string; evidence: string }>
+    exclusion: unknown
+  }
+  const fixture = new URL('../fixtures/upstream-config/2.1.311/', import.meta.url).pathname
+  const matrix = loadCompatibilityMatrix(fixture)
+  const matrixById = new Map(matrix.entries.map(entry => [entry.id, entry]))
+  const rawMatrix = parse(readFileSync(join(fixture, 'compatibility.yaml'), 'utf8')) as { entries: RawMatrixEntry[] }
+  const rawMatrixById = new Map(rawMatrix.entries.map(entry => [entry.id, entry]))
+  const wp2Entries = loadRoadmapFragments(fixture).filter(entry => entry.fragment === 'WP2')
+  const wp2ById = new Map(wp2Entries.map(entry => [entry.id, entry]))
+
+  test('converts exactly the approved 14 IDs with complete aligned records', () => {
+    expect(WP2D_INTEGRATION_HOOK_IDS).toHaveLength(14)
+    expect(new Set(WP2D_INTEGRATION_HOOK_IDS).size).toBe(14)
+    for (const id of WP2D_INTEGRATION_HOOK_IDS) {
+      const entry = rawMatrixById.get(id)!
+      expect(entry).toMatchObject({
+        id,
+        status: 'aligned',
+        verifiedVersion: '2.1.311',
+        currentReview: { by: 'kimi', at: '2026-12-24', baseline: '2.1.311' },
+        spec: 'upstream-integration-hooks',
+        exclusion: null,
+      })
+      expect(entry.implementation.length).toBeGreaterThan(0)
+      expect(entry.tests.length).toBeGreaterThan(0)
+      expect(entry.evidence.length).toBeGreaterThan(0)
+      expect(entry.notes).toContain('独立终审')
+      expect(entry.notes).toContain('用户 2026-12-24 批准')
+      expect(entry.notes).toContain('未执行')
+      expect(Object.keys(entry.dimensions).sort()).toEqual([
+        'default', 'path', 'precedence', 'runtime', 'source', 'type',
+      ])
+      for (const dimension of Object.values(entry.dimensions) as Array<{ status: string; evidence: string }>) {
+        expect(dimension.status).toBe('aligned')
+        expect(dimension.evidence.length).toBeGreaterThan(0)
+      }
+    }
+    expect(rawMatrix.entries
+      .filter((entry: { spec?: string }) => entry.spec === 'upstream-integration-hooks')
+      .map((entry: { id: string }) => entry.id)
+      .sort()).toEqual([...WP2D_INTEGRATION_HOOK_IDS].sort())
+  })
+
+  test('keeps non-target matrix entries and Stop guard ownership unchanged', () => {
+    const stop = rawMatrixById.get('hook:Stop')!
+    expect(stop).toMatchObject({
+      status: 'aligned',
+      spec: 'upstream-query-hooks-core',
+      currentReview: { at: '2026-12-17' },
+    })
+    expect(stop.tests).toContain('tests/integration/sdk/wp2-integration-hooks.test.ts')
+    expect(stop.evidence).toContain('docs/superpowers/specs/2026-12-21-upstream-integration-hooks-design.md')
+    for (const id of ['hook:PreModelSwitch', 'hook:PostModelSwitch']) {
+      expect(rawMatrixById.get(id)).toMatchObject({ status: 'aligned', spec: 'upstream-model-switch-hooks' })
+    }
+    for (const id of ['setting:modelPricing', 'setting:modelPricing.multiplier', 'setting:modelPricing.overrides']) {
+      expect(matrixById.get(id)?.status).toBe('ignored-by-design')
+    }
+  })
+
+  test('records present WP2 consumers without changing scenarios or other WP2 ownership', () => {
+    const matcherIds = new Set([
+      'hook:ConfigChange', 'hook:DirectoryAdded', 'hook:FileChanged', 'hook:InstructionsLoaded',
+      'hook:SubagentStart', 'hook:SubagentStop', 'hook:Elicitation', 'hook:ElicitationResult',
+    ])
+    for (const id of WP2D_INTEGRATION_HOOK_IDS) {
+      const entry = wp2ById.get(id)
+      expect(entry).toMatchObject({
+        id,
+        workPackage: 'WP2',
+        capability: 'present',
+        consumers: wp2dConsumers[id],
+        externalEvidence: 'offline',
+        owningSpec: 'upstream-integration-hooks',
+      })
+      expect(entry?.acceptanceScenarios).toEqual([
+        'real-trigger-success',
+        matcherIds.has(id) ? 'matcher-success' : 'event-payload-success',
+        'stdout-success',
+        'invalid-hook-failure',
+        'exit-code-failure',
+        'timeout-abort-failure',
+        'resource-unregister-failure',
+      ])
+      for (const consumer of entry?.consumers ?? []) {
+        expect(existsSync(join(fixture, '../../..', consumer))).toBe(true)
+      }
+    }
+    for (const entry of wp2Entries.filter(entry => !WP2D_INTEGRATION_HOOK_IDS.includes(entry.id as typeof WP2D_INTEGRATION_HOOK_IDS[number]))) {
+      expect(entry.owningSpec).toBe('upstream-query-hooks')
+    }
+    expect(wp2ById.get('hook:Stop')).toMatchObject({ capability: 'present', owningSpec: 'upstream-query-hooks' })
+    expect(wp2ById.get('hook:Notification')).toMatchObject({ capability: 'partial', owningSpec: 'upstream-query-hooks' })
+  })
+
+  test('preserves exact counts and the frozen 620 original gap IDs', () => {
+    expect(matrix.entries.filter(entry => entry.status === 'aligned')).toHaveLength(133)
+    expect(matrix.entries.filter(entry => entry.status === 'ignored-by-design')).toHaveLength(580)
+    expect(matrix.entries.filter(entry => entry.status === 'blocked')).toHaveLength(8)
+    expect(matrix.entries.filter(entry => entry.status === 'excluded')).toHaveLength(10)
+    const origin = JSON.parse(readFileSync(join(fixture, 'implementation-roadmap.origin.json'), 'utf8'))
+    expect(origin.originalGapIds).toHaveLength(620)
+    expect(new Set(origin.originalGapIds).size).toBe(620)
+    expect(loadOriginalGapIds(fixture, matrix)).toEqual([...origin.originalGapIds].sort())
+    for (const id of WP2D_INTEGRATION_HOOK_IDS) expect(origin.originalGapIds).toContain(id)
+    const generated = parse(readFileSync(join(fixture, 'implementation-roadmap.yaml'), 'utf8'))
+    expect(generated.originalGapIds).toEqual([...origin.originalGapIds].sort())
+    expect(generated.entries).toHaveLength(620)
+    expect(new Set(generated.entries.map((entry: RoadmapEntry) => entry.id)).size).toBe(620)
   })
 })
 

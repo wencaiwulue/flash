@@ -19,6 +19,27 @@ export const WORK_PACKAGE_SPECS: Record<WorkPackage, string> = {
   WP8: 'upstream-terminal-platform-operations',
 }
 
+export const WP2D_INTEGRATION_HOOK_IDS = [
+  'hook:ConfigChange',
+  'hook:CwdChanged',
+  'hook:DirectoryAdded',
+  'hook:FileChanged',
+  'hook:InstructionsLoaded',
+  'hook:SubagentStart',
+  'hook:SubagentStop',
+  'hook:TaskCreated',
+  'hook:TaskCompleted',
+  'hook:TeammateIdle',
+  'hook:Elicitation',
+  'hook:ElicitationResult',
+  'hook:WorktreeCreate',
+  'hook:WorktreeRemove',
+] as const
+
+const ROADMAP_SPEC_OVERRIDES: Record<string, string> = Object.fromEntries(
+  WP2D_INTEGRATION_HOOK_IDS.map(id => [id, 'upstream-integration-hooks']),
+)
+
 export type RoadmapEntry = {
   id: string
   workPackage: WorkPackage
@@ -260,8 +281,9 @@ export function validateRoadmap(
     if (!['none', 'offline', 'live-required'].includes(entry.externalEvidence)) {
       add('invalid-external-evidence', `Entry ${entry.id} has invalid external evidence`)
     }
-    if (WORK_PACKAGE_SPECS[entry.workPackage] !== entry.owningSpec) {
-      add('invalid-owning-spec', `Entry ${entry.id} must use ${WORK_PACKAGE_SPECS[entry.workPackage]}`)
+    const expectedSpec = ROADMAP_SPEC_OVERRIDES[entry.id] ?? WORK_PACKAGE_SPECS[entry.workPackage]
+    if (expectedSpec !== entry.owningSpec) {
+      add('invalid-owning-spec', `Entry ${entry.id} must use ${expectedSpec}`)
     }
   }
 
