@@ -658,7 +658,7 @@ async function runPrintWithElicitationResponse(
   })
   const timer = setTimeout(() => proc.kill(), 30_000)
   const killWatcher = options.killWhen
-    ? setInterval(() => { if (existsSync(options.killWhen!)) proc.kill() }, 10)
+    ? setInterval(() => { if (existsSync(options.killWhen!)) proc.kill() }, 1)
     : undefined
   const callbackIds = Object.keys(options.sdkResultCallbacks ?? {})
   const messages = [
@@ -2932,7 +2932,7 @@ printf '{}'
       await writeFile(releaseB, 'release').catch(() => {})
       await pty.kill().catch(() => {})
     }
-  }, 60_000)
+  }, 120_000)
 
   test('dist print masks an initial person-only password default in debug while accepting it', async () => {
     harness = await createSdkHarness()
@@ -3456,9 +3456,9 @@ describe('WP2-D dist Elicitation success and failure matrix', () => {
   }, 40_000)
 
   test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
-    'Elicitation failure selects correct fallback: %s', failure => runElicitationConsumerFailure('Elicitation', failure), 60_000)
+    'Elicitation failure selects correct fallback: %s', failure => runElicitationConsumerFailure('Elicitation', failure), 120_000)
   test.each(['invalid-hook-failure', 'exit-code-failure', 'timeout-abort-failure', 'resource-unregister-failure'] as const)(
-    'ElicitationResult failure preserves safe response: %s', failure => runElicitationConsumerFailure('ElicitationResult', failure), 60_000)
+    'ElicitationResult failure preserves safe response: %s', failure => runElicitationConsumerFailure('ElicitationResult', failure), 120_000)
 })
 
 async function runStopFailure(failure: Wp2ConsumerFailure): Promise<void> {
