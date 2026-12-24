@@ -160,13 +160,15 @@ async function stopFakeChrome(child: ChildProcess): Promise<void> {
 
 test('cleans living descendants when process-group operations are denied', async () => {
   if (process.platform === 'win32') return
-  const child = spawn('/bin/sh', ['-c', 'trap "" TERM; nohup sleep 30 >/dev/null 2>&1 & wait'], {
+  const child = spawn('/bin/sh', ['-c', 'nohup /bin/sh -c \'trap "" TERM; while :; do sleep 1; done\' >/dev/null 2>&1 & wait'], {
     detached: true,
     stdio: 'ignore',
   })
   fakeChildren.add(child)
   const originalKill = process.kill
+  const signals: Array<[number, NodeJS.Signals | undefined]> = []
   const groupSpy = spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals) => {
+    signals.push([pid, signal])
     if (pid < 0) throw Object.assign(new Error('group operation denied'), { code: 'EPERM' })
     return originalKill(pid, signal)
   }) as typeof process.kill)
@@ -174,9 +176,14 @@ test('cleans living descendants when process-group operations are denied', async
     while (processGroupMembers(child.pid!).length === 0) await Bun.sleep(10)
     originalKill(child.pid!, 'SIGKILL')
     while (!childHasExited(child)) await Bun.sleep(10)
-    expect(processGroupMembers(child.pid!).length).toBeGreaterThan(0)
+    const descendant = processGroupMembers(child.pid!)[0]!
+    expect(processGroupMembers(child.pid!)).toContain(descendant)
 
     await stopFakeChrome(child)
+    const term = signals.findIndex(([pid, signal]) => pid === descendant && signal === 'SIGTERM')
+    const kill = signals.findIndex(([pid, signal]) => pid === descendant && signal === 'SIGKILL')
+    expect(term).toBeGreaterThanOrEqual(0)
+    expect(kill).toBeGreaterThan(term)
     expect(processGroupMembers(child.pid!)).toEqual([])
     expect(fakeChildren.has(child)).toBe(false)
   } finally {
