@@ -45,6 +45,7 @@ const originalTestDir = process.env.WP2_TEST_DIR
 const ownerA = {}
 const ownerB = {}
 let root: string
+let previousApiKey: string | undefined
 
 beforeAll(async () => {
   Object.assign(globalThis, { MACRO: {
@@ -84,6 +85,8 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'wp2-workspace-'))
   const { setCwdState } = await import('../src/bootstrap/state.ts')
   setCwdState(root)
+  previousApiKey = process.env.ANTHROPIC_API_KEY
+  process.env.ANTHROPIC_API_KEY = 'offline-test-placeholder'
   process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
   process.env.WP2_TEST_DIR = root
   delete process.env.CLAUDE_ENV_FILE
@@ -112,6 +115,8 @@ afterEach(async () => {
   else process.env.CLAUDE_ENV_FILE = originalEnvFile
   if (originalTestDir === undefined) delete process.env.WP2_TEST_DIR
   else process.env.WP2_TEST_DIR = originalTestDir
+  if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
+  else process.env.ANTHROPIC_API_KEY = previousApiKey
   await rm(root, { recursive: true, force: true })
 })
 

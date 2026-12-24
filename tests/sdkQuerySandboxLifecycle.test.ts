@@ -749,6 +749,7 @@ test('external abort retains the lease until an active PreToolUse callback settl
       env: {
         ANTHROPIC_API_KEY: 'offline-test-placeholder',
         ANTHROPIC_BASE_URL: provider.url,
+        NODE_ENV: 'production',
       },
       hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [async () => {
         events.push('pre:start')
