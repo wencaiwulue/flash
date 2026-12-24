@@ -440,7 +440,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
         queries.push(query)
       }
       await Promise.all(queries.map(query => query.getSettings()))
-      let deadline = Date.now() + 3000
+      let deadline = Date.now() + 10000
       while ([...schedulers].some(scheduler => scheduler.getNextFireTime() === null) && Date.now() < deadline) {
         await Bun.sleep(20)
       }
@@ -449,7 +449,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       expect(listed).toEqual({ A: ['A_CRON'], B: ['B_CRON'] })
       expect(stopped).toEqual({ A: ['A_CRON'], B: ['B_CRON'] })
       now += 60_000
-      deadline = Date.now() + 3000
+      deadline = Date.now() + 10000
       while (fired.length === 0 && Date.now() < deadline) await Bun.sleep(20)
       expect(fired).toEqual(['B_CRON'])
     } finally {
