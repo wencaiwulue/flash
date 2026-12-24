@@ -5,7 +5,7 @@
  * recordTranscript and context collapse snapshots.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { randomUUID } from 'crypto'
 import { existsSync } from 'fs'
 import { mkdtemp, rm, writeFile, readFile, mkdir, utimes, realpath } from 'fs/promises'
@@ -20,6 +20,8 @@ import {
   getTranscriptPath,
   removeTranscriptMessage,
   saveCustomTitle,
+  saveTag,
+  setSessionFileForTesting,
 } from '../src/utils/sessionStorage.ts'
 import { switchSession, resetStateForTests } from '../src/bootstrap/state.ts'
 import { canonicalizePath, getProjectDir, sanitizePath } from '../src/utils/sessionStoragePortable.ts'
@@ -506,6 +508,48 @@ describe('Session Concurrency Contracts', () => {
 
     resetStateForTests()
     resetProjectForTesting()
+  })
+
+  test('defers sync metadata writes while async lock acquisition is pending', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'claude-lock-acquisition-pending-'))
+    const testFile = join(testDir, 'session.jsonl')
+    await writeFile(testFile, '', { mode: 0o600 })
+    setSessionFileForTesting(testFile)
+
+    const originalLock = lockfile.lock
+    let releaseAcquisition!: () => void
+    let signalAcquired!: () => void
+    const acquired = new Promise<void>(resolve => { signalAcquired = resolve })
+    const acquisitionGate = new Promise<void>(resolve => { releaseAcquisition = resolve })
+    const lockSpy = spyOn(lockfile, 'lock').mockImplementation(async (path, options) => {
+      const release = await originalLock(path, options)
+      if (path === testFile) {
+        signalAcquired()
+        await acquisitionGate
+      }
+      return release
+    })
+
+    const removing = removeTranscriptMessage(randomUUID() as any)
+    try {
+      await acquired
+      let tagError: unknown
+      try {
+        await saveTag(randomUUID() as any, 'deferred-during-acquisition', testFile)
+      } catch (error) {
+        tagError = error
+      }
+      releaseAcquisition()
+      await removing
+      expect(tagError).toBeUndefined()
+      expect(await readFile(testFile, 'utf8')).toContain('deferred-during-acquisition')
+    } finally {
+      releaseAcquisition()
+      await removing.catch(() => {})
+      lockSpy.mockRestore()
+      resetProjectForTesting()
+      await rm(testDir, { recursive: true, force: true })
+    }
   })
 
   test('real proper-lockfile: stale lock is cleaned up', async () => {

@@ -544,7 +544,14 @@ const SESSION_FILE_LOCK_OPTIONS = {
   stale: 10000,
 } as const
 const sessionFileLocksHeld = new Set<string>()
+const sessionFileLockAcquisitionsPending = new Map<string, number>()
 const pendingSessionFileSyncWrites = new Map<string, Array<() => void>>()
+
+function finishSessionFileLockAcquisition(filePath: string): void {
+  const count = sessionFileLockAcquisitionsPending.get(filePath) ?? 0
+  if (count <= 1) sessionFileLockAcquisitionsPending.delete(filePath)
+  else sessionFileLockAcquisitionsPending.set(filePath, count - 1)
+}
 
 function drainPendingSessionFileSyncWrites(filePath: string): void {
   // A thunk can enqueue another synchronous write; keep draining in FIFO order
@@ -598,8 +605,21 @@ async function withSessionFileLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   await ensureSessionFileExists(filePath)
-  const release = await lockfile.lock(filePath, SESSION_FILE_LOCK_OPTIONS)
+  sessionFileLockAcquisitionsPending.set(
+    filePath,
+    (sessionFileLockAcquisitionsPending.get(filePath) ?? 0) + 1,
+  )
+  let release: () => Promise<void>
+  try {
+    release = await lockfile.lock(filePath, SESSION_FILE_LOCK_OPTIONS)
+  } catch (error) {
+    // Deferred writes stay queued for the next successful critical section;
+    // executing them without exclusion could interleave with an external RMW.
+    finishSessionFileLockAcquisition(filePath)
+    throw error
+  }
   sessionFileLocksHeld.add(filePath)
+  finishSessionFileLockAcquisition(filePath)
   try {
     return await fn()
   } finally {
@@ -619,13 +639,13 @@ const syncLockWaitArray = new Int32Array(new SharedArrayBuffer(4))
 // Sync metadata callers cannot await a lock. These retries block this process's
 // event loop, so keep critical sections small and the retry budget bounded.
 function withSessionFileLockSync(filePath: string, fn: () => void): void {
-  // An async operation in this process already owns the same lock. Recursing
-  // into lockSync would contend with ourselves, but executing inline could put
+  // An async operation in this process owns or is acquiring the same lock.
+  // Recursing into lockSync would contend with ourselves, and executing inline could put
   // an append between the async writer's truncate and positional rewrite.
   // Defer the whole sync write to the end of that critical section instead.
   // There is deliberately no read-after-write guarantee in the caller's stack;
   // this preserves mutual exclusion without self-ELOCKED or RMW corruption.
-  if (sessionFileLocksHeld.has(filePath)) {
+  if (sessionFileLocksHeld.has(filePath) || sessionFileLockAcquisitionsPending.has(filePath)) {
     const pending = pendingSessionFileSyncWrites.get(filePath) ?? []
     pending.push(fn)
     pendingSessionFileSyncWrites.set(filePath, pending)

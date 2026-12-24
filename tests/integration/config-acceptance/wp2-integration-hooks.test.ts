@@ -414,6 +414,8 @@ async function runConfigChangeFailure(failure: ConsumerFailure): Promise<void> {
         UserPromptSubmit: promptContextHook(nonBlockingMarker),
       } })
       await waitForConsumer(async () => (await hookInputs(nonBlockingTrace)).length === 2)
+      await waitForConsumer(async () => (await readFile(debugPath, 'utf8').catch(() => ''))
+        .split('\n').filter(line => line.includes('ConfigChange:project_settings') && /completed with status|cancelled/.test(line)).length >= 2)
       pty.write('observe nonblocking exit\r')
       await waitForConsumer(() => m.requests.some(request => JSON.stringify(request.body).includes(nonBlockingMarker)))
     }
