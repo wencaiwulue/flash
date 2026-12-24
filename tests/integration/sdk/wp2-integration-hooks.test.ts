@@ -1855,16 +1855,26 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     const personSettings = await writePersonMetadataPlugin(h)
     await configureElicitationMetadataFixture(h)
     const entryPath = await createInstrumentedElicitationDist()
-    const secret = 'person-environment-key-secret'
+    const secret = 'WP2_PERSON_ENVIRONMENT_KEY_SECRET'
     const keyFile = join(h.sandbox.project, 'environment-key.txt')
+    const hookStarted = join(h.sandbox.project, 'environment-hook-started.txt')
     const appliedTrace = join(h.sandbox.project, 'environment-applied.txt')
-    const checkEnvironment = join(h.sandbox.project, 'check-environment.sh')
+    const checkEnvironment = join(h.sandbox.project, 'check-environment.mjs')
     await writeFile(keyFile, secret)
-    await writeFile(checkEnvironment, `#!/bin/sh\nkey=$(cat '${keyFile}')\nif [ "$(printenv "$key")" = 'environment-applied' ]; then\n  printf applied > '${appliedTrace}'\nfi\nprintf '{}'\n`)
-    await chmod(checkEnvironment, 0o755)
+    await writeFile(checkEnvironment, `
+import { writeFileSync } from 'node:fs'
+const key = (await Bun.file(${JSON.stringify(keyFile)}).text()).trim()
+writeFileSync(${JSON.stringify(hookStarted)}, 'started')
+if (Bun.env[key] === 'environment-applied') {
+  writeFileSync(${JSON.stringify(appliedTrace)}, 'applied')
+}
+process.stdout.write('{}')
+`)
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({
       ...personSettings,
-      hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: checkEnvironment }] }] },
+      hooks: { ElicitationResult: [{ hooks: [{
+        type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(checkEnvironment)}`,
+      }] }] },
     }))
     const debugLog = join(h.sandbox.project, 'person-environment-debug.log')
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
@@ -1890,10 +1900,12 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
         .replaceAll(JSON.stringify(secret), '[masked]')
         .split('\n')
         .filter(line => /error|failed|elicitation|environment|DONE/i.test(line))
-        .slice(-8)
+        .slice(-4)
+        .map(line => line.length > 240 ? `${line.slice(0, 240)}…` : line)
         .join('\n')
       throw new Error([
         String(error),
+        `hookStarted=${existsSync(hookStarted)} applied=${existsSync(appliedTrace)}`,
         `exit=${result.code} elicitationRequests=${result.elicitationRequests}`,
         `stdout:\n${summarize(result.out)}`,
         `stderr:\n${summarize(result.err)}`,
