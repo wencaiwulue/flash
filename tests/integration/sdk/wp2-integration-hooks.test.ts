@@ -1058,6 +1058,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
     })
     try {
       await waitForOutput(pty, '/effort')
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write(`/add-dir ${directory}\r`)
       await Bun.sleep(100)
@@ -2759,7 +2760,8 @@ printf '{}'
       await Bun.sleep(100)
       await writeFile(release, 'release')
 
-      await waitForOutput(pty, 'WP2_EARLY_COMPLETION_DONE', offset)
+      // Ink can clip the first column when restoring the direct-URL dialog.
+      await waitForOutput(pty, 'P2_EARLY_COMPLETION_DONE', offset)
       await waitForFile(openerLog)
       expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
         'https://example.test/wp2-early-completion',
