@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Tool, ToolUseContext, ToolResult } from '../src/Tool.ts'
 import {
   buildTool,
@@ -17,12 +20,19 @@ import { runTools } from '../src/services/tools/toolOrchestration.ts'
 import { runToolUse } from '../src/services/tools/toolExecution.ts'
 import { createAssistantMessage, createUserMessage } from '../src/utils/messages.ts'
 import { createFileStateCacheWithSizeLimit } from '../src/utils/fileStateCache.ts'
+import { resetHooksConfigSnapshot } from '../src/utils/hooks/hooksConfigSnapshot.ts'
+import { resetSettingsCache } from '../src/utils/settings/settingsCache.ts'
 
 // Mock minimal AppState for tests
 let mockAppState: any
 let toolDecisionCache: Map<string, any>
+const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
+const isolatedConfigDir = mkdtempSync(join(tmpdir(), 'tool-framework-config-'))
+process.env.CLAUDE_CONFIG_DIR = isolatedConfigDir
 
 beforeEach(() => {
+  resetSettingsCache()
+  resetHooksConfigSnapshot()
   mockAppState = {
     toolPermissionContext: getEmptyToolPermissionContext(),
     sessionHooks: new Map(),
@@ -32,6 +42,12 @@ beforeEach(() => {
 
 afterEach(() => {
   toolDecisionCache.clear()
+})
+
+afterAll(() => {
+  if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+  else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
+  rmSync(isolatedConfigDir, { recursive: true, force: true })
 })
 
 // Create a minimal ToolUseContext for testing

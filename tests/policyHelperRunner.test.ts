@@ -387,11 +387,12 @@ describe('policyHelper runner', () => {
     const file = await helper('exit 1')
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let started = 0
     const random = spyOn(Math, 'random').mockImplementation(() => {
+      started = performance.now()
       timer = setTimeout(() => controller.abort(), 50)
       return 0
     })
-    const started = performance.now()
     try {
       const result = await runPolicyHelper(
         { path: file, retries: 3 },
@@ -412,13 +413,14 @@ describe('policyHelper runner', () => {
     const file = await helper('exit 1')
     let current = true
     let timer: ReturnType<typeof setTimeout> | undefined
+    let started = 0
     const random = spyOn(Math, 'random').mockImplementation(() => {
+      started = performance.now()
       timer = setTimeout(() => {
         current = false
       }, 50)
       return 0
     })
-    const started = performance.now()
     try {
       const result = await runPolicyHelper(
         { path: file, retries: 3 },

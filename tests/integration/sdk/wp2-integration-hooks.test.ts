@@ -2623,13 +2623,14 @@ printf '{}'
       enableAllProjectMcpServers: true,
       hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
     }))
+    const finalResponse = createResponseGate()
     h.mock.setRouter(request => {
       const body = JSON.stringify(request.body)
       if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
         return { type: 'text', text: 'WP2 auxiliary response' }
       }
       if (body.includes('"tool_use_id":"repl-reentry-url"')) {
-        return { type: 'text', text: 'WP2_REENTRY_URL_DONE' }
+        return { type: 'text', text: 'WP2_REENTRY_URL_DONE', gate: finalResponse }
       }
       if (body.includes('WP2_REENTRY_URL_START')) {
         return { type: 'tool_use', id: 'repl-reentry-url', name: 'mcp__external__echo', input: { mode: 'reentry-url' } }
@@ -2660,9 +2661,19 @@ printf '{}'
       expect((await readFile(openerLog, 'utf8')).trim().split('\n')).toEqual([
         'https://example.test/wp2-reentry-url-a',
       ])
+      await h.waitFor(async () => {
+        const content = await readFile(stateTrace, 'utf8').catch(() => '')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        if (final === undefined) return false
+        const queue = (JSON.parse(final) as ElicitationStateSnapshot).queue
+        return queue.length === 1 && queue[0]!.requestId === 'wp2-reentry-a' &&
+          queue[0]!.waiting === 'Skip confirmation'
+      }, 5_000)
       pty.write('\x1b[C')
       await Bun.sleep(100)
       pty.write('\r')
+      await waitForFinalElicitationState(stateTrace)
+      finalResponse.release()
       await waitForOutput(pty, 'WP2_REENTRY_URL_DONE', offset)
       expect(existsSync(hookTimeout)).toBe(false)
       const resultInputs = await traceInputs(resultTrace)

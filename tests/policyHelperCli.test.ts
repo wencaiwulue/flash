@@ -283,7 +283,7 @@ if (completionEvent !== null) {
 console.log('__POLICY_EVENTS__' + JSON.stringify(events))
 `
   try {
-    const result = Bun.spawnSync({
+    const child = Bun.spawn({
       cmd: [process.execPath, `--feature=${feature}`, '-e', script, '--', ...args],
       cwd: repoRoot,
       env: {
@@ -297,10 +297,14 @@ console.log('__POLICY_EVENTS__' + JSON.stringify(events))
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    const stdout = result.stdout.toString()
-    if (result.exitCode !== 0) {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    if (exitCode !== 0) {
       throw new Error(
-        `CLI double exited ${result.exitCode}\nstdout: ${stdout}\nstderr: ${result.stderr.toString()}`,
+        `CLI double exited ${exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
       )
     }
     const marker = stdout
@@ -511,20 +515,21 @@ mock.module(root + '/src/services/policyLimits/index.js', () => ({
 
 describe('CLI session-creation fast paths', () => {
   test('runs before creating a background session but not for ps', async () => {
-    const bg = await runCliWithPolicyHelperDouble({
-      feature: 'BG_SESSIONS',
-      args: ['--bg', 'echo', 'ok'],
-      setup: bgDouble,
-      completionEvent: 'bg',
-    })
+    const [bg, ps] = await Promise.all([
+      runCliWithPolicyHelperDouble({
+        feature: 'BG_SESSIONS',
+        args: ['--bg', 'echo', 'ok'],
+        setup: bgDouble,
+        completionEvent: 'bg',
+      }),
+      runCliWithPolicyHelperDouble({
+        feature: 'BG_SESSIONS',
+        args: ['ps'],
+        setup: bgDouble,
+        completionEvent: 'ps',
+      }),
+    ])
     expect(bg.events).toEqual(['config', 'mdm', 'helper:true', 'bg'])
-
-    const ps = await runCliWithPolicyHelperDouble({
-      feature: 'BG_SESSIONS',
-      args: ['ps'],
-      setup: bgDouble,
-      completionEvent: 'ps',
-    })
     expect(ps.events).toEqual(['config', 'ps'])
   })
 
@@ -578,12 +583,20 @@ mock.module(root + '/src/daemon/main.js', () => ({
   daemonMain: async args => { events.push('daemon:' + args.join(',')) },
 }))
 `
-    const run = await runCliWithPolicyHelperDouble({
-      feature: 'DAEMON',
-      args: ['daemon', 'run', 'remote-control'],
-      completionEvent: 'daemon:run,remote-control',
-      setup,
-    })
+    const [run, status] = await Promise.all([
+      runCliWithPolicyHelperDouble({
+        feature: 'DAEMON',
+        args: ['daemon', 'run', 'remote-control'],
+        completionEvent: 'daemon:run,remote-control',
+        setup,
+      }),
+      runCliWithPolicyHelperDouble({
+        feature: 'DAEMON',
+        args: ['daemon', 'status'],
+        completionEvent: 'daemon:status',
+        setup,
+      }),
+    ])
     expect(run.events).toEqual([
       'config',
       'mdm',
@@ -591,13 +604,6 @@ mock.module(root + '/src/daemon/main.js', () => ({
       'sinks',
       'daemon:run,remote-control',
     ])
-
-    const status = await runCliWithPolicyHelperDouble({
-      feature: 'DAEMON',
-      args: ['daemon', 'status'],
-      completionEvent: 'daemon:status',
-      setup,
-    })
     expect(status.events).toEqual(['config', 'sinks', 'daemon:status'])
   })
 
@@ -735,16 +741,28 @@ mock.module(root + '/src/${command}/main.js', () => ({
   })
 
   test('uses the Commander action command for install and status helper policy', async () => {
-    const install = await runCliWithPolicyHelperDouble({
-      feature: 'BG_SESSIONS',
-      args: ['install'],
-      completionEvent: 'install',
-      setup: mainAsyncDoubles + `
+    const [install, status] = await Promise.all([
+      runCliWithPolicyHelperDouble({
+        feature: 'BG_SESSIONS',
+        args: ['install'],
+        completionEvent: 'install',
+        setup: mainAsyncDoubles + `
 mock.module(root + '/src/cli/handlers/util.js', () => ({
   installHandler: async () => { events.push('install') },
 }))
 `,
-    })
+      }),
+      runCliWithPolicyHelperDouble({
+        feature: 'BG_SESSIONS',
+        args: ['--managed-settings', '{}', 'auth', 'status'],
+        completionEvent: 'auth-status',
+        setup: mainAsyncDoubles + `
+mock.module(root + '/src/cli/handlers/auth.js', () => ({
+  authStatus: () => { events.push('auth-status') },
+}))
+`,
+      }),
+    ])
     expect(install.events).toEqual([
       'mdm',
       'keychain',
@@ -754,17 +772,6 @@ mock.module(root + '/src/cli/handlers/util.js', () => ({
       'init',
       'install',
     ])
-
-    const status = await runCliWithPolicyHelperDouble({
-      feature: 'BG_SESSIONS',
-      args: ['--managed-settings', '{}', 'auth', 'status'],
-      completionEvent: 'auth-status',
-      setup: mainAsyncDoubles + `
-mock.module(root + '/src/cli/handlers/auth.js', () => ({
-  authStatus: () => { events.push('auth-status') },
-}))
-`,
-    })
     expect(status.events).toEqual([
       'mdm',
       'keychain',

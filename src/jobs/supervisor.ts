@@ -333,6 +333,42 @@ export async function runJobSupervisor(
       return state
     }
     const spawnedAt = new Date().toISOString()
+    await appendTranscriptLocked(jobDirectory, {
+      job_id: job.job_id,
+      direction: 'supervisor',
+      kind: 'process',
+      payload: { event: 'spawn', pid: child.pid, argv: redactedArgv(command.args) },
+    })
+    // Start consuming stdout before the process-token probe and child record
+    // writes. A fast child can exit during those awaits; attaching readline
+    // after the stream has already ended leaves the async iterator pending.
+    const stdoutCompletion = (async () => {
+      if (!child.stdout) return
+      const stdout = createInterface({ input: child.stdout })
+      for await (const line of stdout) {
+        if (!line.trim()) continue
+        try {
+          const message = JSON.parse(line) as Record<string, unknown>
+          await appendTranscriptLocked(jobDirectory, {
+            job_id: job.job_id,
+            direction: 'inbound',
+            kind: 'sdk',
+            payload: { message },
+          })
+        } catch (error) {
+          if (error instanceof JobError) throw error
+          await appendTranscriptLocked(jobDirectory, {
+            job_id: job.job_id,
+            direction: 'supervisor',
+            kind: 'error',
+            payload: { code: 'INVALID_SDK_MESSAGE', message: 'CLI emitted non-JSON stdout' },
+          })
+        }
+      }
+    })()
+    // Keep a rejection observable if a later child-record write fails before
+    // the main supervisor path reaches its await of stdoutCompletion.
+    void stdoutCompletion.catch(() => {})
     childRecord = {
       version: LOCAL_TEMPLATE_JOBS_VERSION,
       job_id: job.job_id,
@@ -347,12 +383,6 @@ export async function runJobSupervisor(
       signal: null,
     }
     await writeJsonAtomic(paths.child, childRecordSchema.parse(childRecord))
-    await appendTranscriptLocked(jobDirectory, {
-      job_id: job.job_id,
-      direction: 'supervisor',
-      kind: 'process',
-      payload: { event: 'spawn', pid: child.pid, argv: redactedArgv(command.args) },
-    })
 
     if (child.stderr) {
       const stderr = createInterface({ input: child.stderr })
@@ -361,29 +391,7 @@ export async function runJobSupervisor(
       })
     }
     try {
-      if (child.stdout) {
-        const stdout = createInterface({ input: child.stdout })
-        for await (const line of stdout) {
-          if (!line.trim()) continue
-          try {
-            const message = JSON.parse(line) as Record<string, unknown>
-            await appendTranscriptLocked(jobDirectory, {
-              job_id: job.job_id,
-              direction: 'inbound',
-              kind: 'sdk',
-              payload: { message },
-            })
-          } catch (error) {
-            if (error instanceof JobError) throw error
-            await appendTranscriptLocked(jobDirectory, {
-              job_id: job.job_id,
-              direction: 'supervisor',
-              kind: 'error',
-              payload: { code: 'INVALID_SDK_MESSAGE', message: 'CLI emitted non-JSON stdout' },
-            })
-          }
-        }
-      }
+      await stdoutCompletion
       const [exitCode, signal] = (await closePromise) as [number | null, string | null]
       const endedAt = new Date().toISOString()
       childRecord = {

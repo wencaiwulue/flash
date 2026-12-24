@@ -349,12 +349,16 @@ describe('bypass permissions mode', () => {
 // ============================================================================
 
 function toolContext(permission: ToolPermissionContext): ToolUseContext {
+  let appState = {
+    toolPermissionContext: permission,
+    sessionHooks: new Map(),
+  }
   return {
     abortController: new AbortController(),
-    getAppState: () => ({
-      toolPermissionContext: permission,
-      sessionHooks: new Map(),
-    }),
+    getAppState: () => appState,
+    setAppState: (updater: (previous: typeof appState) => typeof appState) => {
+      appState = updater(appState)
+    },
     messages: [],
     options: { tools: [] },
   } as unknown as ToolUseContext
