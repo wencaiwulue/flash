@@ -1883,6 +1883,23 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     })
     expect(result.code, result.err).toBe(0)
     expect(result.elicitationRequests).toBe(1)
+    await h.waitFor(() => existsSync(appliedTrace), 5_000).catch(async error => {
+      const debug = await readFile(debugLog, 'utf8').catch(() => '')
+      const summarize = (value: string) => value
+        .replaceAll(secret, '[masked]')
+        .replaceAll(JSON.stringify(secret), '[masked]')
+        .split('\n')
+        .filter(line => /error|failed|elicitation|environment|DONE/i.test(line))
+        .slice(-8)
+        .join('\n')
+      throw new Error([
+        String(error),
+        `exit=${result.code} elicitationRequests=${result.elicitationRequests}`,
+        `stdout:\n${summarize(result.out)}`,
+        `stderr:\n${summarize(result.err)}`,
+        `debug:\n${summarize(debug)}`,
+      ].join('\n'))
+    })
     expect(await readFile(appliedTrace, 'utf8')).toBe('applied')
     expect(result.out).toContain('WP2_PRINT_PERSON_ENVIRONMENT_DONE')
     const diagnostics = await readFile(debugLog, 'utf8')
@@ -2430,7 +2447,10 @@ printf '{}'
       pty.write('\r')
       await Bun.sleep(100)
       pty.write('\r')
-      await waitForOutput(pty, 'WP2_RETRY_REENTRY_DONE', offset)
+      await h.waitFor(() => h.mock.requests.some(request =>
+        request.path === '/v1/messages' && JSON.stringify(request.body).includes('"tool_use_id":"repl-retry-reentry"'),
+      ))
+      await Bun.sleep(100)
       expect(existsSync(hookTimeout)).toBe(false)
       expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(2)
       expect((await traceInputs(resultTrace)).map(input => input.elicitation_id)).toEqual([
