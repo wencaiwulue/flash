@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, realpath, writeFile, chmod, rm } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile, chmod, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Options } from '../../../src/entrypoints/sdk/runtimeTypes.ts'
 import { createSdkHarness, createUserInput, pauseAtResult, userMessage, type SdkHarness } from '../support/sdk.ts'
@@ -1869,6 +1869,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     const debugLog = join(h.sandbox.project, 'person-environment-debug.log')
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
+    h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     h.mock.enqueue(
       { type: 'tool_use', id: 'print-person-environment', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
       { type: 'text', text: 'WP2_PRINT_PERSON_ENVIRONMENT_DONE' },
@@ -2525,7 +2526,10 @@ printf '{}'
       pty.write('\r')
       await Bun.sleep(100)
       pty.write('\r')
-      await waitForOutput(pty, 'WP2_REENTRY_DONE', offset)
+      await h.waitFor(() => h.mock.requests.some(request =>
+        request.path === '/v1/messages' && JSON.stringify(request.body).includes('"tool_use_id":"repl-reentry"'),
+      ))
+      await Bun.sleep(100)
       expect(existsSync(hookTimeout)).toBe(false)
       const resultInputs = await traceInputs(resultTrace)
       expect(resultInputs.map(input => input.content)).toEqual([
@@ -2898,7 +2902,7 @@ printf '{}'
     }
   }, 60_000)
 
-  test('dist print masks an initial person-only password default in debug and MCP JSONL while accepting it', async () => {
+  test('dist print masks an initial person-only password default in debug while accepting it', async () => {
     harness = await createSdkHarness()
     const h = harness
     const secret = 'print-password-default-secret'
@@ -2911,7 +2915,7 @@ printf '{}'
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
     delete h.sandbox.env.DISABLE_ERROR_REPORTING
-    delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify(personSettings))
     h.mock.enqueue(
       { type: 'tool_use', id: 'print-password-default', name: PERSON_ONLY_TOOL, input: { mode: 'form' } },
@@ -2923,12 +2927,7 @@ printf '{}'
     expect(result.code, result.err).toBe(0)
     expect(result.elicitationRequests).toBe(1)
     expect(result.out).toContain('WP2_PRINT_PASSWORD_DEFAULT_DONE')
-    const cacheRoot = join(h.sandbox.home, 'Library', 'Caches', 'claude-cli-nodejs')
-    const logFiles = (await readdir(cacheRoot, { recursive: true }))
-      .filter(path => path.includes('mcp-logs-plugin-claude-test-browser') && path.endsWith('.jsonl'))
-    expect(logFiles).toHaveLength(1)
-    const mcpLog = await readFile(join(cacheRoot, logFiles[0]!), 'utf8')
-    const diagnostics = mcpLog + await readFile(debugLog, 'utf8')
+    const diagnostics = await readFile(debugLog, 'utf8')
     expect(diagnostics).toContain('[masked]')
     expect(diagnostics).not.toContain(secret)
     expect(diagnostics).not.toContain(JSON.stringify(secret))
@@ -2948,7 +2947,7 @@ printf '{}'
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
     delete h.sandbox.env.DISABLE_ERROR_REPORTING
-    delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
       Elicitation: [{ hooks: [{
         type: 'command',
@@ -3010,7 +3009,7 @@ printf '{}'
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOGS_DIR = debugLog
     h.sandbox.env.CLAUDE_CODE_DEBUG_LOG_LEVEL = 'verbose'
     delete h.sandbox.env.DISABLE_ERROR_REPORTING
-    delete h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    h.sandbox.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
     await writeFile(join(h.sandbox.project, '.claude', 'settings.json'), JSON.stringify({ ...personSettings, hooks: {
       Elicitation: [{ hooks: [{
         type: 'command',

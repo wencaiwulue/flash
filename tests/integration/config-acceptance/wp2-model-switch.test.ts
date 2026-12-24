@@ -265,7 +265,7 @@ describe('WP2-C real dist CLI and PTY', () => {
         pty.write('/config\r')
         await waitForOutput(pty, 'Search settings', 30_000, offset)
         pty.write('model')
-        await Bun.sleep(200)
+        await waitForOutput(pty, 'Model', 30_000, offset)
         pty.write('\x1b[B')
         await Bun.sleep(100)
         pty.write(' ')
@@ -274,9 +274,10 @@ describe('WP2-C real dist CLI and PTY', () => {
         await Bun.sleep(100)
         pty.write('\r')
         await waitForInputCount(pre, 1)
-        await Bun.sleep(200)
-        pty.write('\r')
         await waitForInputCount(post, 1)
+        offset = pty.rawOutput().length
+        pty.write('\r')
+        await waitForOutput(pty, 'Set model', 30_000, offset)
       } else {
         pty.write('/fast on\r')
         await waitForInputCount(pre, 1)
