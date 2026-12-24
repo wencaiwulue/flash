@@ -6,6 +6,7 @@ import { clearSpeculativeChecks } from '../../tools/BashTool/bashPermissions.js'
 import { clearClassifierApprovals } from '../../utils/classifierApprovals.js'
 import { resetGetMemoryFilesCache } from '../../utils/claudemd.js'
 import { clearSessionMessagesCache } from '../../utils/sessionStorage.js'
+import { logError } from '../../utils/log.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { clearBetaTracingState } from '../../utils/telemetry/betaSessionTracing.js'
 import { resetMicrocompactState } from './microCompact.js'
@@ -68,6 +69,12 @@ export function runPostCompactCleanup(
     // clear so all compaction paths behave consistently.
     getUserContext.cache.clear?.()
     resetGetMemoryFilesCache('compact')
+    // A compact is not necessarily followed by another user turn. Start the
+    // reload now so the compact InstructionsLoaded hook cannot depend on a
+    // background title/side-question request happening to miss this cache.
+    // getUserContext/getMemoryFiles are memoized, so a subsequent consumer
+    // shares this load instead of starting a duplicate reload.
+    void getUserContext().catch(logError)
   }
   clearSystemPromptSections()
   clearClassifierApprovals()
