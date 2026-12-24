@@ -545,6 +545,7 @@ const SESSION_FILE_LOCK_OPTIONS = {
 } as const
 const sessionFileLocksHeld = new Set<string>()
 const sessionFileLockAcquisitionsPending = new Map<string, number>()
+const sessionFileLockFailedAcquisitions = new Set<string>()
 const pendingSessionFileSyncWrites = new Map<string, Array<() => void>>()
 
 function finishSessionFileLockAcquisition(filePath: string): void {
@@ -615,10 +616,12 @@ async function withSessionFileLock<T>(
   } catch (error) {
     // Deferred writes stay queued for the next successful critical section;
     // executing them without exclusion could interleave with an external RMW.
+    sessionFileLockFailedAcquisitions.add(filePath)
     finishSessionFileLockAcquisition(filePath)
     throw error
   }
   sessionFileLocksHeld.add(filePath)
+  sessionFileLockFailedAcquisitions.delete(filePath)
   finishSessionFileLockAcquisition(filePath)
   try {
     return await fn()
@@ -677,19 +680,20 @@ function withSessionFileLockSync(filePath: string, fn: () => void): void {
       Atomics.wait(syncLockWaitArray, 0, 0, timeout)
     }
   }
-  sessionFileLocksHeld.add(filePath)
-  try {
-    // Older deferred writes commit before this caller's newer metadata. Holding
-    // the same reentrancy marker also lets nested sync writes join the FIFO.
-    drainPendingSessionFileSyncWrites(filePath)
-    return fn()
-  } finally {
-    drainPendingSessionFileSyncWrites(filePath)
+  if (sessionFileLockFailedAcquisitions.delete(filePath)) {
+    sessionFileLocksHeld.add(filePath)
     try {
-      release!()
+      // Only a failed async acquisition needs a sync recovery drain. Keeping
+      // this out of ordinary sync writes preserves their existing semantics.
+      drainPendingSessionFileSyncWrites(filePath)
     } finally {
       sessionFileLocksHeld.delete(filePath)
     }
+  }
+  try {
+    return fn()
+  } finally {
+    release!()
   }
 }
 
