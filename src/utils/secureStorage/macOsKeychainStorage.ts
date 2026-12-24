@@ -6,10 +6,13 @@ import { jsonParse, jsonStringify } from '../slowOperations.js'
 import {
   CREDENTIALS_SERVICE_SUFFIX,
   clearKeychainCache,
+  ensureKeychainCacheVersion,
   getMacOsKeychainStorageServiceName,
   getUsername,
+  isKeychainCacheVersionCurrent,
   KEYCHAIN_CACHE_TTL_MS,
   keychainCacheState,
+  readKeychainCacheVersion,
 } from './macOsKeychainHelpers.js'
 import type { SecureStorage, SecureStorageData } from './types.js'
 
@@ -23,13 +26,32 @@ import type { SecureStorage, SecureStorageData } from './types.js'
 // accounting differences.
 const SECURITY_STDIN_LINE_LIMIT = 4096 - 64
 
+function cacheReadResult(
+  data: SecureStorageData | null,
+  cachedAt: number,
+  expectedVersion: string | null,
+): void {
+  const cacheVersion =
+    expectedVersion !== null && expectedVersion === readKeychainCacheVersion()
+      ? expectedVersion
+      : null
+  keychainCacheState.cache = { data, cachedAt, cacheVersion }
+}
+
 export const macOsKeychainStorage = {
   name: 'keychain',
   read(): SecureStorageData | null {
     const prev = keychainCacheState.cache
-    if (Date.now() - prev.cachedAt < KEYCHAIN_CACHE_TTL_MS) {
+
+    // Check both TTL and cache version marker
+    const ttlValid = Date.now() - prev.cachedAt < KEYCHAIN_CACHE_TTL_MS
+    const versionValid = isKeychainCacheVersionCurrent(prev.cacheVersion)
+
+    if (ttlValid && versionValid) {
       return prev.data
     }
+
+    const currentVersion = ensureKeychainCacheVersion()
 
     try {
       const storageServiceName = getMacOsKeychainStorageServiceName(
@@ -41,7 +63,7 @@ export const macOsKeychainStorage = {
       )
       if (result) {
         const data = jsonParse(result)
-        keychainCacheState.cache = { data, cachedAt: Date.now() }
+        cacheReadResult(data, Date.now(), currentVersion)
         return data
       }
     } catch (_e) {
@@ -58,20 +80,27 @@ export const macOsKeychainStorage = {
       logForDebugging('[keychain] read failed; serving stale cache', {
         level: 'warn',
       })
-      keychainCacheState.cache = { data: prev.data, cachedAt: Date.now() }
+      cacheReadResult(prev.data, Date.now(), currentVersion)
       return prev.data
     }
-    keychainCacheState.cache = { data: null, cachedAt: Date.now() }
+    cacheReadResult(null, Date.now(), currentVersion)
     return null
   },
   async readAsync(): Promise<SecureStorageData | null> {
     const prev = keychainCacheState.cache
-    if (Date.now() - prev.cachedAt < KEYCHAIN_CACHE_TTL_MS) {
+
+    // Check both TTL and cache version marker
+    const ttlValid = Date.now() - prev.cachedAt < KEYCHAIN_CACHE_TTL_MS
+    const versionValid = isKeychainCacheVersionCurrent(prev.cacheVersion)
+
+    if (ttlValid && versionValid) {
       return prev.data
     }
     if (keychainCacheState.readInFlight) {
       return keychainCacheState.readInFlight
     }
+
+    const currentVersion = ensureKeychainCacheVersion()
 
     const gen = keychainCacheState.generation
     const promise = doReadAsync().then(data => {
@@ -85,7 +114,7 @@ export const macOsKeychainStorage = {
           })
         }
         const next = data ?? prev.data
-        keychainCacheState.cache = { data: next, cachedAt: Date.now() }
+        cacheReadResult(next, Date.now(), currentVersion)
         keychainCacheState.readInFlight = null
         return next
       }
@@ -149,8 +178,10 @@ export const macOsKeychainStorage = {
         return { success: false }
       }
 
+      const currentVersion = readKeychainCacheVersion()
+
       // Update cache with new data on success
-      keychainCacheState.cache = { data, cachedAt: Date.now() }
+      keychainCacheState.cache = { data, cachedAt: Date.now(), cacheVersion: currentVersion }
       return { success: true }
     } catch (_e) {
       return { success: false }

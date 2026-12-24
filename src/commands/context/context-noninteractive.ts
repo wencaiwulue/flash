@@ -1,5 +1,7 @@
 import { feature } from 'bun:bundle'
 import { microcompactMessages } from '../../services/compact/microCompact.js'
+import type { MicrocompactSession } from '../../services/compact/microCompact.js'
+import type { ContextCollapseSession } from '../../services/contextCollapse/index.js'
 import type { AppState } from '../../state/AppStateStore.js'
 import type { Tools, ToolUseContext } from '../../Tool.js'
 import type { AgentDefinitionsResult } from '../../tools/AgentTool/loadAgentsDir.js'
@@ -22,6 +24,8 @@ import { plural } from '../../utils/stringUtils.js'
 type CollectContextDataInput = {
   messages: Message[]
   getAppState: () => AppState
+  contextCollapseSession?: ContextCollapseSession
+  microcompactSession?: MicrocompactSession
   options: {
     mainLoopModel: string
     tools: Tools
@@ -37,6 +41,8 @@ export async function collectContextData(
   const {
     messages,
     getAppState,
+    contextCollapseSession,
+    microcompactSession,
     options: {
       mainLoopModel,
       tools,
@@ -49,13 +55,21 @@ export async function collectContextData(
   let apiView = getMessagesAfterCompactBoundary(messages)
   if (feature('CONTEXT_COLLAPSE')) {
     /* eslint-disable @typescript-eslint/no-require-imports */
-    const { projectView } =
-      require('../../services/contextCollapse/operations.js') as typeof import('../../services/contextCollapse/operations.js')
+    const { projectLegacyView } =
+      require('../../services/contextCollapse/index.js') as typeof import('../../services/contextCollapse/index.js')
+    if (contextCollapseSession) {
+      const { projectView } =
+        require('../../services/contextCollapse/operations.js') as typeof import('../../services/contextCollapse/operations.js')
+      apiView = projectView(apiView, contextCollapseSession.state)
+    } else {
+      apiView = projectLegacyView(apiView)
+    }
     /* eslint-enable @typescript-eslint/no-require-imports */
-    apiView = projectView(apiView)
   }
 
-  const { messages: compactedMessages } = await microcompactMessages(apiView)
+  const { messages: compactedMessages } = microcompactSession
+    ? await microcompactSession.microcompactMessages(apiView)
+    : await microcompactMessages(apiView)
   const appState = getAppState()
 
   return analyzeContextUsage(

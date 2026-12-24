@@ -3,11 +3,22 @@
  * These are separate from the main sessionMemory.ts to avoid importing runAgent.
  */
 
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { dirname, join, resolve, sep } from 'path'
+import { homedir } from 'os'
+import { randomUUID } from 'crypto'
+import { getSessionId } from '../../bootstrap/state.js'
 import { isFsInaccessible } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { getSessionMemoryPath } from '../../utils/permissions/filesystem.js'
 import { sleep } from '../../utils/sleep.js'
 import { logEvent } from '../analytics/index.js'
+import {
+  PathTraversalError,
+  validateRealPathContainmentSync,
+} from '../../memdir/realPathContainment.js'
+
+export { PathTraversalError } from '../../memdir/realPathContainment.js'
 
 const EXTRACTION_WAIT_TIMEOUT_MS = 15000
 const EXTRACTION_STALE_THRESHOLD_MS = 60000 // 1 minute
@@ -35,13 +46,360 @@ export const DEFAULT_SESSION_MEMORY_CONFIG: SessionMemoryConfig = {
   toolCallsBetweenUpdates: 3,
 }
 
+// ============================================================================
+// Session Memory Cursor Sidecar (NEW)
+// ============================================================================
+
+/**
+ * Data stored in the session memory cursor sidecar file.
+ */
+export type SessionMemoryCursor = {
+  /** ID of the last summarized message */
+  lastSummarizedMessageId: string | undefined
+  /** When this cursor was created/updated */
+  timestamp: number
+  /** List of tracked memory files (for deletion invalidation) */
+  trackedFiles: string[]
+  /** Session ID this cursor belongs to */
+  sessionId: string | undefined
+}
+
+/**
+ * Manages the atomic session memory cursor sidecar file.
+ * Ensures cursor persists across restarts and invalidates on file deletion.
+ */
+export class SessionMemoryCursorManager {
+  private baseDir: string
+  private cursorPath: string
+  private readonly usesDefaultBaseDir: boolean
+  private cachedCursor: SessionMemoryCursor | null = null
+  private lastKnownTrackedFiles = new Set<string>()
+
+  constructor(baseDir?: string) {
+    this.usesDefaultBaseDir = baseDir === undefined
+    this.baseDir = baseDir ?? dirname(getSessionMemoryPath())
+    this.cursorPath = join(this.baseDir, '.session-memory-cursor.json')
+  }
+
+  private rekeyDefaultManager(): void {
+    if (!this.usesDefaultBaseDir) return
+
+    const currentBaseDir = dirname(getSessionMemoryPath())
+    if (currentBaseDir === this.baseDir) return
+
+    // A session switch only changes the active location. Never delete the old
+    // session's sidecar: it must remain available when that session resumes.
+    this.baseDir = currentBaseDir
+    this.cursorPath = join(this.baseDir, '.session-memory-cursor.json')
+    this.cachedCursor = null
+    this.lastKnownTrackedFiles.clear()
+  }
+
+  /**
+   * Gets the current cursor, loading from disk if needed.
+   * Returns undefined if no cursor exists or it's invalid.
+   */
+  getCursor(): SessionMemoryCursor | undefined {
+    this.rekeyDefaultManager()
+    if (this.cachedCursor) {
+      return this.cachedCursor
+    }
+
+    if (!existsSync(this.cursorPath)) {
+      return undefined
+    }
+
+    try {
+      const content = readFileSync(this.cursorPath, 'utf-8')
+      const value = JSON.parse(content) as unknown
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return undefined
+      }
+
+      const candidate = value as Record<string, unknown>
+      if (
+        typeof candidate.timestamp !== 'number' ||
+        (candidate.trackedFiles !== undefined &&
+          (!Array.isArray(candidate.trackedFiles) ||
+            !candidate.trackedFiles.every(file => typeof file === 'string'))) ||
+        (candidate.lastSummarizedMessageId !== undefined &&
+          typeof candidate.lastSummarizedMessageId !== 'string') ||
+        (candidate.sessionId !== undefined &&
+          typeof candidate.sessionId !== 'string')
+      ) {
+        return undefined
+      }
+
+      if (
+        this.usesDefaultBaseDir &&
+        candidate.sessionId !== undefined &&
+        candidate.sessionId !== getSessionId()
+      ) {
+        return undefined
+      }
+
+      const cursor: SessionMemoryCursor = {
+        lastSummarizedMessageId: candidate.lastSummarizedMessageId as
+          | string
+          | undefined,
+        timestamp: candidate.timestamp,
+        trackedFiles: (candidate.trackedFiles as string[] | undefined) ?? [],
+        sessionId: candidate.sessionId as string | undefined,
+      }
+      this.cachedCursor = cursor
+      this.lastKnownTrackedFiles = new Set(cursor.trackedFiles)
+      return cursor
+    } catch {
+      // Invalid JSON or unreadable file - treat as no cursor
+      return undefined
+    }
+  }
+
+  /**
+   * Sets the cursor atomically, writing to disk.
+   */
+  setCursor(cursor: Omit<SessionMemoryCursor, 'timestamp'>): void {
+    this.rekeyDefaultManager()
+    const fullCursor: SessionMemoryCursor = {
+      ...cursor,
+      sessionId: this.usesDefaultBaseDir ? getSessionId() : cursor.sessionId,
+      timestamp: Date.now(),
+    }
+
+    // Ensure directory exists
+    if (!existsSync(this.baseDir)) {
+      mkdirSync(this.baseDir, { recursive: true, mode: 0o700 })
+    }
+
+    // Unique exclusive temp files prevent another process from renaming our
+    // pending write. The final rename still provides last-writer-wins atomicity.
+    const tempPath = `${this.cursorPath}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      writeFileSync(tempPath, JSON.stringify(fullCursor, null, 2), {
+        encoding: 'utf-8',
+        mode: 0o600,
+        flag: 'wx',
+      })
+      getFsImplementation().renameSync(tempPath, this.cursorPath)
+    } finally {
+      try {
+        unlinkSync(tempPath)
+      } catch {
+        // Best-effort cleanup; a successful rename already removed the temp.
+      }
+    }
+
+    this.cachedCursor = fullCursor
+    this.lastKnownTrackedFiles = new Set(fullCursor.trackedFiles)
+  }
+
+  /**
+   * Updates just the last summarized message ID.
+   */
+  setLastSummarizedMessageId(
+    messageId: string | undefined,
+    sessionId?: string,
+  ): void {
+    const existing = this.getCursor()
+    this.setCursor({
+      lastSummarizedMessageId: messageId,
+      trackedFiles: existing?.trackedFiles ?? [],
+      sessionId: sessionId ?? existing?.sessionId,
+    })
+  }
+
+  /**
+   * Gets just the last summarized message ID.
+   */
+  getLastSummarizedMessageId(): string | undefined {
+    return this.getCursor()?.lastSummarizedMessageId
+  }
+
+  /**
+   * Adds a tracked memory file.
+   */
+  addTrackedFile(filePath: string): void {
+    const existing = this.getCursor()
+    const trackedFiles = [...(existing?.trackedFiles ?? []), filePath]
+    // Deduplicate
+    this.setCursor({
+      lastSummarizedMessageId: existing?.lastSummarizedMessageId,
+      trackedFiles: [...new Set(trackedFiles)],
+      sessionId: existing?.sessionId,
+    })
+  }
+
+  /**
+   * Checks if any tracked file has been deleted.
+   * If so, invalidates the cursor and returns true.
+   */
+  checkAndInvalidateDeletedFiles(): boolean {
+    this.rekeyDefaultManager()
+    const existing = this.getCursor()
+    if (!existing || !existing.trackedFiles.length) {
+      return false
+    }
+
+    // Check if any tracked file no longer exists
+    const allFilesExist = existing.trackedFiles.every(filePath => {
+      // Resolve relative to memory dir
+      const absolutePath = join(this.baseDir, filePath)
+      return existsSync(absolutePath)
+    })
+
+    if (!allFilesExist) {
+      this.invalidate()
+      return true
+    }
+
+    return false
+  }
+
+  /**
+   * Invalidates the cursor entirely.
+   * Called when memory files are deleted or session restarts without valid state.
+   */
+  invalidate(): void {
+    this.rekeyDefaultManager()
+    this.cachedCursor = null
+    this.lastKnownTrackedFiles.clear()
+    if (existsSync(this.cursorPath)) {
+      try {
+        const fs = getFsImplementation()
+        fs.unlinkSync(this.cursorPath)
+      } catch {
+        // Ignore errors when deleting
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Memory Path Validation (NEW)
+// ============================================================================
+
+/**
+ * Validates memory paths for containment and safety.
+ * Separates fast-path checks from execution-layer realpath validation.
+ */
+export class MemoryPathValidator {
+  private readonly memoryDir: string
+  private readonly normalizedMemoryDir: string
+
+  constructor(memoryDir?: string) {
+    this.memoryDir = memoryDir ?? dirname(getSessionMemoryPath())
+    this.normalizedMemoryDir = resolve(this.memoryDir)
+  }
+
+  /**
+   * Fast-path check: does the path look like it's within the memory directory?
+   * Uses string-based checks only - no filesystem operations.
+   * Can have false negatives (rejects safe paths), but no false positives.
+   */
+  isPlausiblyWithinMemoryDir(candidatePath: string): boolean {
+    const normalized = resolve(candidatePath)
+    return normalized === this.normalizedMemoryDir ||
+      normalized.startsWith(this.normalizedMemoryDir + sep)
+  }
+
+  /**
+   * Execution-layer validation: confirms the real resolved path is within
+   * the memory directory, following symlinks and resolving all path components.
+   *
+   * SECURITY: This performs actual filesystem operations and must be called
+   * before any read/write operation on the path.
+   *
+   * @throws PathTraversalError if the path escapes the memory directory
+   */
+  async validateRealPathContainment(candidatePath: string): Promise<string> {
+    if (!this.isPlausiblyWithinMemoryDir(candidatePath)) {
+      throw new PathTraversalError(`Path escapes memory directory: ${candidatePath}`)
+    }
+    return validateRealPathContainmentSync(candidatePath, this.memoryDir)
+  }
+
+  /**
+   * Sanitizes a path key (e.g., from a server response) to prevent injection.
+   * Rejects null bytes, URL-encoded traversals, Unicode normalization attacks, etc.
+   */
+  sanitizePathKey(key: string): string {
+    // Null bytes can truncate paths in C-based syscalls
+    if (key.includes('\0')) {
+      throw new PathTraversalError(`Null byte in path key: ${key}`)
+    }
+
+    // URL-encoded traversals (e.g., %2e%2e%2f = ../)
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(key)
+    } catch {
+      // Malformed percent-encoding - not valid URL-encoding, so no traversal
+      decoded = key
+    }
+
+    if (decoded !== key && (decoded.includes('..') || decoded.includes('/'))) {
+      throw new PathTraversalError(`URL-encoded traversal in path key: ${key}`)
+    }
+
+    // Unicode normalization attacks: fullwidth ．．／ (U+FF0E U+FF0F) normalize
+    // to ASCII ../ under NFKC.
+    const normalized = key.normalize('NFKC')
+    if (
+      normalized !== key &&
+      (normalized.includes('..') ||
+        normalized.includes('/') ||
+        normalized.includes('\\') ||
+        normalized.includes('\0'))
+    ) {
+      throw new PathTraversalError(
+        `Unicode-normalized traversal in path key: ${key}`,
+      )
+    }
+
+    // Reject backslashes (Windows path separator used as traversal vector)
+    if (key.includes('\\')) {
+      throw new PathTraversalError(`Backslash in path key: ${key}`)
+    }
+
+    // Reject absolute paths
+    if (key.startsWith('/') || /^[A-Za-z]:/.test(key)) {
+      throw new PathTraversalError(`Absolute path key: ${key}`)
+    }
+
+    // Reject path traversal segments
+    if (key.includes('../') || key.includes('..\\')) {
+      throw new PathTraversalError(`Path traversal in key: ${key}`)
+    }
+
+    return key
+  }
+}
+
+// ============================================================================
+// Global instances for backward compatibility (lazy-loaded to avoid circular deps)
+// ============================================================================
+
+let _globalCursorManager: SessionMemoryCursorManager | null = null
+let _globalPathValidator: MemoryPathValidator | null = null
+
+function getGlobalCursorManager(): SessionMemoryCursorManager {
+  if (!_globalCursorManager) {
+    _globalCursorManager = new SessionMemoryCursorManager()
+  }
+  return _globalCursorManager
+}
+
+function getGlobalPathValidator(): MemoryPathValidator {
+  if (!_globalPathValidator) {
+    _globalPathValidator = new MemoryPathValidator()
+  }
+  return _globalPathValidator
+}
+
 // Current session memory configuration
 let sessionMemoryConfig: SessionMemoryConfig = {
   ...DEFAULT_SESSION_MEMORY_CONFIG,
 }
-
-// Track the last summarized message ID (shared state)
-let lastSummarizedMessageId: string | undefined
 
 // Track extraction state with timestamp (set by sessionMemory.ts)
 let extractionStartedAt: number | undefined
@@ -53,19 +411,45 @@ let tokensAtLastExtraction = 0
 let sessionMemoryInitialized = false
 
 /**
- * Get the message ID up to which the session memory is current
+ * Get the message ID up to which the session memory is current.
+ * Uses the atomic sidecar file for persistence.
  */
 export function getLastSummarizedMessageId(): string | undefined {
-  return lastSummarizedMessageId
+  return getGlobalCursorManager().getLastSummarizedMessageId()
 }
 
 /**
- * Set the last summarized message ID (called from sessionMemory.ts)
+ * Set the last summarized message ID (called from sessionMemory.ts).
+ * Persists atomically to the sidecar file.
  */
 export function setLastSummarizedMessageId(
   messageId: string | undefined,
+  sessionId?: string,
 ): void {
-  lastSummarizedMessageId = messageId
+  getGlobalCursorManager().setLastSummarizedMessageId(messageId, sessionId)
+}
+
+/**
+ * Track a session memory file so its deletion invalidates the cursor.
+ */
+export function addTrackedFile(filePath: string): void {
+  getGlobalCursorManager().addTrackedFile(filePath)
+}
+
+/**
+ * Check for deleted memory files and invalidate cursor if needed.
+ * Returns true if cursor was invalidated.
+ */
+export function checkAndInvalidateDeletedFiles(): boolean {
+  return getGlobalCursorManager().checkAndInvalidateDeletedFiles()
+}
+
+/**
+ * Validate a memory path for safe access.
+ * Separates fast-path and realpath checks.
+ */
+export async function validateMemoryPath(path: string): Promise<string> {
+  return await getGlobalPathValidator().validateRealPathContainment(path)
 }
 
 /**
@@ -84,19 +468,17 @@ export function markExtractionCompleted(): void {
 
 /**
  * Wait for any in-progress session memory extraction to complete (with 15s timeout)
- * Returns immediately if no extraction is in progress or if extraction is stale (>1min old).
+ * Returns immediately if no extraction is in progress or extraction is stale (>1min old).
  */
 export async function waitForSessionMemoryExtraction(): Promise<void> {
   const startTime = Date.now()
   while (extractionStartedAt) {
     const extractionAge = Date.now() - extractionStartedAt
     if (extractionAge > EXTRACTION_STALE_THRESHOLD_MS) {
-      // Extraction is stale, don't wait
       return
     }
 
     if (Date.now() - startTime > EXTRACTION_WAIT_TIMEOUT_MS) {
-      // Timeout - continue anyway
       return
     }
 
@@ -202,6 +584,10 @@ export function resetSessionMemoryState(): void {
   sessionMemoryConfig = { ...DEFAULT_SESSION_MEMORY_CONFIG }
   tokensAtLastExtraction = 0
   sessionMemoryInitialized = false
-  lastSummarizedMessageId = undefined
   extractionStartedAt = undefined
+  if (_globalCursorManager) {
+    _globalCursorManager.invalidate()
+    _globalCursorManager = null
+  }
+  _globalPathValidator = null
 }

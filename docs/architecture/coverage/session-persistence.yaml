@@ -65,3 +65,8 @@ groups:
     summary: 会话持久化核心测试
     files:
       - tests/sessionChainRecovery.test.ts
+      - tests/sessionConcurrency.test.ts
+      - tests/sessionPersistenceRecovery.test.ts
+      - tests/fixtures/concurrent-worker.ts
+      - tests/fixtures/session-create-worker.ts
+      - tests/fixtures/session-mutation-worker.ts

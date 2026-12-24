@@ -9,6 +9,7 @@ import type {
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvDefinedFalsy } from '../../utils/envUtils.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
+import type { ToolUseContext } from '../../Tool.js'
 import {
   executePreCompactHooks,
   type PreCompactHookResult,
@@ -47,9 +48,9 @@ export type ReactiveCompactOutcome =
 const defaultDependencies = {
   compact: compactConversation,
   preCompact: executePreCompactHooks,
-  onSuccess(querySource: QuerySource) {
+  onSuccess(querySource: QuerySource, toolUseContext: ToolUseContext) {
     setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup(querySource)
+    runPostCompactCleanup(querySource, toolUseContext)
     suppressCompactWarning()
   },
 }
@@ -134,7 +135,10 @@ export async function tryReactiveCompact(
     },
   )
   if (!outcome.ok) return null
-  dependencies.onSuccess(attempt.querySource)
+  dependencies.onSuccess(
+    attempt.querySource,
+    attempt.cacheSafeParams.toolUseContext,
+  )
   const userDisplayMessage = [
     hookResult.userDisplayMessage,
     outcome.result.userDisplayMessage,

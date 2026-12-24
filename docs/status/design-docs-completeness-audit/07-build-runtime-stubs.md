@@ -1999,3 +1999,11 @@
 | web-tools | ✅ 审计完成 |
 
 **整体状态**：✅ 全部完成（14/14 子系统审计完成）
+
+## Phase B Test Validation CI 整改（2026-11-29 追加）
+
+- **Finding**：B7-test-validation-06（CI 增量）；主责 spec：`2026-11-12-test-validation-design.md`；PR：#20。原 Finding 和 P1 历史统计不改写；当时的自我批准已撤销，spec 当前为 draft。
+- **RED**：PR #20 两个 Ubuntu `verify` runs（`46156776998`、`46156673279`）的 Test step 均失败，共 10 个失败文件。除 deepLink 的独立平台夹具问题外，其余失败均在 `CI=true` 且无 API/OAuth 环境变量时触发 `getAnthropicApiKeyWithSource()` 的显式 guard；`/export` 的 5 秒超时和 PromptInput ref 未初始化是同一加载失败的间接表现，不另立生产缺陷。
+- **根因验证**：本机普通环境因存在外部 auth token 而未走该 guard；清除真实 auth 环境并以 `CI=true` 运行可复现。只增加 `ANTHROPIC_API_KEY=offline-test-placeholder` 一个变量后，相关测试全部通过，证明无需生产 auth 行为变更。
+- **GREEN**：`.github/workflows/ci.yml` 仅对 `bun run test` step 注入固定占位 key；Integration tests、CLI/SDK smoke 和 `scripts/live-*` 不继承该 step env。原 10 个失败文件在本地 CI 模式下合计 89 pass / 0 fail / 378 assertions。
+- **证据边界**：占位值不是有效凭据，未执行模型、Cloud、OAuth 或其他 live 请求；本次只修复离线 CI 环境契约，不声称任何 live 验证通过。

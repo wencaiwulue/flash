@@ -131,7 +131,7 @@ export function restoreSessionStateFromLog(
   result: ResumeResult,
   setAppState: (f: (prev: AppState) => AppState) => void,
   options: { preserveModel?: boolean } = {},
-): void {
+) {
   restoreSessionModelFromLog(result.messages ?? [], setAppState, options)
 
   // Restore file history state
@@ -161,8 +161,8 @@ export function restoreSessionStateFromLog(
   if (feature('CONTEXT_COLLAPSE')) {
     /* eslint-disable @typescript-eslint/no-require-imports */
     ;(
-      require('../services/contextCollapse/persist.js') as typeof import('../services/contextCollapse/persist.js')
-    ).restoreFromEntries(
+      require('../services/contextCollapse/index.js') as typeof import('../services/contextCollapse/index.js')
+    ).restoreLegacyContextCollapseFromEntries(
       result.contextCollapseCommits ?? [],
       result.contextCollapseSnapshot,
     )
@@ -180,6 +180,12 @@ export function restoreSessionStateFromLog(
         todos: { ...prev.todos, [agentId]: todos },
       }))
     }
+  }
+
+  return {
+    commits: result.contextCollapseCommits ?? [],
+    snapshot: result.contextCollapseSnapshot,
+    sessionId: getSessionId(),
   }
 }
 
@@ -528,8 +534,8 @@ export async function processResumedConversation(
   if (feature('CONTEXT_COLLAPSE')) {
     /* eslint-disable @typescript-eslint/no-require-imports */
     ;(
-      require('../services/contextCollapse/persist.js') as typeof import('../services/contextCollapse/persist.js')
-    ).restoreFromEntries(
+      require('../services/contextCollapse/index.js') as typeof import('../services/contextCollapse/index.js')
+    ).restoreLegacyContextCollapseFromEntries(
       result.contextCollapseCommits ?? [],
       result.contextCollapseSnapshot,
     )

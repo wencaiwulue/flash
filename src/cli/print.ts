@@ -93,6 +93,8 @@ import { parsePluginIdentifier } from 'src/utils/plugins/pluginIdentifier.js'
 import { validateUuid } from 'src/utils/uuid.js'
 import { fromArray } from 'src/utils/generators.js'
 import { ask } from 'src/QueryEngine.js'
+import type { QueryEngineConfig } from 'src/QueryEngine.js'
+import type { ContextCollapseSession } from 'src/services/contextCollapse/index.js'
 import type { PermissionPromptTool } from 'src/utils/queryHelpers.js'
 import {
   createFileStateCacheWithSizeLimit,
@@ -683,6 +685,7 @@ export async function runHeadless(
     messages: initialMessages,
     turnInterruptionState,
     agentSetting: resumedAgentSetting,
+    contextCollapseRestore,
   } = await loadInitialMessages(setAppState, {
     continue: options.continue,
     teleport: options.teleport,
@@ -878,9 +881,19 @@ export async function runHeadless(
   const messageDisplay = new CompletedMessageDisplay()
   for await (const message of withLatePrintInitial(
     runHeadlessStreaming(
-      structuredIO, appState.mcp.clients, [...commands, ...appState.mcp.commands],
-      filteredTools, displayMessages, canUseTool, sdkMcpConfigs,
-      getAppState, setAppState, agents, options, turnInterruptionState,
+      structuredIO,
+      appState.mcp.clients,
+      [...commands, ...appState.mcp.commands],
+      filteredTools,
+      displayMessages,
+      canUseTool,
+      sdkMcpConfigs,
+      getAppState,
+      setAppState,
+      agents,
+      options,
+      turnInterruptionState,
+      contextCollapseRestore,
     ),
     structuredIO,
     displayMessages,
@@ -1016,7 +1029,7 @@ async function* withLatePrintInitial(
   }
 }
 
-function runHeadlessStreaming(
+export function runHeadlessStreaming(
   structuredIO: StructuredIO,
   mcpClients: MCPServerConnection[],
   commands: Command[],
@@ -1049,6 +1062,7 @@ function runHeadlessStreaming(
     workload?: string | undefined
   },
   turnInterruptionState?: TurnInterruptionState,
+  contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore'],
 ): AsyncIterable<StdoutMessage> {
   let running = false
   let runPhase:
@@ -1188,6 +1202,7 @@ function runHeadlessStreaming(
   // include Assistant, User, Attachment, and Progress messages.
   // TODO: Clean up this code to avoid passing around a mutable array.
   const mutableMessages: Message[] = initialMessages
+  let contextCollapseSession: ContextCollapseSession | undefined
 
   // Seed the readFileState cache from the transcript (content the model saw,
   // with message timestamps) so getChangedFiles can detect external edits.
@@ -2226,6 +2241,11 @@ function runHeadlessStreaming(
                 ),
               agents: currentAgents,
               orphanedPermission: cmd.orphanedPermission,
+              contextCollapseSession,
+              setContextCollapseSession: session => {
+                contextCollapseSession = session
+              },
+              contextCollapseRestore,
               setSDKStatus: status => {
                 output.enqueue({
                   type: 'system',
@@ -3009,6 +3029,7 @@ function runHeadlessStreaming(
             const data = await collectContextData({
               messages: mutableMessages,
               getAppState,
+              contextCollapseSession,
               options: {
                 mainLoopModel: getMainLoopModel(),
                 tools: buildAllTools(appState),
@@ -5025,9 +5046,10 @@ type LoadInitialMessagesResult = {
   messages: Message[]
   turnInterruptionState?: TurnInterruptionState
   agentSetting?: string
+  contextCollapseRestore?: QueryEngineConfig['contextCollapseRestore']
 }
 
-async function loadInitialMessages(
+export async function loadInitialMessages(
   setAppState: (f: (prev: AppState) => AppState) => void,
   options: {
     continue: boolean | undefined
@@ -5041,6 +5063,7 @@ async function loadInitialMessages(
     model: string | undefined
   },
 ): Promise<LoadInitialMessagesResult> {
+  let contextCollapseRestore: QueryEngineConfig['contextCollapseRestore']
   const persistSession = !isSessionPersistenceDisabled()
   // Handle continue in print mode
   if (options.continue) {
@@ -5093,9 +5116,15 @@ async function loadInitialMessages(
             }
           }
         }
-        restoreSessionStateFromLog(result, setAppState, {
+        contextCollapseRestore = restoreSessionStateFromLog(result, setAppState, {
           preserveModel: options.model !== undefined,
         })
+        if (options.forkSession && contextCollapseRestore) {
+          contextCollapseRestore = {
+            ...contextCollapseRestore,
+            sessionId: null,
+          }
+        }
 
         // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
         restoreSessionMetadata(
@@ -5117,6 +5146,7 @@ async function loadInitialMessages(
           messages: result.messages,
           turnInterruptionState: result.turnInterruptionState,
           agentSetting: result.agentSetting,
+          contextCollapseRestore,
         }
       }
     } catch (error) {
@@ -5296,9 +5326,15 @@ async function loadInitialMessages(
           await resetSessionFilePointer()
         }
       }
-      restoreSessionStateFromLog(result, setAppState, {
+      contextCollapseRestore = restoreSessionStateFromLog(result, setAppState, {
         preserveModel: options.model !== undefined,
       })
+      if (options.forkSession && contextCollapseRestore) {
+        contextCollapseRestore = {
+          ...contextCollapseRestore,
+          sessionId: null,
+        }
+      }
 
       // Restore session metadata so it's re-appended on exit via reAppendSessionMetadata
       restoreSessionMetadata(
@@ -5318,6 +5354,7 @@ async function loadInitialMessages(
         messages: result.messages,
         turnInterruptionState: result.turnInterruptionState,
         agentSetting: result.agentSetting,
+        contextCollapseRestore,
       }
     } catch (error) {
       logError(error)

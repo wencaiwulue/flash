@@ -66,6 +66,7 @@ import { getManagedFilePath } from '../utils/settings/managedPath.js'
 import { isRestrictedToPluginOnly } from '../utils/settings/pluginOnlyPolicy.js'
 import { HooksSchema, type HooksSettings } from '../utils/settings/types.js'
 import { createSignal } from '../utils/signal.js'
+import { skillCacheKey, trackSkillDir } from './skillLifecycle.js'
 import { registerMCPSkillBuilders } from './mcpSkillBuilders.js'
 
 export type LoadedFrom =
@@ -805,7 +806,10 @@ export const getSkillDirCommands = memoize(
 
     return unconditionalSkills
   },
-  (cwd: string) => `${getQueryScopeCacheKey()}:${cwd}`,
+  (cwd: string) => {
+    const additionalDirs = getAdditionalDirectoriesForClaudeMd()
+    return `${getQueryScopeCacheKey()}:${skillCacheKey({ cwd, additionalDirs, remote: false })}`
+  },
 )
 
 export function clearSkillCaches() {
@@ -956,7 +960,13 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
 
   // Process in reverse order (shallower first) so deeper paths override
   for (let i = loadedSkills.length - 1; i >= 0; i--) {
-    for (const { skill } of loadedSkills[i] ?? []) {
+    const dirSkills = loadedSkills[i] ?? []
+    const dir = dirs[i]
+    if (dir) {
+      // Track this directory and its skills
+      trackSkillDir(dir, dirSkills.map((s) => s.skill))
+    }
+    for (const { skill } of dirSkills) {
       if (skill.type === 'prompt') {
         skillRuntime().skills.set(skill.name, skill)
       }
@@ -1085,6 +1095,44 @@ export function clearDynamicSkills(): void {
   skillRuntime().skills.clear()
   skillRuntime().conditional.clear()
   skillRuntime().activated.clear()
+}
+
+/**
+ * Removes a directory from dynamicSkillDirs (for testing or when directory is deleted).
+ */
+export function removeDynamicSkillDir(dir: string): void {
+  skillRuntime().dirs.delete(dir)
+}
+
+/**
+ * Remove a specific dynamic skill by name (e.g., when its directory is deleted)
+ * Returns true if the skill was found and removed
+ */
+export function removeDynamicSkill(name: string): boolean {
+  const runtime = skillRuntime()
+  const existed = runtime.skills.has(name)
+  runtime.skills.delete(name)
+  runtime.activated.delete(name)
+  return existed
+}
+
+/**
+ * Deactivate a conditional skill (remove from activated set and dynamicSkills)
+ */
+export function deactivateConditionalSkill(name: string): boolean {
+  const runtime = skillRuntime()
+  const existed = runtime.activated.has(name)
+  runtime.activated.delete(name)
+  // Note: We don't remove from dynamicSkills immediately, that's done
+  // by removeDynamicSkill. This just clears the activation record.
+  return existed
+}
+
+/**
+ * Emit the skillsLoaded signal (called when skills are removed)
+ */
+export function emitSkillsLoaded(): void {
+  skillsLoaded.emit()
 }
 
 // Expose createSkillCommand + parseSkillFrontmatterFields to MCP skill

@@ -972,8 +972,12 @@ async function executeRemoteSkill(
   parentMessage: AssistantMessage,
   context: ToolUseContext,
 ): Promise<ToolResult<Output>> {
-  const { getDiscoveredRemoteSkill, loadRemoteSkill, logRemoteSkillLoaded } =
-    remoteSkillModules!
+  const {
+    getDiscoveredRemoteSkill,
+    loadRemoteSkill,
+    logRemoteSkillLoaded,
+    releaseCachedSkill,
+  } = remoteSkillModules!
 
   // validateInput already confirmed this slug is in session state, but we
   // re-fetch here to get the URL. If it's somehow gone (e.g., state cleared
@@ -1001,108 +1005,112 @@ async function executeRemoteSkill(
     throw new Error(`Failed to load remote skill ${slug}: ${msg}`)
   }
 
-  const {
-    cacheHit,
-    latencyMs,
-    skillPath,
-    content,
-    fileCount,
-    totalBytes,
-    fetchMethod,
-  } = loadResult
+  try {
+    const {
+      cacheHit,
+      latencyMs,
+      skillPath,
+      content,
+      fileCount,
+      totalBytes,
+      fetchMethod,
+    } = loadResult
 
-  logRemoteSkillLoaded({
-    slug,
-    cacheHit,
-    latencyMs,
-    urlScheme,
-    fileCount,
-    totalBytes,
-    fetchMethod,
-  })
+    logRemoteSkillLoaded({
+      slug,
+      cacheHit,
+      latencyMs,
+      urlScheme,
+      fileCount,
+      totalBytes,
+      fetchMethod,
+    })
 
-  // Remote skills are always model-discovered (never in static skill_listing),
-  // so was_discovered is always true. is_remote lets BQ queries separate
-  // remote from local invocations without joining on skill name prefixes.
-  const queryDepth = context.queryTracking?.depth ?? 0
-  const parentAgentId = getAgentContext()?.agentId
-  logEvent('tengu_skill_tool_invocation', {
-    command_name:
-      'remote_skill' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    // _PROTO_skill_name routes to the privileged skill_name BQ column
-    // (unredacted, all users); command_name stays in additional_metadata as
-    // the redacted variant.
-    _PROTO_skill_name:
-      commandName as AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
-    execution_context:
-      'remote' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    invocation_trigger: (queryDepth > 0
-      ? 'nested-skill'
-      : 'claude-proactive') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    query_depth: queryDepth,
-    ...(parentAgentId && {
-      parent_agent_id:
-        parentAgentId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    }),
-    was_discovered: true,
-    is_remote: true,
-    remote_cache_hit: cacheHit,
-    remote_load_latency_ms: latencyMs,
-    ...(process.env.USER_TYPE === 'ant' && {
-      skill_name:
-        commandName as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      remote_slug:
-        slug as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    }),
-  })
+    // Remote skills are always model-discovered (never in static skill_listing),
+    // so was_discovered is always true. is_remote lets BQ queries separate
+    // remote from local invocations without joining on skill name prefixes.
+    const queryDepth = context.queryTracking?.depth ?? 0
+    const parentAgentId = getAgentContext()?.agentId
+    logEvent('tengu_skill_tool_invocation', {
+      command_name:
+        'remote_skill' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      // _PROTO_skill_name routes to the privileged skill_name BQ column
+      // (unredacted, all users); command_name stays in additional_metadata as
+      // the redacted variant.
+      _PROTO_skill_name:
+        commandName as AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
+      execution_context:
+        'remote' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      invocation_trigger: (queryDepth > 0
+        ? 'nested-skill'
+        : 'claude-proactive') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      query_depth: queryDepth,
+      ...(parentAgentId && {
+        parent_agent_id:
+          parentAgentId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      }),
+      was_discovered: true,
+      is_remote: true,
+      remote_cache_hit: cacheHit,
+      remote_load_latency_ms: latencyMs,
+      ...(process.env.USER_TYPE === 'ant' && {
+        skill_name:
+          commandName as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        remote_slug:
+          slug as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      }),
+    })
 
-  recordSkillUsage(commandName)
+    recordSkillUsage(commandName)
 
-  logForDebugging(
-    `SkillTool loaded remote skill ${slug} (cacheHit=${cacheHit}, ${latencyMs}ms, ${content.length} chars)`,
-  )
+    logForDebugging(
+      `SkillTool loaded remote skill ${slug} (cacheHit=${cacheHit}, ${latencyMs}ms, ${content.length} chars)`,
+    )
 
-  // Strip YAML frontmatter (---\nname: x\n---) before prepending the header
-  // (matches loadSkillsDir.ts:333). parseFrontmatter returns the original
-  // content unchanged if no frontmatter is present.
-  const { content: bodyContent } = parseFrontmatter(content, skillPath)
+    // Strip YAML frontmatter (---\nname: x\n---) before prepending the header
+    // (matches loadSkillsDir.ts:333). parseFrontmatter returns the original
+    // content unchanged if no frontmatter is present.
+    const { content: bodyContent } = parseFrontmatter(content, skillPath)
 
-  // Inject base directory header + ${CLAUDE_SKILL_DIR}/${CLAUDE_SESSION_ID}
-  // substitution (matches loadSkillsDir.ts) so the model can resolve relative
-  // refs like ./schemas/foo.json against the cache dir.
-  const skillDir = dirname(skillPath)
-  const normalizedDir =
-    process.platform === 'win32' ? skillDir.replace(/\\/g, '/') : skillDir
-  let finalContent = `Base directory for this skill: ${normalizedDir}\n\n${bodyContent}`
-  finalContent = finalContent.replace(/\$\{CLAUDE_SKILL_DIR\}/g, normalizedDir)
-  finalContent = finalContent.replace(
-    /\$\{CLAUDE_SESSION_ID\}/g,
-    getSessionId(),
-  )
+    // Inject base directory header + ${CLAUDE_SKILL_DIR}/${CLAUDE_SESSION_ID}
+    // substitution (matches loadSkillsDir.ts) so the model can resolve relative
+    // refs like ./schemas/foo.json against the cache dir.
+    const skillDir = dirname(skillPath)
+    const normalizedDir =
+      process.platform === 'win32' ? skillDir.replace(/\\/g, '/') : skillDir
+    let finalContent = `Base directory for this skill: ${normalizedDir}\n\n${bodyContent}`
+    finalContent = finalContent.replace(/\$\{CLAUDE_SKILL_DIR\}/g, normalizedDir)
+    finalContent = finalContent.replace(
+      /\$\{CLAUDE_SESSION_ID\}/g,
+      getSessionId(),
+    )
 
-  // Register with compaction-preservation state. Use the cached file path so
-  // post-compact restoration knows where the content came from. Must use
-  // finalContent (not raw content) so the base directory header and
-  // ${CLAUDE_SKILL_DIR} substitutions survive compaction — matches how local
-  // skills store their already-transformed content via processSlashCommand.
-  addInvokedSkill(
-    commandName,
-    skillPath,
-    finalContent,
-    getAgentContext()?.agentId ?? null,
-  )
+    // Register with compaction-preservation state. Use the cached file path so
+    // post-compact restoration knows where the content came from. Must use
+    // finalContent (not raw content) so the base directory header and
+    // ${CLAUDE_SKILL_DIR} substitutions survive compaction — matches how local
+    // skills store their already-transformed content via processSlashCommand.
+    addInvokedSkill(
+      commandName,
+      skillPath,
+      finalContent,
+      getAgentContext()?.agentId ?? null,
+    )
 
-  // Direct injection — wrap SKILL.md content in a meta user message. Matches
-  // the shape of what processPromptSlashCommand produces for simple skills.
-  const toolUseID = getToolUseIDFromParentMessage(
-    parentMessage,
-    SKILL_TOOL_NAME,
-  )
-  return {
-    data: { success: true, commandName, status: 'inline' },
-    newMessages: tagMessagesWithToolUseID(
-      [createUserMessage({ content: finalContent, isMeta: true })],
-      toolUseID,
-    ),
+    // Direct injection — wrap SKILL.md content in a meta user message. Matches
+    // the shape of what processPromptSlashCommand produces for simple skills.
+    const toolUseID = getToolUseIDFromParentMessage(
+      parentMessage,
+      SKILL_TOOL_NAME,
+    )
+    return {
+      data: { success: true, commandName, status: 'inline' },
+      newMessages: tagMessagesWithToolUseID(
+        [createUserMessage({ content: finalContent, isMeta: true })],
+        toolUseID,
+      ),
+    }
+  } finally {
+    releaseCachedSkill(loadResult.skillPath)
   }
 }

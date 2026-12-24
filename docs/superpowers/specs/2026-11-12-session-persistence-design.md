@@ -30,8 +30,8 @@ status: draft
 |-----|--------------|--------------|
 | JSONL 格式与 UUID/parentUuid | 每条消息携带 `uuid`、`parentUuid`、`sessionId`；`uuid` 唯一，`parentUuid` 指向前驱，`sessionId` 每条重复 | Fork 时重新生成所有 UUID；并行分支通过 API message ID 关联恢复 |
 | 写入等待与队列 | `appendEntry()` 返回 Promise<void>，但 resolve 发生在**队列化后、刷盘前**；100ms 定时器批量 flush；支持显式 `flush()` 等待 | 进程崩溃时未 flush 的队列数据丢失；调用方不能假设 append 返回后数据已持久化 |
-| 跨进程并发写入 | **无锁机制**；SDK 与 CLI 可同时写入同一 JSONL；最后写入获胜；元数据通过 `reAppendSessionMetadata` 先读后追加刷新 | 同时写入可能出现交错元数据；加载时取最后一个有效；没有原子性保证的批量操作 |
-| 原子性与锁 | 单条 JSONL 行追加（≤ PIPE_BUF）在大多数文件系统上原子；批量多行追加不原子；没有文件锁；没有事务 | 崩溃时可能出现部分写入的行；`loadTranscriptFile()` 跳过无效 JSON；多条消息可能部分写入 |
+| 跨进程并发写入 | 本仓库所有生产 transcript 变更路径统一使用 proper-lockfile：队列批量追加、同步 `save*` 元数据、`reAppendSessionMetadata` 的 tail-read + 批量追加、tombstone RMW、remote/CCR hydration replacement；锁不覆盖模型调用或 100ms 队列等待 | 遵循该协议的写者互斥；元数据读改写在同一临界区；同步锁有 5 次、10–100ms 的有界退避，预算耗尽可观察为 `ELOCKED`；本进程已持有同文件 async 锁时，整个同步写延迟到该临界区末尾、释放锁前 FIFO 排空，调用栈内无 read-after-write 保证；不同进程写入顺序取决于锁获取顺序 |
+| 原子性与锁 | 不以 PIPE_BUF 推断 regular-file append 的原子性；协议内追加、tombstone 和 hydration 均由同一路径锁串行化；无跨文件事务 | 崩溃仍可能留下部分写入行，`loadTranscriptFile()` 跳过无效 JSON；进程崩溃遗留的 lock 不会自动消失，而由后续 acquirer 按 10s stale 规则回收；同步等待会阻塞事件循环 |
 | 恢复机制 | 加载时通过 `extractLastJsonStringField` 取最后一个元数据；通过 `recoverOrphanedParallelToolResults` 恢复并行分支；通过 `progress bridge` 兼容旧会话 | 截断历史通过 `compact_boundary`；部分崩溃场景需手动干预 |
 | SDK 格式边界 | CLI 与 SDK 共享 JSONL schema（通过 `sessionStoragePortable.ts`）；但 CLI 独有 `Project` 队列/flush 机制；SDK 直接写入无缓冲 | SDK 写入的元数据 CLI 可读取，反之亦然；但 CLI 的队列数据 SDK 看不到 |
 
@@ -41,15 +41,32 @@ status: draft
 
 | 决策 | 实际机制 | 为什么采用 | 备选方案及不采用原因 | 代价 | 证据 |
 |---|---|---|---|---|---|
-| JSONL 追加写入，无原地改写（除末尾 tombstone） | sessionStorage.ts 中 appendEntry 始终追加；removeMessageByUuid 仅处理末尾或小文件 | 纯追加写入在大多数文件系统上是原子的（单 write 调用 ≤ PIPE_BUF）；避免大文件重写 | 文件头单次写入 sessionId：崩溃时部分写入的文件难以识别；使用文件名推断 sessionId：fork 时需重命名且元数据丢失 | 每条消息写入 sessionId，增加文件大小 | `src/utils/sessionStorage.ts` |
+| JSONL 追加写入，无原地改写（除末尾 tombstone） | sessionStorage.ts 中 appendEntry 始终追加；removeMessageByUuid 仅处理末尾或小文件 | 追加可避免大文件重写；跨写者串行化由 transcript 锁协议提供，不使用 PIPE_BUF 推导 regular-file 原子性 | 文件头单次写入 sessionId：崩溃时部分写入的文件难以识别；使用文件名推断 sessionId：fork 时需重命名且元数据丢失 | 每条消息写入 sessionId，增加文件大小 | `src/utils/sessionStorage.ts` |
 | 大文件启动时仅读头尾 64KB | `LITE_READ_BUF_SIZE = 65536`，头尾各读 64KB；extractLastJsonStringField 取最后一个元数据 | 快速决定列表展示内容（不解析全文件），避免几 GB 文件启动慢 | 总是解析全量：大文件启动慢；构建单独索引文件：复杂度高，索引可能损坏 | 元数据需追加到末尾才能在列表中可见；reAppendSessionMetadata 需定期执行 | `src/utils/sessionStoragePortable.ts:16-111` |
 | 元数据与消息共存在同一 JSONL，追加不覆盖 | custom-title、tag、last-prompt 等作为单独 type 行追加，读取取最后一个 | 单一文件管理，原子性好；崩溃时部分写入只影响最后一行 | 单独 .meta.json 文件：文件数量加倍，原子性更难保证；原地更新元数据：需复杂锁或版本控制 | 扫描列表时需解析更多行；reAppendSessionMetadata 增加文件大小 | `src/utils/sessionStorage.ts` |
 | 并行工具调用通过 recoverOrphanedParallelToolResults 恢复 | 加载时从叶子回溯主链，然后从 Map 中找回同一 API ID 的并行分支插入 | 单条消息 parentUuid 指向主链，但并行分支需要单独恢复算法 | 写入时就保持多链结构：复杂度高，难以兼容现有格式；引入专门 fork 消息：需要迁移旧会话 | 加载时需额外扫描；需要消息中携带 API message ID | `src/utils/sessionChainRecovery.ts:38-116` |
 | 会话文件惰性创建（第一条 user/assistant 消息时） | pendingEntries 暂存元数据，materializeSessionFile 在第一条 user/assistant 时写入 | 避免空会话文件（只有元数据）污染列表；用户打开但没交互的会话不持久化 | 立即创建文件：大量空会话在 listSessions 中可见；在会话列表中过滤空会话：仍浪费磁盘空间和扫描时间 | 退出时如果没有 user/assistant 消息，元数据会丢失 | `src/utils/sessionStorage.ts` |
 | compact_boundary 截断历史，但保留 preservedSegment | 加载时定位最后一个 compact_boundary，截断到之后；有 preservedSegment 时恢复并重新链接 | 控制上下文长度，避免每次加载全量历史；同时保留用户明确保留的片段 | 永远保留全量：大文件启动慢；fork 时创建新文件：磁盘占用高 | 实现复杂度高；需处理 preservedSegment 的 parentUuid 重链接 | `src/utils/sessionStorage.ts:1840-2039` |
-| removeMessageByUuid 对不在末尾的消息，仅在文件 ≤ 50MB 时才重写 | `MAX_TOMBSTONE_REWRITE_BYTES = 50 * 1024 * 1024`，超过该大小只标记 tombstone 不重写 | 大文件重写慢且占用 I/O；通过 tombstone 标记在加载时过滤 | 总是重写整个文件：大文件卡顿；永不重写只 tombstone：需解析器支持过滤，文件会越来越大 | 大文件删除非末尾消息后，文件不会立即变小 | `src/utils/sessionStorage.ts:124` |
+| removeMessageByUuid 对不在末尾的消息，仅在文件 ≤ 50MiB 时才重写 | `MAX_TOMBSTONE_REWRITE_BYTES = 50 * 1024 * 1024`；目标不在 64KiB 尾窗且文件超过阈值时直接返回，原文件逐字节不变，不追加 tombstone | 避免全文件读取和重写的 I/O、内存与阻塞成本 | 总是重写整个文件：大文件卡顿；后台压缩：需要额外生命周期与命令语义 | 大文件 slow path 的删除请求不生效，原消息仍保留，需后续显式压缩能力 | `src/utils/sessionStorage.ts:899-977`；`tests/sessionPersistenceRecovery.test.ts` 的 >50MiB 逐字节不变测试 |
 | 文件历史快照按 messageId 关联，不是按 UUID | fileHistoryMakeSnapshot(messageId) 关联到 messageId；fork 时不复制文件历史快照 | fork 时重新 UUID 导致快照孤立；按 messageId 关联可以在 fork 后继续访问 | 按 UUID 关联：fork 时快照孤立；按时间戳关联：难以与会话历史对齐 | 需要消息同时携带 UUID 和 messageId | `src/utils/fileHistory.ts` |
 | **队列化写入与 flush 时机** | `appendEntry()` 队列化后立即 resolve，不等待刷盘；100ms 定时器批量 flush；`flush()` 等待 active drain 和 pending writes | 不阻塞调用方 UI；批量写入减少 I/O 次数 | 同步等待刷盘：用户体验卡顿；每写入立即 flush：I/O 次数过多，性能差 | 崩溃时未 flush 的数据丢失；调用方必须调用 `flush()` 确保持久化 | `src/utils/sessionStorage.ts:533-687` [B2-session-persistence-03] |
+| **跨进程统一锁机制** | `withSessionFileLock` / `withSessionFileLockSync` 共用 stale=10s 与 5 次、10–100ms 退避；async/sync 均在锁前以 `wx` 独占创建并只容忍 EEXIST；同步 API 因 proper-lockfile `ESYNC` 限制使用显式有界重试；本进程持有同文件 async 锁时，同步写作为完整 thunk 进入 per-file pending queue，在 async `fn()` 结束后、release 前 FIFO 同步排空，单项失败记录后继续 | 所有 transcript mutation 遵循同一协议，既避免同步调用与自己持有的 async 锁递归竞争，也避免同步 append 插入 truncate/positional rewrite 等 async RMW 的 await 窗口 | 无锁：tombstone 可截掉已完成追加；只锁 append：metadata/hydration 仍绕过；重入时直接执行：同步写会被后续 rewrite 覆盖；无限等待：退出和同步调用不可控 | 同步退避阻塞事件循环；竞争超过预算会抛出/记录 `ELOCKED`；延迟写在同一调用栈返回时尚未落盘，不提供 read-after-write | [官方 Sessions](https://code.claude.com/docs/en/sessions.md) 明示 concurrent-resume 可丢消息；上游 2.1.212 strings 的 append 路径为 bare `appendFile(e,n,{mode:384})` + mkdir retry；本仓库 `sessionStorage.ts`、paused tombstone/positional rewrite 回归 `tests/sessionConcurrency.test.ts` [B2-session-persistence-06/07/08] |
+| **tombstone 先 flush 后锁** | `removeMessageByUuid` 先捕获 sessionFile，再在进入 `trackWrite` 前 `flush()`，随后在同一 async 锁内完成 tail-read、truncate/positional rewrite 或小文件全量重写 | 已排队的 target/survivor 先落盘；flush 若在 trackWrite 内会等待包含自身的 pendingWriteCount 而死锁；锁覆盖完整 RMW，避免并发追加被截断 | 直接 RMW：queued target 在删除后重新出现；flush 放入 trackWrite：自死锁；无锁 truncate：丢失已完成追加 | 多一次 flush 等待；>50MiB guarded slow path 仍 no-op；仅 ENOENT 静默，锁和异常 I/O 记录 debug | 上游官方 concurrent-resume 丢消息警告与 bare append strings；本仓库 tombstone barrier 与 queued-write 回归 [B2-session-persistence-06] |
+
+### 三层证据与锁生命周期（当前实现）
+
+- **官方文档**：[Manage sessions](https://code.claude.com/docs/en/sessions.md) 说明两个 terminal/headless 进程同时 resume 同一会话时会写同一 transcript，之后恢复可能缺少其中一方的消息，并建议 `--fork-session`。flash 有意提供更强的磁盘写互斥，但不改变 resume 只暴露一个 DAG branch 的读取语义，也不声称与上游锁协议兼容。
+- **上游二进制**：本机 `claude --version` 为 2.1.212；`strings /opt/homebrew/bin/claude` 的 transcript append 片段是 bare `appendFile(e,n,{mode:384})`，失败后 mkdir 并重试，未在该路径发现 transcript lock。strings 只证明所取片段，不证明所有上游版本的实现。
+- **本仓库契约**：`src/utils/lockfile.ts` 是 proper-lockfile 的惰性包装；`sessionStorage.ts` 的 async/sync wrapper 在所有生产 transcript mutation 中获取同一路径锁并在 `finally` 释放。锁覆盖 metadata tail-read + append、tombstone RMW 与 hydration replacement，但不覆盖模型调用、队列等待、session discovery，也不构成多文件事务。
+
+| 对象/资源 | 所有者 | 创建与初始化 | 共享/隔离 | 持久化 | 重置/失效 | 取消与清理 |
+|---|---|---|---|---|---|---|
+| session `.lock` | 当前 session 文件 | 任一 transcript mutation 在 `wx` 确保目标存在后创建锁 | 同一路径锁互斥；不同 session 文件锁隔离 | 锁文件由 proper-lockfile 管理 | 超过 10s 的 stale lock 由后续 acquirer 回收；重试 5 次、10-100ms 退避，耗尽暴露 `ELOCKED` | `finally` 释放；崩溃遗留锁由后续 acquirer 的 stale 检测处理 |
+| 进程内 async 持锁集合与同步写 pending queue | `sessionStorage.ts` 模块 | async wrapper 获取锁后登记文件路径；重入的同步写按文件追加 thunk | 同进程同步 metadata 在持锁期间不执行、不递归 `lockSync`；holder 在 async RMW 完成后、release 前 FIFO 排空，thunk 不再取锁 | 仅内存，不持久化 | 每批出队后删除；锁 release 完成后删除持锁登记，release 失败也在 finally 删除 | 单项写失败记录并继续排空；防止自竞争 `ELOCKED` 与 RMW 交错；不用于跨进程 ownership 判定 |
+| JSONL append queue | 当前 Project/session | `recordTranscript` 物化 session 文件后写入 | 同 session 并发写经锁串行化；fork 使用独立文件 | 每条 JSONL 完整一行，损坏尾行单独恢复 | 重复 UUID 不重复落盘，非法行跳过 | `loadTranscriptFile` 按有效 entry 恢复，保留可解析链 |
+| `concurrent-worker.ts` | session-persistence 测试 | 两个独立 `Bun.spawn` worker 共享 `switchSession(sharedId)` | 真实独立进程，验证锁与原子追加 | 100 个有效 snapshot entry，两个 worker ID 均存在 | 无交叉 JSON、无丢失 entry | worker 完成后释放锁与临时目录 |
+
+回滚时先停止新写入并释放当前锁，再统一回退 async/sync wrapper 及 append、metadata、tombstone、hydration 的调用；旧 JSONL 不删除。回滚验证必须重新运行双进程写入、metadata 等锁与进程内重入、tombstone barrier/queued flush、stale lock、partial/corrupt tail 和 SDK fork 测试。
 
 ## 3. 目标与非目标
 
@@ -209,13 +226,13 @@ appendEntry(entry)
 - **100ms队列**：`FLUSH_INTERVAL_MS = 100`，聚合高频写入
 - **Lazy jsonStringify**：不在appendEntry时序列化，推迟到drainWriteQueue，减少内存压力
 - **100MB大文件分块**：`MAX_CHUNK_BYTES = 100 * 1024 * 1024`，防止单次写入过大
-- **原子追加**：依赖文件系统的append原子性（≤PIPE_BUF），无需锁
+- **协议内串行追加**：`appendToFile` 经共享 async wrapper 在 proper-lockfile 临界区内写入；不使用 PIPE_BUF 推导 regular-file 原子性
 
 #### 并发与崩溃边界
 
 **并发安全**：
 - 单进程内：通过activeDrain序列化drain操作，scheduleDrain防止定时器重入
-- 多进程/SDK与CLI同时写入：最后写入获胜，使用reAppendSessionMetadata刷新缓存
+- 多进程/SDK 与 CLI 同时写入：队列追加和同步 metadata 使用同一文件锁；`reAppendSessionMetadata` 在同一临界区刷新 tail 并批量追加，读取仍取最后一个元数据；锁预算耗尽可出现 `ELOCKED`
 - 去重机制：messageSet记录已写入UUID，防止重复（Agent sidechain除外）
 
 **崩溃恢复**：
@@ -362,7 +379,7 @@ reAppendSessionMetadata()
 **并发场景**：
 - SDK与CLI同时修改custom-title/tag：通过tail refresh解决 — reAppendSessionMetadata先读tail，吸收SDK写入后再追加
 - 多Agent sidechain写入：每个sidechain有独立文件，无需协调
-- insertMessageChain与removeMessageByUuid并发：后者只处理已flush的内容
+- insertMessageChain 与 removeMessageByUuid 并发：后者在进入 trackWrite 前先 flush 已排队内容，再在 async 锁内完成 RMW；这样不会自等 pendingWriteCount，也不会让 queued target 在删除后重新落盘
 
 **崩溃边界**：
 - flush进行中崩溃：已drain的条目已持久化，未drain的丢失
@@ -374,7 +391,7 @@ reAppendSessionMetadata()
 | 取舍 | 当前选择 | 备选方案 | 为什么这样选 |
 |------|----------|----------|--------------|
 | cleanup钩子 | registerCleanup注册 | process.on('exit') | 支持异步flush；'exit'只支持同步 |
-| 元数据策略 | 追加不覆盖，取最后一个 | 原地更新 | 并发安全；无需锁 |
+| 元数据策略 | 追加不覆盖，取最后一个；tail refresh + 批量 append 在同一同步锁临界区 | 原地更新 | 遵循协议的写者不会插入 refresh 与 append 之间；同步等待有界且阻塞事件循环 |
 | skipTitleRefresh | adoptResumedSessionFile时传true | 总是刷新 | --name设置的新标题不会被磁盘旧值覆盖 |
 | remote flush间隔 | 10ms（有remoteIngressUrl时） | 100ms | 远程持久化需要更低延迟 |
 
@@ -1243,20 +1260,20 @@ findLatestMessage() (有可见用户内容)
 | fork 会话 | 调用 forkSession() | 新会话有新 sessionId，保留 forkFrom 元数据 | 不能复制文件历史快照 |
 | rewind 到某个 messageId | 调用 fileHistoryRewind() | 文件系统恢复到该 messageId 时的状态 | 不能自动 rewind（需显式调用） |
 | removeMessageByUuid 删除末尾消息 | 调用 removeMessageByUuid() | 文件被 truncate，立即变小 | 不能保留 tombstone |
-| removeMessageByUuid 删除大文件非末尾消息 | 调用 removeMessageByUuid() | 只标记 tombstone，不重写 | 不能阻塞用户操作 |
+| removeMessageByUuid 删除大文件非末尾消息 | 目标不在 64KiB 尾窗且文件 >50MiB，调用 removeMessageByUuid() | guarded slow path 直接返回，文件逐字节不变，原消息仍保留，不新增 tombstone | 不能读取并重写整个大文件 |
 
 ## 7. 代码与测试证据
 
 | 设计陈述 | 源码证据 | 测试场景与不变量 | 证据边界 |
 |---|---|---|---|
-| JSONL 追加写入，无原地改写 | `src/utils/sessionStorage.ts:1-999` | `tests/sessionChainRecovery.test.ts` | 未找到直接测试覆盖 |
-| 大文件启动时仅读头尾 64KB | `src/utils/sessionStoragePortable.ts:1-999` | `tests/sessionChainRecovery.test.ts` | 未找到直接测试覆盖 |
-| 元数据追加不覆盖，读取取最后一个 | `src/utils/sessionStorage.ts:1-999` + `extractLastJsonStringField` | 需查找相关测试 | 未找到直接测试覆盖 |
-| 并行工具调用通过 recoverOrphanedParallelToolResults 恢复 | `src/utils/sessionChainRecovery.ts:1-999` | `tests/sessionChainRecovery.test.ts` | `tests/sessionChainRecovery.test.ts` 验证恢复顺序与无关联分支排除 |
-| 会话文件惰性创建 | `src/utils/sessionStorage.ts:1-999` + `pendingEntries` + `materializeSessionFile` | 需查找相关测试 | 未找到直接测试覆盖 |
-| compact_boundary 截断历史，但保留 preservedSegment | `src/utils/sessionStorage.ts:1-999` | 需查找相关测试 | 未找到直接测试覆盖 |
-| removeMessageByUuid 对不在末尾的消息，仅在 ≤ 50MB 时才重写 | `src/utils/sessionStorage.ts:1-999` + `MAX_TOMBSTONE_REWRITE_BYTES` | 需查找相关测试 | 未找到直接测试覆盖 |
-| 文件历史快照按 messageId 关联 | `src/utils/fileHistory.ts:1-999` | 需查找相关测试 | 未找到直接测试覆盖 |
+| JSONL 追加写入与截断恢复 | `src/utils/sessionStorage.ts` 的 `loadTranscriptFile` | 真实 Bun 子进程写入两条完整消息后追加截断行并以 42 异常退出；父进程断言退出码、有效 UUID 集合、leaf 和二节点链 | 只覆盖完整行已落盘、尾行部分写入；未 flush 的内存队列不可能由磁盘恢复 |
+| 大文件启动时仅读头尾 64KB | `src/utils/sessionStoragePortable.ts` + `extractLastJsonStringField` | `tests/sessionConcurrency.test.ts` | 已有头尾读取测试，但大文件（>1GB）性能仍未覆盖 |
+| 元数据追加不覆盖，读取取最后一个 | `src/utils/sessionStorage.ts` + `extractLastJsonStringField` | cache-only title/agent-setting/mode 在首条消息前不建文件，materialize 后实际落盘 | 定时 reAppend 与多进程元数据竞争另行验收 |
+| 并行工具调用通过 recoverOrphanedParallelToolResults 恢复 | `src/utils/sessionChainRecovery.ts` | `tests/sessionChainRecovery.test.ts` | 验证恢复顺序与无关联分支排除 |
+| 会话文件惰性创建与恢复后续写 | `src/utils/sessionStorage.ts` 的 `materializeSessionFile`、`adoptResumedSessionFile` | `tests/sessionPersistenceRecovery.test.ts` 验证 metadata-only 不建文件、首条消息物化、resume 后三条消息完整 | 未覆盖全部 CLI 交互入口 |
+| compact_boundary 截断历史，但保留 preservedSegment | `src/utils/sessionStorage.ts` 的 `readTranscriptForLoad` 调用与 `applyPreservedSegmentRelinks` | >5MiB 文件精确保留最后 boundary 后缀；preserved head 改接 anchor、anchor sibling 改接 tail，其他旧消息删除，最终用户/assistant 链顺序精确匹配；小文件对照保留旧消息 | 不证明 >1GB 性能或所有多 boundary 组合 |
+| removeMessageByUuid 的末尾、小文件 slow path 与大文件 guard | `src/utils/sessionStorage.ts:899-977` | 末尾 truncate；<50MiB 且目标在 64KiB 尾窗外时重写删除；>50MiB guarded slow path 后文件逐字节不变、目标与其他消息均保留 | 大文件 guard 不追加 tombstone；本轮不声称后台压缩或删除生效 |
+| 文件历史快照按 messageId 关联 | `src/utils/fileHistory.ts` | `tests/fileHistory.test.ts` | 已有基本快照测试 |
 
 ### 7.1 核心模块
 
@@ -1270,14 +1287,13 @@ findLatestMessage() (有可见用户内容)
 | `tests/sdkSessions.test.ts` | 测试用例 | SDK 会话测试，包括并行分支恢复 |
 | `tests/sdkQueryLifecycle.test.ts` | 测试用例 | SDK 查询生命周期测试，验证多次 return() 只执行一次清理 |
 
-### 7.2 未覆盖行为（基于代码阅读）
+### 7.2 当前未覆盖行为
 
-- 崩溃恢复的完整测试（进程崩溃后重启）
-- 大文件（> 1GB）的加载性能测试
-- 多进程并发写入同一会话的测试
-- removeMessageByUuid 对大文件非末尾消息的处理
-- reAppendSessionMetadata 的定期执行机制
+- 大文件（>1GB）的加载性能与峰值内存验收；本轮只验证 >5MiB/>50MiB 行为阈值，不做墙钟性能断言
+- 更多 abrupt-exit 时序（锁持有期间、多条追加交错）和未 flush 队列的崩溃边界；本轮只覆盖完整前缀加截断尾行
+- reAppendSessionMetadata 的定期执行机制和多进程元数据竞争的全部组合
 - 文件历史快照与 SDK 文件检查点的完整边界测试
+- 多个 compact boundary、损坏 preservedSegment 元数据和全部 CLI 交互恢复入口的组合场景
 
 ## 8. 文件覆盖与相关子系统
 
@@ -1304,7 +1320,125 @@ findLatestMessage() (有可见用户内容)
 | 优先级 | 触发场景与证据 | 建议方向 | 回归风险 | 验收方式 | 工作量 | 置信度 |
 |---|---|---|---|---|---|---|
 | P2 | 超大型会话（>1GB）的加载性能，当前对 >5MB 文件执行分块读取，但未压缩，启动时间可能仍较长 | 引入增量索引或二进制格式；或允许用户配置是否加载全量历史 | 中（需兼容现有 JSONL 格式） | 1GB 文件加载时间 < 1秒 | L | 设计推断 |
-| P2 | 多进程同时写入同一会话的元数据竞争，当前策略是"最后追加获胜"，但如果 SDK 和 CLI 同时重命名会话，可能出现结果不可预测 | 引入文件锁或乐观并发控制（如版本号） | 中（需兼容现有无锁行为） | 两个进程同时追加元数据，结果可预测 | M | 设计推断 |
+| P2 | transcript 锁竞争超过 5 次、10–100ms 有界退避后暴露 `ELOCKED`；同步路径还会阻塞事件循环 | 保持本轮预算不变；由具体调用方按用户操作语义序列化或在更上层退避，不把底层改成无限等待 | 中（需避免自我重入和退出卡顿） | 外部锁释放后可完成；持续竞争有明确错误；进程内 async→sync 不自锁 | M | 本地回归已证实 |
 | P2 | removeMessageByUuid 对大文件的非末尾消息无操作，用户可能期望删除历史消息后文件变小，但当前只对小文件重写 | 增加后台压缩机制；或提供显式的"清理会话历史"命令 | 低（新增功能，不改变现有行为） | 用户可以触发压缩，大文件删除历史后变小 | M | 设计推断 |
 | P2 | progress 消息在旧会话中的处理，当前通过 progressBridge 跨越，但如果 progress 消息非常多，加载时仍会解析它们 | 在 compact 时完全移除 progress 消息 | 低（只影响旧会话） | compact 后 progress 消息被清理 | S | 设计推断 |
 | P3 | subagent 会话的存储位置，当前放在 `<session-id>/subagents/<agent-id>.jsonl`，但 sessionId 改变时（如 fork），子会话路径不会更新 | 在 fork 时复制或重链接子会话；或使用相对路径 | 低（影响有限） | fork 后子会话仍可访问 | M | 设计推断 |
+
+## 10. 整改记录（2026-11-18）
+
+### 10.1 范围与最终测试证据
+
+Findings：B2-session-persistence-01/02/04。新增并唯一登记 `tests/sessionPersistenceRecovery.test.ts`，最终 10 个测试、36 个断言，无生产代码变更：
+
+1. 真实 Bun 子进程写完整前缀和截断尾行后以 42 退出；父进程验证退出码、UUID、leaf 和链。
+2. 无效 JSON 行隔离。
+3. cache-only metadata 不建文件，首条消息物化消息与 metadata。
+4. `adoptResumedSessionFile` 恢复后续写。
+5. 末尾消息 truncate。
+6. <50MiB、目标在 64KiB 尾窗外的 slow-path rewrite。
+7. >50MiB guarded slow path 后文件逐字节不变；这是无操作保护，不是新增 tombstone。
+8. >5MiB compact boundary 大文件只保留最后 boundary 后缀，并精确验证链。
+9. preservedSegment 的 head/anchor sibling 重接、旧消息裁剪和最终链顺序。
+10. 小文件 compact 对照保留 boundary 前消息。
+
+首轮浅测试和后续未提交的宽松断言均未作为完成证据；最终版本移除了“系统不崩溃”式断言、重复 preserved 记录和未验证的报告声明。
+
+### 10.2 三层证据
+
+| 层级 | 只读证据 | 能证明与不能证明的内容 |
+|---|---|---|
+| 官方文档 | [Agent SDK Sessions](https://code.claude.com/docs/en/agent-sdk/sessions)：会话自动写盘，可用 continue/resume 在进程重启后恢复；本地 JSONL 路径有公开说明 | 支持本轮进程重启恢复场景；未规定 5MiB/50MiB、preservedSegment 或截断行恢复算法，不能据此宣称私有实现兼容 |
+| 本机上游二进制 | `strings $(command -v claude)` 命中 `removeMessageByUuid`、`materializeSessionFile`、`compact_boundary`、`preservedSegment` | 只证明相关符号存在，不证明上游阈值、运行时状态或恢复结果 |
+| 本仓库 | `sessionStorage.ts`、`sessionStoragePortable.ts` 与最终 10 个真实临时文件/子进程测试 | 证明当前实现的上述可观察行为；offline 测试不等于 >1GB 性能或远程 SessionStore 验收 |
+
+### 10.3 回滚与剩余边界
+
+回滚只需删除新增测试、移除 coverage entry，并还原本文与审计台账的新增证据；无生产行为变更。spec 当前为 draft，原 Finding 保持 open。
+
+剩余边界见第 7.2 节，重点是 >1GB 性能、更多崩溃时序、多 boundary/损坏 metadata 组合、定期 metadata reAppend 和远程 SessionStore；不得把本轮本地文件测试提升为这些场景的 live 验收。
+
+## 11. PR #20 恢复整改实录：B2-session-persistence-05（2026-11-30）
+
+### 11.1 实际决策、owner 与失败路径
+
+| 决策 | 实际契约 | owner / 失败路径 | 证据 |
+|---|---|---|---|
+| 独占空文件创建 | 共享 `ensureSessionFileExists` / `ensureSessionFileExistsSync` 先创建 parent，再以 `wx` 初始化；删除预创建 `stat` | 当前 Project/session transcript；`EEXIST` 是唯一忽略项，表示另一写者已创建；权限和其他 I/O 错误全部 rethrow，禁止进入 truncating `w` | `src/utils/sessionStorage.ts`；提交 `c40e841`，本轮提取共享 wrapper |
+| append 与所有其他 mutation 同锁 | `appendToFile`、同步 `save*`、metadata 批量刷新、tombstone RMW 与 hydration replacement 都经共享 wrapper；锁在 `finally` 释放；`wx` 从不用于 transcript append | 同一 transcript 跨进程互斥，不同 session 文件隔离；锁竞争超过 5 次有界退避可出现 `ELOCKED`；tombstone 仅静默 ENOENT，其他锁/I/O 失败记录 debug | 既有 100-snapshot 双进程测试与 `session-mutation-worker.ts` 的 tombstone、外部锁、进程内重入回归 [B2-session-persistence-06/07] |
+| 非 ENOENT 数据保护 | 不再用 catch-all 创建覆盖 stat/权限错误；直接 `wx` 的 EACCES 必须传播，已有 sentinel transcript 不得被清空或追加 | 初始化错误不发生 append；worker exit 1/stderr EACCES，sentinel 精确保持 `{"uuid":"sentinel-uuid"}\n` 字节不变 | `tests/sessionConcurrency.test.ts`、`tests/fixtures/session-create-worker.ts`；提交 `3d8b4e82` |
+
+### 11.2 实际 RED → GREEN
+
+生产代码未改时执行：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts -t "preserves writer data|stat EACCES" --timeout 20000
+```
+
+退出 1，0 pass / 2 fail / 15 filtered out。delayed-create 场景只剩 `delayed-uuid`，丢失 `writer-uuid`；stat EACCES 场景只剩新 entry，丢失 `sentinel-uuid`。fixture 的递归 mock、错误 projectDir 和未退出问题均先修正，未把这些 setup 失败计为产品 RED。
+
+修复后同一命令退出 0，2 pass / 0 fail。随后：
+
+| 命令 | 实际结果 |
+|---|---|
+| `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts --timeout 25000` | 退出 0；17 pass / 0 fail，含真实双进程 100-snapshot 写入 |
+| `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionPersistenceRecovery.test.ts tests/queryCore.integration.test.ts --timeout 25000` | 退出 0；10 + 2 pass，0 fail |
+| `bun run --cwd /tmp/flash-restore-pr20.bMLYuP typecheck` | 退出 0，无诊断 |
+| `bun run --cwd /tmp/flash-restore-pr20.bMLYuP test` | 退出 0，逐文件顺序执行，无 `Failed test files` |
+
+**证据边界**：真实本地 Bun 进程和临时 JSONL；EACCES 为确定性 mock 注入，未测试网络文件系统、远程 SessionStore 或分布式锁。Finding 在合并前保持 in-review，不标 verified。
+
+### 11.3 直接 exclusive-create EACCES 复审（`3d8b4e82`）
+
+新增 `create-error` worker 预写 sentinel，并且只在目标空文件写入确实使用 `flag:'wx'` 时注入 EACCES。旧 stat 用例已更名为 `legacy stat EACCES regression preserves existing transcript data`，明确它只是 legacy regression，不再冒充 fixed-path propagation 证据。
+
+为取得真实 RED，临时恢复 legacy 方法后运行：
+
+```bash
+bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts -t "exclusive creation EACCES" --timeout 20000
+```
+
+退出 1，0 pass / 1 fail / 17 filtered out：成功 stat 绕过 exclusive creation，追加 `create-error-uuid` 并改变 sentinel bytes。恢复 reviewed `wx` 实现后，同一命令退出 0，1 pass / 0 fail / 17 filtered out / 3 assertions；worker exit 1、stderr 含 EACCES，sentinel 精确等于 `{"uuid":"sentinel-uuid"}\n`，无 append/truncation。
+
+随后 `bun --cwd /tmp/flash-restore-pr20.bMLYuP test tests/sessionConcurrency.test.ts --timeout 25000` 退出 0，18 pass / 0 fail / 63 assertions，100-snapshot 双进程测试仍得到 102 条有效行；typecheck 和 diff check 均退出 0。该 follow-up 只改 worker/tests，没有生产源码变更，也没有声称重新运行完整 suite。
+
+## 12. PR #22 深度复审整改：B2-session-persistence-06/07（2026-12-02）
+
+### 12.1 实际契约与失败路径
+
+| 决策 | 实际契约 | 失败路径与边界 | 证据 |
+|---|---|---|---|
+| 统一 transcript mutation 锁 | 队列 append、所有同步 `save*`、`reAppendSessionMetadata`、tombstone 与 remote/CCR hydration 共用同一路径锁；锁前 `wx` 只容忍 EEXIST，释放位于 finally | 只保护遵循协议的本仓库写者；不承诺网络文件系统、外部无锁写者或多文件事务 | 官方 [sessions.md](https://code.claude.com/docs/en/sessions.md) concurrent-resume 丢消息说明；上游 2.1.212 bare append strings；本仓库源码与并发测试 |
+| metadata 单临界区 | 在同一个同步锁内读取 tail、吸收 title/tag、构造所有 entry，并以一次 batched append 写入；批量路径调用 unlocked inner append，不递归获取锁 | 持续竞争超过预算会 `ELOCKED`；同步退避阻塞事件循环；exit cleanup 记录 metadata 错误但不使退出崩溃 | `reAppendSessionMetadata`、外部 lock-holder 测试、exit catch 源码 |
+| 进程内重入 | async wrapper 持锁期间登记相同文件路径字符串；同进程同步 metadata 命中该集合时直接在现有临界区执行 | 集合只处理 async→sync 自竞争；不是跨进程 reentrant lock，也不把两个独立 async operation 合并；不同路径别名不做身份推断 | `sessionFileLocksHeld`；paused async append + `saveCustomTitle` 回归 |
+| tombstone 顺序 | 捕获 sessionFile → 在 `trackWrite` 外 `flush()` → `trackWrite` → async lock → RMW → finally release | flush 放进 trackWrite 会自死锁；文件缺失仍 no-op；锁和异常 I/O 写 debug；>50MiB slow-path guard 保持逐字节不变 | tombstone barrier、queued target/survivor 与 recovery >50MiB 测试 |
+| hydration replacement | 每个文件先取得 remote payload，再 flush 本地队列，最后在同一 async 锁内 writeFile replacement | 保留 authoritative replacement，不做 merge；CCR 多 agent 文件分别 flush/lock，不声称原子多文件提交；无远程服务 live 证据 | `hydrateRemoteSession` / `hydrateFromCCRv2InternalEvents` 源码与本地回归；未做 remote live |
+
+上游差异是明确决策：官方文档允许 concurrent resume 后出现消息缺失，上游 2.1.212 所取 append 片段没有 transcript lock；flash 为避免磁盘 mutation 互相抹除而有意加强。恢复读取仍只沿一个 DAG branch 构造当前对话，本提交不宣称把所有磁盘 entry 合并成无损多分支 resume。
+
+### 12.2 真实 RED → GREEN
+
+在未改生产源码的 PR #22 head `6e65a69` 上，先加入四个场景并执行：
+
+```bash
+bun test tests/sessionConcurrency.test.ts --timeout 25000
+```
+
+退出 1，19 pass / 3 fail / 73 assertions。实际失败分别为：tombstone 后 `concurrent-uuid` 不存在（Expected true / Received false）；`saveCustomTitle` 返回时外部 holder 尚未 release（`releasedBeforeReturn` 为 false）；100ms drain 前删除 queued target 后 target 仍存在（Expected false / Received true）。第四个进程内重入用例在 legacy 无锁路径上通过，因为旧实现根本不获取同步锁；它不是伪装的产品 RED。
+
+随后先加入不带 ownership 的同步锁，同一重入用例暴露 proper-lockfile 的 `ESYNC`（sync API 禁止内建 retries）；改为 `retries:0` 外显有界退避后，同一用例按预期以 `ELOCKED` 失败（0 pass / 1 fail）。加入进程内 async 持锁集合后：
+
+| 命令 | 实际结果 |
+|---|---|
+| `bun test tests/sessionConcurrency.test.ts -t "sync metadata" --timeout 25000` | 退出 0；2 pass / 0 fail，外部锁等待与进程内重入均通过 |
+| `bun test tests/sessionConcurrency.test.ts -t "tombstone" --timeout 25000` | 退出 0；2 pass / 0 fail，locked append 保留且 queued target 删除、survivor 保留 |
+| `bun test tests/sessionConcurrency.test.ts --timeout 25000` | 退出 0；22 pass / 0 fail / 75 assertions（原 18 + 新 4） |
+| `bun test tests/sessionPersistenceRecovery.test.ts --timeout 25000` | 退出 0；10 pass / 0 fail / 36 assertions |
+| `bun run test tests/sessionConcurrency.test.ts tests/sessionPersistenceRecovery.test.ts --timeout 25000` | 退出 0；repo runner 逐文件执行，22 + 10 pass，无 `Failed test files` |
+| `bun run typecheck` | 退出 0，无诊断 |
+| `bun run test` | 退出 0；完整 repo runner 无 `Failed test files`；本文件 22 pass，recovery 10 pass |
+| `bun run build` | 退出 0；source bundle 与 declarations 构建完成 |
+| `bun scripts/check-design-docs.ts` | 退出 0；0 errors / 106 warnings，session-persistence 保持 draft |
+
+证据边界：真实 macOS 本地文件系统、Bun 子进程、barrier 与短暂 fs hook；未做网络文件系统、远程 SessionStore/CCR 或上游运行时 live。`ELOCKED` 在本轮是有意保留的可观察失败面，没有提高重试次数。spec 保持 draft，Finding 在 PR #22 合并验证前保持 in-review。
