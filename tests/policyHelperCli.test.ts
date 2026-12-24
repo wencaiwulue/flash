@@ -211,11 +211,22 @@ describe('startup policy helper sources', () => {
 
 const repoRoot = join(import.meta.dir, '..')
 
+type CliDoubleChild = {
+  pid: number
+  killed: boolean
+  exitCode: number | null
+  kill: () => void
+  exited: Promise<number>
+}
+
 type CliDoubleOptions = {
   feature: string
   args: string[]
   setup: string
   completionEvent?: string
+  timeoutMs?: number
+  signal?: AbortSignal
+  onSpawn?: (child: CliDoubleChild) => void
 }
 
 async function runCliWithPolicyHelperDouble({
@@ -223,6 +234,9 @@ async function runCliWithPolicyHelperDouble({
   args,
   setup,
   completionEvent,
+  timeoutMs = 4_500,
+  signal,
+  onSpawn,
 }: CliDoubleOptions): Promise<{ events: string[]; stdout: string }> {
   const root = await mkdtemp(join(tmpdir(), 'policy-helper-cli-double-'))
   const script = `
@@ -283,6 +297,10 @@ if (completionEvent !== null) {
 console.log('__POLICY_EVENTS__' + JSON.stringify(events))
 `
   try {
+    const controller = new AbortController()
+    const onAbort = () => controller.abort()
+    if (signal?.aborted) controller.abort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
     const child = Bun.spawn({
       cmd: [process.execPath, `--feature=${feature}`, '-e', script, '--', ...args],
       cwd: repoRoot,
@@ -296,25 +314,63 @@ console.log('__POLICY_EVENTS__' + JSON.stringify(events))
       },
       stdout: 'pipe',
       stderr: 'pipe',
+      signal: controller.signal,
     })
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ])
-    if (exitCode !== 0) {
-      throw new Error(
-        `CLI double exited ${exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
-      )
+    onSpawn?.(child)
+    const timer = setTimeout(onAbort, timeoutMs)
+    const stdoutPromise = new Response(child.stdout).text()
+    const stderrPromise = new Response(child.stderr).text()
+    try {
+      const [stdout, stderr, exitCode] = await Promise.all([
+        stdoutPromise,
+        stderrPromise,
+        child.exited,
+      ])
+      if (exitCode !== 0) {
+        throw new Error(
+          `CLI double exited ${exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
+        )
+      }
+      const marker = stdout
+        .split('\n')
+        .find(line => line.startsWith('__POLICY_EVENTS__'))
+      if (!marker) throw new Error(`Missing event marker in stdout: ${stdout}`)
+      return { events: JSON.parse(marker.slice('__POLICY_EVENTS__'.length)), stdout }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      if (child.exitCode === null) controller.abort()
+      await Promise.allSettled([stdoutPromise, stderrPromise, child.exited])
     }
-    const marker = stdout
-      .split('\n')
-      .find(line => line.startsWith('__POLICY_EVENTS__'))
-    if (!marker) throw new Error(`Missing event marker in stdout: ${stdout}`)
-    return { events: JSON.parse(marker.slice('__POLICY_EVENTS__'.length)), stdout }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+}
+
+async function runCliDoublePair(
+  first: CliDoubleOptions,
+  second: CliDoubleOptions,
+): Promise<[{ events: string[]; stdout: string }, { events: string[]; stdout: string }]> {
+  const controller = new AbortController()
+  const running = [
+    runCliWithPolicyHelperDouble({ ...first, signal: controller.signal }),
+    runCliWithPolicyHelperDouble({ ...second, signal: controller.signal }),
+  ].map(promise => promise.catch(error => {
+    controller.abort()
+    throw error
+  }))
+  try {
+    return await Promise.all(running)
+  } finally {
+    controller.abort()
+    await Promise.allSettled(running)
+  }
+}
+
+async function waitForCliCondition(predicate: () => boolean, timeoutMs = 1000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate() && Date.now() < deadline) await Bun.sleep(10)
+  return predicate()
 }
 
 async function runColdRemoteSourceChain(
@@ -515,20 +571,20 @@ mock.module(root + '/src/services/policyLimits/index.js', () => ({
 
 describe('CLI session-creation fast paths', () => {
   test('runs before creating a background session but not for ps', async () => {
-    const [bg, ps] = await Promise.all([
-      runCliWithPolicyHelperDouble({
+    const [bg, ps] = await runCliDoublePair(
+      {
         feature: 'BG_SESSIONS',
         args: ['--bg', 'echo', 'ok'],
         setup: bgDouble,
         completionEvent: 'bg',
-      }),
-      runCliWithPolicyHelperDouble({
+      },
+      {
         feature: 'BG_SESSIONS',
         args: ['ps'],
         setup: bgDouble,
         completionEvent: 'ps',
-      }),
-    ])
+      },
+    )
     expect(bg.events).toEqual(['config', 'mdm', 'helper:true', 'bg'])
     expect(ps.events).toEqual(['config', 'ps'])
   })
@@ -583,20 +639,20 @@ mock.module(root + '/src/daemon/main.js', () => ({
   daemonMain: async args => { events.push('daemon:' + args.join(',')) },
 }))
 `
-    const [run, status] = await Promise.all([
-      runCliWithPolicyHelperDouble({
+    const [run, status] = await runCliDoublePair(
+      {
         feature: 'DAEMON',
         args: ['daemon', 'run', 'remote-control'],
         completionEvent: 'daemon:run,remote-control',
         setup,
-      }),
-      runCliWithPolicyHelperDouble({
+      },
+      {
         feature: 'DAEMON',
         args: ['daemon', 'status'],
         completionEvent: 'daemon:status',
         setup,
-      }),
-    ])
+      },
+    )
     expect(run.events).toEqual([
       'config',
       'mdm',
@@ -741,8 +797,8 @@ mock.module(root + '/src/${command}/main.js', () => ({
   })
 
   test('uses the Commander action command for install and status helper policy', async () => {
-    const [install, status] = await Promise.all([
-      runCliWithPolicyHelperDouble({
+    const [install, status] = await runCliDoublePair(
+      {
         feature: 'BG_SESSIONS',
         args: ['install'],
         completionEvent: 'install',
@@ -751,8 +807,8 @@ mock.module(root + '/src/cli/handlers/util.js', () => ({
   installHandler: async () => { events.push('install') },
 }))
 `,
-      }),
-      runCliWithPolicyHelperDouble({
+      },
+      {
         feature: 'BG_SESSIONS',
         args: ['--managed-settings', '{}', 'auth', 'status'],
         completionEvent: 'auth-status',
@@ -761,8 +817,8 @@ mock.module(root + '/src/cli/handlers/auth.js', () => ({
   authStatus: () => { events.push('auth-status') },
 }))
 `,
-      }),
-    ])
+      },
+    )
     expect(install.events).toEqual([
       'mdm',
       'keychain',
@@ -778,6 +834,62 @@ mock.module(root + '/src/cli/handlers/auth.js', () => ({
       'init',
       'auth-status',
     ])
+  })
+
+  test('times out a hung CLI double and reaps its process and streams', async () => {
+    const children: CliDoubleChild[] = []
+    const closed = new Set<number>()
+    const onSpawn = (child: CliDoubleChild) => {
+      children.push(child)
+      void child.exited.then(() => { closed.add(child.pid) })
+    }
+    const running = runCliWithPolicyHelperDouble({
+      feature: 'BG_SESSIONS', args: ['ps'], completionEvent: 'ps', timeoutMs: 50, onSpawn,
+      setup: `mock.module(root + '/src/cli/bg.js', () => ({
+        psHandler: async () => { events.push('ps'); await new Promise(() => {}) },
+      }))`,
+    })
+    void running.catch(() => {})
+    try {
+      expect(await waitForCliCondition(() => closed.size === 1)).toBe(true)
+      await expect(running).rejects.toThrow()
+    } finally {
+      for (const child of children) if (child.exitCode === null) child.kill()
+      await Promise.all(children.map(child => child.exited))
+      await running.catch(() => {})
+    }
+  })
+
+  test('aborts and settles both CLI doubles when either parallel call fails', async () => {
+    const children: CliDoubleChild[] = []
+    const closed = new Set<number>()
+    const onSpawn = (child: CliDoubleChild) => {
+      children.push(child)
+      void child.exited.then(() => { closed.add(child.pid) })
+    }
+    const running = runCliDoublePair(
+      {
+        feature: 'BG_SESSIONS', args: ['ps'], completionEvent: 'ps', onSpawn,
+        setup: `mock.module(root + '/src/cli/bg.js', () => ({
+          psHandler: async () => { throw new Error('injected CLI pair failure') },
+        }))`,
+      },
+      {
+        feature: 'BG_SESSIONS', args: ['ps'], completionEvent: 'ps', onSpawn,
+        setup: `mock.module(root + '/src/cli/bg.js', () => ({
+          psHandler: async () => { events.push('ps'); await new Promise(() => {}) },
+        }))`,
+      },
+    )
+    void running.catch(() => {})
+    try {
+      await expect(running).rejects.toThrow('injected CLI pair failure')
+      expect(closed.size).toBe(2)
+    } finally {
+      for (const child of children) if (child.exitCode === null) child.kill()
+      await Promise.all(children.map(child => child.exited))
+      await running.catch(() => {})
+    }
   })
 
   test('keeps version import-free of the policy helper', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { randomUUID } from 'crypto'
-import { EventEmitter } from 'events'
+import { spawn, type ChildProcess } from 'child_process'
+import { EventEmitter, once } from 'events'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -8,6 +9,7 @@ import { createTemplateJob, replyToJob } from '../src/jobs/operations.js'
 import { resolveTemplate } from '../src/jobs/discovery.js'
 import type { JobClassification } from '../src/jobs/schema.js'
 import {
+  appendTranscriptLocked,
   getJobPaths,
   readJob,
   readJobState,
@@ -15,7 +17,7 @@ import {
   withJobLock,
   writeJobState,
 } from '../src/jobs/state.js'
-import { runJobSupervisor, spawnSupervisorProcess } from '../src/jobs/supervisor.js'
+import { runJobSupervisor, spawnSupervisorProcess, type SupervisorDeps } from '../src/jobs/supervisor.js'
 import { loadMarkdownFilesForSubdir } from '../src/utils/markdownConfigLoader.js'
 
 const roots = new Set<string>()
@@ -65,6 +67,40 @@ function completedClassification(generation: number): JobClassification {
 
 function fakeChild(script: string) {
   return () => ({ command: process.execPath, args: ['-e', script] })
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+async function waitForValue(predicate: () => boolean, timeoutMs = 1000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate() && Date.now() < deadline) await Bun.sleep(10)
+  return predicate()
+}
+
+function trackChildProcess() {
+  let child: ChildProcess | undefined
+  let closePromise: Promise<unknown> | undefined
+  let closed = false
+  const spawnProcess = ((...args: any[]) => {
+    child = spawn(...args) as ChildProcess
+    closePromise = once(child, 'close')
+    void closePromise.then(() => { closed = true }, () => { closed = true })
+    return child
+  }) as typeof spawn
+  return {
+    spawnProcess,
+    get child() { return child },
+    closed: () => closed,
+    stop: async () => {
+      if (!child || !closePromise) return
+      if (!closed) child.kill()
+      await closePromise
+    },
+  }
 }
 
 describe('local-template-jobs-v1', () => {
@@ -218,6 +254,112 @@ describe('local-template-jobs-v1', () => {
     expect(seenArgv.at(-1)).toBe('follow up')
     expect((await readFile(getJobPaths(second.jobDirectory).transcript, 'utf8')).includes('follow up')).toBeTrue()
     expect(reply.state.generation).toBe(2)
+  })
+
+  test('consumes fast-exit stdout before a delayed spawn transcript completes', async () => {
+    const { config, cwd } = await fixture()
+    await writeFile(join(config, 'templates', 'review.md'), 'Review\n')
+    const created = await createTemplateJob({ template: 'review', cwd }, { spawnSupervisor: noSpawn })
+    const spawnAppend = deferred()
+    const tracker = trackChildProcess()
+    const deps: SupervisorDeps = {
+      env: { ...process.env, CLAUDE_JOB_DIR: created.jobDirectory },
+      buildChildCommand: fakeChild("console.log(JSON.stringify({type:'result',subtype:'success'})); process.exit(0)"),
+      spawnProcess: tracker.spawnProcess,
+      appendTranscript: async (directory, record) => {
+        if (record.direction === 'supervisor' && record.kind === 'process' && record.payload.event === 'spawn') {
+          await spawnAppend.promise
+        }
+        await appendTranscriptLocked(directory, record)
+      },
+    }
+    const running = runJobSupervisor(created.jobDirectory, deps)
+    void running.catch(() => {})
+    try {
+      expect(await waitForValue(tracker.closed)).toBe(true)
+      spawnAppend.resolve()
+      const final = await running
+      expect(final.status).toBe('waiting_for_input')
+      const lines = (await readFile(getJobPaths(created.jobDirectory).transcript, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+      const spawnIndex = lines.findIndex(line => line.payload.event === 'spawn')
+      const inboundIndex = lines.findIndex(line => line.direction === 'inbound')
+      expect(spawnIndex).toBeGreaterThanOrEqual(0)
+      expect(inboundIndex).toBeGreaterThan(spawnIndex)
+    } finally {
+      spawnAppend.resolve()
+      await tracker.stop()
+      await running.catch(() => {})
+    }
+  })
+
+  test('kills and closes the child and finalizes the job when the initial child record fails', async () => {
+    const { config, cwd } = await fixture()
+    await writeFile(join(config, 'templates', 'review.md'), 'Review\n')
+    const created = await createTemplateJob({ template: 'review', cwd }, { spawnSupervisor: noSpawn })
+    const tracker = trackChildProcess()
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    const running = runJobSupervisor(created.jobDirectory, {
+      env: { ...process.env, CLAUDE_JOB_DIR: created.jobDirectory },
+      buildChildCommand: fakeChild("console.log(JSON.stringify({type:'result'})); setInterval(() => {}, 1000)"),
+      spawnProcess: tracker.spawnProcess,
+      writeChildRecord: async () => { throw new Error('injected child record failure') },
+    })
+    void running.catch(() => {})
+    try {
+      await expect(running).rejects.toThrow('injected child record failure')
+      expect(tracker.closed()).toBe(true)
+      expect(tracker.child?.stdout?.listenerCount('data')).toBe(0)
+      expect(await readJobState(created.jobDirectory)).toMatchObject({
+        status: 'failed', pid: null, last_error: { code: 'recovery_uncertain' },
+      })
+      await Bun.sleep(0)
+      expect(unhandled).toEqual([])
+    } finally {
+      await tracker.stop()
+      await running.catch(() => {})
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  test('kills and closes the child and finalizes the job when stdout transcript append fails', async () => {
+    const { config, cwd } = await fixture()
+    await writeFile(join(config, 'templates', 'review.md'), 'Review\n')
+    const created = await createTemplateJob({ template: 'review', cwd }, { spawnSupervisor: noSpawn })
+    const tracker = trackChildProcess()
+    const appendAttempted = deferred()
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    const running = runJobSupervisor(created.jobDirectory, {
+      env: { ...process.env, CLAUDE_JOB_DIR: created.jobDirectory },
+      buildChildCommand: fakeChild("console.log(JSON.stringify({type:'result'})); setInterval(() => {}, 1000)"),
+      spawnProcess: tracker.spawnProcess,
+      appendTranscript: async (directory, record) => {
+        if (record.direction === 'inbound') {
+          appendAttempted.resolve()
+          throw new Error('injected stdout append failure')
+        }
+        await appendTranscriptLocked(directory, record)
+      },
+    })
+    void running.catch(() => {})
+    try {
+      await appendAttempted.promise
+      expect(await waitForValue(tracker.closed)).toBe(true)
+      await expect(running).rejects.toThrow('injected stdout append failure')
+      expect(tracker.child?.stdout?.listenerCount('data')).toBe(0)
+      expect(await readJobState(created.jobDirectory)).toMatchObject({
+        status: 'failed', pid: null, last_error: { code: 'recovery_uncertain' },
+      })
+      await Bun.sleep(0)
+      expect(unhandled).toEqual([])
+    } finally {
+      await tracker.stop()
+      await running.catch(() => {})
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   test('reports corrupt state and serializes writers under the job lock', async () => {
