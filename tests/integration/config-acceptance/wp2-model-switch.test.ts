@@ -172,11 +172,11 @@ describe('WP2-C real dist CLI and PTY', () => {
       let offset = pty.rawOutput().length
       pty.write('/model opus\r')
       await waitForInputCount(pre, 1)
-      await Bun.sleep(100)
+      await Bun.sleep(500)
       pty.write('\x1b[B')
       await Bun.sleep(100)
       pty.write('\r')
-      await Bun.sleep(100)
+      await Bun.sleep(500)
       expect((await inputs(post)).length).toBe(0)
 
       offset = pty.rawOutput().length
