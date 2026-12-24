@@ -676,164 +676,164 @@ async function loadCcshare(id: CcshareId): Promise<LogOption | null>
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                         Claude Code User Session                            │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                        User Commands                                 │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ /resume [sessionId|jsonl|ccshare]                              │ │  │
-│  │  │ /session list [--limit N] [--all-projects]                     │ │  │
-│  │  │ /session search [query] [--limit N]                            │ │  │
-│  │  │ /backfill-sessions [--dry-run] [--force]                       │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    │                                       │
-│                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                    Session Discovery Layer                          │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ listSessionsImpl(limit?)                                       │ │  │
-│  │  │  ├─ scan: ~/.claude/projects/{sanitized}/*.jsonl              │ │  │
-│  │  │  ├─ stat: all files first (O(1) syscall, mtime/ctime/size)     │ │  │
-│  │  │  ├─ sort: by mtime descending                                  │ │  │
-│  │  │  ├─ read: only top N (with limit) OR all (no limit)            │ │  │
-│  │  │  │  └─ LITE READ: head 8KB + tail 8KB (not full file!)       │ │  │
-│  │  │  ├─ parse: parseSessionInfoFromLite()                         │ │  │
-│  │  │  │  ├─ extract: custom-title, tag, branch, first-prompt       │ │  │
-│  │  │  │  └─ extract: worktree-state (from tail)                    │ │  │
-│  │  │  └─ dedupe: by sessionId, keep latest                         │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ discoverAssistantSessions()                                    │ │  │
-│  │  │  └─ remote API call (internal-only)                            │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ getWorktreePathsPortable()                                     │ │  │
-│  │  │  └─ scan for other git worktrees in same repo                 │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    │                                       │
-│                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                      Session Search Layer                            │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ logContainsQuery(log, query) [PRE-FILTER]                      │ │  │
-│  │  │  ├─ checks: title, tags, branch, summary                       │ │  │
-│  │  │  └─ fast: no full transcript load                              │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ agenticSessionSearch(query, logs) [AI RERANK]                  │ │  │
-│  │  │  ├─ load: full transcript via loadFullLog()                    │ │  │
-│  │  │  ├─ extract: transcript via extractTranscript()                │ │  │
-│  │  │  ├─ rerank: small model for relevance                          │ │  │
-│  │  │  └─ recall-over-precision: return more rather than less       │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    │                                       │
-│                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                    Session Recovery Layer                           │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ loadConversationForResume()                                    │ │  │
-│  │  │  ├─ from: sessionId OR jsonl path OR recent                    │ │  │
-│  │  │  └─ deserialize: deserializeMessagesWithInterruptDetection()  │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ deserializeMessagesWithInterruptDetection()                   │ │  │
-│  │  │  ├─ detect: interrupted_prompt / interrupted_turn             │ │  │
-│  │  │  └─ restore: skill state, file history, todos, agent settings │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ checkCrossProjectResume(log)                                   │ │  │
-│  │  │  └─ compare: log.projectPath vs current cwd                   │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ restoreWorktreeForResume(worktreeSession)                      │ │  │
-│  │  │  ├─ try: chdir to worktreePath                                │ │  │
-│  │  │  ├─ fail: set worktreeState = null, continue                  │ │  │
-│  │  │  └─ set: sessionProjectDir for transcript path resolution     │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ switchSession(sessionId, projectDirOverride?)                 │ │  │
-│  │  │  ├─ update: bootstrap state                                   │ │  │
-│  │  │  ├─ set: sessionProjectDir                                   │ │  │
-│  │  │  └─ adopt: transcript file via adoptResumedSessionFile()      │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    │                                       │
-│                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                   Concurrent Sessions Layer                         │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ registerSession(sessionId)                                     │ │  │
-│  │  │  ├─ write: ~/.claude/sessions/active/{pid}.json [ATOMIC]       │ │  │
-│  │  │  └─ contains: pid, sessionId, startTime, lastActivityTime      │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ updateSessionActivity(sessionId)                               │ │  │
-│  │  │  └─ update: lastActivityTime in pid.json                       │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ writeSessionTombstone(sessionId) [background sessions]         │ │  │
-│  │  │  └─ mark: session completed but not cleaned up                 │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ startSessionActivity(reason) / stopSessionActivity(reason)     │ │  │
-│  │  │  ├─ refcount: >0 means activity in progress                   │ │  │
-│  │  │  ├─ heartbeat: 30s interval when active (remote mode only)    │ │  │
-│  │  │  └─ idle: stop heartbeat when refcount reaches 0              │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                    │                                       │
-│                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                  Historical Backfill Layer                         │  │
-│  │  ┌────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ backfillSessionMetadata({ dryRun, force }, deps?)              │ │  │
-│  │  │  ├─ lock: withMetadataLock() [single global lock]             │ │  │
-│  │  │  ├─ scan: all projects, all sessions                          │ │  │
-│  │  │  ├─ check: loadCachedSessionMeta(sessionId)                   │ │  │
-│  │  │  ├─ skip: if exists AND !force                                │ │  │
-│  │  │  ├─ load: loadAllLogsFromSessionFile(path) [full file!]       │ │  │
-│  │  │  ├─ filter: hasValidDates()                                  │ │  │
-│  │  │  ├─ convert: logToSessionMeta(log)                           │ │  │
-│  │  │  ├─ dedupe: deduplicateSessionBranches() [keep best]         │ │  │
-│  │  │  ├─ save: saveSessionMeta(meta) [atomic rename]               │ │  │
-│  │  │  └─ report: { scanned, valid, rebuilt, wouldRebuild, ... }    │ │  │
-│  │  └────────────────────────────────────────────────────────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
-│                                                                              │
+│                                                                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                        User Commands                                 │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ /resume [sessionId|jsonl|ccshare]                              │  │   │
+│  │  │ /session list [--limit N] [--all-projects]                     │  │   │
+│  │  │ /session search [query] [--limit N]                            │  │   │
+│  │  │ /backfill-sessions [--dry-run] [--force]                       │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                    Session Discovery Layer                           │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ listSessionsImpl(limit?)                                       │  │   │
+│  │  │  ├─ scan: ~/.claude/projects/{sanitized}/*.jsonl               │  │   │
+│  │  │  ├─ stat: all files first (O(1) syscall, mtime/ctime/size)     │  │   │
+│  │  │  ├─ sort: by mtime descending                                  │  │   │
+│  │  │  ├─ read: only top N (with limit) OR all (no limit)            │  │   │
+│  │  │  │  └─ LITE READ: head 8KB + tail 8KB (not full file!)         │  │   │
+│  │  │  ├─ parse: parseSessionInfoFromLite()                          │  │   │
+│  │  │  │  ├─ extract: custom-title, tag, branch, first-prompt        │  │   │
+│  │  │  │  └─ extract: worktree-state (from tail)                     │  │   │
+│  │  │  └─ dedupe: by sessionId, keep latest                          │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ discoverAssistantSessions()                                    │  │   │
+│  │  │  └─ remote API call (internal-only)                            │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ getWorktreePathsPortable()                                     │  │   │
+│  │  │  └─ scan for other git worktrees in same repo                  │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                      Session Search Layer                            │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ logContainsQuery(log, query) [PRE-FILTER]                      │  │   │
+│  │  │  ├─ checks: title, tags, branch, summary                       │  │   │
+│  │  │  └─ fast: no full transcript load                              │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ agenticSessionSearch(query, logs) [AI RERANK]                  │  │   │
+│  │  │  ├─ load: full transcript via loadFullLog()                    │  │   │
+│  │  │  ├─ extract: transcript via extractTranscript()                │  │   │
+│  │  │  ├─ rerank: small model for relevance                          │  │   │
+│  │  │  └─ recall-over-precision: return more rather than less        │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                    Session Recovery Layer                            │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ loadConversationForResume()                                    │  │   │
+│  │  │  ├─ from: sessionId OR jsonl path OR recent                    │  │   │
+│  │  │  └─ deserialize: deserializeMessagesWithInterruptDetection()   │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ deserializeMessagesWithInterruptDetection()                    │  │   │
+│  │  │  ├─ detect: interrupted_prompt / interrupted_turn              │  │   │
+│  │  │  └─ restore: skill state, file history, todos, agent settings  │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ checkCrossProjectResume(log)                                   │  │   │
+│  │  │  └─ compare: log.projectPath vs current cwd                    │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ restoreWorktreeForResume(worktreeSession)                      │  │   │
+│  │  │  ├─ try: chdir to worktreePath                                 │  │   │
+│  │  │  ├─ fail: set worktreeState = null, continue                   │  │   │
+│  │  │  └─ set: sessionProjectDir for transcript path resolution      │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ switchSession(sessionId, projectDirOverride?)                  │  │   │
+│  │  │  ├─ update: bootstrap state                                    │  │   │
+│  │  │  ├─ set: sessionProjectDir                                     │  │   │
+│  │  │  └─ adopt: transcript file via adoptResumedSessionFile()       │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                   Concurrent Sessions Layer                          │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ registerSession(sessionId)                                     │  │   │
+│  │  │  ├─ write: ~/.claude/sessions/active/{pid}.json [ATOMIC]       │  │   │
+│  │  │  └─ contains: pid, sessionId, startTime, lastActivityTime      │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ updateSessionActivity(sessionId)                               │  │   │
+│  │  │  └─ update: lastActivityTime in pid.json                       │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ writeSessionTombstone(sessionId) [background sessions]         │  │   │
+│  │  │  └─ mark: session completed but not cleaned up                 │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ startSessionActivity(reason) / stopSessionActivity(reason)     │  │   │
+│  │  │  ├─ refcount: >0 means activity in progress                    │  │   │
+│  │  │  ├─ heartbeat: 30s interval when active (remote mode only)     │  │   │
+│  │  │  └─ idle: stop heartbeat when refcount reaches 0               │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                  Historical Backfill Layer                           │   │
+│  │  ┌────────────────────────────────────────────────────────────────┐  │   │
+│  │  │ backfillSessionMetadata({ dryRun, force }, deps?)              │  │   │
+│  │  │  ├─ lock: withMetadataLock() [single global lock]              │  │   │
+│  │  │  ├─ scan: all projects, all sessions                           │  │   │
+│  │  │  ├─ check: loadCachedSessionMeta(sessionId)                    │  │   │
+│  │  │  ├─ skip: if exists AND !force                                 │  │   │
+│  │  │  ├─ load: loadAllLogsFromSessionFile(path) [full file!]        │  │   │
+│  │  │  ├─ filter: hasValidDates()                                    │  │   │
+│  │  │  ├─ convert: logToSessionMeta(log)                             │  │   │
+│  │  │  ├─ dedupe: deduplicateSessionBranches() [keep best]           │  │   │
+│  │  │  ├─ save: saveSessionMeta(meta) [atomic rename]                │  │   │
+│  │  │  └─ report: { scanned, valid, rebuilt, wouldRebuild, ... }     │  │   │
+│  │  └────────────────────────────────────────────────────────────────┘  │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                                                             │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                          File System Storage                                │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │  ~/.claude/projects/{sanitized-git-root}/                           │  │
-│  │    └── *.jsonl [session transcripts, JSONL format]                  │  │
-│  │                                                                      │  │
-│  │  ~/.claude/usage-data/session-meta/                                 │  │
-│  │    └── {sessionId}.json [cached metadata, 0600 perms]               │  │
-│  │                                                                      │  │
-│  │  ~/.claude/sessions/active/                                         │  │
-│  │    └── {pid}.json [active session registrations, ATOMIC write]     │  │
-│  │                                                                      │  │
-│  │  [other project dirs]/                                              │  │
-│  │    └── *.jsonl [cross-project sessions accessible via full path]   │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │  ~/.claude/projects/{sanitized-git-root}/                            │   │
+│  │    └── *.jsonl [session transcripts, JSONL format]                   │   │
+│  │                                                                      │   │
+│  │  ~/.claude/usage-data/session-meta/                                  │   │
+│  │    └── {sessionId}.json [cached metadata, 0600 perms]                │   │
+│  │                                                                      │   │
+│  │  ~/.claude/sessions/active/                                          │   │
+│  │    └── {pid}.json [active session registrations, ATOMIC write]       │   │
+│  │                                                                      │   │
+│  │  [other project dirs]/                                               │   │
+│  │    └── *.jsonl [cross-project sessions accessible via full path]     │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                          ccshare Shared Sessions                           │
-│  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │  parseCcshareId(input) → ccshare_xxxx OR full URL                   │  │
-│  │  loadCcshare(id) → LogOption | null                                 │  │
-│  │   ├─ download: from remote service                                 │  │
-│  │   ├─ validate: size/line/timeout limits                            │  │
-│  │   ├─ check: cross-domain redirects (user confirm)                  │  │
-│  │   └─ SET: projectPath = UNDEFINED (SAFETY FIRST!)                 │  │
-│  │      └─ NO auto chdir, NO auto hook execution                     │  │
-│  └──────────────────────────────────────────────────────────────────────┘  │
+│                          ccshare Shared Sessions                            │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │  parseCcshareId(input) → ccshare_xxxx OR full URL                    │   │
+│  │  loadCcshare(id) → LogOption | null                                  │   │
+│  │   ├─ download: from remote service                                   │   │
+│  │   ├─ validate: size/line/timeout limits                              │   │
+│  │   ├─ check: cross-domain redirects (user confirm)                    │   │
+│  │   └─ SET: projectPath = UNDEFINED (SAFETY FIRST!)                    │   │
+│  │      └─ NO auto chdir, NO auto hook execution                        │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                          External Integrations                              │
-│  ┌──────────────────────────────────┐  ┌───────────────────────────────┐  │
-│  │  Remote Assistant Sessions API  │  │  ccshare Remote Service      │  │
-│  │  (internal-only, gated access)  │  │  (user-provided URLs/IDs)     │  │
-│  └──────────────────────────────────┘  └───────────────────────────────┘  │
+│  ┌──────────────────────────────────┐  ┌───────────────────────────────┐    │
+│  │  Remote Assistant Sessions API   │  │  ccshare Remote Service       │    │
+│  │  (internal-only, gated access)   │  │  (user-provided URLs/IDs)     │    │
+│  └──────────────────────────────────┘  └───────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

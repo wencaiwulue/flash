@@ -1279,17 +1279,17 @@ Style 转换（stylePool.transition）→
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                              React (Public API)                           │
-│  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │  React Components (Box, Text, Ansi, Newline, Spacer)                │ │
-│  └──────────────────────────────────────────────────────────────────────┘ │
+│                              React (Public API)                            │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  React Components (Box, Text, Ansi, Newline, Spacer)                 │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
 │                                    │                                       │
 │                                    ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │  src/ink/root.tsx: render() / createRoot()                         │ │
-│  │  • Root.render(node: ReactNode)                                   │ │
-│  │  • Root.unmount()                                                 │ │
-│  └──────────────────────────────────────────────────────────────────────┘ │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  src/ink/root.tsx: render() / createRoot()                           │  │
+│  │  • Root.render(node: ReactNode)                                      │  │
+│  │  • Root.unmount()                                                    │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
 │                                    │                                       │
 │                                    ▼                                       │
 └────────────────────────────────────────────────────────────────────────────┘
@@ -1297,17 +1297,17 @@ Style 转换（stylePool.transition）→
 ┌───────────────────────────────────│────────────────────────────────────────┐
 │                                   ▼                                        │
 │  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │        src/ink/ink.tsx: Ink Instance (Root Object)                  │ │
+│  │        src/ink/ink.tsx: Ink Instance (Root Object)                  ││
 │  │  ┌─────────────────────────────────────────────────────────────────┐ │ │
 │  │  │  • frontFrame: Frame                                          │ │ │
-│  │  │  • backFrame: Frame                                          │ │ │
-│  │  │  • terminal: Terminal                                          │ │ │
+│  │  │  • backFrame: Frame                                          │  │ │
+│  │  │  • terminal: Terminal                                          ││ │
 │  │  │  • logUpdate: LogUpdate                                       │ │ │
-│  │  │  • stylePool: StylePool                                      │ │ │
-│  │  │  • charPool: CharPool                                       │ │ │
-│  │  │  • hyperlinkPool: HyperlinkPool                             │ │ │
-│  │  │  • altScreenActive: boolean                                  │ │ │
-│  │  │  • selection: {start, end}                                   │ │ │
+│  │  │  • stylePool: StylePool                                      │  │ │
+│  │  │  • charPool: CharPool                                       │   │ │
+│  │  │  • hyperlinkPool: HyperlinkPool                             │   │ │
+│  │  │  • altScreenActive: boolean                                  │  │ │
+│  │  │  • selection: {start, end}                                   │  │ │
 │  │  └─────────────────────────────────────────────────────────────────┘ │ │
 │  └──────────────────────────────────────────────────────────────────────┘ │
 │                                    │                                       │
@@ -1315,35 +1315,35 @@ Style 转换（stylePool.transition）→
 │         │                          │                          │             │
 │         ▼                          ▼                          ▼             │
 │  ┌──────────────┐          ┌──────────────┐          ┌─────────────────┐    │
-│  │  React      │          │   Yoga       │          │   Input         │    │
-│  │  Reconciler │          │   Layout     │          │   Processing    │    │
+│  │  React       │          │   Yoga       │          │   Input         │    │
+│  │  Reconciler  │          │   Layout     │          │   Processing    │    │
 │  └──────────────┘          └──────────────┘          └─────────────────┘    │
 │         │                          │                          │             │
 │         ▼                          ▼                          ▼             │
 │  ┌──────────────┐          ┌──────────────┐          ┌─────────────────┐    │
 │  │reconciler.ts │          │dom.ts +      │          │parse-keypress.ts│    │
-│  │  • Fiber    │          │layout/       │          │  • Tokenizer    │    │
-│  │  Tree       │          │engine.ts    │          │  • KeyParseState│    │
-│  │  • dispatcher│          │  • YogaNode │          │  • Chord buffer │    │
+│  │  • Fiber     │          │layout/       │          │  • Tokenizer    │    │
+│  │  Tree        │          │engine.ts     │          │  • KeyParseState│    │
+│  │  • dispatcher│          │  • YogaNode  │          │  • Chord buffer │    │
 │  └──────────────┘          └──────────────┘          └─────────────────┘    │
 │                                    │                                       │
 │                                    ▼                                       │
 │  ┌──────────────────────────────────────────────────────────────────────┐ │
 │  │              Render Pipeline (onRender)                              │ │
 │  │  ┌─────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  renderer() → backFrame.screen                                 │ │ │
-│  │  │    └─ render-node-to-output.ts                              │ │ │
-│  │  │       ├─ node-cache.ts: check blit eligible?               │ │ │
-│  │  │       └─ render to Output (ScreenWriter)                  │ │ │
-│  │  ├─ applySelectionOverlay() / applySearchHighlight()         │ │ │
-│  │  ├─ swap frontFrame ↔ backFrame                               │ │ │
-│  │  ├─ logUpdate.render(prev, next) → Patch[]                  │ │ │
-│  │  │  └─ diffEach(): compare cells + StylePool transition    │ │ │
-│  │  ├─ optimizer.ts: merge/optimize patches                   │ │ │
-│  │  └─ writeDiffToTerminal(terminal, patches)               │ │ │
-│  │     ├─ BSU (Begin Synchronized Update)                       │ │ │
-│  │     ├─ write patches to stdout                                │ │ │
-│  │     └─ ESU (End Synchronized Update)                         │ │ │
+│  │  │  renderer() → backFrame.screen                                 ││ │
+│  │  │    └─ render-node-to-output.ts                              │   │ │
+│  │  │       ├─ node-cache.ts: check blit eligible?               │    │ │
+│  │  │       └─ render to Output (ScreenWriter)                  │     │ │
+│  │  ├─ applySelectionOverlay() / applySearchHighlight()         │     │ │
+│  │  ├─ swap frontFrame ↔ backFrame                               │    │ │
+│  │  ├─ logUpdate.render(prev, next) → Patch[]                  │      │ │
+│  │  │  └─ diffEach(): compare cells + StylePool transition    │       │ │
+│  │  ├─ optimizer.ts: merge/optimize patches                   │       │ │
+   │  │  └─ writeDiffToTerminal(terminal, patches)               │      │ │
+   │  │     ├─ BSU (Begin Synchronized Update)                       │  │ │
+   │  │     ├─ write patches to stdout                                │ │ │
+   │  │     └─ ESU (End Synchronized Update)                         │  │ │
 │  │  └─────────────────────────────────────────────────────────────────┘ │ │
 │  └──────────────────────────────────────────────────────────────────────┘ │
 └────────────────────────────────────────────────────────────────────────────┘
@@ -1351,52 +1351,54 @@ Style 转换（stylePool.transition）→
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
 │                          Screen Data Structure                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │  Screen (screen.ts)                                                  │ │
-│  │  • width: number, height: number                                   │ │
-│  │  • cells: Int32Array (2 words per cell: [charId, packed word1])    │ │
-│  │  • cells64: BigInt64Array (same buffer, fast fill)               │ │
-│  │  • noSelect: Uint8Array (selection forbidden regions)            │ │
-│  │  • softWrap: Int32Array (line wrap points)                        │ │
-│  │  • damage: {x,y,w,h} (dirty region, optional)                  │ │ │
-│  │  • charPool: CharPool (interned char strings)                 │ │ │
-│  │  • stylePool: StylePool (interned AnsiCode[] → id)             │ │ │
-│  │  • hyperlinkPool: HyperlinkPool (interned URLs)              │ │ │
-│  │  └─────────────────────────────────────────────────────────────────┘ │ │
-│  └──────────────────────────────────────────────────────────────────────┘ │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  Screen (screen.ts)                                                  │  │
+│  │  • width: number, height: number                                     │  │
+│  │  • cells: Int32Array (2 words per cell: [charId, packed word1])      │  │
+│  │  • cells64: BigInt64Array (same buffer, fast fill)                   │  │
+│  │  • noSelect: Uint8Array (selection forbidden regions)                │  │
+│  │  • softWrap: Int32Array (line wrap points)                           │  │
+│  │  • damage: {x,y,w,h} (dirty region, optional)                  │     │  │
+│  │  • charPool: CharPool (interned char strings)                 │      │  │
+│  │  • stylePool: StylePool (interned AnsiCode[] → id)             │     │  │
+│  │  • hyperlinkPool: HyperlinkPool (interned URLs)              │       │  │
+│  │  └─────────────────────────────────────────────────────────────────┘ │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
 │                        Terminal (stdout/stdin)                             │
-│  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │  terminal.ts: Terminal Interface                                  │ │
-│  │  • writeSync(s: string)                                           │ │
-│  │  • enterAlternateScreen() / exitAlternateScreen()               │ │
-│  │  • setRawMode(true/false)                                       │ │
-│  │  • getCursorPosition() → {x,y}                                  │ │
-│  │  • getWindowSize() → {columns, rows}                            │ │
-│  │  └─────────────────────────────────────────────────────────────────┘ │ │
-│  │                                                                       │ │
-│  │  termio/: Terminal IO Helpers                                      │ │
-│  │  • csi.ts: ANSI CSI sequences (cursor move, scroll region)         │ │
-│  │  • ansi.ts: ANSI helper functions                                 │ │
-│  │  • escape.ts: Escape sequence handling                           │ │
-│  └──────────────────────────────────────────────────────────────────────┘ │
-│                                                                             │
-│  Event Flow:                                                              │
-│  ┌─────────────────────────────────────────────────────────────────────┐ │
-│  │  stdin 'readable' → read chunk → parseMultipleKeypresses()          │ │
-│  │    → ParsedKey/ParsedMouse/ParsedResponse → dispatchKeyboardEvent() │ │
-│  │    → dispatcher.dispatchDiscrete() → trigger useInput handlers  │ │
-│  └─────────────────────────────────────────────────────────────────────┘ │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │  terminal.ts: Terminal Interface                                     │  │
+│  │  • writeSync(s: string)                                              │  │
+│  │  • enterAlternateScreen() / exitAlternateScreen()                    │  │
+│  │  • setRawMode(true/false)                                            │  │
+│  │  • getCursorPosition() → {x,y}                                       │  │
+│  │  • getWindowSize() → {columns, rows}                                 │  │
+│  │  └─────────────────────────────────────────────────────────────────┘ │  │
+│  │                                                                      │  │
+│  │  termio/: Terminal IO Helpers                                        │  │
+│  │  • csi.ts: ANSI CSI sequences (cursor move, scroll region)           │  │
+│  │  • ansi.ts: ANSI helper functions                                    │  │
+│  │  • escape.ts: Escape sequence handling                               │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                                                            │
+│  Event Flow:                                                               │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │  stdin 'readable' → read chunk → parseMultipleKeypresses()          │   │
+│  │    → ParsedKey/ParsedMouse/ParsedResponse → dispatchKeyboardEvent() │   │
+│  │    → dispatcher.dispatchDiscrete() → trigger useInput handlers      │   │
+│  └─────────────────────────────────────────────────────────────────────┘   │
 └────────────────────────────────────────────────────────────────────────────┘
                                     │
-                                    │  Terminal Emulator (xterm/kitty/ghostty/alacritty/...)
-                                    │  • Supports DECSTBM, DECRPM, BSU/ESU
-                                    │  • Supports SGR mouse, bracketed paste
-                                    │  • Supports OSC 8 hyperlinks
                                     ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  Terminal Emulator (xterm/kitty/ghostty/alacritty/...)                     │
+│  • Supports DECSTBM, DECRPM, BSU/ESU                                       │
+│  • Supports SGR mouse, bracketed paste                                     │
+│  • Supports OSC 8 hyperlinks                                               │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/ink/ink.tsx:203-224` (onComputeLayout/onRender), `src/ink/ink.tsx:268-273` (frame buffers), `src/ink/screen.ts:366-544` (Screen data structure), `src/ink/log-update.ts` (diff/patch generation)
@@ -1414,11 +1416,11 @@ Style 转换（stylePool.transition）→
   │       │
   │       ▼
   │  ┌─────────────────────────────────────┐
-  │  │ React Fiber 树协调 (reconciler.ts) │
-  │  │  • createInstance()               │
-  │  │  • appendChild() / removeChild()  │
-  │  │  • setAttribute() / setStyle()   │
-  │  │  • mark node dirty               │
+  │  │ React Fiber 树协调 (reconciler.ts)  │
+  │  │  • createInstance()                 │
+  │  │  • appendChild() / removeChild()    │
+  │  │  • setAttribute() / setStyle()      │
+  │  │  • mark node dirty                  │
   │  └─────────────────────────────────────┘
   │       │
   │       ▼
@@ -1432,23 +1434,24 @@ Style 转换（stylePool.transition）→
   │               │
   │               ▼
   │  ┌───────────────────────────────────────────────────┐
-  │  │ Render Pipeline (ink.tsx)                        │
-  │  │ 1. flushInteractionTime()                      │
-  │  │ 2. renderer() → backFrame.screen              │
-  │  │    └─ render-node-to-output.ts:              │
-  │  │       ├─ check node-cache for blit?           │
-  │  │       ├─ yes: blitRegion(prevScreen)        │
-  │  │       └─ no: render recursively             │
-  │  │ 3. applySelectionOverlay()                  │
-  │  │ 4. applySearchHighlight()                  │
-  │  │ 5. swap: frontFrame ↔ backFrame             │
-  │  │ 6. logUpdate.render(prev, next) → Patch[]   │
-  │  │    └─ diffEach: compare cells + StylePool.transition
-  │  │ 7. optimizer.ts: merge patches              │
-  │  │ 8. writeDiffToTerminal()                   │
-  │  │    ├─ BSU (if altScreen + supported)     │
-  │  │    ├─ write patches to stdout             │
-  │  │    └─ ESU (if altScreen + supported)     │
+  │  │ Render Pipeline (ink.tsx)                         │
+  │  │ 1. flushInteractionTime()                         │
+  │  │ 2. renderer() → backFrame.screen                  │
+  │  │    └─ render-node-to-output.ts:                   │
+  │  │       ├─ check node-cache for blit?               │
+  │  │       ├─ yes: blitRegion(prevScreen)              │
+  │  │       └─ no: render recursively                   │
+  │  │ 3. applySelectionOverlay()                        │
+  │  │ 4. applySearchHighlight()                         │
+  │  │ 5. swap: frontFrame ↔ backFrame                   │
+  │  │ 6. logUpdate.render(prev, next) → Patch[]         │
+  │  │    └─ diffEach: compare cells +                   │
+  │  │      StylePool.transition                         │
+  │  │ 7. optimizer.ts: merge patches                    │
+  │  │ 8. writeDiffToTerminal()                          │
+  │  │    ├─ BSU (if altScreen + supported)              │
+  │  │    ├─ write patches to stdout                     │
+  │  │    └─ ESU (if altScreen + supported)              │
   │  └───────────────────────────────────────────────────┘
   │
   └─> next frame ready (16ms throttle via scheduleRender)
@@ -1470,25 +1473,25 @@ stdin 'readable' event fires
   │       │
   │       ▼
   │  ┌─────────────────────────────────────────────────┐
-  │  │ parseMultipleKeypresses(prevState, chunk)    │
-  │  │  • tokenizer.feed(chunk) → tokens           │
-  │  │  • iterate tokens:                           │
-  │  │    ├─ PASTE_START → mode='IN_PASTE'       │
-  │  │    ├─ PASTE_END → createPasteKey(buffer)  │
-  │  │    ├─ sequence → parseTerminalResponse()  │
-  │  │    │              or parseMouseEvent()     │
-  │  │    │              or parseKeypress()       │
-  │  │    └─ text → parseKeypress()              │
-  │  │  • return [ParsedInput[], newKeyParseState] │
+  │  │ parseMultipleKeypresses(prevState, chunk)       │
+  │  │  • tokenizer.feed(chunk) → tokens               │
+  │  │  • iterate tokens:                              │
+  │  │    ├─ PASTE_START → mode='IN_PASTE'             │
+  │  │    ├─ PASTE_END → createPasteKey(buffer)        │
+  │  │    ├─ sequence → parseTerminalResponse()        │
+  │  │    │              or parseMouseEvent()          │
+  │  │    │              or parseKeypress()            │
+  │  │    └─ text → parseKeypress()                    │
+  │  │  • return [ParsedInput[], newKeyParseState]     │
   │  └─────────────────────────────────────────────────┘
   │       │
   │       ▼
   │  ┌─────────────────────────────────────────────────┐
-  │  │ dispatchKeyboardEvent(parsedKey)               │
-  │  │  • dispatcher.dispatchDiscrete(target, event)│
-  │  │  • event bubbles up DOM tree                 │
-  │  │  • useInput handlers triggered              │
-  │  │  • tab: switch focus (if not prevented)     │
+  │  │ dispatchKeyboardEvent(parsedKey)                │
+  │  │  • dispatcher.dispatchDiscrete(target, event)   │
+  │  │  • event bubbles up DOM tree                    │
+  │  │  • useInput handlers triggered                  │
+  │  │  • tab: switch focus (if not prevented)         │
   │  └─────────────────────────────────────────────────┘
   │       │
   │       ▼

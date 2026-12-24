@@ -523,114 +523,114 @@ const PermissionsSchema = z.object({
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                          Claude Code Settings System                         │
+│                          Claude Code Settings System                        │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
+│                                                                             │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                     External Configuration Sources                      │ │
-│  │  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────────┐ │ │
-│  │  │ Policy Settings  │  │ Flag Settings    │  │ Environment Variables│ │ │
-│  │  │ (Highest Prio)   │  │ (--settings)     │  │ (not primary source) │ │ │
-│  │  │  • Remote:       │  │                  │  └──────────────────────┘ │ │
-│  │  │    SkillHub      │  └──────────────────┘                           │ │
+│  │                     External Configuration Sources                     │ │
+│  │  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────────┐  │ │
+│  │  │ Policy Settings  │  │ Flag Settings    │  │ Environment Variables│  │ │
+│  │  │ (Highest Prio)   │  │ (--settings)     │  │ (not primary source) │  │ │
+│  │  │  • Remote:       │  │                  │  └──────────────────────┘  │ │
+│  │  │    SkillHub      │  └──────────────────┘                            │ │
 │  │  │  • MDM:          │                                                  │ │
-│  │  │    macOS Config  │  ┌──────────────────────────────────────────┐   │ │
-│  │  │    Windows Reg   │  │ Local Settings (cwd/.claude/settings.   │   │ │
-│  │  │  • File:         │  │ local.json) - gitignored, overrides     │   │ │
-│  │  │    managed-      │  │ project                                │   │ │
-│  │  │    settings.json │  └──────────────────────────────────────────┘   │ │
+│  │  │    macOS Config  │  ┌──────────────────────────────────────────┐    │ │
+│  │  │    Windows Reg   │  │ Local Settings (cwd/.claude/settings.    │    │ │
+│  │  │  • File:         │  │ local.json) - gitignored, overrides      │    │ │
+│  │  │    managed-      │  │ project                                  │    │ │
+│  │  │    settings.json │  └──────────────────────────────────────────┘    │ │
 │  │  │  • Drop-in:      │                                                  │ │
-│  │  │    managed-      │  ┌──────────────────────────────────────────┐   │ │
-│  │  │    settings.d/*.│  │ Project Settings (cwd/.claude/settings.  │   │ │
-│  │  │    json          │  │ json) - checked into git                │   │ │
-│  │  └──────────────────┘  └──────────────────────────────────────────┘   │ │
-│  │                                                                         │ │
+│  │  │    managed-      │  ┌──────────────────────────────────────────┐    │ │
+│  │  │    settings.d/*. │  │ Project Settings (cwd/.claude/settings.  │    │ │
+│  │  │    json          │  │ json) - checked into git                 │    │ │
+│  │  └──────────────────┘  └──────────────────────────────────────────┘    │ │
+│  │                                                                        │ │
 │  │                           ┌──────────────────────────────────────────┐ │ │
-│  │                           │ User Settings (~/.claude/settings.json) │ │ │
-│  │                           │ (Lowest priority except plugin/base)    │ │ │
+│  │                           │ User Settings (~/.claude/settings.json)  │ │ │
+│  │                           │ (Lowest priority except plugin/base)     │ │ │
 │  │                           └──────────────────────────────────────────┘ │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                       │                                       │
-│                                       ▼                                       │
+│                                       │                                     │
+│                                       ▼                                     │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                  Settings Core Layer (src/utils/settings/)              │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Constants (constants.ts)                                         │ │ │
-│  │  │  • SETTING_SOURCES priority order                                │ │ │
-│  │  │  • SettingSource enum                                            │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Settings (settings.ts)                                           │ │ │
-│  │  │  • getSettingsWithErrors() - main read entry                     │ │ │
-│  │  │  • getInitialSettings() - convenience wrapper                    │ │ │
-│  │  │  • updateSettingsForSource() - write entry                       │ │ │
-│  │  │  • settingsMergeCustomizer - deep merge + concat arrays         │ │ │
-│  │  │  • parseSettingsFile() - Zod validation + fail-open             │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Types & Validation (types.ts, validation.ts,                    │ │ │
-│  │  │                      permissionValidation.ts)                    │ │ │
-│  │  │  • SettingsSchema (Zod)                                          │ │ │
-│  │  │  • filterInvalidPermissionRules() - pre-filter                  │ │ │
-│  │  │  • formatZodError() - user-friendly messages                    │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Cache (settingsCache.ts)                                        │ │ │
-│  │  │  • sessionSettings - module-level cache                         │ │ │
-│  │  │  • parsedFiles cache                                             │ │ │
-│  │  │  • resetSettingsCache() - invalidate all                        │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Change Detector (changeDetector.ts)                             │ │ │
-│  │  │  • chokidar file watcher (or polling on Bun)                    │ │ │
-│  │  │  • 300ms debounce + 1000ms awaitWriteFinish                      │ │ │
-│  │  │  • 6.5s delete-rebuild window                                   │ │ │
-│  │  │  • internalWrite tracking (5s window)                           │ │ │
-│  │  │  • ConfigChange hook support                                    │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Internal Writes (internalWrites.ts)                             │ │ │
-│  │  │  • markInternalWrite() - track self-writes                      │ │ │
-│  │  │  • consumeInternalWrite() - check within window                 │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                  Settings Core Layer (src/utils/settings/)             │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Constants (constants.ts)                                        │  │ │
+│  │  │  • SETTING_SOURCES priority order                                │  │ │
+│  │  │  • SettingSource enum                                            │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Settings (settings.ts)                                          │  │ │
+│  │  │  • getSettingsWithErrors() - main read entry                     │  │ │
+│  │  │  • getInitialSettings() - convenience wrapper                    │  │ │
+│  │  │  • updateSettingsForSource() - write entry                       │  │ │
+│  │  │  • settingsMergeCustomizer - deep merge + concat arrays          │  │ │
+│  │  │  • parseSettingsFile() - Zod validation + fail-open              │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Types & Validation (types.ts, validation.ts,                    │  │ │
+│  │  │                      permissionValidation.ts)                    │  │ │
+│  │  │  • SettingsSchema (Zod)                                          │  │ │
+│  │  │  • filterInvalidPermissionRules() - pre-filter                   │  │ │
+│  │  │  • formatZodError() - user-friendly messages                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Cache (settingsCache.ts)                                        │  │ │
+│  │  │  • sessionSettings - module-level cache                          │  │ │
+│  │  │  • parsedFiles cache                                             │  │ │
+│  │  │  • resetSettingsCache() - invalidate all                         │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Change Detector (changeDetector.ts)                             │  │ │
+│  │  │  • chokidar file watcher (or polling on Bun)                     │  │ │
+│  │  │  • 300ms debounce + 1000ms awaitWriteFinish                      │  │ │
+│  │  │  • 6.5s delete-rebuild window                                    │  │ │
+│  │  │  • internalWrite tracking (5s window)                            │  │ │
+│  │  │  • ConfigChange hook support                                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Internal Writes (internalWrites.ts)                             │  │ │
+│  │  │  • markInternalWrite() - track self-writes                       │  │ │
+│  │  │  • consumeInternalWrite() - check within window                  │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                       │                                       │
-│                                       ▼                                       │
+│                                       │                                     │
+│                                       ▼                                     │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                    Remote Services Layer                                │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Remote Managed Settings (src/services/remoteManagedSettings/)   │ │ │
-│  │  │  • loadRemoteManagedSettings() - SHA-256 checksum cache         │ │ │
-│  │  │  • refreshRemoteManagedSettings() - 1hr polling                 │ │ │
-│  │  │  • checkManagedSettingsSecurity() - user confirm risky changes  │ │ │
-│  │  │  • Local cache: ~/.claude/remote-settings.json                  │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Policy Limits (src/services/policyLimits/)                      │ │ │
-│  │  │  • loadPolicyLimits() - fetch from server                       │ │ │
-│  │  │  • isPolicyAllowed() - fail-open (default true)                │ │ │
-│  │  │  • Local cache: ~/.claude/policy-limits.json                    │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  Settings Sync (src/services/settingsSync/)                      │ │ │
-│  │  │  • uploadUserSettingsInBackground() - async upload              │ │ │
-│  │  │  • downloadUserSettings() - startup download                    │ │ │
-│  │  │  • 500KB file size limit per file                               │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                    Remote Services Layer                               │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Remote Managed Settings (src/services/remoteManagedSettings/)   │  │ │
+│  │  │  • loadRemoteManagedSettings() - SHA-256 checksum cache          │  │ │
+│  │  │  • refreshRemoteManagedSettings() - 1hr polling                  │  │ │
+│  │  │  • checkManagedSettingsSecurity() - user confirm risky changes   │  │ │
+│  │  │  • Local cache: ~/.claude/remote-settings.json                   │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Policy Limits (src/services/policyLimits/)                      │  │ │
+│  │  │  • loadPolicyLimits() - fetch from server                        │  │ │
+│  │  │  • isPolicyAllowed() - fail-open (default true)                  │  │ │
+│  │  │  • Local cache: ~/.claude/policy-limits.json                     │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  Settings Sync (src/services/settingsSync/)                      │  │ │
+│  │  │  • uploadUserSettingsInBackground() - async upload               │  │ │
+│  │  │  • downloadUserSettings() - startup download                     │  │ │
+│  │  │  • 500KB file size limit per file                                │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                       │                                       │
-│                                       ▼                                       │
+│                                       │                                     │
+│                                       ▼                                     │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │                    Global Config (Separate Domain!)                     │ │
-│  │  ┌──────────────────────────────────────────────────────────────────┐ │ │
-│  │  │  ~/.claude.json                                                  │ │ │
-│  │  │  • Auth credentials (NEVER in settings!)                        │ │ │
-│  │  │  • User ID, session state                                       │ │ │
-│  │  │  • Migrations: autoUpdates, bypassPermissionsAccepted moved to   │ │ │
-│  │  │    settings but kept for compatibility                          │ │ │
-│  │  └──────────────────────────────────────────────────────────────────┘ │ │
+│  │                    Global Config (Separate Domain!)                    │ │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │ │
+│  │  │  ~/.claude.json                                                  │  │ │
+│  │  │  • Auth credentials (NEVER in settings!)                         │  │ │
+│  │  │  • User ID, session state                                        │  │ │
+│  │  │  • Migrations: autoUpdates, bypassPermissionsAccepted moved to   │  │ │
+│  │  │    settings but kept for compatibility                           │  │ │
+│  │  └──────────────────────────────────────────────────────────────────┘  │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
-│                                                                              │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -638,7 +638,7 @@ const PermissionsSchema = z.object({
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                   Settings Initialization & Read Flow                      │
+│                   Settings Initialization & Read Flow                       │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 Startup

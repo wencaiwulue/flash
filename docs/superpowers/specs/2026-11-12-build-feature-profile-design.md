@@ -70,7 +70,7 @@ Schema 定义 (coreSchemas.ts / controlSchemas.ts)
    类型声明 (coreTypes.generated.ts / controlTypes.ts)
          ↓
    ┌────┴────┐
-   ↓         ↓
+    ↓          ↓
 CLI 入口   SDK 入口
 (cli.tsx) (agentSdkTypes.ts)
    ↓         ↓
@@ -81,7 +81,7 @@ CLI 入口   SDK 入口
    (define: { USER_TYPE: 'external', ...MACRO.*... })
          ↓
    ┌────┴────┐
-   ↓         ↓
+      ↓             ↓
 dist/main.js  dist/sdk.mjs
 (可执行)     (可导入)
    ↓
@@ -354,51 +354,51 @@ function generateSdkTypes(): void  // 生成 coreTypes.generated.ts 和 controlT
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│                         构建流程 (Build Process)                  │
+│                         构建流程 (Build Process)                │
 ├─────────────────────────────────────────────────────────────────┤
-│  ┌──────────────────┐                                          │
-│  │  Schema 源文件   │  coreSchemas.ts, controlSchemas.ts      │
-│  └────────┬─────────┘                                          │
-│           │ generateSdkTypes()                                 │
-│           ▼                                                    │
-│  ┌──────────────────┐                                          │
-│  │ 生成的类型文件   │  coreTypes.generated.ts, controlTypes.ts│
-│  └────────┬─────────┘                                          │
-│           │                                                    │
-│     ┌─────┴─────┐                                              │
-│     ▼           ▼                                              │
-│ ┌─────────┐ ┌─────────┐                                        │
-│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts            │
-│ └────┬────┘ └────┬────┘                                        │
-│      │           │                                             │
-│      └─────┬─────┘                                             │
-│            ▼                                                   │
-│  ┌─────────────────────────────────┐                          │
-│  │   Bun.build (createBuildOptions)│                          │
-│  │  • features: [...EXTERNAL_FEATURES] │                        │
-│  │  • define: MACRO.* + USER_TYPE  │                          │
-│  │  • loader: .md/.txt 为 text     │                          │
-│  └───────────────┬─────────────────┘                          │
+│  ┌──────────────────┐                                           │
+│  │  Schema 源文件   │  coreSchemas.ts, controlSchemas.ts        │
+│  └────────┬─────────┘                                           │
+│           │ generateSdkTypes()                                  │
+│           ▼                                                     │
+│  ┌──────────────────┐                                           │
+│  │ 生成的类型文件   │  coreTypes.generated.ts, controlTypes.ts  │
+│  └────────┬─────────┘                                           │
+│           │                                                     │
+│       ┌────┴──────┐                                             │
+│       ▼           ▼                                             │
+│ ┌─────────┐ ┌─────────┐                                         │
+│ │CLI 入口 │ │SDK 入口 │  cli.tsx, agentSdkTypes.ts              │
+│ └────┬────┘ └────┬────┘                                         │
+│      │           │                                              │
+│      └─────┬─────┘                                              │
+│            ▼                                                    │
+│  ┌────────────────────────────────────┐                         │
+│  │   Bun.build (createBuildOptions)   │                         │
+│  │  • features: [...EXTERNAL_FEATURES]│                         │
+│  │  • define: MACRO.* + USER_TYPE     │                         │
+│  │  • loader: .md/.txt 为 text        │                         │
+│  └───────────────┬────────────────────┘                         │
 │                  ▼                                              │
-│     ┌───────────────────────┐                                  │
-│     │   构建输出            │                                  │
-│     ├───────────────────────┤                                  │
-│     │ • dist/main.js (CLI)  │ chmod 0o755                    │
-│     │ • dist/sdk.mjs (SDK)  │                                  │
-│     │ • dist/types/...      │                                  │
-│     └───────────┬───────────┘                                  │
-│                 ▼                                              │
-│  ┌─────────────────────────────┐                              │
+│     ┌───────────────────────┐                                   │
+│     │   构建输出            │                                   │
+│     ├───────────────────────┤                                   │
+│     │ • dist/main.js (CLI)  │ chmod 0o755                       │
+│     │ • dist/sdk.mjs (SDK)  │                                   │
+│     │ • dist/types/...      │                                   │
+│     └───────────┬───────────┘                                   │
+│                 ▼                                               │
+│  ┌─────────────────────────────┐                                │
 │  │  EXTERNAL_FEATURES (唯一源) │  与测试共享                    │
-│  └─────────────────────────────┘                              │
-└─────────────────────────────────────────────────────────────────┘
+│  └─────────────────────────────┘                                │
+└────────┬────────────────────────────────────────────────────────┘
          │
          ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                      验收测试 (Acceptance Tests)                 │
+│                      验收测试 (Acceptance Tests)                │
 ├─────────────────────────────────────────────────────────────────┤
 │ • 使用相同的 EXTERNAL_FEATURES + USER_TYPE=external             │
-│ • 构建 feature-check.ts fixture                                │
+│ • 构建 feature-check.ts fixture                                 │
 │ • 在独立子进程中导入                                            │
 │ • 验证工具注册表、命令可用性等                                  │
 └─────────────────────────────────────────────────────────────────┘

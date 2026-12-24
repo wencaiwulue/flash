@@ -485,23 +485,23 @@ type ModelCosts = {
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                      API Request Completion (Trigger)                         │
-│              Claude API returns BetaUsage object                             │
+│              Claude API returns BetaUsage object                              │
 └───────────────────────────────────────────────────────────────────────────────┘
                                         │
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                   Cost Calculation Layer                                     │
+│                   Cost Calculation Layer                                      │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
 │  │ calculateUSDCost(model, usage) → number                                 │  │
-│  │ • getCanonicalName(model) → ModelShortName                             │  │
-│  │ • Lookup MODEL_COSTS[shortName] → ModelCosts                           │  │
-│  │ • tokensToUSDCost(input/output/cache-read/cache-write/web-search)      │  │
+│  │ • getCanonicalName(model) → ModelShortName                              │  │
+│  │ • Lookup MODEL_COSTS[shortName] → ModelCosts                            │  │
+│  │ • tokensToUSDCost(input/output/cache-read/cache-write/web-search)       │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
 │  │ modelCost.ts constants                                                  │  │
-│  │ • COST_TIER_3_15, COST_TIER_5_25, etc.                                 │  │
-│  │ • MODEL_COSTS map: full model name → tier                              │  │
-│  │ • Unknown model fallback: getDefaultMainLoopModelSetting()             │  │
+│  │ • COST_TIER_3_15, COST_TIER_5_25, etc.                                  │  │
+│  │ • MODEL_COSTS map: full model name → tier                               │  │
+│  │ • Unknown model fallback: getDefaultMainLoopModelSetting()              │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
                                         │
@@ -510,34 +510,34 @@ type ModelCosts = {
 │               Cost Accumulation & State Management                            │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
 │  │ addToTotalSessionCost(cost, usage, model)                               │  │
-│  │ • Update STATE.totalCostUSD                                            │  │
-│  │ • Update STATE.modelUsage[model]                                       │  │
-│  │ • getAdvisorUsage(usage) → recursive child request processing          │  │
-│  │ • Report telemetry: costCounter, tokenCounter, advisor usage events    │  │
+│  │ • Update STATE.totalCostUSD                                             │  │
+│  │ • Update STATE.modelUsage[model]                                        │  │
+│  │ • getAdvisorUsage(usage) → recursive child request processing           │  │
+│  │ • Report telemetry: costCounter, tokenCounter, advisor usage events     │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ bootstrap/state.ts (Global STATE)                                      │  │
-│  │ • STATE.totalCostUSD: number                                           │  │
-│  │ • STATE.modelUsage: { [model]: ModelUsage }                            │  │
-│  │ • STATE.hasUnknownModelCost: boolean                                   │  │
-│  │ • STATE.totalAPIDuration, STATE.totalToolDuration, etc.                │  │
+│  │ bootstrap/state.ts (Global STATE)                                       │  │
+│  │ • STATE.totalCostUSD: number                                            │  │
+│  │ • STATE.modelUsage: { [model]: ModelUsage }                             │  │
+│  │ • STATE.hasUnknownModelCost: boolean                                    │  │
+│  │ • STATE.totalAPIDuration, STATE.totalToolDuration, etc.                 │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
                                         │
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │              Display & Persistence Layer                                      │
-│  ┌─────────────────────────────────┐  ┌─────────────────────────────────┐   │
-│  │ /cost command                   │  │ useCostSummary hook             │   │
-│  │ • formatTotalCost()             │  │ • process.on('exit') listener   │   │
-│  │ • formatModelUsage()            │  │ • Print cost summary            │   │
-│  │ • Checks hasConsoleBillingAccess│  │ • saveCurrentSessionCosts()    │   │
-│  └─────────────────────────────────┘  └─────────────────────────────────┘   │
+│  ┌─────────────────────────────────┐  ┌─────────────────────────────────┐     │
+│  │ /cost command                   │  │ useCostSummary hook             │     │
+│  │ • formatTotalCost()             │  │ • process.on('exit') listener   │     │
+│  │ • formatModelUsage()            │  │ • Print cost summary            │     │
+│  │ • Checks hasConsoleBillingAccess│  │ • saveCurrentSessionCosts()     │     │
+│  └─────────────────────────────────┘  └─────────────────────────────────┘     │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ saveCurrentSessionCosts() & restoreCostStateForSession()               │  │
-│  │ • Read/write project config: .lastCost, .lastModelUsage, etc.         │  │
-│  │ • validate sessionId match before restore                             │  │
-│  │ • Inject contextWindow/maxOutputTokens from model config on restore   │  │
+│  │ saveCurrentSessionCosts() & restoreCostStateForSession()                │  │
+│  │ • Read/write project config: .lastCost, .lastModelUsage, etc.           │  │
+│  │ • validate sessionId match before restore                               │  │
+│  │ • Inject contextWindow/maxOutputTokens from model config on restore     │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
                                         │
@@ -545,17 +545,17 @@ type ModelCosts = {
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │             Quota & Usage Layer (Claude.ai Subscribers)                       │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ claudeAiLimits.ts                                                      │  │
-│  │ • extractQuotaStatusFromHeaders(headers) → Update currentLimits       │  │
-│  │ • checkQuotaStatus() → Small API request to get headers               │  │
-│  │ • getHeaderBasedEarlyWarning() → Early warning thresholds             │  │
-│  │ • onQuotaStatusChange listeners → UI updates                          │  │
+│  │ claudeAiLimits.ts                                                       │  │
+│  │ • extractQuotaStatusFromHeaders(headers) → Update currentLimits         │  │
+│  │ • checkQuotaStatus() → Small API request to get headers                 │  │
+│  │ • getHeaderBasedEarlyWarning() → Early warning thresholds               │  │
+│  │ • onQuotaStatusChange listeners → UI updates                            │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ /extra-usage command (runExtraUsage)                                  │  │
-│  │ • hasClaudeAiBillingAccess()? → Open browser settings/usage          │  │
-│  │ • No access but team has unlimited? → Show notice                    │  │
-│  │ • No access? → createAdminRequest() to request enable                │  │
+│  │ /extra-usage command (runExtraUsage)                                    │  │
+│  │ • hasClaudeAiBillingAccess()? → Open browser settings/usage             │  │
+│  │ • No access but team has unlimited? → Show notice                       │  │
+│  │ • No access? → createAdminRequest() to request enable                   │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```

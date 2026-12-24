@@ -1,0 +1,21 @@
+schema_version: 1
+spec_id: diagram-generation
+spec: ../../superpowers/specs/2026-12-03-mermaid-ascii-generation-design.md
+status: approved
+groups:
+  - id: diagram-generation-scripts
+    kind: script
+    section: 4
+    summary: Mermaid source mapping, pinned renderer installation, and atomic generation.
+    files:
+      - scripts/diagramSources.ts
+      - scripts/mermaidAscii.ts
+      - scripts/generate-diagrams.ts
+  - id: diagram-generation-tests
+    kind: test
+    section: 7
+    summary: Source, renderer, generation, failure, and real-repository verification.
+    files:
+      - tests/diagramSources.test.ts
+      - tests/mermaidAscii.test.ts
+      - tests/generateDiagrams.test.ts

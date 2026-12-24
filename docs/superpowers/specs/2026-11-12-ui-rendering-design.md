@@ -1134,45 +1134,46 @@ Messages 入口
 ### 架构与资源边界图
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
+┌──────────────────────────────────────────────────────────────────────────────┐
 │                           REPL / Desktop UI                                  │
-├─────────────────────────────────────────────────────────────────────────────┤
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │                     FullscreenLayout (可选)                           │  │
-│  │  ┌──────────────────────┐  ┌───────────────────────────────────────┐  │  │
-│  │  │  StickyPromptHeader  │  │  ScrollBox (scrollRef)              │  │  │
-│  │  └──────────────────────┘  │  ┌───────────────────────────────────┐ │  │  │
-│  │                            │  │  Messages Component               │ │  │  │
-│  │  ┌──────────────────────┐  │  │  ┌─────────────────────────────┐│ │  │  │
-│  │  │  NewMessagesPill    │  │  │  │  MessageRow (OffscreenFreeze)││ │  │  │
-│  │  └──────────────────────┘  │  │  └─────────────────────────────┘│ │  │  │
-│  │                            │  │  ┌─────────────────────────────┐│ │  │  │
-│  │                            │  │  │  Message                    ││ │  │  │
-│  │                            │  │  │  ├─ AssistantTextMessage    ││ │  │  │
-│  │                            │  │  │  ├─ AssistantToolUseMessage ││ │  │  │
-│  │                            │  │  │  ├─ AssistantThinkingMessage││ │  │  │
-│  │                            │  │  │  ├─ UserTextMessage         ││ │  │  │
-│  │                            │  │  │  ├─ UserToolResultMessage   ││ │  │  │
-│  │                            │  │  │  └─ SystemMessage           ││ │  │  │
-│  │                            │  │  └─────────────────────────────┘│ │  │  │
-│  │  ┌──────────────────────┐  │  │  ┌─────────────────────────────┐│ │  │  │
-│  │  │  Bottom (Input)     │  │  │  │  StreamingMarkdown          ││ │  │  │
-│  │  └──────────────────────┘  │  │  └─────────────────────────────┘│ │  │  │
-│  │                            │  └───────────────────────────────────┘ │  │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────────────────┤
-│  ┌─────────────────────────┐  ┌─────────────────────────────────────────┐ │
-│  │   SentryErrorBoundary   │  │      Shared Caches                    │ │
-│  │   (组件级错误隔离)      │  │                                         │ │
-│  └─────────────────────────┘  │  tokenCache (Markdown.tsx)            │ │
-│                               │  ├─ Map<string, Token[]>               │ │
-│                               │  └─ MRU, 500 entries                  │ │
-│                               │                                         │ │
-│  ┌───────────────────────┐   │  RENDER_CACHE (StructuredDiff.tsx)    │ │
-│  │  Ink Rendering Engine │   │  ├─ WeakMap<Patch, Map<Key, Render>> │ │
-│  │  (Box, Text, Ansi)   │   │  └─ 4 entries per patch               │ │
-│  └───────────────────────┘   └─────────────────────────────────────────┘ │
-└─────────────────────────────────────────────────────────────────────────────┘
+├──────────────────────────────────────────────────────────────────────────────┤
+│  ┌───────────────────────────────────────────────────────────────────────┐   │
+│  │                     FullscreenLayout (可选)                           │   │
+│  │  ┌──────────────────────┐  ┌───────────────────────────────────────┐  │   │
+│  │  │  StickyPromptHeader  │  │  ScrollBox (scrollRef)                │  │   │
+│  │  └──────────────────────┘  │  ┌───────────────────────────────────┐│  │   │
+│  │                            │  │  Messages Component               ││  │   │
+│  │  ┌──────────────────────┐  │  │  ┌──────────────────────────────┐ ││  │   │
+│  │  │  NewMessagesPill     │  │  │  │  MessageRow (OffscreenFreeze)│ ││  │   │
+│  │  └──────────────────────┘  │  │  └──────────────────────────────┘ ││  │   │
+│  │                            │  │  ┌─────────────────────────────┐  ││  │   │
+│  │                            │  │  │  Message                    │  ││  │   │
+│  │                            │  │  │  ├─ AssistantTextMessage    │  ││  │   │
+│  │                            │  │  │  ├─ AssistantToolUseMessage │  ││  │   │
+│  │                            │  │  │  ├─ AssistantThinkingMessage│  ││  │   │
+│  │                            │  │  │  ├─ UserTextMessage         │  ││  │   │
+│  │                            │  │  │  ├─ UserToolResultMessage   │  ││  │   │
+│  │                            │  │  │  └─ SystemMessage           │  ││  │   │
+│  │                            │  │  └─────────────────────────────┘  ││  │   │
+│  │  ┌──────────────────────┐  │  │  ┌─────────────────────────────┐  ││  │   │
+│  │  │  Bottom (Input)      │  │  │  │  StreamingMarkdown          │  ││  │   │
+│  │  └──────────────────────┘  │  │  └─────────────────────────────┘  ││  │   │
+│  │                            │  └───────────────────────────────────┘│  │   │
+│  │                            └───────────────────────────────────────┘  │   │
+│  └───────────────────────────────────────────────────────────────────────┘   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│   │  ┌─────────────────────────┐  ┌─────────────────────────────────────────┐│
+│   │  │   SentryErrorBoundary   │  │      Shared Caches                      ││
+│   │  │   (组件级错误隔离)      │  │                                         ││
+│   │  └─────────────────────────┘  │  tokenCache (Markdown.tsx)              ││
+│   │                               │  ├─ Map<string, Token[]>                ││
+│   │                               │  └─ MRU, 500 entries                    ││
+│   │                               │                                         ││
+│   │  ┌───────────────────────┐    │  RENDER_CACHE (StructuredDiff.tsx)      ││
+│   │  │  Ink Rendering Engine │    │  ├─ WeakMap<Patch, Map<Key, Render>>    ││
+│   │  │  (Box, Text, Ansi)    │    │  └─ 4 entries per patch                 ││
+│   │  └───────────────────────┘    └─────────────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────────────────┘
 
 调用方: REPL.tsx
 内部边界:
@@ -1191,77 +1192,77 @@ Messages 入口
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                        主流程: 消息渲染 (成功路径)                         │
+│                        主流程: 消息渲染 (成功路径)                        │
 ├───────────────────────────────────────────────────────────────────────────┤
-│  REPL.tsx 渲染 <Messages>                                                     │
-│    │                                                                         │
-│    ├─ normalizeMessages() 规范化消息                                         │
-│    ├─ reorderMessagesInUI() 重排消息顺序                                     │
-│    ├─ collapseReadSearchGroups() 折叠搜索消息                               │
-│    ├─ collapseHookSummaries() 折叠 Hook 摘要                               │
-│    ├─ collapseBackgroundBashNotifications() 折叠后台通知                   │
-│    ├─ collapseTeammateShutdowns() 折叠队友关闭通知                         │
-│    ├─ apply brief 过滤 (如果启用)                                           │
-│    ├─ buildMessageLookups() 构建工具查询表                                 │
-│    ├─ computeSliceStart() 计算切片起始点 (非虚拟滚动)                      │
+│  REPL.tsx 渲染 <Messages>                                                 │
+│    │                                                                      │
+│    ├─ normalizeMessages() 规范化消息                                      │
+│    ├─ reorderMessagesInUI() 重排消息顺序                                  │
+│    ├─ collapseReadSearchGroups() 折叠搜索消息                             │
+│    ├─ collapseHookSummaries() 折叠 Hook 摘要                              │
+│    ├─ collapseBackgroundBashNotifications() 折叠后台通知                  │
+│    ├─ collapseTeammateShutdowns() 折叠队友关闭通知                        │
+│    ├─ apply brief 过滤 (如果启用)                                         │
+│    ├─ buildMessageLookups() 构建工具查询表                                │
+│    ├─ computeSliceStart() 计算切片起始点 (非虚拟滚动)                     │
 │    ├─ compute lastThinkingBlockId() 计算最后 thinking 块                  │
-│    │                                                                         │
-│    ├─ 渲染 LogoHeader (memo)                                                │
-│    │                                                                         │
-│    ├─ 渲染 MessageRow 列表:                                                 │
-│    │  ├─ 判断是否静态消息 → OffscreenFreeze 包裹                           │
-│    │  ├─ SentryErrorBoundary 包裹                                           │
-│    │  ├─ Message 组件: switch(message.type) → 路由到子组件                  │
-│    │  │  ├─ assistant → switch(content.type)                               │
+│    │                                                                      │
+│    ├─ 渲染 LogoHeader (memo)                                              │
+│    │                                                                      │
+│    ├─ 渲染 MessageRow 列表:                                               │
+│    │  ├─ 判断是否静态消息 → OffscreenFreeze 包裹                          │
+│    │  ├─ SentryErrorBoundary 包裹                                         │
+│    │  ├─ Message 组件: switch(message.type) → 路由到子组件                │
+│    │  │  ├─ assistant → switch(content.type)                              │
 │    │  │  │  ├─ text → AssistantTextMessage → Markdown                     │
-│    │  │  │  ├─ tool_use → AssistantToolUseMessage → tool.render...      │
-│    │  │  │  ├─ thinking → AssistantThinkingMessage (受控于 last...)      │
-│    │  │  │  └─ ...                                                         │
-│    │  │  ├─ user → switch(content.type)                                    │
-│    │  │  │  ├─ text → UserTextMessage → Markdown                         │
-│    │  │  │  ├─ tool_result → UserToolResultMessage → tool.render...     │
-│    │  │  │  └─ ...                                                         │
-│    │  │  └─ system → SystemMessage                                         │
-│    │  │                                                                     │
-│    │  └─ Markdown 渲染: cachedLexer() → tokenCache hit/miss                │
-│    │                                                                         │
-│    └─ 渲染流式内容 (末尾):                                                   │
+│    │  │  │  ├─ tool_use → AssistantToolUseMessage → tool.render...        │
+│    │  │  │  ├─ thinking → AssistantThinkingMessage (受控于 last...)       │
+│    │  │  │  └─ ...                                                        │
+│    │  │  ├─ user → switch(content.type)                                   │
+│    │  │  │  ├─ text → UserTextMessage → Markdown                          │
+│    │  │  │  ├─ tool_result → UserToolResultMessage → tool.render...       │
+│    │  │  │  └─ ...                                                        │
+│    │  │  └─ system → SystemMessage                                        │
+│    │  │                                                                   │
+│    │  └─ Markdown 渲染: cachedLexer() → tokenCache hit/miss               │
+│    │                                                                      │
+│    └─ 渲染流式内容 (末尾):                                                │
 │       ├─ streamingText → StreamingMarkdown                                │
-│       ├─ streamingThinking → AssistantThinkingMessage                    │
-│       └─ streamingToolUses → 流式工具消息                                  │
+│       ├─ streamingThinking → AssistantThinkingMessage                     │
+│       └─ streamingToolUses → 流式工具消息                                 │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                        失败路径 1: 单个组件渲染失败                         │
+│                        失败路径 1: 单个组件渲染失败                       │
 ├───────────────────────────────────────────────────────────────────────────┤
-│  某 Message 子组件抛出异常 → SentryErrorBoundary 捕获                      │
-│    ├─ getDerivedStateFromError 设置 hasError = true                      │
-│    ├─ render 返回 null (静默降级)                                          │
-│    ├─ 其他组件继续渲染                                                     │
-│    └─ Sentry 上报错误                                                      │
+│  某 Message 子组件抛出异常 → SentryErrorBoundary 捕获                     │
+│    ├─ getDerivedStateFromError 设置 hasError = true                       │
+│    ├─ render 返回 null (静默降级)                                         │
+│    ├─ 其他组件继续渲染                                                    │
+│    └─ Sentry 上报错误                                                     │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                        失败路径 2: ColorDiff NAPI 不可用                   │
+│                        失败路径 2: ColorDiff NAPI 不可用                  │
 ├───────────────────────────────────────────────────────────────────────────┤
 │  StructuredDiff.tsx 调用 expectColorDiff() → 返回 null                    │
 │    ├─ fallback 到 StructuredDiffFallback                                  │
-│    ├─ 使用简单文本 diff 渲染 (无语法高亮)                                  │
-│    └─ 用户看到无高亮但可读的 diff                                          │
+│    ├─ 使用简单文本 diff 渲染 (无语法高亮)                                 │
+│    └─ 用户看到无高亮但可读的 diff                                         │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                        失败路径 3: 流式文本非追加更新                      │
+│                        失败路径 3: 流式文本非追加更新                     │
 ├───────────────────────────────────────────────────────────────────────────┤
-│  StreamingMarkdown.tsx 接收新文本 → !stripped.startsWith(stablePrefix)   │
-│    ├─ 重置 stablePrefixRef.current = ''                                  │
+│  StreamingMarkdown.tsx 接收新文本 → !stripped.startsWith(stablePrefix)    │
+│    ├─ 重置 stablePrefixRef.current = ''                                   │
 │    ├─ 重新从开头解析文本                                                  │
 │    ├─ 可能短暂闪烁                                                        │
 │    └─ 然后正常渲染                                                        │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                        失败路径 4: 消息数超过上限                          │
+│                        失败路径 4: 消息数超过上限                         │
 ├───────────────────────────────────────────────────────────────────────────┤
 │  Messages.tsx computeSliceStart(): collapsed.length > 200 + 50            │
 │    ├─ 推进 sliceAnchorRef (UUID锚定)                                      │

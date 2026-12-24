@@ -284,138 +284,139 @@ Claude Code 需要将多种非结构化上下文注入对话，面临以下约�
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                         Claude Code Main Process                             │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │                         getAttachments()                               │ │
-│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                │ │
-│  │  │ User Input   │  │Thread-safe   │  │Main Thread   │                │ │
-│  │  │Attachments   │  │Attachments   │  │Only Attachments                │ │
-│  │  │              │  │              │  │              │                │ │
-│  │  │ - @file      │  │ - queued cmd │  │ - IDE select │                │ │
-│  │  │ - @mcp       │  │ - date change│  │ - diagnostics│                │ │
-│  │  │ - @agent     │  │ - memories   │  │ - clipboard  │                │ │
-│  │  │ - skill disc │  │ - skills     │  │ - unified tasks                │ │
-│  │  │              │  │ - plan/auto  │  │ - token usage│                │ │
-│  │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘                │ │
-│  │         │                  │                 │                         │ │
-│  │         └────────────┬─────┴─────────────────┘                         │ │
-│  │                      ↓                                                 │ │
-│  │         ┌────────────────────────────┐                               │ │
-│  │         │    maybe() Wrapper         │                               │ │
-│  │         │  - try/catch per type      │                               │ │
-│  │         │  - 5% sampling telemetry   │                               │ │
-│  │         └─────────────┬──────────────┘                               │ │
-│  │                       ↓                                              │ │
-│  └───────────────────────┼──────────────────────────────────────────────┘ │
-└──────────────────────────┼─────────────────────────────────────────────────┘
+│                         Claude Code Main Process                            │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │                         getAttachments()                              │  │
+│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                 │  │
+│  │  │ User Input   │  │Thread-safe   │  │Main Thread   │                 │  │
+│  │  │Attachments   │  │Attachments   │  │Only Attachmen│ts               │  │
+│  │  │              │  │              │  │              │                 │  │
+│  │  │ - @file      │  │ - queued cmd │  │ - IDE select │                 │  │
+│  │  │ - @mcp       │  │ - date change│  │ - diagnostics│                 │  │
+│  │  │ - @agent     │  │ - memories   │  │ - clipboard  │                 │  │
+│  │  │ - skill disc │  │ - skills     │  │ - unified tas│ks               │  │
+│  │  │              │  │ - plan/auto  │  │ - token usage│                 │  │
+│  │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘                 │  │
+│  │         │                  │                 │                        │  │
+│  │         └────────────┬─────┴─────────────────┘                        │  │
+│  │                      ↓                                                │  │
+│  │         ┌────────────────────────────┐                                │  │
+│  │         │    maybe() Wrapper         │                                │  │
+│  │         │  - try/catch per type      │                                │  │
+│  │         │  - 5% sampling telemetry   │                                │  │
+│  │         └─────────────┬──────────────┘                                │  │
+│  │                       ↓                                               │  │
+│  └───────────────────────┼───────────────────────────────────────────────┘  │
+└──────────────────────────┼──────────────────────────────────────────────────┘
                            ↓
 ┌──────────────────────────┼─────────────────────────────────────────────────┐
-│           External Dependencies & State                                   │
-│  ┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐      │
-│  │  File System      │  │  Git Repository   │  │  MCP Servers      │      │
-│  │  (read, pwd)     │  │  (gitignore, diff)│  │  (readResource)  │      │
-│  └─────────┬─────────┘  └─────────┬─────────┘  └─────────┬─────────┘      │
+│           External Dependencies & State                                    │
+│  ┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐       │
+│  │  File System      │  │  Git Repository   │  │  MCP Servers      │       │
+│  │  (read, pwd)      │  │  (gitignore, diff)│  │  (readResource)   │       │
+│  └─────────┬─────────┘  └─────────┬─────────┘  └─────────┬─────────┘       │
 │            ↓                     ↓                    ↓                    │
-│  ┌──────────────────────────────────────────────────────────────────────┐│
-│  │                         Shared State                                  ││
-│  │  ┌──────────────────────────────────────────────────────────────────┐││
-│  │  │ readFileState (LRU Cache)       │  - file content                │││
-│  │  │ sentSkillNames (Map)            │  - skill transmission state    │││
-│  │  │ loadedNestedMemoryPaths (Set)   │  - deduplication               │││
-│  │  │ lastEmittedDate (string)        │  - date change tracking        │││
-│  │  └──────────────────────────────────────────────────────────────────┘││
-│  │                                                                       ││
-│  │  ┌──────────────────┐   ┌──────────────────────────┐                 ││
-│  │  │   Paste Cache    │   │   Image Cache            │                 ││
-│  │  │ ~/.claude/       │   │ ~/.claude/image-cache/   │                 ││
-│  │  │ paste-cache/     │   │   (session isolated)    │                 ││
-│  │  │   (cross-session)│   │   0o600 permissions      │                 ││
-│  │  └──────────────────┘   └──────────────────────────┘                 ││
-│  └──────────────────────────────────────────────────────────────────────┘│
-└─────────────────────────────────────────────────────────────────────────────┘
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │                         Shared State                                 │  │
+│  │  ┌──────────────────────────────────────────────────────────────────┐│  │
+│  │  │ readFileState (LRU Cache)       │  - file content                ││  │
+│  │  │ sentSkillNames (Map)            │  - skill transmission state    ││  │
+│  │  │ loadedNestedMemoryPaths (Set)   │  - deduplication               ││  │
+│  │  │ lastEmittedDate (string)        │  - date change tracking        ││  │
+│  │  └──────────────────────────────────────────────────────────────────┘│  │
+│  │                                                                      │  │
+│  │  ┌──────────────────┐   ┌──────────────────────────┐                 │  │
+│  │  │   Paste Cache    │   │   Image Cache            │                 │  │
+│  │  │ ~/.claude/       │   │ ~/.claude/image-cache/   │                 │  │
+│  │  │ paste-cache/     │   │   (session isolated)     │                 │  │
+│  │  │   (cross-session)│   │   0o600 permissions      │                 │  │
+│  │  └──────────────────┘   └──────────────────────────┘                 │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 关键流程与失败路径
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                        getAttachments() Main Flow                          │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ 1. Quick Path Check                          ┌─────────────────────┐  │ │
-│  │    CLAUDE_CODE_DISABLE_ATTACHMENTS=1         │   Return only       │  │ │
-│  │    OR SIMPLE=1                               │  queued-commands    │  │ │
-│  │    ├─→ Yes →──────────────────────────────→ │                     │  │ │
-│  │    └─→ No → Continue                         └─────────────────────┘  │ │
-│  │                                            ┌──────────────────────┐ │ │
-│  │ 2. Create AbortController                  │   1s Global Timeout  │ │ │
-│  │    setTimeout(1000, ac.abort) →──────────→│  ┌──────────────────┐│ │ │
-│  │                                            │  │ Abort when done  ││ │ │
-│  │ 3. Step 1: User Input Attachments (Parallel)│  │ clearTimeout() ││ │ │
-│  │    ├─ maybe(at-mentioned-files)            │  └──────────────────┘│ │ │
-│  │    ├─ maybe(mcp-resources)                 └──────────────────────┘ │ │
-│  │    ├─ maybe(agent-mentions)                                        │ │
-│  │    └─ maybe(skill-discovery)                                       │ │
-│  │         └─→ triggers nestedMemoryAttachmentTriggers                  │ │
-│  │                                                                     │ │
-│  │ 4. Step 2: Thread-safe Attachments (Parallel)                       │ │
-│  │    ├─ maybe(queued-commands)         ┌──────────────────────────┐   │ │
-│  │    ├─ maybe(date-change)             │ Individual failure     │   │ │
-│  │    ├─ maybe(ultrathink-effort)       │ returns []; doesn't    │   │ │
-│  │    ├─ maybe(deferred-tools-delta)    │ block other types     │   │ │
-│  │    ├─ maybe(agent-listing-delta)     └──────────────────────────┘   │ │
-│  │    ├─ maybe(mcp-instructions-delta)                                │ │
-│  │    ├─ maybe(companion-intro)                                       │ │
-│  │    ├─ maybe(changed-files)                                         │ │
-│  │    ├─ maybe(nested-memory)     ┌──────────────────────────────────┐│ │
-│  │    ├─ maybe(dynamic-skills)    │ 5% Sampling Telemetry            ││ │
-│  │    ├─ maybe(skill-listing)     │ tengu_attachment_compute_duration││ │
-│  │    ├─ maybe(plan-mode)         │ success/failure + duration      ││ │
-│  │    ├─ maybe(plan-mode-exit)    └──────────────────────────────────┘│ │
-│  │    ├─ maybe(auto-mode)                                             │ │
-│  │    ├─ maybe(auto-mode-exit)                                        │ │
-│  │    ├─ maybe(todo-reminders)                                        │ │
-│  │    ├─ maybe(teammate-mailbox)                                      │ │
-│  │    ├─ maybe(team-context)                                          │ │
-│  │    ├─ maybe(agent-pending-messages)                                │ │
-│  │    ├─ maybe(critical-system-reminder)                              │ │
-│  │    ├─ maybe(compaction-reminder)                                   │ │
-│  │    └─ maybe(context-efficiency)                                    │ │
-│  │                                                                     │ │
-│  │ 5. Step 3: Main Thread Only (Parallel, if isMainThread)            │ │
-│  │    ├─ maybe(ide-selection)                                         │ │
-│  │    ├─ maybe(ide-opened-file)                                       │ │
-│  │    ├─ maybe(output-style)                                          │ │
-│  │    ├─ maybe(diagnostics)                                           │ │
-│  │    ├─ maybe(lsp-diagnostics)                                       │ │
-│  │    ├─ maybe(unified-tasks)                                         │ │
-│  │    ├─ maybe(async-hook-responses)                                  │ │
-│  │    ├─ maybe(token-usage)                                           │ │
-│  │    ├─ maybe(budget-usd)                                            │ │
-│  │    ├─ maybe(output-token-usage)                                    │ │
-│  │    └─ maybe(verify-plan-reminder)                                  │ │
-│  │                                                                     │ │
-│  │ 6. Step 4: Wait for all + Clear Timeout                            │ │
-│  │ 7. Step 5: Merge + Filter (remove undefined/null)                  │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│          └─→ Return Attachment[]                                          │
+│                        getAttachments() Main Flow                           │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ 1. Quick Path Check                          ┌─────────────────────┐  │  │
+│  │    CLAUDE_CODE_DISABLE_ATTACHMENTS=1         │   Return only       │  │  │
+│  │    OR SIMPLE=1                               │  queued-commands    │  │  │
+│  │    ├─→ Yes →──────────────────────────────→  │                     │  │  │
+│  │    └─→ No → Continue                         └─────────────────────┘  │  │
+│  │                                            ┌──────────────────────┐   │  │
+│  │ 2. Create AbortController                  │   1s Global Timeout  │   │  │
+│  │    setTimeout(1000, ac.abort) →──────────→ │  ┌──────────────────┐│   │  │
+│  │                                            │  │ Abort when done  ││   │  │
+│  │  3. Step 1: User Input Attachments         │  │                  ││   │  │
+│  │     (Parallel)                             │  │ clearTimeout()   ││   │  │
+│  │    ├─ maybe(at-mentioned-files)            │  └──────────────────┘│   │  │
+│  │    ├─ maybe(mcp-resources)                 └──────────────────────┘   │  │
+│  │    ├─ maybe(agent-mentions)                                           │  │
+│  │    └─ maybe(skill-discovery)                                          │  │
+│  │         └─→ triggers nestedMemoryAttachmentTriggers                   │  │
+│  │                                                                       │  │
+│  │ 4. Step 2: Thread-safe Attachments (Parallel)                         │  │
+│  │    ├─ maybe(queued-commands)         ┌──────────────────────────┐     │  │
+│  │    ├─ maybe(date-change)             │ Individual failure       │     │  │
+│  │    ├─ maybe(ultrathink-effort)       │ returns []; doesn't      │     │  │
+│  │    ├─ maybe(deferred-tools-delta)    │ block other types        │     │  │
+│  │    ├─ maybe(agent-listing-delta)     └──────────────────────────┘     │  │
+│  │    ├─ maybe(mcp-instructions-delta)                                   │  │
+│  │    ├─ maybe(companion-intro)                                          │  │
+│  │    ├─ maybe(changed-files)                                            │  │
+│  │    ├─ maybe(nested-memory)     ┌──────────────────────────────────┐   │  │
+│  │    ├─ maybe(dynamic-skills)    │ 5% Sampling Telemetry            │   │  │
+│  │    ├─ maybe(skill-listing)     │ tengu_attachment_compute_duration│   │  │
+│  │    ├─ maybe(plan-mode)         │ success/failure + duration       │   │  │
+│  │    ├─ maybe(plan-mode-exit)    └──────────────────────────────────┘   │  │
+│  │    ├─ maybe(auto-mode)                                                │  │
+│  │    ├─ maybe(auto-mode-exit)                                           │  │
+│  │    ├─ maybe(todo-reminders)                                           │  │
+│  │    ├─ maybe(teammate-mailbox)                                         │  │
+│  │    ├─ maybe(team-context)                                             │  │
+│  │    ├─ maybe(agent-pending-messages)                                   │  │
+│  │    ├─ maybe(critical-system-reminder)                                 │  │
+│  │    ├─ maybe(compaction-reminder)                                      │  │
+│  │    └─ maybe(context-efficiency)                                       │  │
+│  │                                                                       │  │
+│  │ 5. Step 3: Main Thread Only (Parallel, if isMainThread)               │  │
+│  │    ├─ maybe(ide-selection)                                            │  │
+│  │    ├─ maybe(ide-opened-file)                                          │  │
+│  │    ├─ maybe(output-style)                                             │  │
+│  │    ├─ maybe(diagnostics)                                              │  │
+│  │    ├─ maybe(lsp-diagnostics)                                          │  │
+│  │    ├─ maybe(unified-tasks)                                            │  │
+│  │    ├─ maybe(async-hook-responses)                                     │  │
+│  │    ├─ maybe(token-usage)                                              │  │
+│  │    ├─ maybe(budget-usd)                                               │  │
+│  │    ├─ maybe(output-token-usage)                                       │  │
+│  │    └─ maybe(verify-plan-reminder)                                     │  │
+│  │                                                                       │  │
+│  │ 6. Step 4: Wait for all + Clear Timeout                               │  │
+│  │ 7. Step 5: Merge + Filter (remove undefined/null)                     │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
+│          └─→ Return Attachment[]                                            │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                      maybe() Failure & Recovery Path                        │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ maybe(label, fn)                                                       │ │
-│  │  ├─→ const startTime = Date.now()                                     │ │
-│  │  ├─→ try { await fn() }                                               │ │
-│  │  ├─→ ├─→ Success: duration, 5% sample → logEvent(...)                │ │
-│  │  ├─→ └─→ Error:   duration, 5% sample → logEvent(...) + logError()  │ │
-│  │  └─→ return [] (ALWAYS, never rethrow)                               │ │
-│  │                                                                       │ │
-│  │ Key Failure Guarantees:                                              │ │
-│  │  ├─→ Single attachment type never blocks others                     │ │
-│  │  ├─→ 1s timeout abandons slow attachments                            │ │
-│  │  ├─→ No user-visible error (only debug logs)                        │ │
-│  │  └─→ Other attachment types continue to work                        │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
+│  ┌───────────────────────────────────────────────────────────────────────┐  │
+│  │ maybe(label, fn)                                                      │  │
+│  │  ├─→ const startTime = Date.now()                                     │  │
+│  │  ├─→ try { await fn() }                                               │  │
+│  │  ├─→ ├─→ Success: duration, 5% sample → logEvent(...)                 │  │
+│  │  ├─→ └─→ Error:   duration, 5% sample → logEvent(...) + logError()    │  │
+│  │  └─→ return [] (ALWAYS, never rethrow)                                │  │
+│  │                                                                       │  │
+│  │ Key Failure Guarantees:                                               │  │
+│  │  ├─→ Single attachment type never blocks others                       │  │
+│  │  ├─→ 1s timeout abandons slow attachments                             │  │
+│  │  ├─→ No user-visible error (only debug logs)                          │  │
+│  │  └─→ Other attachment types continue to work                          │  │
+│  └───────────────────────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

@@ -48,29 +48,29 @@ Assistant UI 模块需要提供远程助手会话选择与历史交互功能，�
 Assistant UI 采用分层设计：
 
 ```
+┌───────────────────────────────────────────────────────────┐
+│                    Commands Layer                         │
+│  /assistant  |  /remote-setup  |  /remote-env  |  /session│
+└───────────────────────────────────────────────────────────┘
+                            │
 ┌─────────────────────────────────────────────────────────┐
-│                    Commands Layer                       │
-│  /assistant  |  /remote-setup  |  /remote-env  |  /session │
+│                   UI Components Layer                   │
+│  AssistantSessionChooser  |  NewInstallWizard  | ...    │
 └─────────────────────────────────────────────────────────┘
                             │
 ┌─────────────────────────────────────────────────────────┐
-│                   UI Components Layer                    │
-│  AssistantSessionChooser  |  NewInstallWizard  | ...     │
-└─────────────────────────────────────────────────────────┘
-                            │
-┌─────────────────────────────────────────────────────────┐
-│                    Hooks Layer                           │
+│                    Hooks Layer                          │
 │              useAssistantHistory                        │
 └─────────────────────────────────────────────────────────┘
                             │
 ┌─────────────────────────────────────────────────────────┐
-│                   API Layer                              │
-│  sessionDiscovery  |  sessionHistory  |  daemonBridge    │
+│                   API Layer                             │
+│  sessionDiscovery  |  sessionHistory  |  daemonBridge   │
 └─────────────────────────────────────────────────────────┘
                             │
 ┌─────────────────────────────────────────────────────────┐
-│              Remote Session Layer                        │
-│  RemoteSessionManager  |  SessionsWebSocket               │
+│              Remote Session Layer                       │
+│  RemoteSessionManager  |  SessionsWebSocket             │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -699,65 +699,65 @@ export async function call(
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                          User Commands & UI                                   │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────────────┐  │
-│  │   /assistant     │  │  /remote-setup   │  │      /remote-env         │  │
-│  │   sessions       │  │                  │  │                          │  │
-│  └──────────────────┘  └──────────────────┘  └──────────────────────────┘  │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────────────┐     │
+│  │   /assistant     │  │  /remote-setup   │  │      /remote-env         │     │
+│  │   sessions       │  │                  │  │                          │     │
+│  └──────────────────┘  └──────────────────┘  └──────────────────────────┘     │
 └───────────────────────────────────────────────────────────────────────────────┘
                │                        │                          │
                ▼                        ▼                          ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                    UI Components & Hooks Layer                                │
-│  ┌───────────────────────┐  ┌─────────────────────────────────────────────┐ │
-│  │ AssistantSessionChooser│  │         useAssistantHistory               │ │
-│  │ • Displays session list│  │ • Loads history with pagination          │ │
-│  │ • Handles user choice  │  │ • Manages scroll anchoring               │ │
-│  └───────────────────────┘  │ • Manages sentinel messages               │ │
-│               │             └─────────────────────────────────────────────┘ │
+│  ┌────────────────────────┐  ┌─────────────────────────────────────────────┐  │
+│  │ AssistantSessionChooser│  │         useAssistantHistory                 │  │
+│  │ • Displays session list│  │ • Loads history with pagination             │  │
+│  │ • Handles user choice  │  │ • Manages scroll anchoring                  │  │
+│  └───────────────┬────────┘  │ • Manages sentinel messages                 │  │
+│               │              └─────────────────────────────────────────────┘  │
 └───────────────┼───────────────────────────────────────────────────────────────┘
                 │
                 ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                        API Layer                                             │
-│  ┌───────────────────────────────┐  ┌─────────────────────────────────────┐  │
-│  │  sessionDiscovery             │  │     sessionHistory                  │  │
-│  │  • discoverAssistantSessions()│  │  • fetchLatestEvents()             │  │
-│  │  • Normalizes API response    │  │  • fetchOlderEvents()              │  │
-│  │    format                     │  │  • createHistoryAuthCtx()          │  │
-│  └───────────────────────────────┘  └─────────────────────────────────────┘  │
+│                        API Layer                                              │
+│  ┌───────────────────────────────┐  ┌─────────────────────────────────────┐   │
+│  │  sessionDiscovery             │  │     sessionHistory                  │   │
+│  │  • discoverAssistantSessions()│  │  • fetchLatestEvents()              │   │
+│  │  • Normalizes API response    │  │  • fetchOlderEvents()               │   │
+│  │    format                     │  │  • createHistoryAuthCtx()           │   │
+│  └───────────────────────────────┘  └─────────────────────────────────────┘   │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │  remote-setup API                                                      │  │
-│  │  • RedactedGithubToken class                                         │  │
-│  │  • importGithubToken()                                                │  │
-│  │  • createDefaultEnvironment()                                        │  │
+│  │  remote-setup API                                                       │  │
+│  │  • RedactedGithubToken class                                            │  │
+│  │  • importGithubToken()                                                  │  │
+│  │  • createDefaultEnvironment()                                           │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
                 │
                 ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                   Remote Session Layer                                      │
+│                   Remote Session Layer                                        │
 │  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │  RemoteSessionManager                                                 │  │
-│  │  • Manages WebSocket connection                                       │  │
-│  │  • Handles messages/control requests/permissions                     │  │
-│  │  • viewerOnly mode support                                            │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐  │
-│  │  │  SessionsWebSocket                                              │  │
-│  │  │  • Actual WebSocket wrapper                                     │  │
-│  │  │  • Reconnect logic (2s delay, max 5 attempts)                   │  │
-│  │  │  • 4001 error special handling (3 attempts)                     │  │
-│  │  │  • Ping every 30 seconds                                        │  │
-│  │  └─────────────────────────────────────────────────────────────────┘  │
+│  │  RemoteSessionManager                                                   │  │
+│  │  • Manages WebSocket connection                                         │  │
+│  │  • Handles messages/control requests/permissions                        │  │
+│  │  • viewerOnly mode support                                              │  │
+│  │  ┌─────────────────────────────────────────────────────────────────┐    │  │
+│  │  │  SessionsWebSocket                                              │    │  │
+│  │  │  • Actual WebSocket wrapper                                     │    │  │
+│  │  │  • Reconnect logic (2s delay, max 5 attempts)                   │    │  │
+│  │  │  • 4001 error special handling (3 attempts)                     │    │  │
+│  │  │  • Ping every 30 seconds                                        │    │  │
+│  │  └─────────────────────────────────────────────────────────────────┘    │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────────────────────┘
                 │
                 ▼
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│                    Claude API (External)                                     │
-│  • GET /v1/sessions (discovery)                                              │
-│  • GET /v1/sessions/{sessionId}/events (history)                            │
-│  • POST /v1/code/github/import-token (remote-setup)                         │
-│  • WebSocket wss://{api}/v1/sessions/ws/{sessionId}/subscribe               │
+│                    Claude API (External)                                      │
+│  • GET /v1/sessions (discovery)                                               │
+│  • GET /v1/sessions/{sessionId}/events (history)                              │
+│  • POST /v1/code/github/import-token (remote-setup)                           │
+│  • WebSocket wss://{api}/v1/sessions/ws/{sessionId}/subscribe                 │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 

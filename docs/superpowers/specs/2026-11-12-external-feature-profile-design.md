@@ -149,7 +149,7 @@ coreSchemas.ts / controlSchemas.ts
 coreTypes.generated.ts / controlTypes.ts
                 │
         ┌───────┴────────┐
-        ▼                ▼
+           ▼                             ▼
 src/entrypoints/cli.tsx  src/entrypoints/agentSdkTypes.ts
         │                │
         └──── Bun.build ─┘

@@ -27,6 +27,8 @@ jobs:
         run: bun run generate:sdk-types
       - name: Check design docs
         run: bun scripts/check-design-docs.ts
+      - name: Check text diagrams
+        run: bun run check:diagrams
       - name: Typecheck
         run: bun run typecheck
       - name: Build

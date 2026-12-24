@@ -329,7 +329,8 @@ connectVoiceStream()
   ↓
 检查并刷新 OAuth token
   ↓
-构建 wss:// URL（含 encoding=linear16、sample_rate=16000、channels=1、endpointing_ms=300、utterance_end_ms=1000、language、keyterms）
+构建 wss:// URL（含
+encoding=linear16、sample_rate=16000、channels=1、endpointing_ms=300、utterance_end_ms=1000、language、keyterms）
   ↓
 ws:// 连接（支持代理、mTLS）
   ↓
@@ -424,60 +425,60 @@ type NormalizedLanguage = {
 │                         REPL / Terminal UI                                  │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │                    VoiceProvider (Context)                          │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐ │  │
-│  │  │  VoiceState: {voiceState, voiceError, voiceInterimTranscript,  │ │  │
-│  │  │               voiceAudioLevels, voiceWarmingUp}                │ │  │
-│  │  └─────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐ │  │
-│  │  │  useVoiceIntegration (Hook)                                     │ │  │
-│  │  │  ├─ stripTrailing() 清理占位空格                                │ │  │
-│  │  │  ├─ resetAnchor() 重置锚点                                      │ │  │
-│  │  │  ├─ useVoiceKeybindingHandler() 键绑定处理                      │ │  │
-│  │  │  └─ VoiceKeybindingHandler() 实际处理                          │ │  │
-│  │  └─────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐ │  │
-│  │  │  useVoice (主 Hook)                                              │ │  │
-│  │  │  ┌───────────────────────────────────────────────────────────┐ │ │  │
-│  │  │  │  状态 Refs: stateRef, connectionRef, accumulatedRef,       │ │ │  │
-│  │  │  │            fullAudioRef, sessionGenRef, attemptGenRef,    │ │ │  │
-│  │  │  │            retryUsedRef, silentDropRetriedRef,            │ │ │  │
-│  │  │  │            focusTriggeredRef, silenceTimedOutRef,         │ │ │  │
-│  │  │  │            hasAudioSignalRef, everConnectedRef,           │ │ │  │
-│  │  │  │            audioLevelsRef                                 │ │ │  │
-│  │  │  └───────────────────────────────────────────────────────────┘ │ │  │
-│  │  │  ┌───────────────────────────────────────────────────────────┐ │ │  │
-│  │  │  │  定时器 Refs: releaseTimerRef, repeatFallbackTimerRef,    │ │ │  │
-│  │  │  │                focusSilenceTimerRef, cleanupTimerRef      │ │ │  │
-│  │  │  └───────────────────────────────────────────────────────────┘ │ │  │
-│  │  └─────────────────────────────────────────────────────────────────┘ │  │
+│  │                    VoiceProvider (Context)                            │  │
+│  │  ┌─────────────────────────────────────────────────────────────────┐  │  │
+│  │  │  VoiceState: {voiceState, voiceError, voiceInterimTranscript,   │  │  │
+│  │  │               voiceAudioLevels, voiceWarmingUp}                 │  │  │
+│  │  └─────────────────────────────────────────────────────────────────┘  │  │
+│  │  ┌─────────────────────────────────────────────────────────────────┐  │  │
+│  │  │  useVoiceIntegration (Hook)                                     │  │  │
+│  │  │  ├─ stripTrailing() 清理占位空格                                │  │  │
+│  │  │  ├─ resetAnchor() 重置锚点                                      │  │  │
+│  │  │  ├─ useVoiceKeybindingHandler() 键绑定处理                      │  │  │
+│  │  │  └─ VoiceKeybindingHandler() 实际处理                           │  │  │
+│  │  └─────────────────────────────────────────────────────────────────┘  │  │
+│  │  ┌─────────────────────────────────────────────────────────────────┐  │  │
+│  │  │  useVoice (主 Hook)                                             │  │  │
+│  │  │  ┌───────────────────────────────────────────────────────────┐  │  │  │
+│  │  │  │  状态 Refs: stateRef, connectionRef, accumulatedRef,      │  │  │  │
+│  │  │  │            fullAudioRef, sessionGenRef, attemptGenRef,    │  │  │  │
+│  │  │  │            retryUsedRef, silentDropRetriedRef,            │  │  │  │
+│  │  │  │            focusTriggeredRef, silenceTimedOutRef,         │  │  │  │
+│  │  │  │            hasAudioSignalRef, everConnectedRef,           │  │  │  │
+│  │  │  │            audioLevelsRef                                 │  │  │  │
+│  │  │  └───────────────────────────────────────────────────────────┘  │  │  │
+│  │  │  ┌───────────────────────────────────────────────────────────┐  │  │  │
+│  │  │  │  定时器 Refs: releaseTimerRef, repeatFallbackTimerRef,    │  │  │  │
+│  │  │  │                focusSilenceTimerRef, cleanupTimerRef      │  │  │  │
+│  │  │  └───────────────────────────────────────────────────────────┘  │  │  │
+│  │  └─────────────────────────────────────────────────────────────────┘  │  │
 │  └───────────────────────────────────────────────────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │                    服务层 (Services)                                   │  │
-│  │  ┌───────────────────────────────┐  ┌───────────────────────────────┐│  │
-│  │  │ voice.ts (录音服务)            │  │ voiceStreamSTT.ts (WebSocket)││  │
-│  │  │  ├─ audioNapi (native模块)    │  │  ├─ VoiceStreamConnection     ││  │
-│  │  │  ├─ audioNapiPromise          │  │  ├─ keepaliveTimer (8s)      ││  │
-│  │  │  ├─ activeRecorder (子进程)   │  │  ├─ finalized/finishing状态  ││  │
-│  │  │  ├─ nativeRecordingActive     │  │  ├─ finalize timers (1.5s/5s)││  │
-│  │  │  ├─ arecordProbe (memoized)   │  │  └─ lastTranscriptText      ││  │
-│  │  │  └─ linuxAlsaCardsMemoized    │  └───────────────────────────────┘│  │
-│  │  └───────────────────────────────┘  ┌───────────────────────────────┐│  │
-│  │  ┌───────────────────────────────┐  │ voiceKeyterms.ts (术语提升)  ││  │
-│  │  │ voiceModeEnabled.ts (开关)    │  │  ├─ GLOBAL_KEYTERMS (const)  ││  │
-│  │  └───────────────────────────────┘  │  └─ MAX_KEYTERMS (50)        ││  │
-│  │                                      └───────────────────────────────┘│  │
+│  │                    服务层 (Services)                                  │  │
+│  │  ┌───────────────────────────────┐  ┌───────────────────────────────┐ │  │
+│  │  │ voice.ts (录音服务)           │  │ voiceStreamSTT.ts (WebSocket) │ │  │
+│  │  │  ├─ audioNapi (native模块)    │  │  ├─ VoiceStreamConnection     │ │  │
+│  │  │  ├─ audioNapiPromise          │  │  ├─ keepaliveTimer (8s)       │ │  │
+│  │  │  ├─ activeRecorder (子进程)   │  │  ├─ finalized/finishing状态   │ │  │
+│  │  │  ├─ nativeRecordingActive     │  │  ├─ finalize timers (1.5s/5s) │ │  │
+│  │  │  ├─ arecordProbe (memoized)   │  │  └─ lastTranscriptText        │ │  │
+│  │  │  └─ linuxAlsaCardsMemoized    │  └───────────────────────────────┘ │  │
+│  │  └───────────────────────────────┘  ┌───────────────────────────────┐ │  │
+│  │  ┌───────────────────────────────┐  │ voiceKeyterms.ts (术语提升)   │ │  │
+│  │  │ voiceModeEnabled.ts (开关)    │  │  ├─ GLOBAL_KEYTERMS (const)   │ │  │
+│  │  └───────────────────────────────┘  │  └─ MAX_KEYTERMS (50)         │ │  │
+│  │                                     └───────────────────────────────┘ │  │
 │  └───────────────────────────────────────────────────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│  外部依赖:                                                                   │
-│  ├─ audio-capture-napi (CoreAudio 原生录音)                                  │
-│  ├─ arecord / sox (子进程 fallback)                                          │
-│  ├─ wss://api.anthropic.com/.../voice_stream (WebSocket STT)                 │
-│  ├─ git (getBranch for keyterms)                                             │
-│  ├─ settings (voiceEnabled, language)                                        │
-│  ├─ auth (OAuth tokens)                                                      │
-│  └─ growthbook (feature flags)                                               │
+│  外部依赖:                                                                  │
+│  ├─ audio-capture-napi (CoreAudio 原生录音)                                 │
+│  ├─ arecord / sox (子进程 fallback)                                         │
+│  ├─ wss://api.anthropic.com/.../voice_stream (WebSocket STT)                │
+│  ├─ git (getBranch for keyterms)                                            │
+│  ├─ settings (voiceEnabled, language)                                       │
+│  ├─ auth (OAuth tokens)                                                     │
+│  └─ growthbook (feature flags)                                              │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 调用方:
@@ -498,106 +499,108 @@ type NormalizedLanguage = {
 ┌───────────────────────────────────────────────────────────────────────────┐
 │                  主流程: Hold-to-Talk (成功路径)                          │
 ├───────────────────────────────────────────────────────────────────────────┤
-│  用户按住语音键 (默认空格键) → handleKeyEvent()                             │
-│    │                                                                         │
-│  ┌─ currentState === idle → startRecordingSession() ─────────────────────┐  │
-│  │  1. 同步 updateState('recording') → 立即更新状态 (避免竞态)           │  │
+│  用户按住语音键 (默认空格键) → handleKeyEvent()                           │
+│    │                                                                      │
+│  ┌─ currentState === idle → startRecordingSession() ─────────────────────┐│
+│  │  1. 同步 updateState('recording') → 立即更新状态 (避免竞态)            │  │
 │  │  2. 并行启动:                                                          │  │
-│  │     ├─ checkRecordingAvailability() 检查录音环境                      │  │
-│  │     ├─ startRecording() 立即启动录音 → 音频数据缓冲到 callback        │  │
-│  │     ├─ getVoiceKeyterms() 获取STT提升术语                             │  │
-│  │     └─ connectVoiceStream() 连接WebSocket STT                        │  │
-│  │                                                                         │  │
+│  │     ├─ checkRecordingAvailability() 检查录音环境                       │  │
+│  │     ├─ startRecording() 立即启动录音 → 音频数据缓冲到 callback         │  │
+│  │     ├─ getVoiceKeyterms() 获取STT提升术语                              │  │
+│  │     └─ connectVoiceStream() 连接WebSocket STT                        │ │
+│  │                                                                        │  │
 │  │  3. WebSocket onOpen:                                                  │  │
-│  │     ├─ 发送 KeepAlive                                                 │  │
-│  │     ├─ 启动 keepaliveTimer (8s间隔)                                   │  │
-│  │     ├─ onReady(connection) → flush 缓冲的音频                         │  │
-│  │     └─ 开始发送实时音频块 (32KB coalesce)                             │  │
-│  │                                                                         │  │
-│  │  4. WebSocket onMessage:                                              │  │
-│  │     ├─ TranscriptText → onTranscript(text, isFinal)                  │  │
-│  │     ├─ TranscriptEndpoint → onTranscript(last, isFinal=true)         │  │
-│  │     └─ TranscriptError → onError(error)                               │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-│    │                                                                         │
-│  ┌─ 用户释放语音键 (键事件间隔 > RELEASE_TIMEOUT_MS) → finishRecording() ┐  │
+│  │     ├─ 发送 KeepAlive                                                  │  │
+│  │     ├─ 启动 keepaliveTimer (8s间隔)                                    │  │
+│  │     ├─ onReady(connection) → flush 缓冲的音频                          │  │
+│  │     └─ 开始发送实时音频块 (32KB coalesce)                              │  │
+│  │                                                                        │  │
+│  │  4. WebSocket onMessage:                                               │  │
+│  │     ├─ TranscriptText → onTranscript(text, isFinal)                  │ │
+│  │     ├─ TranscriptEndpoint → onTranscript(last, isFinal=true)         │ │
+│  │     └─ TranscriptError → onError(error)                                │  │
+│  └───────────────────────────────────────────────────────────────────────┘│
+│    │                                                                      │
+│  ┌─ 用户释放语音键 (键事件间隔 > RELEASE_TIMEOUT_MS) → finishRecording() ┐│
 │  │  1. stopRecording() 停止录音                                           │  │
-│  │  2. connection.finalize() → 发送 CloseStream消息                        │  │
-│  │     ├─ 启动 finalize timers: 1.5s no-data, 5s safety                  │  │
-│  │     ├─ 等待 TranscriptEndpoint 或 timer 触发                          │  │
-│  │     └─ promote 未报告的 interim transcript → 最终文本                 │  │
-│  │                                                                         │  │
+│  │  2. connection.finalize() → 发送 CloseStream消息                       │  │
+│  │     ├─ 启动 finalize timers: 1.5s no-data, 5s safety                   │  │
+│  │     ├─ 等待 TranscriptEndpoint 或 timer 触发                           │  │
+│  │     └─ promote 未报告的 interim transcript → 最终文本                  │  │
+│  │                                                                        │  │
 │  │  3. 静默 drop 检测:                                                    │  │
-│  │     ├─ 条件: no-data timeout AND 有音频信号 AND wsConnected AND      │  │
-│  │              !focusTriggered AND !silentDropRetried                   │  │
-│  │     ├─ 是 → 重放 fullAudioRef 到新连接 (1次)                          │  │
-│  │     └─ 否 → 继续                                                      │  │
-│  │                                                                         │  │
+│  │     ├─ 条件: no-data timeout AND 有音频信号 AND wsConnected AND      │ │
+│  │              !focusTriggered AND !silentDropRetried                    │  │
+│  │     ├─ 是 → 重放 fullAudioRef 到新连接 (1次)                           │  │
+│  │     └─ 否 → 继续                                                       │  │
+│  │                                                                        │  │
 │  │  4. 调用 onTranscript(最终文本) → 回调到集成层                         │  │
 │  │  5. cleanup() → 关闭连接、清除所有状态、updateState('idle')            │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
+│  └───────────────────────────────────────────────────────────────────────┘│
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 1: Early Error Retry                         │
+│                      失败路径 1: Early Error Retry                        │
 ├───────────────────────────────────────────────────────────────────────────┤
 │  收到 onError 且 !fatal AND !sawTranscript AND recording                  │
-│    ├─ retryUsedRef 为 false → 重试 1 次                                  │
-│    ├─ retryUsedRef = true                                                │
+│    ├─ retryUsedRef 为 false → 重试 1 次                                   │
+│    ├─ retryUsedRef = true                                                 │
 │    ├─ 延迟 250ms (避免 rapid reconnect 竞态)                              │
 │    ├─ 清 connectionRef, 音频继续缓冲到 audioBuffer                        │
-│    ├─ 重新 getVoiceKeyterms() + connectVoiceStream()                     │
-│    └─ onReady 后 flush 新累积的音频 → 用户体验不受影响                     │
+│    ├─ 重新 getVoiceKeyterms() + connectVoiceStream()                      │
+│    └─ onReady 后 flush 新累积的音频 → 用户体验不受影响                    │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 2: 静默 Drop Retry                           │
+│                      失败路径 2: 静默 Drop Retry                          │
 ├───────────────────────────────────────────────────────────────────────────┤
-│  finalize() no-data timeout 且有音频信号且 wsConnected 且 !focusTriggered  │
-│  且 !silentDropRetried                                                     │
+│  finalize() no-data timeout 且有音频信号且 wsConnected 且 !focusTriggered │
+│  且 !silentDropRetried                                                    │
 │    ├─ silentDropRetriedRef = true                                         │
-│    ├─ 关闭旧连接                                                           │
+│    ├─ 关闭旧连接                                                          │
 │    ├─ 建立新连接 (voiceKeyterms + connectVoiceStream)                     │
-│    ├─ 重放 fullAudioRef (完整录音)                                       │
-│    └─ 等待新连接的最终 transcript → 用户无需重新录音                       │
+│    ├─ 重放 fullAudioRef (完整录音)                                        │
+│    └─ 等待新连接的最终 transcript → 用户无需重新录音                      │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 3: Focus 模式自动停止                        │
+│                      失败路径 3: Focus 模式自动停止                       │
 ├───────────────────────────────────────────────────────────────────────────┤
 │  终端失去焦点 → useFocus 效果回调 → finishRecording()                     │
 │    └─ 转录已累积的最终文本 → cleanup() → idle                             │
-│                                                                             │
-│  OR                                                                         │
-│                                                                             │
+│                                                                           │
+│  OR                                                                       │
+│                                                                           │
 │  音频静默 > 5s (Focus模式) → focusSilenceTimer回调 → finishRecording()    │
-│    ├─ silenceTimedOutRef = true (下次focus不自动录音)                    │
+│    ├─ silenceTimedOutRef = true (下次focus不自动录音)                     │
 │    └─ 转录已累积的最终文本 → cleanup() → idle                             │
 └───────────────────────────────────────────────────────────────────────────┘
 
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 4: Native模块加载失败                        │
+│                      失败路径 4: Native模块加载失败                       │
 ├───────────────────────────────────────────────────────────────────────────┤
-│  loadAudioNapi() 失败 → log debug → 返回 unavailableAudioNapi           │
-│    └─ fallback 到子进程: Linux → arecord; macOS → sox                  │
+│  loadAudioNapi() 失败 → log debug → 返回 unavailableAudioNapi             │
+│    └─ fallback 到子进程: Linux → arecord; macOS → sox                     │
 └───────────────────────────────────────────────────────────────────────────┘
 
-┌───────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 5: 权限被拒绝 (macOS)                       │
-├───────────────────────────────────────────────────────────────────────────┤
-│  requestMicrophonePermission() / startRecording() 失败                   │
-│    ├─ 检查麦克风权限拒绝 (macOS TCC)                                    │
-│    ├─ cleanup() → idle                                                    │
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                      失败路径 5: 权限被拒绝 (macOS)                          │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  requestMicrophonePermission() / startRecording() 失败                       │
+│    ├─ 检查麦克风权限拒绝 (macOS TCC)                                         │
+│    ├─ cleanup() → idle                                                       │
 │    └─ onError 显示权限设置引导 (例如: "打开系统设置 → 隐私与安全性 → 麦克风")│
-└───────────────────────────────────────────────────────────────────────────┘
+└──────────────────────────────────────────────────────────────────────────────┘
 
-┌───────────────────────────────────────────────────────────────────────────┐
-│                      失败路径 6: 远程环境检测                             │
-├───────────────────────────────────────────────────────────────────────────┤
-│  checkRecordingAvailability() 检测到 CCR/远程环境                        │
-│    ├─ 返回 {available: false, reason: "..."}                             │
-│    └─ onError 或 /voice 命令显示: "Voice mode requires microphone access, but no audio device is available in this environment."│
-└───────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                      失败路径 6: 远程环境检测                                │
+├──────────────────────────────────────────────────────────────────────────────┤
+│  checkRecordingAvailability() 检测到 CCR/远程环境                            │
+│    ├─ 返回 {available: false, reason: "..."}                                 │
+│    └─ onError 或 /voice 命令显示:                                            │
+│       "Voice mode requires microphone access, but no audio device is         │
+│       available in this environment."                                        │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 核心对象生命周期

@@ -827,22 +827,22 @@ const DEFAULT_FLUSH_INTERVAL_MS = 15000 // 默认刷新间隔
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                    Application Components (Event Producers)                  │
-│  ┌──────────────────┐ ┌──────────────────┐ ┌───────────────────────────┐  │
-│  │  Tool Calls      │ │  GrowthBook     │ │  Other Features           │  │
-│  └────────┬─────────┘ └────────┬─────────┘ └─────────────┬─────────────┘  │
-└───────────┼────────────────────┼──────────────────────────┼────────────────┘
+│                    Application Components (Event Producers)                 │
+│  ┌──────────────────┐ ┌──────────────────┐ ┌───────────────────────────┐    │
+│  │  Tool Calls      │ │  GrowthBook      │ │  Other Features           │    │
+│  └────────┬─────────┘ └────────┬─────────┘ └─────────────┬─────────────┘    │
+└───────────┼────────────────────┼──────────────────────────┼─────────────────┘
             │                    │                          │
             └────────────────────┼──────────────────────────┘
                                  │
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                   analytics/index.ts (Entry Point)                           │
-│              ┌───────────────────────────────────────┐                    │
-│              │  logEvent() / logEventAsync()         │                    │
-│              │  - Type-safe metadata                 │                    │
-│              │  - Queue if sink not attached         │                    │
-│              └───────────────────┬───────────────────┘                    │
+│                   analytics/index.ts (Entry Point)                          │
+│              ┌───────────────────────────────────────┐                      │
+│              │  logEvent() / logEventAsync()         │                      │
+│              │  - Type-safe metadata                 │                      │
+│              │  - Queue if sink not attached         │                      │
+│              └───────────────────┬───────────────────┘                      │
 └──────────────────────────────────┼──────────────────────────────────────────┘
                                    │
                       ┌────────────┴────────────┐
@@ -852,19 +852,19 @@ const DEFAULT_FLUSH_INTERVAL_MS = 15000 // 默认刷新间隔
 │   analytics/sink.ts (Router)     │  │  telemetry/instrumentation.ts (OTel)  │
 │  - Sampling logic                │  │  - bootstrapTelemetry()               │
 │  - Route to Datadog / 1P sink    │  │  - initializeTelemetry()              │
-│  - Datadog gate (GrowthBook)     │  │  - flushTelemetry()                  │
+│  - Datadog gate (GrowthBook)     │  │  - flushTelemetry()                   │
 └─────────────────┬────────────────┘  └───────────────────────────────────────┘
                   │
       ┌───────────┴───────────┐
       │                       │
       ▼                       ▼
-┌──────────────────┐  ┌────────────────────────────────────────────┐
-│  analytics/datadog.ts  │  │ analytics/firstPartyEventLoggingExporter.ts │
-│  - Batch log sending   │  │  - Export logs to 1P event logging API   │
-│  - Allowlist filtering │  │  - Retry with quadratic backoff          │
-│  - Strip _PROTO_ fields│  │  - Persist failed events to disk        │
-│  - Periodic flush      │  │  - Extract _PROTO_ fields to proto      │
-└──────────────────┘  └────────────────────────────────────────────┘
+┌────────────────────────┐  ┌────────────────────────────────────────────┐
+│  analytics/datadog.ts  │  │ analytics/firstPartyEventLoggingExporter.ts│
+│  - Batch log sending   │  │  - Export logs to 1P event logging API     │
+│  - Allowlist filtering │  │  - Retry with quadratic backoff            │
+│  - Strip _PROTO_ fields│  │  - Persist failed events to disk           │
+│  - Periodic flush      │  │  - Extract _PROTO_ fields to proto         │
+└────────────────────────┘  └────────────────────────────────────────────┘
 ```
 
 ### 4.7 关键流程与失败路径

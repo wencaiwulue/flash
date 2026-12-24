@@ -182,40 +182,40 @@ Teleport 是 Claude Code 的核心功能，允许用户在本地 CLI 和 Claude.
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────────┐
-│                          LOCAL CLI INSTANCE                                    │
-│  ┌──────────────────────────────────────────────────────────────────────────┐  │
-│  │ ┌──────────────────────┐  ┌──────────────────────────────────────────┐  │  │
-│  │ │ CLI Command Layer    │  │ UI Components Layer                      │  │  │
-│  │ │ • /teleport         │  │ • TeleportResumeWrapper                  │  │  │
-│  │ │ • --teleport        │  │ • TeleportError/TeleportProgress        │  │  │
-│  │ └───────────┬──────────┘  │ • TeleportRepoMismatchDialog            │  │  │
-│  │             │             └───────────────────┬──────────────────────┘  │  │
-│  │             ▼                                 ▼                          │  │
-│  │ ┌────────────────────────────────────────────────────────────────────┐  │  │
-│  │ │ Hooks Layer (useTeleportResume, ResumeTask)                        │  │  │
-│  │ └───────────┬────────────────────────────────────────────────────────┘  │  │
-│  │             │                                                             │  │
-│  │             ▼                                                             │  │
-│  │ ┌────────────────────────────────────────────────────────────────────┐  │  │
-│  │ │ Core Utils Layer (teleport.tsx)                                    │  │  │
-│  │ │ • teleportToRemote()  • teleportResumeCodeSession()               │  │  │
-│  │ │ • validateGitState()  • checkOutTeleportedSessionBranch()          │  │  │
-│  │ └───────────┬────────────────────────────────────────────────────────┘  │  │
-│  │             │                                                             │  │
-│  │             ▼                                                             │  │
-│  │ ┌─────────────────────┐ ┌────────────────────┐ ┌──────────────────────┐  │  │
-│  │ │ teleport/gitBundle  │ │teleport/environments│ │teleport/api.ts      │  │  │
-│  │ │ • create bundle     │ │ • fetchEnviron()   │ │ • fetchSession()    │  │  │
-│  │ │ • upload to Files   │ │ • select env       │ │ • sendEvent()       │  │  │
-│  │ │ API (_source_seed)  │ │                    │ │ • axiosGetWithRetry │  │  │
-│  │ └───────────┬─────────┘ └───────────┬────────┘ └───────────┬──────────┘  │  │
-│  └─────────────┼───────────────────────┼───────────────────────┼─────────────┘  │
+│                          LOCAL CLI INSTANCE                                     │
+│  ┌──────────────────────────────────────────────────────────────────────────┐   │
+│  │ ┌──────────────────────┐  ┌──────────────────────────────────────────┐   │   │
+│  │ │ CLI Command Layer    │  │ UI Components Layer                      │   │   │
+│  │ │ • /teleport          │  │ • TeleportResumeWrapper                  │   │   │
+│  │ │ • --teleport         │  │ • TeleportError/TeleportProgress         │   │   │
+│  │ └───────────┬──────────┘  │ • TeleportRepoMismatchDialog             │   │   │
+│  │             │             └───────────────────┬──────────────────────┘   │   │
+│  │             ▼                                 ▼                          │   │
+│  │ ┌────────────────────────────────────────────────────────────────────┐   │   │
+│  │ │ Hooks Layer (useTeleportResume, ResumeTask)                        │   │   │
+│  │ └───────────┬────────────────────────────────────────────────────────┘   │   │
+│  │             │                                                            │   │
+│  │             ▼                                                            │   │
+│  │ ┌────────────────────────────────────────────────────────────────────┐   │   │
+│  │ │ Core Utils Layer (teleport.tsx)                                    │   │   │
+│  │ │ • teleportToRemote()  • teleportResumeCodeSession()                │   │   │
+│  │ │ • validateGitState()  • checkOutTeleportedSessionBranch()          │   │   │
+│  │ └───────────┬────────────────────────────────────────────────────────┘   │   │
+│  │             │                                                            │   │
+│  │             ▼                                                            │   │
+│  │ ┌─────────────────────┐ ┌─────────────────────┐ ┌──────────────────────┐ │   │
+│  │ │ teleport/gitBundle  │ │teleport/environments│ │teleport/api.ts       │ │   │
+│  │ │ • create bundle     │ │ • fetchEnviron()    │ │ • fetchSession()     │ │   │
+│  │ │ • upload to Files   │ │ • select env        │ │ • sendEvent()        │ │   │
+│  │ │ API (_source_seed)  │ │                     │ │ • axiosGetWithRetry  │ │   │
+│  │ └───────────┬─────────┘ └───────────┬─────────┘ └───────────┬──────────┘ │   │
+│  └─────────────┼───────────────────────┼───────────────────────┼────────────┘   │
 │                │                       │                       │                │
 └────────────────┼───────────────────────┼───────────────────────┼────────────────┘
                  │                       │                       │
                  ▼                       ▼                       ▼
 ┌─────────────────────────┐  ┌─────────────────────────┐  ┌─────────────────────────┐
-│  LOCAL GIT REPOSITORY   │  │  ANTHROPIC CLAUDE.AI   │  │  GITHUB API (if needed) │
+│  LOCAL GIT REPOSITORY   │  │  ANTHROPIC CLAUDE.AI    │  │  GITHUB API (if needed) │
 │  • Working directory    │  │  • Sessions API         │  │  • Repo access          │
 │  • Git objects/refs     │  │  • Files API (bundle)   │  │  • App install check    │
 │  • Temp bundle file     │  │  • Events API (logs)    │  └─────────────────────────┘
@@ -244,18 +244,18 @@ Teleport 上云（主流程）：
                                                      │ no
                                                      ▼
                           ┌─────────────────────────────────────────────────┐
-                          │ Git bundle?  ──► yes ──► create/upload bundle │
+                          │ Git bundle?  ──► yes ──► create/upload bundle   │
                           └───────────────┬─────────────────────────────────┘
                                           │ no
                                           ▼
                           ┌─────────────────────────────────────────────────┐
-                          │ Create session with source (if possible) or   │
-                          │ empty sandbox                                  │
+                          │ Create session with source (if possible) or     │
+                          │ empty sandbox                                   │
                           └───────────────┬─────────────────────────────────┘
                                           ▼
                           ┌─────────────────────────────────────────────────┐
-                          │ POST /v1/sessions with initial control_request │
-                          │ for permissionMode                             │
+                          │ POST /v1/sessions with initial control_request  │
+                          │ for permissionMode                              │
                           └───────────────┬─────────────────────────────────┘
                                           ▼
                           ┌─────────────────────────────────────────────────┐
@@ -290,7 +290,7 @@ Teleport 上云（主流程）：
 取消路径（AbortSignal）：
 ┌──────────────┐   ┌──────────┐   ┌──────────┐
 │ user aborts  │──▶│ AbortSign│──▶│ cancel   │──▶│ cleanup temp bundle │
-│ (UI/Ctrl+C) │   │ al fires  │   │ in-flight│   │ file & refs/seed/*  │
+│ (UI/Ctrl+C)  │   │ al fires │   │ in-flight│   │ file & refs/seed/*  │
 └──────────────┘   └──────────┘   └──────────┘   └──────────────────────┘
 
 分支检出失败（继续恢复）：
@@ -302,8 +302,8 @@ Teleport 上云（主流程）：
                                                                        │
                                                                        ▼
                                                           ┌────────────────────┐
-                                                          │ return branchError│
-                                                          │ processMessages() │
+                                                          │ return branchError │
+                                                          │ processMessages()  │
                                                           │ shows warning      │
                                                           └────────────────────┘
 ```
@@ -325,14 +325,14 @@ Teleport 上云（主流程）：
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                     命令层 (Command)                           │
-│  /teleport (teleport.tsx) | --teleport (teleportWithProgress)  │
+│                     命令层 (Command)                            │
+│  /teleport (teleport.tsx) | --teleport (teleportWithProgress)   │
 └─────────────────────────────────────────────────────────────────┘
                               ▲
                               │
 ┌─────────────────────────────────────────────────────────────────┐
 │                    UI 组件层 (Components)                       │
-│  TeleportResumeWrapper | TeleportError | TeleportProgress      │
+│  TeleportResumeWrapper | TeleportError | TeleportProgress       │
 │  TeleportStash | TeleportRepoMismatchDialog                     │
 └─────────────────────────────────────────────────────────────────┘
                               ▲
@@ -345,14 +345,14 @@ Teleport 上云（主流程）：
                               │
 ┌─────────────────────────────────────────────────────────────────┐
 │                    核心逻辑层 (Utils)                           │
-│  teleport.tsx | teleport/api.ts | teleport/gitBundle.ts        │
-│  teleport/environments.ts | teleport/environmentSelection.ts   │
+│  teleport.tsx | teleport/api.ts | teleport/gitBundle.ts         │
+│  teleport/environments.ts | teleport/environmentSelection.ts    │
 └─────────────────────────────────────────────────────────────────┘
                               ▲
                               │
 ┌─────────────────────────────────────────────────────────────────┐
 │                    API 层 (Services)                            │
-│  Sessions API | Files API | OAuth | sessionIngress             │
+│  Sessions API | Files API | OAuth | sessionIngress              │
 └─────────────────────────────────────────────────────────────────┘
 ```
 

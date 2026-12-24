@@ -696,7 +696,7 @@ restoreSessionToOriginalCwd():
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                         调用方 (用户/模型)                               │
+│                         调用方 (用户/模型)                              │
 └─────────────────┬───────────────────────────────────────────────────────┘
                   │
     ┌─────────────┼───────────────────────────────────┐
@@ -711,12 +711,12 @@ restoreSessionToOriginalCwd():
                  │
                  ▼
     ┌──────────────────────────────────────────────────────────────┐
-    │              Internal Modules (src/utils/)                  │
-    │  ┌───────────────┐ ┌───────────────┐ ┌───────────────────┐  │
-    │  │  plans.ts     │ │  worktree.ts  │ │  ultraplan/       │  │
-    │  │ (plan slugs)  │ │ (git/hook)    │ │  ccrSession.ts    │  │
-    │  └───────┬───────┘ └───────┬───────┘ └─────────┬─────────┘  │
-    └──────────┼───────────────────┼─────────────────┼────────────┘
+    │              Internal Modules (src/utils/)                   │
+    │  ┌───────────────┐ ┌───────────────┐ ┌───────────────────┐   │
+    │  │  plans.ts     │ │  worktree.ts  │ │  ultraplan/       │   │
+    │  │ (plan slugs)  │ │ (git/hook)    │ │  ccrSession.ts    │   │
+    │  └───────┬───────┘ └───────┬───────┘ └─────────┬─────────┘   │
+    └──────────┼───────────────────┼─────────────────┼─────────────┘
                │                   │                 │
                └───────────────────┼─────────────────┘
                                    │
@@ -724,16 +724,16 @@ restoreSessionToOriginalCwd():
     ┌──────────────────────────────────────────────────────────────┐
     │                      External State (files)                  │
     │  ~/.claude/plans/{slug}.md                (Plan files)       │
-    │  ~/.claude/worktrees/{slug}/          (Git worktrees)       │
+    │  ~/.claude/worktrees/{slug}/          (Git worktrees)        │
     │  ~/.claude/teams/{team}/config.json    (Team state - if used)│
     │  ~/.claude/config/{project}/worktree.json (Worktree session) │
     └──────────────────────────────────────────────────────────────┘
                                    │
                                    ▼
     ┌──────────────────────────────────────────────────────────────┐
-    │                   External Dependencies                       │
-    │  git worktree     git status     Claude API (Ultraplan)    │
-    │  hooks (WorktreeCreate/WorktreeRemove)                      │
+    │                   External Dependencies                      │
+    │  git worktree     git status     Claude API (Ultraplan)      │
+    │  hooks (WorktreeCreate/WorktreeRemove)                       │
     └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -742,7 +742,7 @@ restoreSessionToOriginalCwd():
 ```text
 [主线] 计划模式流程 (Enter → Explore → Exit)
     ┌─────────────────────────────┐
-    │ 用户/模型调用EnterPlanMode │
+    │ 用户/模型调用EnterPlanMode  │
     └───────────┬─────────────────┘
                 │
                 ▼
@@ -752,11 +752,11 @@ restoreSessionToOriginalCwd():
                 │ 通过                    │ 失败
                 │                         └───────────┐
                 ▼                                     ▼
-    ┌──────────────────────────┐         ┌─────────────────┐
-    │ handlePlanModeTransition()│         │ 抛出Error       │
-    │ prepareContextForPlanMode()│       └─────────────────┘
-    │ 剥离危险权限             │
-    └───────────┬──────────────┘
+    ┌────────────────────────────┐         ┌─────────────────┐
+    │ handlePlanModeTransition() │         │ 抛出Error       │
+    │ prepareContextForPlanMode()│         └─────────────────┘
+    │ 剥离危险权限               │
+    └───────────┬────────────────┘
                 │
                 ▼
     ┌──────────────────────────┐
@@ -777,20 +777,20 @@ restoreSessionToOriginalCwd():
                 │
                 ▼
     ┌───────────────────────────────────┐
-    │ validateInput() -在plan mode?    │
+    │ validateInput() -在plan mode?     │
     └───────────┬───────────────────────┘
                 │ 是                      │ 否
                 │                         └───────────┐
                 ▼                                     ▼
     ┌──────────────────────────┐         ┌─────────────────┐
-    │ 读取计划内容             │         │ 拒绝，返回错误 │
+    │ 读取计划内容             │         │ 拒绝，返回错误  │
     └───────────┬──────────────┘         └─────────────────┘
                 │
                 ▼
     ┌───────────────────────────────────┐
-    │ 判断路径                         │
-    │ teammate且isPlanModeRequired()?  │
-    │ Ultraplan CCR?                   │
+    │ 判断路径                          │
+    │ teammate且isPlanModeRequired()?   │
+    │ Ultraplan CCR?                    │
     └───────────┬───────────────────────┘
                 │
     ┌───────────┼───────────────────┐
@@ -803,19 +803,19 @@ restoreSessionToOriginalCwd():
      │            │                │
      │            │                ▼
      │            │    ┌───────────────────────┐
-     │            │    │ 用户审查、可能编辑计划 │
+     │            │    │ 用户审查、可能编辑计划│
      │            │    └───────────┬───────────┘
      │            │                │
      │            │                ▼
      │            │    ┌───────────────────────┐
-     │            │    │ 用户批准               │
+     │            │    │ 用户批准              │
      │            │    └───────────┬───────────┘
      │            │                │
      ▼            ▼                ▼
     ┌───────────────────────────────────┐
-    │ 恢复原始权限模式                │
-    │ prePlanMode (auto/default)       │
-    │ 如果allowedPrompts被批准，添加   │
+    │ 恢复原始权限模式                  │
+    │ prePlanMode (auto/default)        │
+    │ 如果allowedPrompts被批准，添加    │
     └───────────┬───────────────────────┘
                 │
                 ▼

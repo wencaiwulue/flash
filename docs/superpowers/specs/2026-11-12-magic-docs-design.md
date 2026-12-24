@@ -156,100 +156,98 @@ Magic Docs 是一个轻量级的文档自动更新系统，它在对话过程中
 ### 架构与资源边界图
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           flash 主进程                                      │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  FILE READ TRIGGER POINTS (auto-discovery only)               │       │
-│  │  • User asks to read a file with Read tool                  │       │
-│  │  • Agent reads a file during normal execution               │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
-│              ┌───────────────────────────────┐                              │
-│              │  FileReadTool.call()          │                              │
-│              │  (checks file contents for    │                              │
-│              │   # MAGIC DOC header)         │                              │
-│              └───────────────────────────────┘                              │
-│                              │                                               │
-│                              ▼                                               │
-│              ┌───────────────────────────────┐                              │
-│              │  detectMagicDocHeader()       │                              │
-│              │  • matches /^# MAGIC DOC:/    │                              │
-│              │  • extracts title             │                              │
-│              │  • checks for *instructions*  │                              │
-│              └───────────────────────────────┘                              │
-│                              │                                               │
-│              ┌───────────────┴───────────────┐                              │
-│              │                               │                              │
-│         header found?                    header not found                  │
-│              │                               │                              │
-│              ▼                               ▼                              │
-│  ┌───────────────────────┐        ┌───────────────────────┐                │
-│  │ registerMagicDoc()   │        │   skip (no tracking)  │                │
-│  │ add to trackedDocs   │        └───────────────────────┘                │
-│  │ Map (path → info)    │                                               │
-│  └───────────────────────┘                                               │
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  POST-SAMPLING TRIGGER (idle update only)                      │       │
-│  │  • after assistant completes turn                             │       │
-│  │  • NO tool calls in last turn → IDLE → update               │       │
-│  │  • tool calls present → BUSY → skip update                  │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
-│              ┌───────────────────────────────┐                              │
-│              │  updateMagicDocs()            │                              │
-│              │  (sequential: one doc at a time) │                           │
-│              └───────────────────────────────┘                              │
-│                              │                                               │
-│              ┌───────────────┴───────────────┐                              │
-│              │                               │                              │
-│     trackedDocs not empty?             trackedDocs empty?                    │
-│              │                               │                              │
-│              ▼                               ▼                              │
-│  ┌───────────────────────┐        ┌───────────────────────┐                │
-│  │ for each doc in map: │        │   no-op               │                │
-│  │ updateMagicDoc(doc)  │        └───────────────────────┘                │
-│  └───────────────────────┘                                               │
-│              │                                                               │
-│              ▼                                                               │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  updateMagicDoc(doc):                                            │       │
-│  │  1. clone FileStateCache → delete doc path → avoid dedup      │       │
-│  │  2. FileReadTool.call(doc.path, clonedCache) → fresh read     │       │
-│  │  3. re-detect header → if missing: remove from trackedDocs     │       │
-│  │  4. buildMagicDocsUpdatePrompt(docContents, docPath, title)    │       │
-│  │  5. load custom prompt from ~/.claude/magic-docs/prompt.md (if exists)│
-│  │  6. substitute variables: {{docContents}}, {{docPath}}, {{docTitle}} │
-│  │  7. runAgent(magic-docs-agent):                                 │       │
-│  │     • canUseTool: only Edit, only this doc path              │       │
-│  │     • forkContextMessages: full conversation history          │       │
-│  │     • isAsync: true → no user feedback                     │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                              │                                               │
-│                              ▼                                               │
-│              ┌───────────────────────────────┐                              │
-│              │  magic-docs sub-agent:        │                              │
-│              │  only edits target doc        │                              │
-│              │  (silent, no user feedback)   │                              │
-│              └───────────────────────────────┘                              │
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────┐       │
-│  │  CLEAR TRIGGER POINTS:                                         │       │
-│  │  • /clear command → clearSessionCaches() → clearTrackedMagicDocs()│
-│  │  • session exit → in-memory Map discarded automatically      │       │
-│  └─────────────────────────────────────────────────────────────────┘       │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
+                           flash 主进程                                      │
+
+  ┌─────────────────────────────────────────────────────────────────┐       │
+  │  FILE READ TRIGGER POINTS (auto-discovery only)                 │       │
+  │  • User asks to read a file with Read tool                  │   │
+  │  • Agent reads a file during normal execution               │   │
+  └─────────────────────────────────────────────────────────────────┘       │
+                              │
+                              ▼
+              ┌───────────────────────────────┐                              │
+              │  FileReadTool.call()          │                              │
+              │  (checks file contents for    │                              │
+              │   # MAGIC DOC header)         │                              │
+              └───────────────────────────────┘                              │
+                              │
+                              ▼
+              ┌───────────────────────────────┐                              │
+              │  detectMagicDocHeader()       │                              │
+              │  • matches /^# MAGIC DOC:/    │                              │
+              │  • extracts title             │                              │
+              │  • checks for *instructions*  │                              │
+              └───────────────────────────────┘                              │
+                              │
+              ┌───────────────┴───────────────┐                              │
+              │                               │                              │
+         header found?                    header not found                  │
+              │                               │                              │
+              ▼                               ▼                              │
+  ┌───────────────────────┐        ┌───────────────────────┐                │
+  │ registerMagicDoc()    │        │   skip (no tracking)  │                │
+  │ add to trackedDocs    │        └───────────────────────┘                │
+  │ Map (path → info)     │                                               │
+  └───────────────────────┘                                               │
+
+  ┌─────────────────────────────────────────────────────────────────────┐       │
+  │  POST-SAMPLING TRIGGER (idle update only)                       │   │
+  │  • after assistant completes turn                               │   │
+  │  • NO tool calls in last turn → IDLE → update               │       │
+  │  • tool calls present → BUSY → skip update                  │       │
+  └─────────────────────────────────────────────────────────────────────┘       │
+                              │
+                              ▼
+               ┌──────────────────────────────────┐
+               │  updateMagicDocs()               │
+               │  (sequential: one doc at a time) │
+               └──────────────────────────────────┘
+                              │
+              ┌───────────────┴───────────────┐                              │
+              │                               │                              │
+     trackedDocs not empty?             trackedDocs empty?
+              │                               │                              │
+              ▼                               ▼                              │
+  ┌───────────────────────┐        ┌───────────────────────┐                │
+  │ for each doc in map:  │        │   no-op               │                │
+  │ updateMagicDoc(doc)   │        └───────────────────────┘                │
+  └───────────────────────┘                                               │
+              │
+              ▼
+  ┌───────────────────────────────────────────────────────────────────────┐       │
+  │  updateMagicDoc(doc):                                           │     │
+  │  1. clone FileStateCache → delete doc path → avoid dedup        │     │
+  │  2. FileReadTool.call(doc.path, clonedCache) → fresh read       │     │
+  │  3. re-detect header → if missing: remove from trackedDocs      │     │
+  │  4. buildMagicDocsUpdatePrompt(docContents, docPath, title)     │     │
+  │  5. load custom prompt from ~/.claude/magic-docs/prompt.md (if exists)│
+  │  6. substitute variables: {{docContents}}, {{docPath}}, {{docTitle}}  │
+  │  7. runAgent(magic-docs-agent):                                 │     │
+  │     • canUseTool: only Edit, only this doc path                 │     │
+  │     • forkContextMessages: full conversation history            │     │
+  │     • isAsync: true → no user feedback                     │          │
+  └───────────────────────────────────────────────────────────────────────┘       │
+                              │
+                              ▼
+              ┌───────────────────────────────┐                              │
+              │  magic-docs sub-agent:        │                              │
+              │  only edits target doc        │                              │
+              │  (silent, no user feedback)   │                              │
+              └───────────────────────────────┘
+              │                               │
+  ┌───────────│──────────────────────────────────────────────────────┐│
+  │  CLEAR TRI│GGER POINTS:                    │                     │
+  │  • /clear │command → clearSessionCaches() │→ clearTrackedMagicDocs()│
+  │  • session│ exit → in-memory Map discarded automatically│       │
+  └───────────│──────────────────────────────────────────────────────┘│
+              │                               │
+              └───────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                            │
-│  • magic-docs.ts: trackedMagicDocs (Map<AbsolutePath, MagicDocInfo>)      │
-│  • no disk persistence, no cross-session state                           │
-│  • FileStateCache clone: per-update, isolated, discarded after use       │
+│  STATE OWNERSHIP:                                                           │
+│  • magic-docs.ts: trackedMagicDocs (Map<AbsolutePath, MagicDocInfo>)        │
+│  • no disk persistence, no cross-session state                              │
+│  • FileStateCache clone: per-update, isolated, discarded after use          │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -257,7 +255,7 @@ Magic Docs 是一个轻量级的文档自动更新系统，它在对话过程中
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Magic Doc Discovery Flow (Main + Failure)                                    │
+│  Magic Doc Discovery Flow (Main + Failure)                                  │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   User or Agent reads a file via ReadTool
@@ -308,7 +306,7 @@ Magic Docs 是一个轻量级的文档自动更新系统，它在对话过程中
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Magic Doc Update Flow (Main + Failure)                                       │
+│  Magic Doc Update Flow (Main + Failure)                                     │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   Post-sampling hook fires: updateMagicDocs(context)
@@ -420,7 +418,7 @@ Magic Docs 是一个轻量级的文档自动更新系统，它在对话过程中
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Failure Modes (All Silent)                                                   │
+│  Failure Modes (All Silent)                                                 │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   • File deleted: read fails → trackedDocs.delete() → silent
@@ -802,7 +800,7 @@ initMagicDocs()
 const DELAY_VERY_SLOW_OPERATIONS_THAT_HAPPEN_EVERY_SESSION = 10 * 60 * 1000
 
 // 如果用户最近 1 分钟有交互，推迟运行
-if (getIsInteractive() && 
+if (getIsInteractive() &&
     getLastInteractionTime() > Date.now() - 1000 * 60) {
   setTimeout(runVerySlowOps, 10分钟).unref()
   return

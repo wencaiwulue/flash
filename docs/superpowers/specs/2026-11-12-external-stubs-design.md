@@ -144,44 +144,44 @@ docs/external-stubs/
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                           flash 主进程                                      │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐   │
-│  │   WebBrowser     │────▶│  isolated Chrome │────▶│  Playwright MCP  │   │
-│  │   (tool)         │     │  connection      │     │  (headless)      │   │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘   │
-│           │                       ▲                                        │
-│           │                       │ (shared: isolatedConnection)         │
-│           └───────────────────────┘                                        │
-│                                                                              │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐   │
-│  │ ComputerUse      │────▶│  Zavora backend  │────▶│  @zavora/mcp     │   │
-│  │ (host adapter)   │     │  (clientPromise) │     │  (in-memory)     │   │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘   │
-│           │                       ▲                                        │
-│           │                       │ (shared: clientPromise)             │
-│           └───────────────────────┘                                        │
-│                                                                              │
-│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐   │
-│  │  Open Chrome     │────▶│  real Chrome     │────▶│  Chrome CDP      │   │
-│  │  (context)       │     │  connection      │     │  (127.0.0.1)    │   │
-│  └──────────────────┘     └──────────────────┘     └──────────────────┘   │
-│           │                       ▲                                        │
-│           │                       │ (shared: chromeConnection, toolQueue)│
-│           └───────────────────────┘                                        │
-│                                                                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐ │
-│  │  SAFETY BOUNDARY: assertLoopbackCdpEndpoint() + assertOpenChromeCtx()│ │
-│  └──────────────────────────────────────────────────────────────────────┘ │
-│                                                                              │
+│                                                                             │
+│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐     │
+│  │   WebBrowser     │────▶│  isolated Chrome │────▶│  Playwright MCP  │     │
+│  │   (tool)         │     │  connection      │     │  (headless)      │     │
+│  └──────────────────┘     └──────────────────┘     └──────────────────┘     │
+│           │                       ▲                                         │
+│           │                       │ (shared: isolatedConnection)            │
+│           └───────────────────────┘                                         │
+│                                                                             │
+│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐     │
+│  │ ComputerUse      │────▶│  Zavora backend  │────▶│  @zavora/mcp     │     │
+│  │ (host adapter)   │     │  (clientPromise) │     │  (in-memory)     │     │
+│  └──────────────────┘     └──────────────────┘     └──────────────────┘     │
+│           │                       ▲                                         │
+│           │                       │ (shared: clientPromise)                 │
+│           └───────────────────────┘                                         │
+│                                                                             │
+│  ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐     │
+│  │  Open Chrome     │────▶│  real Chrome     │────▶│  Chrome CDP      │     │
+│  │  (context)       │     │  connection      │     │  (127.0.0.1)     │     │
+│  └──────────────────┘     └──────────────────┘     └──────────────────┘     │
+│           │                       ▲                                         │
+│           │                       │ (shared: chromeConnection, toolQueue)   │
+│           └───────────────────────┘                                         │
+│                                                                             │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │  SAFETY BOUNDARY: assertLoopbackCdpEndpoint() + assertOpenChromeCtx()│   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  STATE OWNERSHIP:                                                            │
-│  • claude-for-chrome-mcp.ts: isolatedConnection, chromeConnection,      │
-│                           chromeGeneration, toolQueue                  │
-│  • computer-use-mcp.ts: clientPromise (module-level singleton)           │
-│  • computer-use-types.ts: no state (types only)                          │
-│  • computer-use-native.ts: no module-level state (closure per backend)  │
+│  STATE OWNERSHIP:                                                           │
+│  • claude-for-chrome-mcp.ts: isolatedConnection, chromeConnection,          │
+│                           chromeGeneration, toolQueue                       │
+│  • computer-use-mcp.ts: clientPromise (module-level singleton)              │
+│  • computer-use-types.ts: no state (types only)                             │
+│  • computer-use-native.ts: no module-level state (closure per backend)      │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -189,7 +189,7 @@ docs/external-stubs/
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Open Chrome Connection Flow (Main Path)                                     │
+│  Open Chrome Connection Flow (Main Path)                                    │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   getOpenChromeClient(context)
@@ -246,7 +246,7 @@ docs/external-stubs/
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Zavora Backend Dispatch Flow (Main + Failure)                                │
+│  Zavora Backend Dispatch Flow (Main + Failure)                              │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   backend.dispatch(name, args, context, signal)
@@ -288,7 +288,7 @@ docs/external-stubs/
 
 
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Native Adapter Dispatch Flow (Main + Failure)                                │
+│  Native Adapter Dispatch Flow (Main + Failure)                              │
 └─────────────────────────────────────────────────────────────────────────────┘
 
   backend.dispatch(name, args, context, signal)

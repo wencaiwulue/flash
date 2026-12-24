@@ -1428,127 +1428,127 @@ Viewing agent？
 ### 4.10 架构与资源边界图
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        User Interface (Ink Rendered)                        │
-│  ┌───────────────────────────────────────────────────────────────────────┐  │
-│  │    PromptInput Component (Main Container)                          │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ TextInput / VimTextInput (Editor View)                   │ │  │
-│  │  │ • Cursor display, line rendering                      │ │  │
-│  │  │ • Ghost text (inline suggestions)                   │ │  │
-│  │  └─────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ Typeahead Suggestions (Dropdown)                         │ │  │
-│  │  │ • Command suggestions (/...)                              │ │  │
-│  │  │ • File/directory suggestions (@...)                   │ │  │
-│  │  │ • Agent/Slack suggestions (@... / #...)             │ │  │
-│  │  └─────────────────────────────────────────────────────────────────┘ │  │
-│  │  ┌─────────────────────────────────────────────────────────────────┐ │  │
-│  │  │ Footer Navigation Pills (Bottom Bar)                        │ │  │
-│  │  └─────────────────────────────────────────────────────────────────┘ │  │
-│  └───────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                     │
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      Hooks Layer (State & Logic)                           │
+┌────────────────────────────────────────────────────────────────────────────────┐
+│  User Interface (Ink Rendered)                                                 │
+│  ┌────────────────────────────────────────────────────────────────────────────┐│
+│  │ PromptInput Component (Main Container)                                     ││
+│  │ ┌──────────────────────────────────────────────────────────────────────┐   ││
+│  │ │ TextInput / VimTextInput (Editor View)                               │   ││
+│  │ │ • Cursor display, line rendering                                     │   ││
+│  │ │ • Ghost text (inline suggestions)                                    │   ││
+│  │ └──────────────────────────────────────────────────────────────────────┘   ││
+│  │ ┌──────────────────────────────────────────────────────────────────────┐   ││
+│  │ │ Typeahead Suggestions (Dropdown)                                     │   ││
+│  │ │ • Command suggestions (/...)                                         │   ││
+│  │ │ • File/directory suggestions (@...)                                  │   ││
+│  │ │ • Agent/Slack suggestions (@... / #...)                              │   ││
+│  │ └──────────────────────────────────────────────────────────────────────┘   ││
+│  │ ┌──────────────────────────────────────────────────────────────────────┐   ││
+│  │ │ Footer Navigation Pills (Bottom Bar)                                 │   ││
+│  │ └──────────────────────────────────────────────────────────────────────┘   ││
+│  └────────────────────────────────────────────────────────────────────────────┘│
+└────────────────────────────────────────────────────────────────────────────────┘
+                                         │
+                                         ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│  Hooks Layer (State & Logic)                                                   │
 │  ┌─────────────────────────┐  ┌─────────────────────────┐  ┌────────────────┐  │
-│  │  useTextInput         │  │  useVimInput          │  │  useTypeahead  │  │
-│  │  • Cursor state      │  │  • VimMode state     │  │  • Suggestions │  │
-│  │  • Kill ring        │  │  • VimCommand state  │  │  • Ghost text │  │
-│  │  • Editing ops      │  │  • State machine     │  │  • Debounced    │  │
+│  │ useTextInput            │  │ useVimInput             │  │ useTypeahead   │  │
+│  │ • Cursor state          │  │ • VimMode state         │  │ • Suggestions  │  │
+│  │ • Kill ring             │  │ • VimCommand state      │  │ • Ghost text   │  │
+│  │ • Editing ops           │  │ • State machine         │  │ • Debounced    │  │
 │  └─────────────────────────┘  └─────────────────────────┘  └────────────────┘  │
 │  ┌─────────────────────────┐  ┌─────────────────────────┐  ┌────────────────┐  │
-│  │ useArrowKeyHistory     │  │  useHistorySearch     │  │ useInputBuffer │  │
-│  │  • historyIndex        │  │  • search mode       │  │  • undo buffer │  │
-│  │  • lastShownEntry      │  │  • search results    │  │  • debounce    │  │
+│  │ useArrowKeyHistory      │  │ useHistorySearch        │  │ useInputBuffer │  │
+│  │ • historyIndex          │  │ • search mode           │  │ • undo buffer  │  │
+│  │ • lastShownEntry        │  │ • search results        │  │ • debounce     │  │
 │  └─────────────────────────┘  └─────────────────────────┘  └────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ useKeybindings Hook + KeybindingContext Provider                  │ │  │
-│  │  • activeContexts: Set<KeybindingContextName>                │ │  │
-│  │  • handlerRegistry: Map<ActionName, Handler[]>               │ │  │
-│  │  • pendingChord: ParsedKeystroke[]|null                   │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ usePromptSuggestion (Speculative Execution)                  │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                     │
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      Core Logic Layer (Pure Functions)                      │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ src/utils/Cursor.ts                                             │ │  │
-│  │  • Cursor class: UTF-16 offset, MeasuredText              │ │  │
-│  │  • left()/right()/up()/down()/insert()/delete()          │ │  │
-│  │  • findCharacter() (Vim f/t/F/T)                           │ │  │
-│  │  • render(): string with cursor position                  │ │  │
-│  │  • Kill ring (global): killRing[] array, killRingIndex    │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ src/vim/: Vim State Machine & Operations                      │ │  │
-│  │  • transitions.ts: VimCommand transition()            │ │  │
-│  │  • operators.ts: delete()/change()/yank()              │ │  │
-│  │  • motions.ts: wordLeft()/wordRight()/...            │ │  │
-│  │  • textObjects.ts: innerWord()/aWord()/...          │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ src/keybindings/: Key Resolution System                     │ │  │
-│  │  • resolver.ts: resolveKeyWithChordState()          │ │  │
-│  │  • match.ts: matchKey() vs bindings                      │ │  │
-│  │  • parser.ts: parseKeystroke() (ESC [1;31A → ...)        │ │  │
-│  │  • defaultBindings.ts: built-in bindings               │ │  │
-│  │  • loadUserBindings.ts: ~/.claude/keybindings.json    │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ src/utils/suggestions/: Completion Providers                │ │  │
-│  │  • commandSuggestions.ts: /... completion                │ │  │
-│  │  • directoryCompletion.ts: @path/... completion          │ │  │
-│  │  • fileSuggestions.ts: @file fuzzy search              │ │  │
-│  │  • shellHistoryCompletion.ts: bash history              │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                     │
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                   State & Storage (AppStateStore + Filesystem)              │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ AppState (React Context)                                           │ │  │
-│  │  • promptSuggestion: PromptSuggestion|null (speculative)      │ │  │
-│  │  • speculation: Speculation|null (executing?)               │ │  │
-│  │  • isLoading: boolean (response generating?)              │ │  │
-│  │  • globalConfig: {diffTool, autoConnectIde, ...}          │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ Component Local State (React useState/useRef)                   │ │  │
-│  │  • inputValue: string                                               │ │  │
-│  │  • cursorOffset: number                                             │ │  │
-│  │  • pastedContents: Record<number, PastedContent>          │ │  │
-│  │  • nextPasteIdRef: MutableRefObject<number>              │ │  │
-│  │  • pendingSpaceAfterPillRef: MutableRefObject<boolean>      │ │  │
-│  │  • vimMode: 'NORMAL'|'INSERT'                               │ │  │
-│  │  • vimStateRef: {command, register, lastFind, lastChange}  │ │  │
-│  │  • suggestionsState: {suggestions, selectedIndex, type}      │ │  │
-│  │  • historyIndex: number (useArrowKeyHistory)                  │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ Filesystem Storage                                                │ │  │
-│  │  • ~/.claude/keybindings.json (user keybindings)                  │ │  │
-│  │  • ~/.claude/claude_config.json (global config)                 │ │  │
-│  │  • ~/.claude/history/ (conversation history)                   │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                     │
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      Ink Platform Input Layer                            │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │ src/ink/use-input.ts + parse-keypress.ts                     │ │  │
-│  │  • stdin 'readable' → read chunk → parse to ParsedInput[]     │ │  │
-│  │  • KeyParseState: {mode, incomplete, pasteBuffer, _tokenizer} │ │  │
-│  │  • Tokenizer: tokenize chunk into text/sequence/paste-start/end │ │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ useKeybindings Hook + KeybindingContext Provider                         │  │
+│  │ • activeContexts: Set<KeybindingContextName>                             │  │
+│  │ • handlerRegistry: Map<ActionName, Handler[]>                            │  │
+│  │ • pendingChord: ParsedKeystroke[]|null                                   │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ usePromptSuggestion (Speculative Execution)                              │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                         │
+                                         ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│  Core Logic Layer (Pure Functions)                                             │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ src/utils/Cursor.ts                                                      │  │
+│  │ • Cursor class: UTF-16 offset, MeasuredText                              │  │
+│  │ • left()/right()/up()/down()/insert()/delete()                           │  │
+│  │ • findCharacter() (Vim f/t/F/T)                                          │  │
+│  │ • render(): string with cursor position                                  │  │
+│  │ • Kill ring (global): killRing[] array, killRingIndex                    │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ src/vim/: Vim State Machine & Operations                                 │  │
+│  │ • transitions.ts: VimCommand transition()                                │  │
+│  │ • operators.ts: delete()/change()/yank()                                 │  │
+│  │ • motions.ts: wordLeft()/wordRight()/...                                 │  │
+│  │ • textObjects.ts: innerWord()/aWord()/...                                │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ src/keybindings/: Key Resolution System                                  │  │
+│  │ • resolver.ts: resolveKeyWithChordState()                                │  │
+│  │ • match.ts: matchKey() vs bindings                                       │  │
+│  │ • parser.ts: parseKeystroke() (ESC [1;31A → ...)                         │  │
+│  │ • defaultBindings.ts: built-in bindings                                  │  │
+│  │ • loadUserBindings.ts: ~/.claude/keybindings.json                        │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ src/utils/suggestions/: Completion Providers                             │  │
+│  │ • commandSuggestions.ts: /... completion                                 │  │
+│  │ • directoryCompletion.ts: @path/... completion                           │  │
+│  │ • fileSuggestions.ts: @file fuzzy search                                 │  │
+│  │ • shellHistoryCompletion.ts: bash history                                │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                         │
+                                         ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│  State & Storage (AppStateStore + Filesystem)                                  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ AppState (React Context)                                                 │  │
+│  │ • promptSuggestion: PromptSuggestion|null (speculative)                  │  │
+│  │ • speculation: Speculation|null (executing?)                             │  │
+│  │ • isLoading: boolean (response generating?)                              │  │
+│  │ • globalConfig: {diffTool, autoConnectIde, ...}                          │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ Component Local State (React useState/useRef)                            │  │
+│  │ • inputValue: string                                                     │  │
+│  │ • cursorOffset: number                                                   │  │
+│  │ • pastedContents: Record<number, PastedContent>                          │  │
+│  │ • nextPasteIdRef: MutableRefObject<number>                               │  │
+│  │ • pendingSpaceAfterPillRef: MutableRefObject<boolean>                    │  │
+│  │ • vimMode: 'NORMAL'|'INSERT'                                             │  │
+│  │ • vimStateRef: {command, register, lastFind, lastChange}                 │  │
+│  │ • suggestionsState: {suggestions, selectedIndex, type}                   │  │
+│  │ • historyIndex: number (useArrowKeyHistory)                              │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ Filesystem Storage                                                       │  │
+│  │ • ~/.claude/keybindings.json (user keybindings)                          │  │
+│  │ • ~/.claude/claude_config.json (global config)                           │  │
+│  │ • ~/.claude/history/ (conversation history)                              │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                         │
+                                         ▼
+┌────────────────────────────────────────────────────────────────────────────────┐
+│  Ink Platform Input Layer                                                      │
+│  ┌──────────────────────────────────────────────────────────────────────────┐  │
+│  │ src/ink/use-input.ts + parse-keypress.ts                                 │  │
+│  │ • stdin 'readable' → read chunk → parse to ParsedInput[]                 │  │
+│  │ • KeyParseState: {mode, incomplete, pasteBuffer, _tokenizer}             │  │
+│  │ • Tokenizer: tokenize chunk into text/sequence/paste-start/end           │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 **证据来源**: `src/components/PromptInput/PromptInput.tsx` (主组件), `src/hooks/useTextInput.ts` (编辑), `src/hooks/useVimInput.ts` (Vim), `src/hooks/useTypeahead.tsx` (补全), `src/keybindings/` (键解析), `src/utils/Cursor.ts` (光标核心)
@@ -1566,14 +1566,14 @@ Viewing agent？
   │       │
   │       ▼
   │  ┌─────────────────────────────────────────────────────────┐
-  │  │ Key Binding Resolution (Highest → Lowest Priority) │
-  │  │  1. Autocomplete Context (suggestions/ghostText)  │
-  │  │  2. Footer Context (pill selected)            │
-  │  │  3. Help Context (help open)                  │
-  │  │  4. Chat Context (default input)              │
-  │  │  5. Vim mode handling (NORMAL/INSERT check)       │
-  │  │  6. TextInput (basic editing)                  │
-  │  │  7. Global Context (fallthrough)              │
+  │  │ Key Binding Resolution (Highest → Lowest Priority)      │
+  │  │  1. Autocomplete Context (suggestions/ghostText)        │
+  │  │  2. Footer Context (pill selected)                      │
+  │  │  3. Help Context (help open)                            │
+  │  │  4. Chat Context (default input)                        │
+  │  │  5. Vim mode handling (NORMAL/INSERT check)             │
+  │  │  6. TextInput (basic editing)                           │
+  │  │  7. Global Context (fallthrough)                        │
   │  └─────────────────────────────────────────────────────────┘
   │       │
   │       ├─> 绑定匹配? → invokeAction(handler)
