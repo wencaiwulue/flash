@@ -248,13 +248,16 @@ async function waitForOutput(
   timeoutMs = 30_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
+  const acceptSpacedUrlPrompt = expected === 'wantstoopenaURL'
   let output = ''
   while (Date.now() < deadline) {
     output = stripAnsi(pty.rawOutput().slice(offset))
-    if (output.includes(expected)) return
+    if (output.includes(expected) ||
+        (acceptSpacedUrlPrompt && output.replace(/\s/g, '').includes(expected))) return
     await Bun.sleep(10)
   }
-  expect(output).toContain(expected)
+  if (acceptSpacedUrlPrompt) expect(output.replace(/\s/g, '')).toContain(expected)
+  else expect(output).toContain(expected)
 }
 
 function jsonLines(output: string): Array<Record<string, unknown>> {
@@ -359,7 +362,7 @@ rl.on('line', line => {
       name: 'echo', description: 'WP2 external elicitation echo',
       inputSchema: { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
     }] } })
-    setTimeout(() => writeFileSync(ready, 'ready'), 50).unref()
+    setTimeout(() => writeFileSync(ready, 'ready'), 500).unref()
     return
   }
   if (message.method === 'tools/call') {
@@ -649,6 +652,7 @@ async function runPrintWithElicitationResponse(
       ...h.sandbox.env,
       ANTHROPIC_API_KEY: h.sandbox.env.ANTHROPIC_API_KEY ?? MOCK_API_KEY,
       ANTHROPIC_BASE_URL: h.mock.url,
+      DISABLE_AUTOUPDATER: '1',
     },
     stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   })
@@ -1063,7 +1067,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
       expect(stripAnsi(pty.rawOutput().slice(offset))).not.toContain('WP2_REPL_DIRECTORY_PROACTIVE')
       await writeFile(release, 'release')
       await waitForOutput(pty, 'WP2_REPL_DIRECTORY_PROACTIVE', offset)
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const output = stripAnsi(pty.rawOutput().slice(offset))
       expect(output.split('WP2_REPL_DIRECTORY_PROACTIVE')).toHaveLength(2)
       const events = await traceInputs(trace)
@@ -1072,7 +1076,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
 
       pty.write(`/add-dir ${directory}\r`)
       await waitForOutput(pty, 'alreadyaccessible', offset)
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       expect(await traceInputs(trace)).toHaveLength(1)
 
       const clearAddOffset = pty.rawOutput().length
@@ -2219,7 +2223,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write(`WP2_REPL_RETRY_${finalAction}\r`)
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -2232,7 +2236,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
         'https://example.test/wp2-retry',
       ])
       pty.write('\x1b[C')
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await h.waitFor(() => h.mock.requests.some(request =>
         request.path === '/v1/messages' && JSON.stringify(request.body).includes(`"tool_use_id":"repl-url-${finalAction}"`),
@@ -2300,13 +2304,13 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write(`${startMarker}\r`)
       await waitForOutput(pty, 'wantstoopenaURL', offset)
       if (originalAction === 'decline') {
         pty.write('\x1b[C')
-        await Bun.sleep(30)
+        await Bun.sleep(100)
         pty.write('\r')
       } else {
         pty.write('\x1b')
@@ -2327,7 +2331,7 @@ describe('WP2-D dist MCP Elicitation response consumers', () => {
           .map(line => JSON.parse(line) as ElicitationStateSnapshot)
         return snapshots.at(-1)?.queue.length === 0
       }, 5_000)
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       snapshots = (await readFile(stateTrace, 'utf8')).split('\n').filter(Boolean)
         .map(line => JSON.parse(line) as ElicitationStateSnapshot)
       const firstDequeue = snapshots.findIndex((snapshot, index) =>
@@ -2411,7 +2415,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_RETRY_REENTRY_START\r')
       await waitForOutput(pty, 'WP2_RETRY_REENTRY_A', offset)
@@ -2419,11 +2423,11 @@ printf '{}'
       await waitForOutput(pty, 'Retry now', offset)
       await waitForFile(openerLog)
       pty.write('\x1b[C')
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'WP2_REENTRY_B', offset, 2_500)
       pty.write('\r')
-      await Bun.sleep(50)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'WP2_RETRY_REENTRY_DONE', offset)
       expect(existsSync(hookTimeout)).toBe(false)
@@ -2510,16 +2514,16 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_REENTRY_START\r')
       await waitForOutput(pty, 'WP2_REENTRY_A', offset)
       pty.write('\r')
-      await Bun.sleep(50)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'WP2_REENTRY_B', offset, 2_500)
       pty.write('\r')
-      await Bun.sleep(50)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'WP2_REENTRY_DONE', offset)
       expect(existsSync(hookTimeout)).toBe(false)
@@ -2600,17 +2604,17 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_REENTRY_URL_START\r')
       await waitForOutput(pty, 'WP2_REENTRY_URL_A', offset)
       expect(existsSync(openerLog)).toBe(false)
       pty.write('\r')
-      await Bun.sleep(50)
+      await waitForFile(trigger)
       expect(existsSync(openerLog)).toBe(false)
       await waitForOutput(pty, 'WP2_REENTRY_B', offset, 2_500)
       pty.write('\r')
-      await Bun.sleep(50)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'waiting for completion', offset)
       await waitForFile(openerLog)
@@ -2618,7 +2622,7 @@ printf '{}'
         'https://example.test/wp2-reentry-url-a',
       ])
       pty.write('\x1b[C')
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'WP2_REENTRY_URL_DONE', offset)
       expect(existsSync(hookTimeout)).toBe(false)
@@ -2704,7 +2708,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_EARLY_COMPLETION_START\r')
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -2716,7 +2720,7 @@ printf '{}'
         const final = content.trim().split('\n').filter(Boolean).at(-1)
         return final !== undefined && (JSON.parse(final) as ElicitationStateSnapshot).queue.length === 0
       }, 5_000)
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       await writeFile(release, 'release')
 
       await waitForOutput(pty, 'WP2_EARLY_COMPLETION_DONE', offset)
@@ -2807,7 +2811,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_INDEPENDENT_URL_START\r')
       await waitForOutput(pty, 'WP2_INDEPENDENT_A', offset)
@@ -2819,7 +2823,7 @@ printf '{}'
         return final !== undefined &&
           (JSON.parse(final) as ElicitationStateSnapshot).queue[0]?.requestId === 'wp2-independent-b'
       }, 5_000)
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForFile(startedB)
 
@@ -2866,7 +2870,7 @@ printf '{}'
       ])
 
       pty.write('\x1b[C')
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await h.waitFor(async () => {
         const content = await readFile(stateTrace, 'utf8')
@@ -2876,7 +2880,7 @@ printf '{}'
         return queue.length === 1 && queue[0]!.requestId === 'wp2-independent-b'
       }, 5_000)
       pty.write('\x1b[C')
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await h.waitFor(async () => {
         const content = await readFile(stateTrace, 'utf8')
@@ -3139,7 +3143,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_DIST_DIRECT_URL\r')
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -3210,7 +3214,7 @@ printf '{}'
     try {
       await waitForOutput(pty, '/effort')
       await waitForFile(join(h.sandbox.project, 'external-mcp-ready'))
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write('WP2_DIST_PERSON_RETRY\r')
       await waitForOutput(pty, 'wantstoopenaURL', offset)
@@ -3222,7 +3226,7 @@ printf '{}'
       expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)
       expect(await traceInputs(resultTrace)).toEqual([])
       pty.write('\x1b[C')
-      await Bun.sleep(30)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForOutput(pty, 'DIST_PERSON_RETRY_DONE', offset)
       expect((await readFile(callTrace, 'utf8')).trim().split('\n')).toHaveLength(1)

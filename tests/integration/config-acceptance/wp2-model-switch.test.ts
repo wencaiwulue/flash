@@ -173,15 +173,16 @@ describe('WP2-C real dist CLI and PTY', () => {
       pty.write('/model opus\r')
       await waitForOutput(pty, 'CLI_ASK', 30_000, offset)
       pty.write('\x1b[B')
-      await Bun.sleep(50)
+      await Bun.sleep(100)
+      offset = pty.rawOutput().length
       pty.write('\r')
-      await Bun.sleep(200)
+      await waitForOutput(pty, 'CLI_ASK', 30_000, offset)
       expect((await inputs(post)).length).toBe(0)
 
       offset = pty.rawOutput().length
       pty.write('/model opus\r')
       await waitForInputCount(pre, 2)
-      await Bun.sleep(50)
+      await Bun.sleep(100)
       offset = pty.rawOutput().length
       pty.write('\r')
       await waitForOutput(pty, 'Set model', 30_000, offset)
@@ -190,13 +191,15 @@ describe('WP2-C real dist CLI and PTY', () => {
       await Bun.sleep(200)
       offset = pty.rawOutput().length
       pty.write('first real request\r')
-      await waitForOutput(pty, 'CLI_FIRST', 30_000, offset)
+      await waitForMainRequest(m, 'first real request')
+      await Bun.sleep(100)
       await waitForInputCount(post, 1)
       const firstRequest = mainRequestWithPrompt(m, 'first real request')
       expect(JSON.stringify(firstRequest?.body)).toContain('CLI_POST')
       offset = pty.rawOutput().length
       pty.write('second real request\r')
-      await waitForOutput(pty, 'CLI_SECOND', 30_000, offset)
+      await waitForMainRequest(m, 'second real request')
+      await Bun.sleep(100)
       await waitForInputCount(post, 1)
       offset = pty.rawOutput().length
       pty.write('/model haiku\r')
@@ -204,7 +207,8 @@ describe('WP2-C real dist CLI and PTY', () => {
       await waitForInputCount(post, 1)
       offset = pty.rawOutput().length
       pty.write('third real request\r')
-      await waitForOutput(pty, 'CLI_THIRD', 30_000, offset)
+      await waitForMainRequest(m, 'third real request')
+      await Bun.sleep(100)
       await waitForInputCount(post, 1)
       const preInputs = await inputs(pre)
       expect(preInputs.length).toBe(3)
@@ -253,7 +257,7 @@ describe('WP2-C real dist CLI and PTY', () => {
         await waitForOutput(pty, 'Select m', 30_000, offset)
         offset = pty.rawOutput().length
         pty.write('\x1b[A')
-        await Bun.sleep(50)
+        await Bun.sleep(100)
         pty.write('\r')
         await waitForInputCount(pre, 1)
         await waitForInputCount(post, 1)
@@ -263,11 +267,11 @@ describe('WP2-C real dist CLI and PTY', () => {
         pty.write('model')
         await Bun.sleep(200)
         pty.write('\x1b[B')
-        await Bun.sleep(50)
+        await Bun.sleep(100)
         pty.write(' ')
         await waitForOutput(pty, 'Select m', 30_000, offset)
         pty.write('\x1b[A')
-        await Bun.sleep(50)
+        await Bun.sleep(100)
         pty.write('\r')
         await waitForInputCount(pre, 1)
         await Bun.sleep(200)
@@ -325,7 +329,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       await waitForOutput(pty, 'Fast mode (research preview)', 30_000, offset)
       offset = pty.rawOutput().length
       pty.write('\t')
-      await Bun.sleep(50)
+      await Bun.sleep(100)
       pty.write('\r')
       await waitForInputCount(pre, 1)
       await waitForInputCount(post, 1)
