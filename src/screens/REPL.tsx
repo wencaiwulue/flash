@@ -7199,7 +7199,9 @@ export function REPL({
                         proactiveModule?.setContextBlocked(false)
                       }
                       setConversationId(randomUUID())
-                      runPostCompactCleanup(context.options.querySource)
+                      runPostCompactCleanup(context.options.querySource, undefined, {
+                        reloadMemory: true,
+                      })
 
                       if (direction === 'from') {
                         const r = textForResubmit(message)

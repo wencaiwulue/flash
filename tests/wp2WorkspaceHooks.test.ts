@@ -2307,6 +2307,103 @@ describe('WP2-D register_repo_root and DirectoryAdded consumers', () => {
     expect(messages).toEqual([])
   })
 
+  test('clear starts the new session before loading instructions with the new payload', async () => {
+    const { clearConversation } = await import('../src/commands/clear/conversation.ts')
+    const { getUserContext, clearUserContextCache } = await import('../src/context.ts')
+    const { resetGetMemoryFilesCache } = await import('../src/utils/claudemd.ts')
+    const state = await import('../src/bootstrap/state.ts')
+    state.setOriginalCwd(root)
+    await writeFile(join(root, 'CLAUDE.md'), 'WP2_CLEAR_INSTRUCTIONS')
+    clearUserContextCache()
+    resetGetMemoryFilesCache('session_start')
+    const events: Array<{
+      event: string
+      sessionId?: unknown
+      transcriptPath?: unknown
+      source?: unknown
+    }> = []
+    const record = (event: string, input: unknown) => {
+      const value = input as Record<string, unknown>
+      events.push({
+        event,
+        sessionId: value.session_id,
+        transcriptPath: value.transcript_path,
+        source: value.source ?? value.reason,
+      })
+    }
+    registerHookCallbacks({
+      SessionEnd: [{ hooks: [async input => {
+        record('SessionEnd', input)
+        return {}
+      }] }],
+      SessionStart: [{ hooks: [async input => {
+        await Bun.sleep(100)
+        record('SessionStart', input)
+        return {}
+      }] }],
+      InstructionsLoaded: [{ hooks: [async input => {
+        record('InstructionsLoaded', input)
+        return {}
+      }] }],
+    })
+    const actualRegenerate = state.regenerateSessionId
+    const regenerate = spyOn(state, 'regenerateSessionId').mockImplementation(options => {
+      events.push({ event: 'regenerate' })
+      return actualRegenerate(options)
+    })
+    try {
+      await clearConversation({
+        setMessages: () => {},
+        readFileState: { clear: () => {} } as never,
+      })
+      expect(events.map(value => value.event)).not.toContain('InstructionsLoaded')
+      await getUserContext()
+      expect(await eventually(() => events.some(value => value.event === 'InstructionsLoaded'))).toBe(true)
+    } finally {
+      regenerate.mockRestore()
+    }
+
+    expect(events.map(value => value.event)).toEqual([
+      'SessionEnd',
+      'regenerate',
+      'SessionStart',
+      'InstructionsLoaded',
+    ])
+    expect(events[1]?.sessionId).toBeUndefined()
+    const sessionEnd = events[0]!
+    const sessionStart = events[2]!
+    const instructions = events[3]!
+    expect(sessionStart.source).toBe('clear')
+    expect(instructions.sessionId).toBe(sessionStart.sessionId)
+    expect(instructions.transcriptPath).toBe(sessionStart.transcriptPath)
+    expect(instructions.sessionId).not.toBe(sessionEnd.sessionId)
+  })
+
+  test('resume cache clearing does not eagerly fire InstructionsLoaded', async () => {
+    const { clearSessionCaches } = await import('../src/commands/clear/caches.ts')
+    const { getUserContext, clearUserContextCache } = await import('../src/context.ts')
+    const { resetGetMemoryFilesCache } = await import('../src/utils/claudemd.ts')
+    const state = await import('../src/bootstrap/state.ts')
+    state.setOriginalCwd(root)
+    await writeFile(join(root, 'CLAUDE.md'), 'WP2_RESUME_INSTRUCTIONS')
+    clearUserContextCache()
+    resetGetMemoryFilesCache('session_start')
+    const events: unknown[] = []
+    registerHookCallbacks({
+      InstructionsLoaded: [{ hooks: [async input => {
+        events.push(input)
+        return {}
+      }] }],
+    })
+
+    await clearSessionCaches()
+    expect(events).toEqual([])
+
+    await getUserContext()
+    expect(await eventually(() => events.length === 1)).toBe(true)
+    expect((events[0] as Record<string, unknown>).load_reason).toBe('session_start')
+  })
+
   test('clear or resume invalidates gated add-dir feedback for the old conversation', async () => {
     const { call, invalidateAddDirOwner } = await import('../src/commands/add-dir/add-dir.tsx')
     const { getDefaultAppState } = await import('../src/state/AppStateStore.ts')

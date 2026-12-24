@@ -198,7 +198,7 @@ export async function writeCronTasks(
     try {
       await directoryHandle.sync()
     } finally {
-      await directoryHandle.close()
+      await directoryHandle.close().catch(() => undefined)
     }
   } catch (error) {
     if (handle) await handle.close().catch(() => undefined)

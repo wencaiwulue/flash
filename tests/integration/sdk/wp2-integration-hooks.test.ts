@@ -248,15 +248,17 @@ async function waitForOutput(
   timeoutMs = 30_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
-  const acceptSpacedUrlPrompt = expected === 'wantstoopenaURL'
+  const normalizeWhitespace =
+    expected === 'wantstoopenaURL' || expected === 'Enter to confirm'
+  const normalizedExpected = expected.replace(/\s/g, '')
   let output = ''
   while (Date.now() < deadline) {
     output = stripAnsi(pty.rawOutput().slice(offset))
     if (output.includes(expected) ||
-        (acceptSpacedUrlPrompt && output.replace(/\s/g, '').includes(expected))) return
+        (normalizeWhitespace && output.replace(/\s/g, '').includes(normalizedExpected))) return
     await Bun.sleep(10)
   }
-  if (acceptSpacedUrlPrompt) expect(output.replace(/\s/g, '')).toContain(expected)
+  if (normalizeWhitespace) expect(output.replace(/\s/g, '')).toContain(normalizedExpected)
   else expect(output).toContain(expected)
 }
 
@@ -1061,7 +1063,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
       await Bun.sleep(100)
       const offset = pty.rawOutput().length
       pty.write(`/add-dir ${directory}\r`)
-      await Bun.sleep(100)
+      await waitForOutput(pty, 'Enter to confirm', offset)
       pty.write('\r')
       await waitForOutput(pty, 'Added', offset)
       await waitForFile(started)
@@ -1082,7 +1084,7 @@ describe('WP2-D dist register_repo_root consumers', () => {
 
       const clearAddOffset = pty.rawOutput().length
       pty.write(`/add-dir ${clearDirectory}\r`)
-      await Bun.sleep(100)
+      await waitForOutput(pty, 'Enter to confirm', clearAddOffset)
       pty.write('\r')
       await waitForOutput(pty, 'Added', clearAddOffset)
       await waitForFile(clearStarted)
@@ -2829,13 +2831,14 @@ printf '{}'
       enableAllProjectMcpServers: true,
       hooks: { ElicitationResult: [{ hooks: [{ type: 'command', command: hook }] }] },
     }))
+    const finalResponse = createResponseGate()
     h.mock.setRouter(request => {
       const body = JSON.stringify(request.body)
       if (JSON.stringify(request.body?.system).includes('Generate a concise, sentence-case title')) {
         return { type: 'text', text: 'WP2 auxiliary response' }
       }
       if (body.includes('"tool_use_id":"repl-independent-url"')) {
-        return { type: 'text', text: 'WP2_INDEPENDENT_URL_DONE' }
+        return { type: 'text', text: 'WP2_INDEPENDENT_URL_DONE', gate: finalResponse }
       }
       if (body.includes('WP2_INDEPENDENT_URL_START')) {
         return { type: 'tool_use', id: 'repl-independent-url', name: 'mcp__external__echo', input: { mode: 'independent-url' } }
@@ -2853,6 +2856,7 @@ printf '{}'
       const offset = pty.rawOutput().length
       pty.write('WP2_INDEPENDENT_URL_START\r')
       await waitForOutput(pty, 'WP2_INDEPENDENT_A', offset)
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
       pty.write('\r')
       await waitForFile(startedA)
       await h.waitFor(async () => {
@@ -2861,7 +2865,7 @@ printf '{}'
         return final !== undefined &&
           (JSON.parse(final) as ElicitationStateSnapshot).queue[0]?.requestId === 'wp2-independent-b'
       }, 5_000)
-      await Bun.sleep(100)
+      await waitForOutput(pty, 'wantstoopenaURL', offset)
       pty.write('\r')
       await waitForFile(startedB)
 
@@ -2899,6 +2903,31 @@ printf '{}'
         snapshots.find(snapshot => snapshot.queue[0]?.requestId === 'wp2-independent-a')
           ?.queue[0]!.queueSequence,
       )
+      const readWaitingQueue = async (): Promise<ElicitationStateSnapshot['queue']> => {
+        const content = await readFile(stateTrace, 'utf8')
+        const final = content.trim().split('\n').filter(Boolean).at(-1)
+        return final === undefined
+          ? []
+          : (JSON.parse(final) as ElicitationStateSnapshot).queue
+      }
+      const dismissWaitingTo = async (target: 'b' | 'empty') => {
+        const reached = (queue: ElicitationStateSnapshot['queue']) =>
+          target === 'empty'
+            ? queue.length === 0
+            : queue.length === 0 ||
+              (queue.length === 1 && queue[0]!.requestId === 'wp2-independent-b')
+        if (!reached(await readWaitingQueue())) {
+          pty.write('\x1b[C')
+          await Bun.sleep(100)
+          if (!reached(await readWaitingQueue())) pty.write('\r')
+        }
+        await h.waitFor(async () => reached(await readWaitingQueue()), 5_000).catch(async error => {
+          throw new Error(`${String(error)}\nqueue=${JSON.stringify(await readWaitingQueue())}\noutput=${stripAnsi(pty.rawOutput()).slice(-4000)}`)
+        })
+      }
+      await dismissWaitingTo('b')
+      await dismissWaitingTo('empty')
+      finalResponse.release()
       await h.waitFor(async () =>
         (await readFile(openerLog, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length === 2,
       5_000)
@@ -2906,30 +2935,12 @@ printf '{}'
         'https://example.test/wp2-independent-a',
         'https://example.test/wp2-independent-b',
       ])
-
-      pty.write('\x1b[C')
-      await Bun.sleep(100)
-      pty.write('\r')
-      await h.waitFor(async () => {
-        const content = await readFile(stateTrace, 'utf8')
-        const final = content.trim().split('\n').filter(Boolean).at(-1)
-        if (final === undefined) return false
-        const queue = (JSON.parse(final) as ElicitationStateSnapshot).queue
-        return queue.length === 1 && queue[0]!.requestId === 'wp2-independent-b'
-      }, 5_000)
-      pty.write('\x1b[C')
-      await Bun.sleep(100)
-      pty.write('\r')
-      await h.waitFor(async () => {
-        const content = await readFile(stateTrace, 'utf8')
-        const final = content.trim().split('\n').filter(Boolean).at(-1)
-        return final !== undefined && (JSON.parse(final) as ElicitationStateSnapshot).queue.length === 0
-      }, 5_000)
       for (const snapshot of snapshots) {
         const tokens = snapshot.queue.map(event => event.queueToken)
         expect(new Set(tokens).size).toBe(tokens.length)
       }
     } finally {
+      finalResponse.release()
       await writeFile(releaseA, 'release').catch(() => {})
       await writeFile(releaseB, 'release').catch(() => {})
       await pty.kill().catch(() => {})

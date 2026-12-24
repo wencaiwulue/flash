@@ -55,9 +55,12 @@ import {
 } from './config.js'
 import { logForDebugging } from './debug.js'
 import {
+  clearQueryScopeMemoizedCache,
   getAmbientParentScope,
+  getQueryScope,
   getQueryScopeCacheKey,
   getScopedStore,
+  isQueryScopeActive,
   memoizeWithQueryScope,
 } from './sdkQueryScope.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
@@ -806,7 +809,11 @@ export function explicitlyReloadDirectoryClaudeMd(directory: string): void {
 
 export const getMemoryFiles = memoizeWithQueryScope(
   async (forceIncludeExternal: boolean = false): Promise<MemoryFileInfo[]> => {
+    const scope = getQueryScope()
     const startTime = Date.now()
+    const eagerLoadReason = forceIncludeExternal
+      ? undefined
+      : consumeNextEagerLoadReason()
     logForDiagnosticsNoPII('info', 'memory_files_started')
 
     const result: MemoryFileInfo[] = []
@@ -1075,8 +1082,11 @@ export const getMemoryFiles = memoizeWithQueryScope(
     // followed by a direct .cache.clear() would spuriously fire with a stale
     // 'session_start' reason.
     if (!forceIncludeExternal) {
-      const eagerLoadReason = consumeNextEagerLoadReason()
-      if (eagerLoadReason !== undefined && hasInstructionsLoadedHook()) {
+      if (
+        eagerLoadReason !== undefined &&
+        isQueryScopeActive(scope) &&
+        hasInstructionsLoadedHook()
+      ) {
         for (const file of result) {
           if (!isInstructionsMemoryType(file.type)) continue
           const loadReason = file.parent ? 'include' : eagerLoadReason
@@ -1110,25 +1120,28 @@ function isInstructionsMemoryType(
   )
 }
 
-// Load reason to report for top-level (non-included) files on the next eager
-// getMemoryFiles() pass. Set to 'compact' by resetGetMemoryFilesCache when
-// compaction clears the cache, so the InstructionsLoaded hook reports the
-// reload correctly instead of misreporting it as 'session_start'. One-shot:
-// reset to 'session_start' after being read.
-let nextEagerLoadReason: InstructionsLoadReason = 'session_start'
+// The next eager load reason is owner-local and consumed when a cache miss
+// starts, not when it finishes. Overlapping loads therefore cannot consume
+// another owner's (or a later compact's) one-shot reason.
+type EagerLoadState = {
+  nextReason: InstructionsLoadReason
+  shouldFireHook: boolean
+}
+const EAGER_LOAD_STATE = Symbol('eager-load-state')
 
-// Whether the InstructionsLoaded hook should fire on the next cache miss.
-// true initially (for session_start), consumed after firing, re-enabled only
-// by resetGetMemoryFilesCache(). Callers that only need cache invalidation
-// for correctness (e.g. worktree enter/exit, settings sync, /memory dialog)
-// should use clearMemoryFileCaches() instead to avoid spurious hook fires.
-let shouldFireHook = true
+function eagerLoadState(): EagerLoadState {
+  return getScopedStore(EAGER_LOAD_STATE, () => ({
+    nextReason: 'session_start',
+    shouldFireHook: true,
+  }))
+}
 
 function consumeNextEagerLoadReason(): InstructionsLoadReason | undefined {
-  if (!shouldFireHook) return undefined
-  shouldFireHook = false
-  const reason = nextEagerLoadReason
-  nextEagerLoadReason = 'session_start'
+  const state = eagerLoadState()
+  if (!state.shouldFireHook) return undefined
+  state.shouldFireHook = false
+  const reason = state.nextReason
+  state.nextReason = 'session_start'
   return reason
 }
 
@@ -1143,14 +1156,15 @@ function consumeNextEagerLoadReason(): InstructionsLoadReason | undefined {
  */
 export function clearMemoryFileCaches(): void {
   // ?.cache because tests spyOn this, which replaces the memoize wrapper.
-  getMemoryFiles.cache?.clear?.()
+  if (getMemoryFiles.cache) clearQueryScopeMemoizedCache(getMemoryFiles.cache)
 }
 
 export function resetGetMemoryFilesCache(
   reason: InstructionsLoadReason = 'session_start',
 ): void {
-  nextEagerLoadReason = reason
-  shouldFireHook = true
+  const state = eagerLoadState()
+  state.nextReason = reason
+  state.shouldFireHook = true
   clearMemoryFileCaches()
 }
 

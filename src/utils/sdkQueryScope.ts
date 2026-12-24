@@ -79,16 +79,35 @@ function evictMemoizesForScope(scopeId: number): void {
   }
 }
 
+/** Clear only the calling owner's entries in one scope-aware memoized cache. */
+export function clearQueryScopeMemoizedCache(
+  cache: QueryScopeMemoizedCache,
+): void {
+  const scopeId = getQueryScopeCacheKey()
+  for (const tracked of trackedMemoizes) {
+    if (tracked.cache !== cache) continue
+    const keys = tracked.keysByScope.get(scopeId)
+    if (!keys) continue
+    for (const key of keys) tracked.cache.delete(key)
+    keys.clear()
+    return
+  }
+}
+
 export type SdkQueryScope = {
   id: number
   parent: SettingsJson | undefined
   stores: Map<symbol, unknown>
+  active: boolean
+  finalizers: Set<() => void>
 }
 
 const hostScope: SdkQueryScope = {
   id: 0,
   parent: undefined,
   stores: new Map(),
+  active: true,
+  finalizers: new Set(),
 }
 const scopeStorage = new AsyncLocalStorage<SdkQueryScope>()
 const ownerScopes = new WeakMap<object, SdkQueryScope>()
@@ -100,6 +119,10 @@ export function getQueryScope(): SdkQueryScope {
 
 export function getHostQueryScope(): SdkQueryScope {
   return hostScope
+}
+
+export function isQueryScopeActive(scope: SdkQueryScope): boolean {
+  return scope.active
 }
 
 export function getAmbientParentScope(): SdkQueryScope | undefined {
@@ -130,7 +153,13 @@ export async function runWithParentSnapshot<T>(
 ): Promise<T> {
   let scope = owner ? ownerScopes.get(owner) : undefined
   if (!scope) {
-    scope = { id: nextScopeId++, parent, stores: new Map() }
+    scope = {
+      id: nextScopeId++,
+      parent,
+      stores: new Map(),
+      active: true,
+      finalizers: new Set(),
+    }
     if (owner) ownerScopes.set(owner, scope)
   }
   return scopeStorage.run(scope, read)
@@ -143,9 +172,28 @@ export async function runWithQueryScope<T>(
   return scopeStorage.run(scope, read)
 }
 
+export function registerQueryScopeCleanup(
+  scope: SdkQueryScope,
+  cleanup: () => void,
+): () => void {
+  if (!scope.active) return () => {}
+  scope.finalizers.add(cleanup)
+  return () => scope.finalizers.delete(cleanup)
+}
+
 export function finalizeQueryScope(owner: object): void {
   const scope = ownerScopes.get(owner)
   if (!scope) return
+  scope.active = false
+  const finalizers = [...scope.finalizers]
+  scope.finalizers.clear()
+  for (const finalize of finalizers) {
+    try {
+      finalize()
+    } catch {
+      // Scope eviction must continue even when one resource cleanup fails.
+    }
+  }
   evictMemoizesForScope(scope.id)
   ownerScopes.delete(owner)
 }

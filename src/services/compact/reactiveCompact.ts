@@ -50,7 +50,7 @@ const defaultDependencies = {
   preCompact: executePreCompactHooks,
   onSuccess(querySource: QuerySource, toolUseContext: ToolUseContext) {
     setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup(querySource, toolUseContext)
+    runPostCompactCleanup(querySource, toolUseContext, { reloadMemory: true })
     suppressCompactWarning()
   },
 }

@@ -86,9 +86,8 @@ export async function clearSessionCaches(
   // Clear last emitted date so it's re-detected on next turn
   setLastEmittedDate(null)
 
-  // Run post-compaction cleanup (clears system prompt sections, microcompact tracking,
-  // classifier approvals, speculative checks, and — for main-thread compacts — memory
-  // files cache with load_reason 'compact').
+  // Run shared post-compaction cache cleanup without its compact-only memory
+  // reload. /clear and resume must not start InstructionsLoaded work here.
   runPostCompactCleanup()
   // Reset sent skill names so the skill listing is re-sent after /clear.
   // runPostCompactCleanup intentionally does NOT reset this (post-compact

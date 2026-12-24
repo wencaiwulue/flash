@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import * as fsPromises from 'fs/promises'
 import { mkdtemp, readdir, readFile, rm, stat } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -54,5 +55,37 @@ describe('scheduled task file permissions and atomic writes', () => {
 
     expect(await readCronTasks(root)).toEqual([task('known-good')])
     expect(await readdir(join(root, '.claude'))).toEqual(['scheduled_tasks.json'])
+  })
+
+  test('preserves the directory sync error when close also fails', async () => {
+    const actualOpen = fsPromises.open
+    const directory = join(root, '.claude')
+    const close = mock(async () => {
+      throw new Error('close-secondary')
+    })
+    const open = spyOn(fsPromises, 'open').mockImplementation((async (
+      path: Parameters<typeof actualOpen>[0],
+      flags: Parameters<typeof actualOpen>[1],
+      mode?: Parameters<typeof actualOpen>[2],
+    ) => {
+      if (path === directory && flags === 'r') {
+        return {
+          sync: mock(async () => {
+            throw new Error('sync-primary')
+          }),
+          close,
+        }
+      }
+      return actualOpen(path, flags, mode)
+    }) as typeof actualOpen)
+
+    try {
+      await expect(writeCronTasks([task('sync-error')], root)).rejects.toThrow(
+        'sync-primary',
+      )
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      open.mockRestore()
+    }
   })
 })

@@ -17,7 +17,10 @@ import { getBranch, getDefaultBranch, getIsGit, gitExe } from './utils/git.js'
 import { shouldIncludeGitInstructions } from './utils/gitSettings.js'
 import { logError } from './utils/log.js'
 import {
+  clearQueryScopeMemoizedCache,
+  getQueryScope,
   getQueryScopeCacheKey,
+  isQueryScopeActive,
   memoizeWithQueryScope,
 } from './utils/sdkQueryScope.js'
 
@@ -154,7 +157,7 @@ export const getSystemContext = memoize(
 )
 
 export function clearUserContextCache(): void {
-  getUserContext.cache.clear?.()
+  clearQueryScopeMemoizedCache(getUserContext.cache)
 }
 
 /**
@@ -164,6 +167,7 @@ export const getUserContext = memoizeWithQueryScope(
   async (): Promise<{
     [k: string]: string
   }> => {
+    const scope = getQueryScope()
     const startTime = Date.now()
     logForDiagnosticsNoPII('info', 'user_context_started')
 
@@ -181,7 +185,9 @@ export const getUserContext = memoizeWithQueryScope(
     // Cache for the auto-mode classifier (yoloClassifier.ts reads this
     // instead of importing claudemd.ts directly, which would create a
     // cycle through permissions/filesystem → permissions → yoloClassifier).
-    setCachedClaudeMdContent(claudeMd || null)
+    if (isQueryScopeActive(scope)) {
+      setCachedClaudeMdContent(claudeMd || null)
+    }
 
     logForDiagnosticsNoPII('info', 'user_context_completed', {
       duration_ms: Date.now() - startTime,
