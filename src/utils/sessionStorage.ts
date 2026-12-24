@@ -677,10 +677,19 @@ function withSessionFileLockSync(filePath: string, fn: () => void): void {
       Atomics.wait(syncLockWaitArray, 0, 0, timeout)
     }
   }
+  sessionFileLocksHeld.add(filePath)
   try {
+    // Older deferred writes commit before this caller's newer metadata. Holding
+    // the same reentrancy marker also lets nested sync writes join the FIFO.
+    drainPendingSessionFileSyncWrites(filePath)
     return fn()
   } finally {
-    release!()
+    drainPendingSessionFileSyncWrites(filePath)
+    try {
+      release!()
+    } finally {
+      sessionFileLocksHeld.delete(filePath)
+    }
   }
 }
 
