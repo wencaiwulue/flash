@@ -71,6 +71,7 @@ function fakeChromeTreeExited(child: ChildProcess): boolean {
     return false
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+    if ((error as NodeJS.ErrnoException).code === 'EPERM' && childHasExited(child)) return true
     throw error
   }
 }
@@ -115,7 +116,8 @@ async function signalFakeChrome(
     // that owned group so Chromium descendants cannot outlive the fixture.
     process.kill(-pid, signal)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ESRCH' && !(code === 'EPERM' && childHasExited(child))) throw error
   }
 }
 
