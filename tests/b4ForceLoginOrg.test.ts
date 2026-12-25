@@ -25,6 +25,7 @@ const originalEnv = {
   oauthToken: process.env.CLAUDE_CODE_OAUTH_TOKEN,
   authToken: process.env.ANTHROPIC_AUTH_TOKEN,
   unixSocket: process.env.ANTHROPIC_UNIX_SOCKET,
+  apiKey: process.env.ANTHROPIC_API_KEY,
 }
 
 function mockPolicy(forceLoginOrgUUID?: unknown) {
@@ -43,6 +44,7 @@ describe('forceLoginOrgUUID managed validation', () => {
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'test-oauth-token'
     delete process.env.ANTHROPIC_AUTH_TOKEN
     delete process.env.ANTHROPIC_UNIX_SOCKET
+    delete process.env.ANTHROPIC_API_KEY
     clearOAuthTokenCache()
   })
 
@@ -64,6 +66,11 @@ describe('forceLoginOrgUUID managed validation', () => {
       delete process.env.ANTHROPIC_UNIX_SOCKET
     } else {
       process.env.ANTHROPIC_UNIX_SOCKET = originalEnv.unixSocket
+    }
+    if (originalEnv.apiKey === undefined) {
+      delete process.env.ANTHROPIC_API_KEY
+    } else {
+      process.env.ANTHROPIC_API_KEY = originalEnv.apiKey
     }
   })
 
