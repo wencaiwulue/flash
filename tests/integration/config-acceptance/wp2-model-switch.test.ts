@@ -267,7 +267,7 @@ describe('WP2-C real dist CLI and PTY', () => {
         pty.write('model')
         await waitForOutput(pty, 'Model', 30_000, offset)
         pty.write('\x1b[B')
-        await Bun.sleep(100)
+        await Bun.sleep(500)
         pty.write(' ')
         await waitForOutput(pty, 'Select m', 30_000, offset)
         pty.write('\x1b[A')
