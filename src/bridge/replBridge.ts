@@ -21,6 +21,7 @@ import {
   isEligibleBridgeMessage,
   extractTitleText,
   BoundedUUIDSet,
+  type BridgeSetModelResult,
 } from './bridgeMessaging.js'
 import {
   decodeWorkSecret,
@@ -182,7 +183,9 @@ export type BridgeCoreParams = {
   ) => void | Promise<void>
   onPermissionResponse?: (response: SDKControlResponse) => void
   onInterrupt?: () => void
-  onSetModel?: (model: string | undefined) => void
+  onSetModel?: (
+    model: string | undefined,
+  ) => BridgeSetModelResult | Promise<BridgeSetModelResult>
   onSetMaxThinkingTokens?: (maxTokens: number | null) => void
   /**
    * Returns a policy verdict so this module can emit an error control_response
@@ -1196,15 +1199,18 @@ export async function initBridgeCore(
       // Closure adapter over the shared handleServerControlRequest —
       // captures transport/currentSessionId so the transport.setOnData
       // callback below doesn't need to thread them through.
-      const onServerControlRequest = (request: SDKControlRequest): void =>
-        handleServerControlRequest(request, {
+      const onServerControlRequest = (request: SDKControlRequest): void => {
+        void handleServerControlRequest(request, {
           transport,
           sessionId: currentSessionId,
           onInterrupt,
           onSetModel,
           onSetMaxThinkingTokens,
           onSetPermissionMode,
+        }).catch(error => {
+          logForDebugging(`[bridge:repl] Control response failed: ${String(error)}`)
         })
+      }
 
       let initialFlushDone = false
 

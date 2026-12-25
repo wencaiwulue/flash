@@ -5,7 +5,7 @@
  * recordTranscript and context collapse snapshots.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { randomUUID } from 'crypto'
 import { existsSync } from 'fs'
 import { mkdtemp, rm, writeFile, readFile, mkdir, utimes, realpath } from 'fs/promises'
@@ -20,6 +20,8 @@ import {
   getTranscriptPath,
   removeTranscriptMessage,
   saveCustomTitle,
+  saveTag,
+  setSessionFileForTesting,
 } from '../src/utils/sessionStorage.ts'
 import { switchSession, resetStateForTests } from '../src/bootstrap/state.ts'
 import { canonicalizePath, getProjectDir, sanitizePath } from '../src/utils/sessionStoragePortable.ts'
@@ -506,6 +508,160 @@ describe('Session Concurrency Contracts', () => {
 
     resetStateForTests()
     resetProjectForTesting()
+  })
+
+  test('defers sync metadata writes while async lock acquisition is pending', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'claude-lock-acquisition-pending-'))
+    const testFile = join(testDir, 'session.jsonl')
+    await writeFile(testFile, '', { mode: 0o600 })
+    setSessionFileForTesting(testFile)
+
+    const originalLock = lockfile.lock
+    let releaseAcquisition!: () => void
+    let signalAcquired!: () => void
+    const acquired = new Promise<void>(resolve => { signalAcquired = resolve })
+    const acquisitionGate = new Promise<void>(resolve => { releaseAcquisition = resolve })
+    const lockSpy = spyOn(lockfile, 'lock').mockImplementation(async (path, options) => {
+      const release = await originalLock(path, options)
+      if (path === testFile) {
+        signalAcquired()
+        await acquisitionGate
+      }
+      return release
+    })
+
+    const removing = removeTranscriptMessage(randomUUID() as any)
+    try {
+      await acquired
+      let tagError: unknown
+      try {
+        await saveTag(randomUUID() as any, 'deferred-during-acquisition', testFile)
+      } catch (error) {
+        tagError = error
+      }
+      releaseAcquisition()
+      await removing
+      expect(tagError).toBeUndefined()
+      expect(await readFile(testFile, 'utf8')).toContain('deferred-during-acquisition')
+    } finally {
+      releaseAcquisition()
+      await removing.catch(() => {})
+      lockSpy.mockRestore()
+      resetProjectForTesting()
+      await rm(testDir, { recursive: true, force: true })
+    }
+  })
+
+  test('drains deferred metadata after a failed acquisition in the next sync critical section', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'claude-lock-acquisition-failure-'))
+    const testFile = join(testDir, 'session.jsonl')
+    await writeFile(testFile, '', { mode: 0o600 })
+    setSessionFileForTesting(testFile)
+
+    const originalLock = lockfile.lock
+    let releaseAcquisition!: () => void
+    let signalAcquired!: () => void
+    const acquired = new Promise<void>(resolve => { signalAcquired = resolve })
+    const acquisitionGate = new Promise<void>(resolve => { releaseAcquisition = resolve })
+    let acquisitionFailed = false
+    const lockSpy = spyOn(lockfile, 'lock').mockImplementation(async (path, options) => {
+      const release = await originalLock(path, options)
+      if (path === testFile) {
+        signalAcquired()
+        await acquisitionGate
+        await release()
+        acquisitionFailed = true
+        throw new Error('injected acquisition failure')
+      }
+      return release
+    })
+
+    const removing = removeTranscriptMessage(randomUUID() as any)
+    try {
+      await acquired
+      await saveTag(randomUUID() as any, 'deferred-before-failure', testFile)
+      releaseAcquisition()
+      await removing
+      expect(acquisitionFailed).toBe(true)
+
+      await saveTag(randomUUID() as any, 'current-after-failure', testFile)
+      const content = await readFile(testFile, 'utf8')
+      expect(content).toContain('deferred-before-failure')
+      expect(content).toContain('current-after-failure')
+      expect(content.indexOf('deferred-before-failure')).toBeLessThan(content.indexOf('current-after-failure'))
+    } finally {
+      releaseAcquisition()
+      await removing.catch(() => {})
+      lockSpy.mockRestore()
+      resetProjectForTesting()
+      await rm(testDir, { recursive: true, force: true })
+    }
+  })
+
+  test('drains exactly once after multiple pending acquisitions fail before a sync success', async () => {
+    const testDir = await mkdtemp(join(tmpdir(), 'claude-lock-multiple-failures-'))
+    const testFile = join(testDir, 'session.jsonl')
+    await writeFile(testFile, '', { mode: 0o600 })
+    setSessionFileForTesting(testFile)
+
+    const originalLock = lockfile.lock
+    let releaseFirst!: () => void
+    let releaseSecond!: () => void
+    let signalFirst!: () => void
+    let signalSecondWrapper!: () => void
+    let signalSecondAcquired!: () => void
+    const firstAcquired = new Promise<void>(resolve => { signalFirst = resolve })
+    const secondWrapperStarted = new Promise<void>(resolve => { signalSecondWrapper = resolve })
+    const secondAcquired = new Promise<void>(resolve => { signalSecondAcquired = resolve })
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    const secondGate = new Promise<void>(resolve => { releaseSecond = resolve })
+    let calls = 0
+    const lockSpy = spyOn(lockfile, 'lock').mockImplementation(async (path, options) => {
+      if (path !== testFile) return originalLock(path, options)
+      const call = ++calls
+      if (call === 2) signalSecondWrapper()
+      const release = await originalLock(path, options)
+      if (call === 1) {
+        signalFirst()
+        await firstGate
+        await release()
+        throw new Error('first acquisition failure')
+      }
+      signalSecondAcquired()
+      await secondGate
+      await release()
+      throw new Error('second acquisition failure')
+    })
+
+    let first: Promise<void> | undefined
+    let second: Promise<void> | undefined
+    try {
+      first = removeTranscriptMessage(randomUUID() as any)
+      await firstAcquired
+      resetProjectForTesting()
+      setSessionFileForTesting(testFile)
+      second = removeTranscriptMessage(randomUUID() as any)
+      await secondWrapperStarted
+      await saveTag(randomUUID() as any, 'deferred-during-multiple-failures', testFile)
+
+      releaseFirst()
+      await first
+      await secondAcquired
+      releaseSecond()
+      await second
+
+      await saveTag(randomUUID() as any, 'current-after-multiple-failures', testFile)
+      const content = await readFile(testFile, 'utf8')
+      expect(content.split('deferred-during-multiple-failures')).toHaveLength(2)
+      expect(content.indexOf('deferred-during-multiple-failures')).toBeLessThan(content.indexOf('current-after-multiple-failures'))
+    } finally {
+      releaseFirst()
+      releaseSecond()
+      await Promise.allSettled([first, second])
+      lockSpy.mockRestore()
+      resetProjectForTesting()
+      await rm(testDir, { recursive: true, force: true })
+    }
   })
 
   test('real proper-lockfile: stale lock is cleaned up', async () => {

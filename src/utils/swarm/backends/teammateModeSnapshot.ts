@@ -6,7 +6,7 @@
  * affect the teammate mode for the current session.
  */
 
-import { getGlobalConfig } from '../../../utils/config.js'
+import { getTeammateMode } from '../../../utils/config.js'
 import { logForDebugging } from '../../../utils/debug.js'
 import { logError } from '../../../utils/log.js'
 
@@ -60,8 +60,7 @@ export function captureTeammateModeSnapshot(): void {
       `[TeammateModeSnapshot] Captured from CLI override: ${initialTeammateMode}`,
     )
   } else {
-    const config = getGlobalConfig()
-    initialTeammateMode = config.teammateMode ?? 'auto'
+    initialTeammateMode = getTeammateMode()
     logForDebugging(
       `[TeammateModeSnapshot] Captured from config: ${initialTeammateMode}`,
     )
@@ -82,6 +81,6 @@ export function getTeammateModeFromSnapshot(): TeammateMode {
     )
     captureTeammateModeSnapshot()
   }
-  // Fallback to 'auto' if somehow still null (shouldn't happen, but safe)
-  return initialTeammateMode ?? 'auto'
+  // Fallback to 'in-process' if somehow still null (shouldn't happen, but safe)
+  return initialTeammateMode ?? 'in-process'
 }

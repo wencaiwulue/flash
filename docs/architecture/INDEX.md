@@ -34,7 +34,21 @@
 | `session-search-recovery` | 3 | draft | [Session Search & Recovery 会话发现与跨项目恢复设计](../superpowers/specs/2026-11-12-session-search-recovery-design.md) | [coverage](coverage/session-search-recovery.yaml) |
 | `sessions-share` | 3 | draft | [Session Sharing 会话导出、共享与恢复设计](../superpowers/specs/2026-11-12-sessions-share-design.md) | [coverage](coverage/sessions-share.yaml) |
 | `settings` | 3 | draft | [Settings 设置来源、合并与变更生命周期设计](../superpowers/specs/2026-11-12-settings-design.md) | [coverage](coverage/settings.yaml) |
-| `upstream-configuration-alignment` | 3 | draft | [flash 与上游全量配置对齐路线设计](../superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md) | [coverage](coverage/upstream-configuration-alignment.yaml) |
+| `upstream-configuration-alignment` | 3 | approved | [flash 与上游全量配置对齐路线设计](../superpowers/specs/2026-11-16-upstream-configuration-alignment-design.md) | [coverage](coverage/upstream-configuration-alignment.yaml) |
+| `upstream-config-b0-baseline` | 3 | approved | [全量配置对齐 B0：稳定基线、兼容矩阵与局部 Hook 容错设计](../superpowers/specs/2026-11-16-upstream-config-b0-baseline-design.md) | [coverage](coverage/upstream-config-b0-baseline.yaml) |
+| `upstream-config-task-2-multi-baseline` | 3 | approved | [Task 2：多基线迁移与完整性门禁设计](../superpowers/specs/2026-11-18-upstream-config-task-2-multi-baseline-design.md) | [coverage](coverage/upstream-config-task-2-multi-baseline.yaml) |
+| `upstream-config-b1-hooks-env` | 1 | draft | [B1：Hooks 与 subagent 环境变量对齐设计](../superpowers/specs/2026-11-18-upstream-config-b1-hooks-env-design.md) | [coverage](coverage/upstream-config-b1-hooks-env.yaml) |
+| `upstream-config-b2-local-core-ui` | 2 | draft | [B2：本地核心与界面对齐设计](../superpowers/specs/2026-11-19-upstream-config-b2-local-core-ui-design.md) | [coverage](coverage/upstream-config-b2-local-core-ui.yaml) |
+| `upstream-settings-local-runtime` | 2 | approved | [WP1-A：Settings、配置路径与持久化环境运行时](../superpowers/specs/2026-12-05-upstream-settings-local-runtime-design.md) | [coverage](coverage/upstream-settings-local-runtime.yaml) |
+| `upstream-settings-managed-parents` | 2 | approved | [WP1-B：Managed 来源组合与宿主父设置运行时](../superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md) | [coverage](coverage/upstream-settings-managed-parents.yaml) |
+| `upstream-policy-helpers` | 2 | approved | [WP1-C：Policy Helper 配置、执行与策略运行时](../superpowers/specs/2026-12-12-upstream-policy-helpers-design.md) | [coverage](coverage/upstream-policy-helpers.yaml) |
+| `upstream-query-hooks-core` | 2 | approved | [WP2-A：Query 执行骨架与核心 Hooks](../superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md) | [coverage](coverage/upstream-query-hooks-core.yaml) |
+| `upstream-session-lifecycle-hooks` | 2 | approved | [WP2-B：Session 生命周期、Compact、Notification 与 Display Hooks](../superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md) | [coverage](coverage/upstream-session-lifecycle-hooks.yaml) |
+| `upstream-model-switch-hooks` | 2 | approved | [WP2-C：PreModelSwitch、PostModelSwitch 与 Cache/Token 契约](../superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md) | [coverage](coverage/upstream-model-switch-hooks.yaml) |
+| `upstream-integration-hooks` | 2 | approved | [WP2-D：工作区、子代理、MCP 与 Worktree Hooks](../superpowers/specs/2026-12-21-upstream-integration-hooks-design.md) | [coverage](coverage/upstream-integration-hooks.yaml) |
+| `upstream-config-b3-security-filesystem` | 3 | draft | [B3：安全与文件系统对齐设计](../superpowers/specs/2026-11-20-upstream-config-b3-security-filesystem-design.md) | [coverage](coverage/upstream-config-b3-security-filesystem.yaml) |
+| `upstream-config-b4-integration-managed` | 4 | draft | [B4：集成与托管对齐设计](../superpowers/specs/2026-11-16-upstream-config-b4-integration-managed-design.md) | [coverage](coverage/upstream-config-b4-integration-managed.yaml) |
+| `upstream-config-b5-independent-features` | 5 | draft | [B5：独立功能子项目对齐设计](../superpowers/specs/2026-11-16-upstream-config-b5-independent-features-design.md) | [coverage](coverage/upstream-config-b5-independent-features.yaml) |
 | `skills` | 3 | draft | [Skills 技能发现、加载与执行设计](../superpowers/specs/2026-11-12-skills-design.md) | [coverage](coverage/skills.yaml) |
 | `app-state` | 4 | draft | [App State 应用状态、订阅与生命周期设计](../superpowers/specs/2026-11-12-app-state-design.md) | [coverage](coverage/app-state.yaml) |
 | `assistant-ui` | 4 | draft | [Assistant UI 助手会话与历史交互设计](../superpowers/specs/2026-11-12-assistant-ui-design.md) | [coverage](coverage/assistant-ui.yaml) |

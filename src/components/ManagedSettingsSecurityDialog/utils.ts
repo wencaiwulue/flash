@@ -8,10 +8,11 @@ import { jsonStringify } from '../../utils/slowOperations.js'
 type DangerousShellSetting = (typeof DANGEROUS_SHELL_SETTINGS)[number]
 
 export type DangerousSettings = {
-  shellSettings: Partial<Record<DangerousShellSetting, string>>
+  shellSettings: Partial<Record<DangerousShellSetting | string, string>>
   envVars: Record<string, string>
   hasHooks: boolean
   hooks?: unknown
+  policyPayloads: Record<string, unknown>
 }
 
 /**
@@ -29,6 +30,7 @@ export function extractDangerousSettings(
       shellSettings: {},
       envVars: {},
       hasHooks: false,
+      policyPayloads: {},
     }
   }
 
@@ -61,11 +63,65 @@ export function extractDangerousSettings(
     typeof settings.hooks === 'object' &&
     Object.keys(settings.hooks).length > 0
 
-  return {
+  const output: DangerousSettings = {
     shellSettings,
     envVars,
     hasHooks,
     hooks: hasHooks ? settings.hooks : undefined,
+    policyPayloads: {},
+  }
+  collectPolicyHelpers(settings, output)
+  return output
+}
+
+function collectPolicyHelpers(
+  settings: SettingsJson,
+  output: DangerousSettings,
+): void {
+  const raw = settings.policyHelpers
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+  for (const [osKey, rawEntry] of Object.entries(raw)) {
+    if (osKey === 'default') {
+      collectStaticPayload(rawEntry, 'policyHelpers.default', output)
+      continue
+    }
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      continue
+    }
+    const entry = rawEntry as Record<string, unknown>
+    if (typeof entry.path === 'string') {
+      output.shellSettings[`policyHelpers.${osKey}`] = entry.path
+    }
+    if (typeof entry.script === 'string') {
+      output.shellSettings[`policyHelpers.${osKey}`] = entry.script
+    }
+    collectStaticPayload(
+      entry.defaultSettings,
+      `policyHelpers.${osKey}.defaultSettings`,
+      output,
+    )
+  }
+}
+
+function collectStaticPayload(
+  payload: unknown,
+  field: string,
+  output: DangerousSettings,
+): void {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+  const sanitized = { ...(payload as SettingsJson) }
+  delete sanitized.policyHelper
+  delete sanitized.policyHelpers
+  const nested = extractDangerousSettings(sanitized)
+  Object.assign(output.shellSettings, nested.shellSettings)
+  Object.assign(output.envVars, nested.envVars)
+  output.hasHooks ||= nested.hasHooks
+  if (nested.hasHooks) output.hooks = nested.hooks
+  output.policyPayloads[field] = {
+    shellSettings: nested.shellSettings,
+    envVars: nested.envVars,
+    hasHooks: nested.hasHooks,
+    hooks: nested.hooks,
   }
 }
 
@@ -106,11 +162,13 @@ export function hasDangerousSettingsChanged(
     shellSettings: oldDangerous.shellSettings,
     envVars: oldDangerous.envVars,
     hooks: oldDangerous.hooks,
+    policyPayloads: oldDangerous.policyPayloads,
   })
   const newJson = jsonStringify({
     shellSettings: newDangerous.shellSettings,
     envVars: newDangerous.envVars,
     hooks: newDangerous.hooks,
+    policyPayloads: newDangerous.policyPayloads,
   })
 
   return oldJson !== newJson

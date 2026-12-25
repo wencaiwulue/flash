@@ -85,6 +85,8 @@ import { QueryGuard } from '../utils/QueryGuard.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
 import { formatTokens, truncateToWidth } from '../utils/format.js'
 import { consumeEarlyInput } from '../utils/earlyInput.js'
+import { getDefaultMainLoopModelSetting } from '../utils/model/model.js'
+import { createModelCalloutHandler } from '../utils/model/modelSwitch.js'
 
 import { setMemberActive } from '../utils/swarm/teamHelpers.js'
 import {
@@ -139,6 +141,7 @@ import {
   type ToolUseConfirm,
 } from '../components/permissions/PermissionRequest.js'
 import { ElicitationDialog } from '../components/mcp/ElicitationDialog.js'
+import { respondToQueuedElicitation } from '../services/mcp/elicitationHandler.js'
 import { PromptDialog } from '../components/hooks/PromptDialog.js'
 import type { PromptRequest, PromptResponse } from '../types/hooks.js'
 import PromptInput from '../components/PromptInput/PromptInput.js'
@@ -268,6 +271,7 @@ import {
   createSystemMessage,
   createCommandInputMessage,
   formatCommandInputTags,
+  SYNTHETIC_MODEL,
 } from '../utils/messages.js'
 import { generateSessionTitle } from '../utils/sessionTitle.js'
 import {
@@ -291,6 +295,7 @@ import {
 } from '../utils/queryProfiler.js'
 import type {
   Message as MessageType,
+  AssistantMessage,
   UserMessage,
   ProgressMessage,
   HookResultMessage,
@@ -312,11 +317,12 @@ import { maybeMarkProjectOnboardingComplete } from '../projectOnboardingState.js
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import type { ScopedMcpServerConfig } from '../services/mcp/types.js'
 import { randomUUID, type UUID } from 'crypto'
-import { processSessionStartHooks } from '../utils/sessionStart.js'
+import { processSessionStartHooks, reloadSkillsAfterSessionStart } from '../utils/sessionStart.js'
 import {
   executeSessionEndHooks,
   getSessionEndHookTimeoutMs,
 } from '../utils/hooks.js'
+import { InteractiveMessageDisplay } from '../utils/hooks/messageDisplay.js'
 import { type IDESelection, useIdeSelection } from '../hooks/useIdeSelection.js'
 import { getTools, assembleToolPool } from '../tools.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
@@ -474,6 +480,7 @@ const UndercoverAutoCallout =
 /* eslint-enable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
 import { activityManager } from '../utils/activityManager.js'
 import { createAbortController } from '../utils/abortController.js'
+import { invalidateAddDirOwner } from '../commands/add-dir/lifecycle.js'
 import { MCPConnectionManager } from 'src/services/mcp/MCPConnectionManager.js'
 import { useFeedbackSurvey } from 'src/components/FeedbackSurvey/useFeedbackSurvey.js'
 import { useMemorySurvey } from 'src/components/FeedbackSurvey/useMemorySurvey.js'
@@ -904,6 +911,18 @@ export type Props = {
 
 export type Screen = 'prompt' | 'transcript'
 
+type MessageDisplayContext = {
+  abandoned: boolean
+  adapter?: InteractiveMessageDisplay
+  displayOffset: number
+}
+
+function isToolResultUser(message: UserMessage): boolean {
+  if (message.toolUseResult !== undefined) return true
+  const content = message.message.content
+  return Array.isArray(content) && content.some(block => block.type === 'tool_result')
+}
+
 export function REPL({
   commands: initialCommands,
   debug,
@@ -1231,6 +1250,7 @@ export function REPL({
     () => (disableSlashCommands ? [] : mergedCommands),
     [disableSlashCommands, mergedCommands],
   )
+  const sessionStartCommandsRef = useRef<Command[] | undefined>(undefined)
 
   useIdeLogging(isRemoteSession ? EMPTY_MCP_CLIENTS : mcp.clients)
   useIdeSelection(
@@ -1648,6 +1668,25 @@ export function REPL({
     initialMessages ?? [],
   )
   const messagesRef = useRef(messages)
+  const handleModelSwitchCallout = useMemo(
+    () => createModelCalloutHandler({
+      getCurrentModel: () => store.getState().mainLoopModel ??
+        getDefaultMainLoopModelSetting(),
+      getMessages: () => messagesRef.current,
+      apply: model => setAppState(prev => ({
+        ...prev,
+        mainLoopModel: model,
+        mainLoopModelForSession: null,
+      })),
+      onDenied: reason => addNotification({
+        key: 'model-callout-denied',
+        jsx: <Text>{reason}</Text>,
+        priority: 'immediate',
+        timeoutMs: 3000,
+      }),
+    }),
+    [store, setAppState, addNotification],
+  )
   // Stores the willowMode variant that was shown (or false if no hint shown).
   // Captured at hint_shown time so hint_converted telemetry reports the same
   // variant — the GrowthBook value shouldn't change mid-session, but reading
@@ -1789,10 +1828,35 @@ export function REPL({
   // Deferred SessionStart hook messages — REPL renders immediately and
   // hook messages are injected when they resolve. awaitPendingHooks()
   // must be called before the first API call so the model sees hook context.
-  const awaitPendingHooks = useDeferredHookMessages(
+  const awaitDeferredHookMessages = useDeferredHookMessages(
     pendingHookMessages,
     setMessages,
   )
+  const awaitPendingHooks = useCallback(async () => {
+    if (
+      sessionStartCommandsRef.current?.every(reloaded =>
+        commands.some(command => command.name === reloaded.name)
+      )
+    ) {
+      sessionStartCommandsRef.current = undefined
+    }
+    await awaitDeferredHookMessages()
+    const reloaded = await reloadSkillsAfterSessionStart(getOriginalCwd())
+    if (reloaded) {
+      sessionStartCommandsRef.current = [
+        ...reloaded,
+        ...commands.filter(command => !reloaded.some(item => item.name === command.name)),
+      ]
+      setLocalCommands(reloaded)
+    }
+    return sessionStartCommandsRef.current
+  }, [awaitDeferredHookMessages, commands])
+
+  // Resolve startup hooks eagerly so skills they create are available before
+  // the user submits their first slash command.
+  useEffect(() => {
+    void awaitPendingHooks()
+  }, [awaitPendingHooks])
 
   // Deferred messages for the Messages component — renders at transition
   // priority so the reconciler yields every 5ms, keeping input responsive
@@ -1943,6 +2007,15 @@ export function REPL({
   // Ref instead of state to avoid triggering React re-renders on every
   // streaming text_delta. The spinner reads this via its animation timer.
   const responseLengthRef = useRef(0)
+  // MessageDisplay (upstream 2.1.311): batch replacements per assistant message
+  // without changing the original stream or completed transcript message.
+  const messageDisplayTurnRef = useRef(randomUUID())
+  const messageDisplayRef = useRef<InteractiveMessageDisplay | undefined>(undefined)
+  const messageDisplayOwnerRef = useRef<MessageDisplayContext | undefined>(undefined)
+  const rawStreamingTextRef = useRef('')
+  const messageDisplayTextRef = useRef<string | null>(null)
+  const messageDisplayCopiesRef = useRef(new WeakMap<AssistantMessage, string>())
+  useEffect(() => () => messageDisplayRef.current?.abandon(), [])
   // API performance metrics ref for ant-only spinner display (TTFT/OTPS).
   // Accumulates metrics from all API requests in a turn for P50 aggregation.
   const apiMetricsRef = useRef<
@@ -2102,7 +2175,14 @@ export function REPL({
 
   // Resets UI loading state. Does NOT call onTurnComplete - that should be
   // called explicitly only when a query turn actually completes.
-  const resetLoadingState = useCallback(() => {
+  const resetLoadingState = useCallback((displayOwner?: MessageDisplayContext) => {
+    if (displayOwner && messageDisplayOwnerRef.current !== displayOwner) return
+    if (messageDisplayOwnerRef.current) messageDisplayOwnerRef.current.abandoned = true
+    messageDisplayRef.current?.abandon()
+    messageDisplayRef.current = undefined
+    messageDisplayOwnerRef.current = undefined
+    rawStreamingTextRef.current = ''
+    messageDisplayTextRef.current = null
     // isLoading is now derived from queryGuard — no setter call needed.
     // queryGuard.end() (onQuery finally) or cancelReservation() (executeUserInput
     // finally) have already transitioned the guard to idle by the time this runs.
@@ -2351,6 +2431,7 @@ export function REPL({
     async (sessionId: UUID, log: LogOption, entrypoint: ResumeEntrypoint) => {
       const resumeStart = performance.now()
       try {
+        invalidateAddDirOwner()
         // Deserialize messages to properly clean up the conversation
         // This filters unresolved tool uses and adds a synthetic assistant message if needed
         const messages = deserializeMessages(log.messages)
@@ -2400,11 +2481,16 @@ export function REPL({
         })
 
         // Process session start hooks for resume
-        const hookMessages = await processSessionStartHooks('resume', {
-          sessionId,
-          agentType: mainThreadAgentDefinition?.agentType,
-          model: mainLoopModel,
-        })
+        const hookMessages = await processSessionStartHooks(
+          entrypoint === 'fork' ? 'fork' : 'resume',
+          {
+            sessionId,
+            agentType: mainThreadAgentDefinition?.agentType,
+            model: mainLoopModel,
+            sessionTitle: log.customTitle,
+            resumedMessages: messages,
+          },
+        )
 
         // Append hook messages to the conversation
         messages.push(...hookMessages)
@@ -2829,14 +2915,15 @@ export function REPL({
     queryGuard.forceEnd()
     skipIdleCheckRef.current = false
 
-    // Preserve partially-streamed text so the user can read what was
-    // generated before pressing Esc. Pushed before resetLoadingState clears
-    // streamingText, and before query.ts yields the async interrupt marker,
-    // giving final order [user, partial-assistant, [Request interrupted by user]].
-    if (streamingText?.trim()) {
+    // Preserve the raw partial, not the MessageDisplay replacement. Pushed
+    // before resetLoadingState clears the refs, and before query.ts yields the
+    // async interrupt marker, giving final order
+    // [user, partial-assistant, [Request interrupted by user]].
+    const rawStreamingText = rawStreamingTextRef.current
+    if (rawStreamingText.trim()) {
       setMessages(prev => [
         ...prev,
-        createAssistantMessage({ content: streamingText }),
+        createAssistantMessage({ content: rawStreamingText }),
       ])
     }
 
@@ -3185,7 +3272,7 @@ export function REPL({
       return {
         abortController,
         options: {
-          commands,
+          commands: sessionStartCommandsRef.current ?? commands,
           tools: computeTools(),
           debug,
           verbose: s.verbose,
@@ -3433,7 +3520,97 @@ export function REPL({
   })
 
   const onQueryEvent = useCallback(
-    (event: Parameters<typeof handleMessageFromStream>[0]) => {
+    async (
+      event: Parameters<typeof handleMessageFromStream>[0],
+      displayContext: MessageDisplayContext,
+    ) => {
+      const messageStopId =
+        event.type === 'stream_event' && event.event.type === 'message_stop'
+          ? displayContext.adapter?.messageId
+          : undefined
+      if (event.type === 'user' && !event.isMeta && !isToolResultUser(event) && !displayContext.abandoned) {
+        messageDisplayTurnRef.current = randomUUID()
+        displayContext.adapter?.abandon()
+        displayContext.adapter = undefined
+        if (messageDisplayOwnerRef.current === displayContext) {
+          messageDisplayRef.current = undefined
+          rawStreamingTextRef.current = ''
+          messageDisplayTextRef.current = null
+        }
+      }
+      if (event.type === 'stream_event') {
+        // Drain terminal adapter cleanup after abandonment, but keep stale
+        // terminal events out of the shared stream consumer below.
+        if (displayContext.abandoned && event.event.type !== 'message_stop') return
+        if (event.event.type === 'message_start') {
+          displayContext.adapter?.abandon()
+          displayContext.displayOffset = 0
+          rawStreamingTextRef.current = ''
+          messageDisplayTextRef.current = null
+          const adapter = new InteractiveMessageDisplay({
+            turnId: messageDisplayTurnRef.current,
+            onDelta: delta => {
+              if (
+                displayContext.abandoned ||
+                messageDisplayRef.current !== adapter ||
+                adapter.isAbandoned
+              ) return
+              messageDisplayTextRef.current =
+                (messageDisplayTextRef.current ?? '') + delta
+              setResponseLength(length => length + delta.length)
+              onStreamingText?.(current => (current ?? '') + delta)
+            },
+          })
+          displayContext.adapter = adapter
+          messageDisplayRef.current = adapter
+        } else if (event.event.type === 'content_block_delta' && event.event.delta.type === 'text_delta') {
+          const adapter = displayContext.adapter
+          if (messageDisplayRef.current === adapter) {
+            rawStreamingTextRef.current += event.event.delta.text
+          }
+          await adapter?.push(event.event.delta.text)
+          if (
+            displayContext.abandoned ||
+            messageDisplayRef.current !== adapter ||
+            adapter?.isAbandoned
+          ) return
+          return
+        } else if (event.event.type === 'message_stop') {
+          const adapter = displayContext.adapter
+          await adapter?.finish()
+          adapter?.abandon()
+          displayContext.adapter = undefined
+          if (messageDisplayRef.current === adapter) {
+            messageDisplayRef.current = undefined
+            rawStreamingTextRef.current = ''
+            messageDisplayTextRef.current = null
+          }
+          if (displayContext.abandoned) {
+            if (messageStopId !== undefined) {
+              logForDebugging(`REPL message_stop consumed: message_id=${messageStopId}`)
+            }
+            return
+          }
+        }
+      }
+      if (event.type === 'assistant') {
+        if (displayContext.abandoned) return
+        if (event.message.model !== SYNTHETIC_MODEL) {
+          const adapter = displayContext.adapter
+          await adapter?.flush()
+          if (
+            displayContext.abandoned ||
+            messageDisplayRef.current !== adapter ||
+            adapter?.isAbandoned
+          ) return
+          const displayText = messageDisplayTextRef.current
+          if (displayText !== null) {
+            const segment = displayText.slice(displayContext.displayOffset)
+            displayContext.displayOffset = displayText.length
+            messageDisplayCopiesRef.current.set(event, segment)
+          }
+        }
+      }
       handleMessageFromStream(
         event,
         newMessage => {
@@ -3535,6 +3712,9 @@ export function REPL({
         },
         onStreamingText,
       )
+      if (messageStopId !== undefined) {
+        logForDebugging(`REPL message_stop consumed: message_id=${messageStopId}`)
+      }
     },
     [
       setMessages,
@@ -3556,6 +3736,17 @@ export function REPL({
       mainLoopModelParam: string,
       effort?: EffortValue,
     ) => {
+      if (shouldQuery) messageDisplayTurnRef.current = randomUUID()
+      const displayOwner: MessageDisplayContext = { abandoned: false, displayOffset: 0 }
+      if (messageDisplayOwnerRef.current) {
+        messageDisplayOwnerRef.current.abandoned = true
+        messageDisplayOwnerRef.current.adapter?.abandon()
+      }
+      messageDisplayRef.current = undefined
+      messageDisplayOwnerRef.current = displayOwner
+      rawStreamingTextRef.current = ''
+      messageDisplayTextRef.current = null
+
       // Prepare IDE integration for new prompt. Read mcpClients fresh from
       // store — useManageMCPConnections may have populated it since the
       // render that captured this closure (same pattern as computeTools).
@@ -3663,7 +3854,7 @@ export function REPL({
             proactiveModule?.setContextBlocked(false)
           }
         }
-        resetLoadingState()
+        resetLoadingState(displayOwner)
         setAbortController(null)
         return
       }
@@ -3760,7 +3951,7 @@ export function REPL({
         toolUseContext,
         querySource: getQuerySourceForREPL(),
       })) {
-        onQueryEvent(event)
+        await onQueryEvent(event, displayOwner)
       }
 
 
@@ -3822,7 +4013,7 @@ export function REPL({
         ])
       }
 
-      resetLoadingState()
+      resetLoadingState(displayOwner)
 
       // Log query profiling report if enabled
       logQueryProfileReport()
@@ -4662,7 +4853,7 @@ export function REPL({
       }
 
       // Ensure SessionStart hook context is available before the first API call.
-      await awaitPendingHooks()
+      const commandsAfterHooks = await awaitPendingHooks()
 
       await handlePromptSubmit({
         input,
@@ -4670,7 +4861,7 @@ export function REPL({
         queryGuard,
         isExternalLoading,
         mode: inputMode,
-        commands,
+        commands: commandsAfterHooks ?? commands,
         onInputChange: setInputValue,
         setPastedContents,
         setToolJSX,
@@ -6012,11 +6203,33 @@ export function REPL({
   const usesSyncMessages = showStreamingText || !isLoading
   // When viewing an agent, never fall through to leader — empty until
   // bootstrap/stream fills. Closes the see-leader-type-agent footgun.
-  const displayedMessages = viewedAgentTask
-    ? (viewedAgentTask.messages ?? [])
-    : usesSyncMessages
-      ? messages
-      : deferredMessages
+  const displayedMessages = useMemo(() => {
+    const source = viewedAgentTask
+      ? (viewedAgentTask.messages ?? [])
+      : usesSyncMessages
+        ? messages
+        : deferredMessages
+    return source.map(message => {
+      if (message.type !== 'assistant') return message
+      const displayText = messageDisplayCopiesRef.current.get(message)
+      if (displayText === undefined) return message
+      let replaced = false
+      return {
+        ...message,
+        message: {
+          ...message.message,
+          content: message.message.content.map(block => {
+            if (block.type !== 'text') return block
+            if (!replaced) {
+              replaced = true
+              return { ...block, text: displayText }
+            }
+            return { ...block, text: '' }
+          }),
+        },
+      }
+    })
+  }, [viewedAgentTask, usesSyncMessages, messages, deferredMessages])
   // Show the placeholder until the real user message appears in
   // displayedMessages. userInputOnProcessing stays set for the whole turn
   // (cleared in resetLoadingState); this length check hides it once
@@ -6462,40 +6675,30 @@ export function REPL({
                 )}
                 {focusedInputDialog === 'elicitation' && (
                   <ElicitationDialog
-                    key={
-                      elicitation.queue[0]!.serverName +
-                      ':' +
-                      String(elicitation.queue[0]!.requestId)
-                    }
+                    key={elicitation.queue[0]!.queueToken}
                     event={elicitation.queue[0]!}
-                    onResponse={(action, content) => {
+                    onResponse={async (action, content) => {
                       const currentRequest = elicitation.queue[0]
-                      if (!currentRequest) return
-                      // Call respond callback to resolve Promise
-                      currentRequest.respond({ action, content })
-                      // For URL accept, keep in queue for phase 2
-                      const isUrlAccept =
-                        currentRequest.params.mode === 'url' &&
-                        action === 'accept'
-                      if (!isUrlAccept) {
-                        setAppState(prev => ({
-                          ...prev,
-                          elicitation: {
-                            queue: prev.elicitation.queue.slice(1),
-                          },
-                        }))
-                      }
+                      if (!currentRequest) return { action: 'cancel' }
+                      return respondToQueuedElicitation(
+                        currentRequest,
+                        { action, content },
+                        setAppState,
+                      )
                     }}
-                    onWaitingDismiss={action => {
+                    onWaitingDismiss={async action => {
                       const currentRequest = elicitation.queue[0]
-                      // Remove from queue
+                      if (!currentRequest) return undefined
+                      const dismissal = currentRequest.onWaitingDismiss?.(action)
                       setAppState(prev => ({
                         ...prev,
                         elicitation: {
-                          queue: prev.elicitation.queue.slice(1),
+                          queue: prev.elicitation.queue.filter(
+                            event => event.queueToken !== currentRequest.queueToken,
+                          ),
                         },
                       }))
-                      currentRequest?.onWaitingDismiss?.(action)
+                      return await dismissal
                     }}
                   />
                 )}
@@ -6576,13 +6779,7 @@ export function REPL({
                     <AntModelSwitchCallout
                       onDone={(selection: string, modelAlias?: string) => {
                         setShowModelSwitchCallout(false)
-                        if (selection === 'switch' && modelAlias) {
-                          setAppState(prev => ({
-                            ...prev,
-                            mainLoopModel: modelAlias,
-                            mainLoopModelForSession: null,
-                          }))
-                        }
+                        void handleModelSwitchCallout(selection, modelAlias)
                       }}
                     />
                   )}
@@ -7002,7 +7199,9 @@ export function REPL({
                         proactiveModule?.setContextBlocked(false)
                       }
                       setConversationId(randomUUID())
-                      runPostCompactCleanup(context.options.querySource)
+                      runPostCompactCleanup(context.options.querySource, undefined, {
+                        reloadMemory: true,
+                      })
 
                       if (direction === 'from') {
                         const r = textForResubmit(message)

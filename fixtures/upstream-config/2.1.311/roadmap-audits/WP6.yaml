@@ -1,0 +1,1009 @@
+entries:
+  - id: setting:allowAllClaudeAiMcps
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:allowManagedMcpServersOnly
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/config.ts
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:allowedMcpServers
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/config.ts
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:appendPlugins
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-install-success
+      - plugin-load-success
+      - invalid-package-failure
+      - sync-rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:blockedMarketplaces
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/plugins/marketplaceHelpers.ts
+    acceptanceScenarios:
+      - plugin-install-success
+      - marketplace-trust-success
+      - staging-success
+      - sync-interrupt-failure
+      - rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:deniedMcpServers
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/cli/print.ts
+      - src/main.tsx
+      - src/services/mcp/config.ts
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:disableBundledSkills
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - skill-load-success
+      - skill-execute-success
+      - invalid-skill-failure
+      - skill-shell-disabled-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:disableClaudeAiConnectors
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - connector-disable-success
+      - claude-ai-connector-success
+      - connector-enabled-success
+      - connector-policy-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:disableCommandPluginSources
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-install-success
+      - plugin-load-success
+      - invalid-package-failure
+      - sync-rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:disableSkillShellExecution
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - skill-load-success
+      - skill-execute-success
+      - invalid-skill-failure
+      - skill-shell-disabled-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:disabledMcpjsonServers
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/utils.ts
+    acceptanceScenarios:
+      - rejected-server-filter-success
+      - server-name-normalize-success
+      - enabled-disabled-precedence-success
+      - rejected-server-load-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:enableAllProjectMcpServers
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/cli/handlers/mcp.tsx
+      - src/components/MCPServerApprovalDialog.tsx
+      - src/components/TrustDialog/TrustDialog.tsx
+      - src/migrations/migrateEnableAllProjectMcpServersToSettings.ts
+      - src/services/mcp/utils.ts
+      - src/utils/config.ts
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:enabledMcpjsonServers
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/utils.ts
+    acceptanceScenarios:
+      - approved-server-filter-success
+      - server-name-normalize-success
+      - pending-default-success
+      - disabled-over-enabled-success
+      - unapproved-server-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:enabledPlugins
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/plugins/pluginLoader.ts
+      - src/utils/plugins/pluginPolicy.ts
+      - src/utils/plugins/pluginStartupCheck.ts
+      - src/utils/plugins/installedPluginsManager.ts
+      - src/utils/plugins/marketplaceManager.ts
+      - src/services/plugins/pluginOperations.ts
+    acceptanceScenarios:
+      - plugin-install-success
+      - plugin-load-success
+      - invalid-package-failure
+      - sync-rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:extraKnownMarketplaces
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/plugins/marketplaceManager.ts
+      - src/utils/plugins/addDirPluginSettings.ts
+      - src/utils/plugins/loadPluginHooks.ts
+      - src/commands/plugin/PluginSettings.tsx
+    acceptanceScenarios:
+      - plugin-install-success
+      - marketplace-trust-success
+      - staging-success
+      - sync-interrupt-failure
+      - rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:managedMcpServers
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:pluginSuggestionMarketplaces
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-install-success
+      - marketplace-trust-success
+      - staging-success
+      - sync-interrupt-failure
+      - rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:prependPlugins
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-install-success
+      - plugin-load-success
+      - invalid-package-failure
+      - sync-rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:skillListingBudgetFraction
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - skill-listing-success
+      - description-budget-success
+      - invalid-budget-failure
+      - skill-listing-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:skillListingMaxDescChars
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - skill-listing-success
+      - description-budget-success
+      - invalid-budget-failure
+      - skill-listing-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:skillOverrides
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - skill-load-success
+      - skill-execute-success
+      - invalid-skill-failure
+      - skill-shell-disabled-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:strictKnownMarketplaces
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/plugins/marketplaceHelpers.ts
+    acceptanceScenarios:
+      - plugin-install-success
+      - marketplace-trust-success
+      - staging-success
+      - sync-interrupt-failure
+      - rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:strictPluginOnlyCustomization
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/utils/markdownConfigLoader.ts
+      - src/services/mcp/config.ts
+      - src/skills/loadSkillsDir.ts
+    acceptanceScenarios:
+      - agents-customization-success
+      - hooks-customization-success
+      - mcp-customization-success
+      - skills-customization-success
+      - untrusted-customization-failure
+      - invalid-source-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:strictPluginOnlyCustomization.agents
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/utils/markdownConfigLoader.ts
+    acceptanceScenarios:
+      - agents-customization-success
+      - managed-customization-success
+      - untrusted-customization-failure
+      - invalid-source-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:strictPluginOnlyCustomization.hooks
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/utils/hooks/hooksConfigSnapshot.ts
+    acceptanceScenarios:
+      - hooks-customization-success
+      - managed-customization-success
+      - untrusted-customization-failure
+      - invalid-source-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:strictPluginOnlyCustomization.mcp
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/services/mcp/config.ts
+    acceptanceScenarios:
+      - mcp-customization-success
+      - managed-customization-success
+      - untrusted-customization-failure
+      - invalid-source-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:strictPluginOnlyCustomization.skills
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/settings/pluginOnlyPolicy.ts
+      - src/skills/loadSkillsDir.ts
+    acceptanceScenarios:
+      - skills-customization-success
+      - managed-customization-success
+      - untrusted-customization-failure
+      - invalid-source-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:syncClaudeAiPlugins
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-install-success
+      - marketplace-trust-success
+      - staging-success
+      - sync-interrupt-failure
+      - rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: setting:syncClaudeAiSkills
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - account-sync-success
+      - staging-sync-success
+      - atomic-sync-success
+      - sync-interrupt-failure
+      - rollback-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_AGENT_SDK_MCP_NO_PREFIX
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+      - src/utils/permissions/permissions.ts
+    acceptanceScenarios:
+      - prefix-enabled-success
+      - prefix-disabled-success
+      - sdk-scope-success
+      - permission-collision-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_DISABLE_BUNDLED_SKILLS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - bundled-skills-success
+      - bundled-skill-suppress-success
+      - custom-skill-remain-success
+      - bundled-load-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - background-suppress-success
+      - foreground-fallback-success
+      - background-disabled-success
+      - mcp-task-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/plugins/officialMarketplaceStartupCheck.ts
+    acceptanceScenarios:
+      - plugin-install-success
+      - marketplace-trust-success
+      - staging-success
+      - sync-interrupt-failure
+      - rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_DISABLE_POLICY_SKILLS
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/skills/loadSkillsDir.ts
+    acceptanceScenarios:
+      - skill-load-success
+      - skill-execute-success
+      - invalid-skill-failure
+      - skill-shell-disabled-failure
+    externalEvidence: none
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_ENABLE_BACKGROUND_PLUGIN_REFRESH
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-install-success
+      - plugin-load-success
+      - invalid-package-failure
+      - sync-rollback-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - description-truncate-success
+      - description-boundary-success
+      - invalid-limit-failure
+      - description-limit-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_MCP_ALLOWLIST_ENV
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - mcp-allow-success
+      - managed-mcp-success
+      - denied-mcp-failure
+      - untrusted-mcp-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - background-task-success
+      - background-delay-success
+      - invalid-delay-failure
+      - task-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_MCP_STARTUP_WAIT_MS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - bounded-startup-success
+      - startup-wait-success
+      - startup-timeout-failure
+      - invalid-timeout-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - idle-reset-success
+      - idle-expiry-success
+      - invalid-timeout-failure
+      - idle-timeout-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_CACHE_DIR
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/hooks/useManagePlugins.ts
+      - src/utils/plugins/orphanedPluginFilter.ts
+      - src/utils/plugins/pluginDirectories.ts
+      - src/utils/plugins/zipCache.ts
+    acceptanceScenarios:
+      - plugin-discovery-success
+      - plugin-cache-success
+      - invalid-plugin-dir-failure
+      - plugin-load-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_DIRS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - plugin-discovery-success
+      - plugin-cache-success
+      - invalid-plugin-dir-failure
+      - plugin-load-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_DIR_WATCH
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - watch-add-success
+      - watch-change-success
+      - watch-remove-success
+      - plugin-reload-success
+      - watch-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/plugins/marketplaceManager.ts
+    acceptanceScenarios:
+      - git-clone-success
+      - git-pull-success
+      - invalid-timeout-failure
+      - git-timeout-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - retain-on-failure-success
+      - remove-on-failure-success
+      - retention-disabled-success
+      - marketplace-refresh-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_PREFER_HTTPS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - https-preferred-success
+      - http-fallback-success
+      - https-upgrade-success
+      - insecure-download-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_PLUGIN_SEED_DIR
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/QueryEngine.ts
+      - src/utils/plugins/headlessPluginInstall.ts
+      - src/utils/plugins/performStartupChecks.tsx
+      - src/utils/plugins/pluginDirectories.ts
+    acceptanceScenarios:
+      - plugin-discovery-success
+      - plugin-cache-success
+      - invalid-plugin-dir-failure
+      - plugin-load-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_SYNC_PLUGIN_INSTALL
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/QueryEngine.ts
+      - src/cli/print.ts
+      - src/setup.ts
+      - src/utils/plugins/pluginLoader.ts
+    acceptanceScenarios:
+      - install-before-query-success
+      - async-install-success
+      - install-first-query-success
+      - install-failure-rollback
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/cli/print.ts
+    acceptanceScenarios:
+      - install-deadline-success
+      - continue-degrade-success
+      - invalid-timeout-failure
+      - install-timeout-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_SYNC_SKILLS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - account-sync-success
+      - staging-sync-success
+      - atomic-sync-success
+      - sync-interrupt-failure
+      - rollback-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_SYNC_SKILLS_INSTALL_TIMEOUT_MS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - install-deadline-success
+      - continue-degrade-success
+      - invalid-timeout-failure
+      - install-timeout-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:CLAUDE_CODE_SYNC_SKILLS_WAIT_TIMEOUT_MS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - wait-deadline-success
+      - wait-continue-success
+      - invalid-timeout-failure
+      - wait-timeout-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:ENABLE_CLAUDEAI_MCP_SERVERS
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/claudeai.ts
+    acceptanceScenarios:
+      - mcp-connect-success
+      - tool-call-success
+      - timeout-failure
+      - disconnect-recovery-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:FORCE_AUTOUPDATE_PLUGINS
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/config.ts
+    acceptanceScenarios:
+      - forced-update-success
+      - updater-disabled-success
+      - update-disabled-bypass-success
+      - update-failure
+      - install-lifecycle-success
+      - non-final-scope-retention-success
+      - last-scope-uninstall-success
+      - trust-reject-failure
+      - save-failure-rollback
+      - secret-cleanup-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MAX_MCP_OUTPUT_TOKENS
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/utils/mcpValidation.ts
+    acceptanceScenarios:
+      - tool-output-success
+      - output-cap-success
+      - invalid-token-failure
+      - limit-exceeded-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_CLIENT_SECRET
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/auth.ts
+    acceptanceScenarios:
+      - env-secret-success
+      - oauth-client-auth-success
+      - credential-store-success
+      - non-tty-missing-secret-failure
+      - token-clear-success
+      - credential-invalidation-success
+      - client-config-clear-success
+      - secret-cleanup-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_CONNECTION_NONBLOCKING
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - nonblocking-startup-success
+      - background-completion-success
+      - failure-isolation-success
+      - connection-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_CONNECT_TIMEOUT_MS
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - mcp-connect-success
+      - tool-call-success
+      - timeout-failure
+      - disconnect-recovery-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_DISCOVERY_CACHE
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - discovery-cache-success
+      - cache-stale-success
+      - cache-strike-failure
+      - cache-expiry-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_DISCOVERY_CACHE_MAX_STALE_S
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - discovery-cache-success
+      - cache-stale-success
+      - cache-strike-failure
+      - cache-expiry-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_DISCOVERY_CACHE_STRIKES
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - discovery-cache-success
+      - cache-stale-success
+      - cache-strike-failure
+      - cache-expiry-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_DISCOVERY_CACHE_TTL_S
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - discovery-cache-success
+      - cache-stale-success
+      - cache-strike-failure
+      - cache-expiry-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_OAUTH_CALLBACK_PORT
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/oauthPort.ts
+    acceptanceScenarios:
+      - oauth-callback-success
+      - credential-store-success
+      - oauth-failure
+      - invalid-callback-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_PROTOCOL_NEGOTIATION
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - version-offer-success
+      - version-selection-success
+      - unsupported-version-failure
+      - negotiation-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_REMOTE_SERVER_CONNECTION_BATCH_SIZE
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+    acceptanceScenarios:
+      - local-batch-success
+      - remote-batch-success
+      - concurrency-limit-success
+      - invalid-batch-size-failure
+    externalEvidence: live-required
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_SDK_GENERATION
+    workPackage: WP6
+    capability: missing
+    consumers: []
+    acceptanceScenarios:
+      - generation-change-success
+      - stale-client-invalidation-success
+      - generation-cleanup-success
+      - generation-mismatch-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_SERVER_CONNECTION_BATCH_SIZE
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+    acceptanceScenarios:
+      - local-batch-success
+      - remote-batch-success
+      - concurrency-limit-success
+      - invalid-batch-size-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_TIMEOUT
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/main.tsx
+      - src/services/mcp/client.ts
+    acceptanceScenarios:
+      - mcp-connect-success
+      - tool-call-success
+      - timeout-failure
+      - disconnect-recovery-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:MCP_TOOL_TIMEOUT
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/services/mcp/client.ts
+    acceptanceScenarios:
+      - mcp-connect-success
+      - tool-call-success
+      - timeout-failure
+      - disconnect-recovery-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill
+  - id: env:SLASH_COMMAND_TOOL_CHAR_BUDGET
+    workPackage: WP6
+    capability: partial
+    consumers:
+      - src/tools/SkillTool/prompt.ts
+    acceptanceScenarios:
+      - slash-command-budget-success
+      - char-budget-success
+      - invalid-budget-failure
+      - budget-exceeded-failure
+    externalEvidence: offline
+    owningSpec: upstream-mcp-plugin-skill

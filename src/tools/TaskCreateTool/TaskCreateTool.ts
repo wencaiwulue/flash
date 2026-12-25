@@ -5,9 +5,10 @@ import {
   getTaskCreatedHookMessage,
 } from '../../utils/hooks.js'
 import { lazySchema } from '../../utils/lazySchema.js'
+import { logForDebugging } from '../../utils/debug.js'
 import {
-  createTask,
-  deleteTask,
+  createTaskWithSnapshot,
+  deleteTaskIfPendingAndUnowned,
   getTaskListId,
   isTodoV2Enabled,
 } from '../../utils/tasks.js'
@@ -78,7 +79,8 @@ export const TaskCreateTool = buildTool({
     return null
   },
   async call({ subject, description, activeForm, metadata }, context) {
-    const taskId = await createTask(getTaskListId(), {
+    const taskListId = getTaskListId()
+    const stagedTask = await createTaskWithSnapshot(taskListId, {
       subject,
       description,
       activeForm,
@@ -88,43 +90,72 @@ export const TaskCreateTool = buildTool({
       blockedBy: [],
       metadata,
     })
+    const taskId = stagedTask.id
 
-    const blockingErrors: string[] = []
-    const generator = executeTaskCreatedHooks(
-      taskId,
-      subject,
-      description,
-      getAgentName(),
-      getTeamName(),
-      undefined,
-      context?.abortController?.signal,
-      undefined,
-      context,
-    )
-    for await (const result of generator) {
-      if (result.blockingError) {
-        blockingErrors.push(getTaskCreatedHookMessage(result.blockingError))
+    let finalized = false
+    try {
+      const blockingErrors: string[] = []
+      const generator = executeTaskCreatedHooks(
+        taskId,
+        subject,
+        description,
+        getAgentName(),
+        getTeamName(),
+        undefined,
+        context?.abortController?.signal,
+        undefined,
+        context,
+      )
+      for await (const result of generator) {
+        if (result.outcome === 'cancelled') {
+          throw new Error('Task creation aborted')
+        }
+        if (result.blockingError) {
+          blockingErrors.push(getTaskCreatedHookMessage(result.blockingError))
+        }
       }
-    }
 
-    if (blockingErrors.length > 0) {
-      await deleteTask(getTaskListId(), taskId)
-      throw new Error(blockingErrors.join('\n'))
-    }
+      if (blockingErrors.length > 0) {
+        throw new Error(blockingErrors.join('\n'))
+      }
+      if (context.abortController.signal.aborted) {
+        throw new Error('Task creation aborted')
+      }
 
-    // Auto-expand task list when creating tasks
-    context.setAppState(prev => {
-      if (prev.expandedView === 'tasks') return prev
-      return { ...prev, expandedView: 'tasks' as const }
-    })
+      // Auto-expand task list when creating tasks
+      context.setAppState(prev => {
+        if (prev.expandedView === 'tasks') return prev
+        return { ...prev, expandedView: 'tasks' as const }
+      })
 
-    return {
-      data: {
-        task: {
-          id: taskId,
-          subject,
+      finalized = true
+      return {
+        data: {
+          task: {
+            id: taskId,
+            subject,
+          },
         },
-      },
+      }
+    } finally {
+      if (!finalized) {
+        try {
+          const deleted = await deleteTaskIfPendingAndUnowned(
+            taskListId,
+            taskId,
+            stagedTask,
+          )
+          if (!deleted) {
+            logForDebugging(
+              `[TaskCreate] Task #${taskId} was not rolled back: task changed or deletion returned false`,
+            )
+          }
+        } catch (cleanupError) {
+          logForDebugging(
+            `[TaskCreate] Failed to roll back task #${taskId}: ${cleanupError}`,
+          )
+        }
+      }
     }
   },
   mapToolResultToToolResultBlockParam(content, toolUseID) {

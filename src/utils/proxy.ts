@@ -323,10 +323,107 @@ export function getProxyFetchOptions(opts?: { forAnthropicAPI?: boolean }): {
  * This ensures all HTTP requests use the proxy and/or mTLS if configured
  */
 let proxyInterceptorId: number | undefined
+let dispatcherBeforeCustomConfig: undici.Dispatcher | undefined
+let customDispatcherInstalled = false
+const installedDispatchers = new Set<undici.Dispatcher>()
+type AxiosNetworkDefaults = Pick<
+  EnvironmentNetworkState,
+  'proxy' | 'httpAgent' | 'httpsAgent'
+>
+let axiosBaseline: AxiosNetworkDefaults | undefined
+let lastConfiguredAxiosDefaults: AxiosNetworkDefaults | undefined
+
+function currentAxiosDefaults(): AxiosNetworkDefaults {
+  return {
+    proxy: axios.defaults.proxy,
+    httpAgent: axios.defaults.httpAgent,
+    httpsAgent: axios.defaults.httpsAgent,
+  }
+}
+
+export type EnvironmentNetworkState = {
+  proxy: typeof axios.defaults.proxy
+  httpAgent: typeof axios.defaults.httpAgent
+  httpsAgent: typeof axios.defaults.httpsAgent
+  dispatcher: undici.Dispatcher
+}
+
+export function captureEnvironmentNetworkState(): EnvironmentNetworkState {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const undiciMod = require('undici') as typeof undici
+  axiosBaseline = currentAxiosDefaults()
+  lastConfiguredAxiosDefaults = undefined
+  return {
+    proxy: axios.defaults.proxy,
+    httpAgent: axios.defaults.httpAgent,
+    httpsAgent: axios.defaults.httpsAgent,
+    dispatcher: undiciMod.getGlobalDispatcher(),
+  }
+}
+
+export function restoreEnvironmentNetworkState(
+  state: EnvironmentNetworkState,
+): void {
+  const baseline = axiosBaseline ?? state
+  const current = currentAxiosDefaults()
+  for (const key of ['proxy', 'httpAgent', 'httpsAgent'] as const) {
+    if (
+      lastConfiguredAxiosDefaults === undefined ||
+      current[key] === lastConfiguredAxiosDefaults[key]
+    ) {
+      axios.defaults[key] = baseline[key]
+    }
+  }
+  axiosBaseline = undefined
+  lastConfiguredAxiosDefaults = undefined
+  restoreDispatcherIfOwned(dispatcherBeforeCustomConfig ?? state.dispatcher)
+}
+
+function restoreDispatcherIfOwned(fallback: undici.Dispatcher): void {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const undiciMod = require('undici') as typeof undici
+  if (installedDispatchers.has(undiciMod.getGlobalDispatcher())) {
+    undiciMod.setGlobalDispatcher(fallback)
+  }
+  installedDispatchers.clear()
+  dispatcherBeforeCustomConfig = undefined
+  customDispatcherInstalled = false
+}
+
+function setCustomGlobalDispatcher(dispatcher: undici.Dispatcher): void {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const undiciMod = require('undici') as typeof undici
+  const current = undiciMod.getGlobalDispatcher()
+  if (!customDispatcherInstalled || !installedDispatchers.has(current)) {
+    // A host replacement since the last custom installation becomes the new
+    // baseline. Reinstalling P2 after host D1 must not restore stale D0.
+    dispatcherBeforeCustomConfig = current
+    installedDispatchers.clear()
+    customDispatcherInstalled = true
+  }
+  undiciMod.setGlobalDispatcher(dispatcher)
+  installedDispatchers.add(dispatcher)
+}
+
+function restoreDispatcherAfterCustomConfig(): void {
+  if (!customDispatcherInstalled) return
+  restoreDispatcherIfOwned(dispatcherBeforeCustomConfig!)
+}
 
 export function configureGlobalAgents(): void {
   const proxyUrl = getProxyUrl()
   const mtlsAgent = getMTLSAgent()
+
+  if (axiosBaseline && lastConfiguredAxiosDefaults) {
+    const current = currentAxiosDefaults()
+    for (const key of ['proxy', 'httpAgent', 'httpsAgent'] as const) {
+      if (current[key] !== lastConfiguredAxiosDefaults[key]) {
+        // Only the host-changed field becomes the new baseline. Other fields
+        // still belong to the query and must not be copied into host state.
+        axiosBaseline[key] = current[key]
+      }
+    }
+  }
 
   // Eject previous interceptor to avoid stacking on repeated calls
   if (proxyInterceptorId !== undefined) {
@@ -368,10 +465,7 @@ export function configureGlobalAgents(): void {
     })
 
     // Set global dispatcher that now respects NO_PROXY via EnvHttpProxyAgent
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    ;(require('undici') as typeof undici).setGlobalDispatcher(
-      getProxyAgent(proxyUrl),
-    )
+    setCustomGlobalDispatcher(getProxyAgent(proxyUrl))
   } else if (mtlsAgent) {
     // No proxy but mTLS is configured
     axios.defaults.httpsAgent = mtlsAgent
@@ -379,12 +473,14 @@ export function configureGlobalAgents(): void {
     // Set undici global dispatcher with mTLS
     const mtlsOptions = getTLSFetchOptions()
     if (mtlsOptions.dispatcher) {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      ;(require('undici') as typeof undici).setGlobalDispatcher(
-        mtlsOptions.dispatcher,
-      )
+      setCustomGlobalDispatcher(mtlsOptions.dispatcher)
+    } else {
+      restoreDispatcherAfterCustomConfig()
     }
+  } else {
+    restoreDispatcherAfterCustomConfig()
   }
+  lastConfiguredAxiosDefaults = currentAxiosDefaults()
 }
 
 /**

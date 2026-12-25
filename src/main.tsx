@@ -39,9 +39,11 @@ import React from 'react'
 import { getOauthConfig } from './constants/oauth.js'
 import { getRemoteSessionUrl } from './constants/product.js'
 import { getSystemContext, getUserContext } from './context.js'
-import { init, initializeTelemetryAfterTrust } from './entrypoints/init.js'
+import { initializeTelemetryAfterTrust } from './entrypoints/init.js'
 import { addToHistory } from './history.js'
 import type { Root } from './ink.js'
+import { extractParentManagedSettingsFlags } from './mainManagedSettings.js'
+import { runMainPreActionInitialization } from './mainPolicyHelper.js'
 import { launchRepl } from './replLauncher.js'
 import {
   hasGrowthBookEnvOverride,
@@ -98,6 +100,7 @@ import {
 import {
   checkHasTrustDialogAccepted,
   getGlobalConfig,
+  getVerbose,
   getRemoteControlAtStartup,
   isAutoUpdaterDisabled,
   saveGlobalConfig,
@@ -117,7 +120,7 @@ import { getBaseRenderOptions } from './utils/renderOptions.js'
 import { getSessionIngressAuthToken } from './utils/sessionIngressAuth.js'
 import { settingsChangeDetector } from './utils/settings/changeDetector.js'
 import { skillChangeDetector } from './utils/skills/skillChangeDetector.js'
-import { jsonParse, writeFileSync_DEPRECATED } from './utils/slowOperations.js'
+import { jsonParse, jsonStringify, writeFileSync_DEPRECATED } from './utils/slowOperations.js'
 import { computeInitialTeamContext } from './utils/swarm/reconnection.js'
 import { initializeWarningHandler } from './utils/warningHandler.js'
 import { isWorktreeModeEnabled } from './utils/worktreeModeEnabled.js'
@@ -249,9 +252,9 @@ import {
   getAutoModeEnabledStateIfCached,
   initializeToolPermissionContext,
   initialPermissionModeFromCLI,
-  isDefaultPermissionModeAuto,
   parseToolListFromCLI,
   removeDangerousPermissions,
+  shouldSetAutoModeFlagCli,
   stripDangerousPermissionsForAutoMode,
   verifyAutoModeGateAccess,
 } from './utils/permissions/permissionSetup.js'
@@ -344,9 +347,10 @@ import {
   gracefulShutdown,
   gracefulShutdownSync,
 } from 'src/utils/gracefulShutdown.js'
-import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
+import { registerHookEventDisplay, setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
+import { setTerminalSequenceWriter } from './utils/hooks/terminalSequence.js'
 import { refreshModelCapabilities } from 'src/utils/model/modelCapabilities.js'
-import { peekForStdinData, writeToStderr } from 'src/utils/process.js'
+import { peekForStdinData, writeToStderr, writeToStdout } from 'src/utils/process.js'
 import { setCwd } from 'src/utils/Shell.js'
 import {
   type ProcessedResume,
@@ -1062,7 +1066,15 @@ export async function main() {
     // given, so `claude ssh --permission-mode auto host` and `claude ssh host
     // --permission-mode auto` are equivalent. The host check below only needs
     // to guard against `-h`/`--help` (which commander should handle).
-    if (rawCliArgs[0] === 'ssh') {
+    // A root-level --managed-settings may precede the ssh subcommand. Extract
+    // into a candidate argv first so non-SSH commands retain their original
+    // argv, then commit the candidate only when ssh is the first remaining
+    // positional. This also preserves literals after the `--` delimiter.
+    const sshArgs = [...rawCliArgs]
+    const managedSettingsArgs = extractParentManagedSettingsFlags(sshArgs)
+    if (sshArgs[0] === 'ssh') {
+      rawCliArgs.splice(0, rawCliArgs.length, ...sshArgs)
+      _pendingSSH.extraCliArgs.push(...managedSettingsArgs)
       const localIdx = rawCliArgs.indexOf('--local')
       if (localIdx !== -1) {
         _pendingSSH.local = true
@@ -1296,7 +1308,7 @@ async function run(): Promise<CommanderCommand> {
 
   // Use preAction hook to run initialization only when executing a command,
   // not when displaying help. This avoids the need for env variable signaling.
-  program.hook('preAction', async thisCommand => {
+  program.hook('preAction', async (thisCommand, actionCommand) => {
     profileCheckpoint('preAction_start')
     // Await async subprocess loads started at module evaluation (lines 12-20).
     // Nearly free — subprocesses complete during the ~135ms of imports above.
@@ -1308,7 +1320,7 @@ async function run(): Promise<CommanderCommand> {
       ensureKeychainPrefetchCompleted(),
     ])
     profileCheckpoint('preAction_after_mdm')
-    await init()
+    await runMainPreActionInitialization(actionCommand.name())
     profileCheckpoint('preAction_after_init')
 
     // process.title on Windows sets the console title directly; on POSIX,
@@ -1709,6 +1721,10 @@ async function run(): Promise<CommanderCommand> {
       'Path to a settings JSON file or a JSON string to load additional settings from',
     )
     .option(
+      '--managed-settings <json>',
+      'Managed settings JSON object provided by the parent process',
+    )
+    .option(
       '--add-dir <directories...>',
       'Additional directories to allow tool access to',
     )
@@ -1898,7 +1914,10 @@ async function run(): Promise<CommanderCommand> {
       // Extract these separately so they can be modified if needed
       let outputFormat = options.outputFormat
       let inputFormat = options.inputFormat
-      let verbose = options.verbose ?? getGlobalConfig().verbose
+      // Upstream 2.1.311 precedence: --verbose CLI flag, then the merged
+      // settings-file value, then the legacy ~/.claude.json value (default
+      // false). viewMode/sticky /focus overrides do not exist in flash.
+      let verbose = getVerbose(options.verbose)
       let print = options.print
       const init = options.init ?? false
       const initOnly = options.initOnly ?? false
@@ -2256,10 +2275,13 @@ async function run(): Promise<CommanderCommand> {
         // Used by verifyAutoModeGateAccess to decide whether to notify on
         // auto-unavailable, and by tengu_auto_mode_config opt-in carousel.
         if (
-          (options as { enableAutoMode?: boolean }).enableAutoMode ||
-          permissionModeCli === 'auto' ||
-          permissionMode === 'auto' ||
-          (!permissionModeCli && isDefaultPermissionModeAuto())
+          shouldSetAutoModeFlagCli({
+            enableAutoMode: Boolean(
+              (options as { enableAutoMode?: boolean }).enableAutoMode,
+            ),
+            permissionModeCli,
+            permissionMode,
+          })
         ) {
           autoModeStateModule?.setAutoModeFlagCli(true)
         }
@@ -2911,6 +2933,14 @@ async function run(): Promise<CommanderCommand> {
       commandsPromise?.catch(() => {})
       agentDefsPromise?.catch(() => {})
       await setupPromise
+      const restoreTerminalSequenceWriter = setTerminalSequenceWriter({
+        // Ink routes stray stderr writes to the debug log; structured/headless stdout is a protocol channel.
+        write: sequence => {
+          const output = getIsNonInteractiveSession() ? process.stderr : process.stdout
+          output.write(sequence)
+        },
+      })
+      registerCleanup(async () => restoreTerminalSequenceWriter())
       logForDebugging(
         `[STARTUP] setup() completed in ${Date.now() - setupStart}ms`,
       )
@@ -3743,6 +3773,11 @@ async function run(): Promise<CommanderCommand> {
         initOnly || init ? 'init' : maintenance ? 'maintenance' : null
       if (initOnly) {
         applyConfigEnvironmentVariables()
+        if (outputFormat === 'stream-json' && verbose) {
+          registerHookEventDisplay(message => {
+            writeToStdout(jsonStringify(message) + '\n')
+          })
+        }
         await processSetupHooks('init', { forceSyncExecution: true })
         await processSessionStartHooks('startup', { forceSyncExecution: true })
         gracefulShutdownSync(0)
@@ -4351,6 +4386,7 @@ async function run(): Promise<CommanderCommand> {
           const result = await loadConversationForResume(
             undefined /* sessionId */,
             undefined /* sourceFile */,
+            { forkSession: !!options.forkSession },
           )
           if (!result) {
             logEvent('tengu_continue', {
@@ -4469,8 +4505,13 @@ async function run(): Promise<CommanderCommand> {
         try {
           if (_pendingSSH.local) {
             process.stderr.write('Starting local ssh-proxy test session...\n')
+            const { validateExtraCliArgs } = await import('./ssh/argv.js')
+            const { managedSettings } = validateExtraCliArgs(
+              _pendingSSH.extraCliArgs,
+            )
             sshSession = await createLocalSSHSession({
               cwd: _pendingSSH.cwd,
+              managedSettings,
               permissionMode: _pendingSSH.permissionMode,
               dangerouslySkipPermissions:
                 _pendingSSH.dangerouslySkipPermissions,
@@ -5002,6 +5043,7 @@ async function run(): Promise<CommanderCommand> {
                 const result = await loadConversationForResume(
                   logOption,
                   undefined,
+                  { forkSession: true },
                 )
                 if (result) {
                   processedResume = await processResumedConversation(
@@ -5059,6 +5101,7 @@ async function run(): Promise<CommanderCommand> {
                   const result = await loadConversationForResume(
                     logOption,
                     undefined /* sourceFile */,
+                    { forkSession: !!options.forkSession },
                   )
                   if (result) {
                     processedResume = await processResumedConversation(
@@ -5117,6 +5160,7 @@ async function run(): Promise<CommanderCommand> {
             const result = await loadConversationForResume(
               matchedLog ?? sessionId,
               undefined,
+              { forkSession: !!options.forkSession },
             )
 
             if (!result) {

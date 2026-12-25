@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'bun:test'
+import chokidar, { type FSWatcher } from 'chokidar'
 import { randomUUID } from 'crypto'
 import { mkdir, writeFile, rm, realpath, utimes, stat } from 'fs/promises'
 import { join, dirname } from 'path'
@@ -6,11 +7,12 @@ import { tmpdir } from 'os'
 import { zlibSync } from 'zlib'
 import { zipSync } from 'fflate'
 import { skillCacheKey, trackSkillDir, handleDirectoryDeletion, getTrackedDirs, untrackSkillDir } from '../src/skills/skillLifecycle'
-import { addSkillDirectories, getDynamicSkills, activateConditionalSkillsForPaths, clearDynamicSkills, removeDynamicSkill, deactivateConditionalSkill, emitSkillsLoaded, getConditionalSkillCount, discoverSkillDirsForPaths, removeDynamicSkillDir } from '../src/skills/loadSkillsDir'
+import { addSkillDirectories, getDynamicSkills, activateConditionalSkillsForPaths, clearDynamicSkills, removeDynamicSkill, deactivateConditionalSkill, emitSkillsLoaded, getConditionalSkillCount, discoverSkillDirsForPaths, removeDynamicSkillDir, onDynamicSkillsLoaded } from '../src/skills/loadSkillsDir'
 import { skillChangeDetector } from '../src/utils/skills/skillChangeDetector'
 import { loadRemoteSkill, releaseCachedSkill, pruneCache, clearActivePathsForTesting, getActivePathsCount, isPathActive } from '../src/services/skillSearch/remoteSkillLoader'
 import { SkillHubClient, type SkillHubResolveResult } from '../src/services/skillSearch/skillhubClient'
 import { getAdditionalDirectoriesForClaudeMd, setAdditionalDirectoriesForClaudeMd } from '../src/bootstrap/state'
+import { finalizeQueryScope, runWithParentSnapshot } from '../src/utils/sdkQueryScope'
 
 // Test utilities
 function createTestSkill(name: string, paths?: string[]) {
@@ -46,6 +48,113 @@ function createRemoteSkillClient(content = '---\nname: Test Skill\ndescription: 
     },
   } as unknown as SkillHubClient
   return { client, calls }
+}
+
+type DynamicOwner = 'A' | 'B'
+type DynamicWatcher = { owner: DynamicOwner; watcher: FSWatcher }
+
+async function writeDynamicSkill(
+  directory: string,
+  name: string,
+  marker: string,
+): Promise<void> {
+  const skillDirectory = join(directory, name)
+  await mkdir(skillDirectory, { recursive: true })
+  await writeFile(join(skillDirectory, 'SKILL.md'), `---\nname: ${name}\ndescription: ${marker}\n---\n${marker}\n`)
+}
+
+async function withDynamicSkillOwners(
+  options: { sameName?: boolean; sharedDirectory?: boolean } = {},
+  run: (context: {
+    ownerA: object
+    ownerB: object
+    dirA: string
+    dirB: string
+    watchers: DynamicWatcher[]
+    skillNames: (owner: object) => Promise<string[]>
+  }) => Promise<void>,
+): Promise<void> {
+  const ownerA = {}
+  const ownerB = {}
+  const root = join(tmpdir(), `flash-skill-owners-${randomUUID()}`)
+  const config = join(root, 'config')
+  const dirA = join(root, 'dynamic-a')
+  const dirB = options.sharedDirectory ? dirA : join(root, 'dynamic-b')
+  const nameA = options.sameName ? 'shared-skill' : 'skill-a'
+  const nameB = options.sameName ? 'shared-skill' : 'skill-b'
+  const oldCwd = process.cwd()
+  const oldHome = process.env.HOME
+  const oldConfig = process.env.CLAUDE_CONFIG_DIR
+  const oldAdditional = getAdditionalDirectoriesForClaudeMd()
+  const originalWatch = chokidar.watch
+  const watchers: DynamicWatcher[] = []
+  let creating: DynamicOwner | undefined
+
+  await mkdir(join(config, 'skills'), { recursive: true })
+  await writeDynamicSkill(dirA, nameA, 'OWNER_A_SKILL')
+  await writeDynamicSkill(dirB, nameB, 'OWNER_B_SKILL')
+  process.chdir(root)
+  process.env.HOME = root
+  process.env.CLAUDE_CONFIG_DIR = config
+  setAdditionalDirectoriesForClaudeMd([])
+  chokidar.watch = ((...args: Parameters<typeof chokidar.watch>) => {
+    const watcher = originalWatch(...args)
+    if (creating) watchers.push({ owner: creating, watcher })
+    return watcher
+  }) as typeof chokidar.watch
+
+  const skillNames = (owner: object) => runWithParentSnapshot(
+    undefined,
+    () => getDynamicSkills().map(skill => skill.name),
+    owner,
+  )
+
+  try {
+    await skillChangeDetector.resetForTesting()
+    for (const [owner, label] of [[ownerA, 'A'], [ownerB, 'B']] as const) {
+      await runWithParentSnapshot(undefined, async () => {
+        await skillChangeDetector.resetForTesting()
+      }, owner)
+    }
+    for (const [owner, label] of [[ownerA, 'A'], [ownerB, 'B']] as const) {
+      creating = label
+      await runWithParentSnapshot(undefined, () => skillChangeDetector.initialize(), owner)
+    }
+    creating = undefined
+    await runWithParentSnapshot(undefined, () => addSkillDirectories([dirA]), ownerA)
+    await runWithParentSnapshot(undefined, () => addSkillDirectories([dirB]), ownerB)
+    if (options.sharedDirectory) {
+      expect(await skillNames(ownerA)).toEqual(expect.arrayContaining([nameA, nameB]))
+      expect(await skillNames(ownerB)).toEqual(expect.arrayContaining([nameA, nameB]))
+    } else {
+      expect(await skillNames(ownerA)).toEqual([nameA])
+      expect(await skillNames(ownerB)).toEqual([nameB])
+    }
+
+    await run({ ownerA, ownerB, dirA, dirB, watchers, skillNames })
+  } finally {
+    creating = undefined
+    chokidar.watch = originalWatch
+    await Promise.all(watchers.map(({ watcher }) => watcher.close().catch(() => {})))
+    for (const owner of [ownerA, ownerB]) {
+      await runWithParentSnapshot(undefined, async () => {
+        await skillChangeDetector.resetForTesting()
+        clearDynamicSkills()
+        for (const dir of getTrackedDirs()) untrackSkillDir(dir)
+      }, owner)
+      finalizeQueryScope(owner)
+    }
+    await skillChangeDetector.resetForTesting()
+    clearDynamicSkills()
+    for (const dir of getTrackedDirs()) untrackSkillDir(dir)
+    process.chdir(oldCwd)
+    if (oldHome === undefined) delete process.env.HOME
+    else process.env.HOME = oldHome
+    if (oldConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = oldConfig
+    setAdditionalDirectoriesForClaudeMd(oldAdditional)
+    await rm(root, { recursive: true, force: true })
+  }
 }
 
 describe('skillsLifecycle', () => {
@@ -148,6 +257,95 @@ describe('skillsLifecycle', () => {
 
     it('can be called on nonexistent directories without throwing', () => {
       expect(() => handleDirectoryDeletion('/nonexistent/dir')).not.toThrow()
+    })
+  })
+
+  describe('query-owner dynamic directory deletion', () => {
+    it('routes unlinkDir to the owner of a differently named skill', async () => {
+      await withDynamicSkillOwners({}, async ({ dirA, watchers, skillNames, ownerA, ownerB }) => {
+        const watcherA = watchers.find(value => value.owner === 'A')?.watcher
+        expect(watcherA).toBeDefined()
+        watcherA!.emit('unlinkDir', dirA)
+
+        expect(await skillNames(ownerA)).toEqual([])
+        expect(await skillNames(ownerB)).toEqual(['skill-b'])
+      })
+    })
+
+    it('does not remove another owner same-named skill on unlinkDir', async () => {
+      await withDynamicSkillOwners({ sameName: true }, async ({ dirA, watchers, skillNames, ownerA, ownerB }) => {
+        const watcherA = watchers.find(value => value.owner === 'A')?.watcher
+        expect(watcherA).toBeDefined()
+        watcherA!.emit('unlinkDir', dirA)
+
+        expect(await skillNames(ownerA)).toEqual([])
+        expect(await skillNames(ownerB)).toEqual(['shared-skill'])
+      })
+    })
+
+    it('keeps independent owner tracking for a shared directory', async () => {
+      await withDynamicSkillOwners({ sharedDirectory: true }, async ({ dirA, watchers, skillNames, ownerA, ownerB }) => {
+        const watcherA = watchers.find(value => value.owner === 'A')?.watcher
+        const watcherB = watchers.find(value => value.owner === 'B')?.watcher
+        expect(watcherA).toBeDefined()
+        expect(watcherB).toBeDefined()
+
+        watcherA!.emit('unlinkDir', dirA)
+        expect(await skillNames(ownerA)).toEqual([])
+        expect(await skillNames(ownerB)).toEqual(expect.arrayContaining(['skill-a', 'skill-b']))
+
+        watcherB!.emit('unlinkDir', dirA)
+        expect(await skillNames(ownerB)).toEqual([])
+      })
+    })
+
+    it('targets dynamic skill notifications to the emitting owner only', async () => {
+      await withDynamicSkillOwners({}, async ({ dirA, watchers, ownerA, ownerB }) => {
+        let notificationsA = 0
+        let notificationsB = 0
+        const unsubscribeA = await runWithParentSnapshot(
+          undefined,
+          () => skillChangeDetector.subscribe(() => { notificationsA++ }),
+          ownerA,
+        )
+        const unsubscribeB = await runWithParentSnapshot(
+          undefined,
+          () => skillChangeDetector.subscribe(() => { notificationsB++ }),
+          ownerB,
+        )
+        try {
+          await runWithParentSnapshot(undefined, () => addSkillDirectories([dirA]), ownerA)
+          expect(notificationsA).toBe(1)
+          expect(notificationsB).toBe(0)
+
+          watchers.find(value => value.owner === 'A')!.watcher.emit('unlinkDir', dirA)
+          expect(notificationsA).toBe(2)
+          expect(notificationsB).toBe(0)
+        } finally {
+          unsubscribeA()
+          unsubscribeB()
+        }
+      })
+    })
+
+    it('closes only the finalized owner watcher and ignores its late unlinkDir', async () => {
+      await withDynamicSkillOwners({}, async ({ dirA, watchers, skillNames, ownerA, ownerB }) => {
+        const watcherA = watchers.find(value => value.owner === 'A')?.watcher
+        const watcherB = watchers.find(value => value.owner === 'B')?.watcher
+        expect(watcherA).toBeDefined()
+        expect(watcherB).toBeDefined()
+        let emissions = 0
+        const unsubscribe = onDynamicSkillsLoaded(() => { emissions++ })
+        finalizeQueryScope(ownerA)
+        emissions = 0
+        watcherA!.emit('unlinkDir', dirA)
+        unsubscribe()
+
+        expect(watcherA!.closed).toBe(true)
+        expect(watcherB!.closed).toBe(false)
+        expect(emissions).toBe(0)
+        expect(await skillNames(ownerB)).toEqual(['skill-b'])
+      })
     })
   })
 

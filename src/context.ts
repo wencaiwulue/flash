@@ -9,6 +9,8 @@ import {
   filterInjectedMemoryFiles,
   getClaudeMds,
   getMemoryFiles,
+  getMemoryGeneration,
+  invalidateMemoryGeneration,
 } from './utils/claudemd.js'
 import { logForDiagnosticsNoPII } from './utils/diagLogs.js'
 import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
@@ -16,6 +18,13 @@ import { execFileNoThrow } from './utils/execFileNoThrow.js'
 import { getBranch, getDefaultBranch, getIsGit, gitExe } from './utils/git.js'
 import { shouldIncludeGitInstructions } from './utils/gitSettings.js'
 import { logError } from './utils/log.js'
+import {
+  clearQueryScopeMemoizedCache,
+  getQueryScope,
+  getQueryScopeCacheKey,
+  isQueryScopeActive,
+  memoizeWithQueryScope,
+} from './utils/sdkQueryScope.js'
 
 const MAX_STATUS_CHARS = 2000
 
@@ -29,7 +38,7 @@ export function getSystemPromptInjection(): string | null {
 export function setSystemPromptInjection(value: string | null): void {
   systemPromptInjection = value
   // Clear context caches immediately when injection changes
-  getUserContext.cache.clear?.()
+  clearUserContextCache()
   getSystemContext.cache.clear?.()
 }
 
@@ -149,13 +158,20 @@ export const getSystemContext = memoize(
   },
 )
 
+export function clearUserContextCache(): void {
+  invalidateMemoryGeneration()
+  clearQueryScopeMemoizedCache(getUserContext.cache)
+}
+
 /**
  * This context is prepended to each conversation, and cached for the duration of the conversation.
  */
-export const getUserContext = memoize(
+export const getUserContext = memoizeWithQueryScope(
   async (): Promise<{
     [k: string]: string
   }> => {
+    const scope = getQueryScope()
+    const generation = getMemoryGeneration()
     const startTime = Date.now()
     logForDiagnosticsNoPII('info', 'user_context_started')
 
@@ -173,7 +189,12 @@ export const getUserContext = memoize(
     // Cache for the auto-mode classifier (yoloClassifier.ts reads this
     // instead of importing claudemd.ts directly, which would create a
     // cycle through permissions/filesystem → permissions → yoloClassifier).
-    setCachedClaudeMdContent(claudeMd || null)
+    if (
+      isQueryScopeActive(scope) &&
+      generation === getMemoryGeneration()
+    ) {
+      setCachedClaudeMdContent(claudeMd || null)
+    }
 
     logForDiagnosticsNoPII('info', 'user_context_completed', {
       duration_ms: Date.now() - startTime,
@@ -186,4 +207,5 @@ export const getUserContext = memoize(
       currentDate: `Today's date is ${getLocalISODate()}.`,
     }
   },
+  () => getQueryScopeCacheKey(),
 )

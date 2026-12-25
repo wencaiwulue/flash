@@ -82,6 +82,10 @@ import {
   renderModelName,
 } from './utils/model/model.js'
 import {
+  drainPostModelSwitch,
+  observeModelForRequest,
+} from './utils/model/postModelSwitchQueue.js'
+import {
   doesMostRecentAssistantMessageExceed200k,
   finalContextTokensFromLastResponse,
   tokenCountWithEstimation,
@@ -90,7 +94,7 @@ import { ESCALATED_MAX_TOKENS } from './utils/context.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from './services/analytics/growthbook.js'
 import { SLEEP_TOOL_NAME } from './tools/SleepTool/prompt.js'
 import { executePostSamplingHooks } from './utils/hooks/postSamplingHooks.js'
-import { executeStopFailureHooks } from './utils/hooks.js'
+import { executePostToolBatchHooks, executeStopFailureHooks } from './utils/hooks.js'
 import type { QuerySource } from './constants/querySource.js'
 import { createDumpPromptsFetch } from './services/api/dumpPrompts.js'
 import { StreamingToolExecutor } from './services/tools/StreamingToolExecutor.js'
@@ -98,7 +102,7 @@ import { queryCheckpoint } from './utils/queryProfiler.js'
 import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
-import { handleStopHooks } from './query/stopHooks.js'
+import { handleStopHooks, STOP_HOOK_BLOCK_CAP } from './query/stopHooks.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
@@ -110,6 +114,7 @@ import {
 } from './bootstrap/state.js'
 import { createBudgetTracker, checkTokenBudget } from './query/tokenBudget.js'
 import { count } from './utils/array.js'
+import { getPolicyHelperPromptContributions } from './utils/settings/policyHelperState.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const snipModule = feature('HISTORY_SNIP')
@@ -210,6 +215,7 @@ type State = {
   maxOutputTokensOverride: number | undefined
   pendingToolUseSummary: Promise<ToolUseSummaryMessage | null> | undefined
   stopHookActive: boolean | undefined
+  stopHookBlockCount: number
   turnCount: number
   // Why the previous iteration continued. Undefined on first iteration.
   // Lets tests assert recovery paths fired without inspecting message contents.
@@ -271,6 +277,7 @@ async function* queryLoop(
     maxOutputTokensOverride: params.maxOutputTokensOverride,
     autoCompactTracking: undefined,
     stopHookActive: undefined,
+    stopHookBlockCount: 0,
     maxOutputTokensRecoveryCount: 0,
     hasAttemptedReactiveCompact: false,
     turnCount: 1,
@@ -293,6 +300,7 @@ async function* queryLoop(
   // Snapshot immutable env/statsig/session state once at entry. See QueryConfig
   // for what's included and why feature() gates are intentionally excluded.
   const config = buildQueryConfig()
+  let postModelSwitchRequestObserved = false
 
   // Fired once per user turn — the prompt is invariant across loop iterations,
   // so per-iteration firing would ask sideQuery the same question N times.
@@ -317,6 +325,7 @@ async function* queryLoop(
       maxOutputTokensOverride,
       pendingToolUseSummary,
       stopHookActive,
+      stopHookBlockCount,
       turnCount,
     } = state
 
@@ -472,9 +481,21 @@ async function* queryLoop(
       messagesForQuery = collapseResult.messages
     }
 
-    const fullSystemPrompt = asSystemPrompt(
-      appendSystemContext(systemPrompt, systemContext),
-    )
+    const promptContributions = getPolicyHelperPromptContributions()
+    const requestUserContext = promptContributions.claudeMd
+      ? {
+          ...userContext,
+          claudeMd: [userContext.claudeMd, promptContributions.claudeMd]
+            .filter(Boolean)
+            .join('\n\n'),
+        }
+      : userContext
+    const fullSystemPrompt = asSystemPrompt([
+      ...appendSystemContext(systemPrompt, systemContext),
+      ...(promptContributions.appendSystemPrompt
+        ? [promptContributions.appendSystemPrompt]
+        : []),
+    ])
 
     queryCheckpoint('query_autocompact_start')
     const { compactionResult, consecutiveFailures } = await deps.autocompact(
@@ -673,6 +694,28 @@ async function* queryLoop(
       }
     }
 
+    const isPostModelSwitchMainThread =
+      querySource === 'sdk' || querySource.startsWith('repl_main_thread')
+    if (isPostModelSwitchMainThread && !postModelSwitchRequestObserved) {
+      postModelSwitchRequestObserved = true
+      observeModelForRequest({
+        toModel: currentModel,
+        getMessages: () => state.messages,
+      })
+      const postModelSwitchContexts = await drainPostModelSwitch(currentModel)
+      if (postModelSwitchContexts.length > 0) {
+        const contextMessage = createAttachmentMessage({
+          type: 'hook_additional_context',
+          content: postModelSwitchContexts,
+          hookName: 'PostModelSwitch',
+          toolUseID: `post-model-switch-${currentModel}`,
+          hookEvent: 'PostModelSwitch',
+        })
+        yield contextMessage
+        messagesForQuery = [...messagesForQuery, contextMessage]
+      }
+    }
+
     let attemptWithFallback = true
 
     queryCheckpoint('query_api_loop_start')
@@ -683,7 +726,7 @@ async function* queryLoop(
           let streamingFallbackOccured = false
           queryCheckpoint('query_api_streaming_start')
           for await (const message of deps.callModel({
-            messages: prependUserContext(messagesForQuery, userContext),
+            messages: prependUserContext(messagesForQuery, requestUserContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             tools: toolUseContext.options.tools,
@@ -709,7 +752,8 @@ async function* queryLoop(
               allowedAgentTypes:
                 toolUseContext.options.agentDefinitions.allowedAgentTypes,
               hasAppendSystemPrompt:
-                !!toolUseContext.options.appendSystemPrompt,
+                !!toolUseContext.options.appendSystemPrompt ||
+                !!promptContributions.appendSystemPrompt,
               maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
               mcpTools: appState.mcp.tools,
@@ -1153,6 +1197,7 @@ async function* queryLoop(
               maxOutputTokensOverride: undefined,
               pendingToolUseSummary: undefined,
               stopHookActive: undefined,
+              stopHookBlockCount,
               turnCount,
               transition: {
                 reason: 'collapse_drain_retry',
@@ -1205,7 +1250,8 @@ async function* queryLoop(
             hasAttemptedReactiveCompact: true,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
-            stopHookActive: undefined,
+            stopHookActive,
+            stopHookBlockCount,
             turnCount,
             transition: { reason: 'reactive_compact_retry' },
           }
@@ -1222,14 +1268,14 @@ async function* queryLoop(
           throw new Error('Withheld API error is missing its assistant message')
         }
         yield lastMessage
-        void executeStopFailureHooks(lastMessage, toolUseContext)
+        await executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: isWithheldMedia ? 'image_error' : 'prompt_too_long' }
       } else if (feature('CONTEXT_COLLAPSE') && isWithheld413) {
         // reactiveCompact compiled out but contextCollapse withheld and
         // couldn't recover (staged queue empty/stale). Surface. Same
         // early-return rationale — don't fall through to stop hooks.
         yield lastMessage
-        void executeStopFailureHooks(lastMessage, toolUseContext)
+        await executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'prompt_too_long' }
       }
 
@@ -1264,6 +1310,7 @@ async function* queryLoop(
             maxOutputTokensOverride: ESCALATED_MAX_TOKENS,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
+            stopHookBlockCount,
             turnCount,
             transition: { reason: 'max_output_tokens_escalate' },
           }
@@ -1291,7 +1338,8 @@ async function* queryLoop(
             hasAttemptedReactiveCompact,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
-            stopHookActive: undefined,
+            stopHookActive,
+            stopHookBlockCount,
             turnCount,
             transition: {
               reason: 'max_output_tokens_recovery',
@@ -1311,7 +1359,7 @@ async function* queryLoop(
       // real response — hooks evaluating it create a death spiral:
       // error → hook blocking → retry → error → …
       if (lastMessage?.isApiErrorMessage) {
-        void executeStopFailureHooks(lastMessage, toolUseContext)
+        await executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'completed' }
       }
 
@@ -1331,11 +1379,33 @@ async function* queryLoop(
       }
 
       if (stopHookResult.blockingErrors.length > 0) {
+        const nextStopHookBlockCount = stopHookBlockCount + 1
+        if (nextStopHookBlockCount > STOP_HOOK_BLOCK_CAP) {
+          return { reason: 'stop_hook_cap' }
+        }
+        const stopHookAttachments: Message[] = []
+        for await (const attachment of getAttachmentMessages(
+          null,
+          toolUseContext,
+          null,
+          [],
+          [
+            ...messagesForQuery,
+            ...assistantMessages,
+            ...stopHookResult.blockingErrors,
+          ],
+          querySource,
+          querySource === 'sdk' ? { excludeHookEvent: 'SessionStart' } : undefined,
+        )) {
+          yield attachment
+          stopHookAttachments.push(attachment)
+        }
         const next: State = {
           messages: [
             ...messagesForQuery,
             ...assistantMessages,
             ...stopHookResult.blockingErrors,
+            ...stopHookAttachments,
           ],
           toolUseContext,
           autoCompactTracking: tracking,
@@ -1349,6 +1419,7 @@ async function* queryLoop(
           maxOutputTokensOverride: undefined,
           pendingToolUseSummary: undefined,
           stopHookActive: true,
+          stopHookBlockCount: nextStopHookBlockCount,
           turnCount,
           transition: { reason: 'stop_hook_blocking' },
         }
@@ -1385,6 +1456,7 @@ async function* queryLoop(
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
+            stopHookBlockCount,
             turnCount,
             transition: { reason: 'token_budget_continuation' },
           }
@@ -1458,6 +1530,100 @@ async function* queryLoop(
       }
     }
     queryCheckpoint('query_tool_execution_end')
+
+    // PostToolBatch：整批工具 resolved 后、下一模型请求前同步执行一次（无 matcher）。
+    // additionalContext 注入到 toolResults；decision:"block"/continue:false/exit 2 停 loop。
+    if (toolUseBlocks.length > 0 && !toolUseContext.abortController.signal.aborted) {
+      const batchToolUseID = toolUseBlocks[0]?.id ?? 'batch'
+      const batchToolCalls = toolUseBlocks.map(block => {
+        const toolResult = toolResults.find(
+          result =>
+            result.type === 'user' &&
+            Array.isArray(result.message.content) &&
+            result.message.content.some(
+              content =>
+                content.type === 'tool_result' &&
+                content.tool_use_id === block.id,
+            ),
+        )
+        const resultContent =
+          toolResult?.type === 'user' && Array.isArray(toolResult.message.content)
+            ? toolResult.message.content.find(
+                (c): c is ToolResultBlockParam =>
+                  c.type === 'tool_result' && c.tool_use_id === block.id,
+              )
+            : undefined
+        return {
+          tool_name: block.name,
+          tool_input: block.input,
+          tool_use_id: block.id,
+          tool_response:
+            resultContent && 'content' in resultContent
+              ? resultContent.content
+              : undefined,
+        }
+      })
+      for await (const result of executePostToolBatchHooks(
+        batchToolCalls,
+        updatedToolUseContext,
+        updatedToolUseContext.getAppState().toolPermissionContext.mode,
+        toolUseContext.abortController.signal,
+      )) {
+        // 跳过 hook_blocking_error，避免与 blockingError 路径重复（见 #31301）。
+        if (
+          result.message &&
+          !(
+            result.message.type === 'attachment' &&
+            result.message.attachment.type === 'hook_blocking_error'
+          )
+        ) {
+          yield result.message
+          if (
+            result.message.type === 'attachment' &&
+            result.message.attachment.type === 'hook_stopped_continuation'
+          ) {
+            shouldPreventContinuation = true
+          }
+        }
+        if (result.blockingError) {
+          shouldPreventContinuation = true
+          yield createAttachmentMessage({
+            type: 'hook_blocking_error',
+            hookName: 'PostToolBatch',
+            toolUseID: batchToolUseID,
+            hookEvent: 'PostToolBatch',
+            blockingError: result.blockingError,
+          })
+        }
+        if (result.additionalContexts && result.additionalContexts.length > 0) {
+          const contextMessage = createAttachmentMessage({
+            type: 'hook_additional_context',
+            content: result.additionalContexts,
+            hookName: 'PostToolBatch',
+            toolUseID: batchToolUseID,
+            hookEvent: 'PostToolBatch',
+          })
+          yield contextMessage
+          toolResults.push(
+            ...normalizeMessagesForAPI(
+              [contextMessage],
+              toolUseContext.options.tools,
+            ).filter(_ => _.type === 'user'),
+          )
+        }
+        if (result.preventContinuation) {
+          shouldPreventContinuation = true
+          yield createAttachmentMessage({
+            type: 'hook_stopped_continuation',
+            message:
+              result.stopReason || 'Execution stopped by PostToolBatch hook',
+            hookName: 'PostToolBatch',
+            toolUseID: batchToolUseID,
+            hookEvent: 'PostToolBatch',
+          })
+        }
+      }
+    }
 
     // Generate tool use summary after tool batch completes — passed to next recursive call
     let nextPendingToolUseSummary:
@@ -1635,6 +1801,7 @@ async function* queryLoop(
       queuedCommandsSnapshot,
       [...messagesForQuery, ...assistantMessages, ...toolResults],
       querySource,
+      querySource === 'sdk' ? { excludeHookEvent: 'SessionStart' } : undefined,
     )) {
       yield attachment
       toolResults.push(attachment)
@@ -1773,6 +1940,7 @@ async function* queryLoop(
       pendingToolUseSummary: nextPendingToolUseSummary,
       maxOutputTokensOverride: undefined,
       stopHookActive,
+      stopHookBlockCount: 0,
       transition: { reason: 'next_turn' },
     }
     state = next

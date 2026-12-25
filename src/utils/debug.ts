@@ -10,6 +10,7 @@ import {
   parseDebugFilter,
   shouldShowDebugMessage,
 } from './debugFilter.js'
+import { maskElicitationDiagnostic } from './elicitationDiagnosticScope.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getFsImplementation } from './fsOperations.js'
 import { writeToStderr } from './process.js'
@@ -206,6 +207,7 @@ export function logForDebugging(
     level: 'debug',
   },
 ): void {
+  message = maskElicitationDiagnostic(message)
   if (LEVEL_ORDER[level] < LEVEL_ORDER[getMinDebugLogLevel()]) {
     return
   }

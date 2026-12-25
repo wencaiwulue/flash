@@ -79,6 +79,7 @@ export class WebSocketTransport implements Transport {
   protected onData?: (data: string) => void
   private onCloseCallback?: (closeCode?: number) => void
   private onConnectCallback?: () => void
+  private diagnosticRedactor?: (diagnostic: string) => string
   private headers: Record<string, string>
   private sessionId?: string
   private autoReconnect: boolean
@@ -645,6 +646,10 @@ export class WebSocketTransport implements Transport {
     this.onData = callback
   }
 
+  setDiagnosticRedactor(redactor: (diagnostic: string) => string): void {
+    this.diagnosticRedactor = redactor
+  }
+
   setOnConnect(callback: () => void): void {
     this.onConnectCallback = callback
   }
@@ -673,9 +678,9 @@ export class WebSocketTransport implements Transport {
     const sessionLabel = this.sessionId ? ` session=${this.sessionId}` : ''
     const detailLabel = this.getControlMessageDetailLabel(message)
 
-    logForDebugging(
-      `WebSocketTransport: Sending message type=${message.type}${sessionLabel}${detailLabel}`,
-    )
+    const diagnostic =
+      `WebSocketTransport: Sending message type=${message.type}${sessionLabel}${detailLabel}`
+    logForDebugging(this.diagnosticRedactor?.(diagnostic) ?? diagnostic)
 
     this.sendLine(line)
   }

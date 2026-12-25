@@ -15,9 +15,11 @@ import {
 import {
   type AppState,
   useAppState,
+  useAppStateStore,
   useSetAppState,
 } from '../../state/AppState.js'
 import type { LocalJSXCommandOnDone } from '../../types/command.js'
+import type { Message } from '../../types/message.js'
 import {
   clearFastModeCooldown,
   FAST_MODE_MODEL_DISPLAY,
@@ -30,46 +32,64 @@ import {
 } from '../../utils/fastMode.js'
 import { formatDuration } from '../../utils/format.js'
 import { formatModelPricing, getOpus46CostTier } from '../../utils/modelCost.js'
+import { getDefaultMainLoopModelSetting } from '../../utils/model/model.js'
+import { switchModelWithHooks } from '../../utils/model/modelSwitch.js'
 import { updateSettingsForSource } from '../../utils/settings/settings.js'
 
-function applyFastMode(
+export async function applyFastMode(
   enable: boolean,
+  getAppState: () => AppState,
   setAppState: (f: (prev: AppState) => AppState) => void,
-): void {
-  clearFastModeCooldown()
-  updateSettingsForSource('userSettings', {
-    fastMode: enable ? true : undefined,
-  })
-  if (enable) {
-    setAppState(prev => {
-      // Only switch model if current model doesn't support fast mode
-      const needsModelSwitch = !isFastModeSupportedByModel(prev.mainLoopModel)
-      return {
-        ...prev,
-        ...(needsModelSwitch
-          ? { mainLoopModel: getFastModeModel(), mainLoopModelForSession: null }
-          : {}),
-        fastMode: true,
-      }
+  getMessages: () => readonly Message[],
+  source: 'command' | 'picker',
+): Promise<string | undefined> {
+  const previous = getAppState().mainLoopModel
+  const needsModelSwitch = enable && !isFastModeSupportedByModel(previous)
+  const fastTarget = getFastModeModel()
+  const fromModel = previous ?? getDefaultMainLoopModelSetting()
+  const target = needsModelSwitch ? fastTarget : fromModel
+  const commit = (switchModel: boolean) => {
+    clearFastModeCooldown()
+    updateSettingsForSource('userSettings', {
+      fastMode: enable ? true : undefined,
     })
-  } else {
-    setAppState(prev => ({ ...prev, fastMode: false }))
+    setAppState(prev => ({
+      ...prev,
+      ...(switchModel
+        ? { mainLoopModel: target, mainLoopModelForSession: null }
+        : {}),
+      fastMode: enable,
+    }))
   }
+  const result = await switchModelWithHooks({
+    fromModel,
+    toModel: target,
+    requestedModel: needsModelSwitch ? fastTarget : null,
+    source,
+    getMessages,
+    getCurrentModel: () => getAppState().mainLoopModel ?? getDefaultMainLoopModelSetting(),
+    apply: () => commit(needsModelSwitch),
+    applyOnUnchanged: () => commit(false),
+  })
+  return result.status === 'denied' ? result.reason : undefined
 }
 
 export function FastModePicker({
   onDone,
   unavailableReason,
+  getMessages,
 }: {
   onDone: (
     result?: string,
     options?: { display?: CommandResultDisplay },
   ) => void
   unavailableReason: string | null
+  getMessages: () => readonly Message[]
 }): React.ReactNode {
   const model = useAppState(s => s.mainLoopModel)
   const initialFastMode = useAppState(s => s.fastMode)
   const setAppState = useSetAppState()
+  const store = useAppStateStore()
   const [enableFastMode, setEnableFastMode] = useState(initialFastMode ?? false)
   const runtimeState = getFastModeRuntimeState()
   const isCooldown = runtimeState.status === 'cooldown'
@@ -78,29 +98,39 @@ export function FastModePicker({
 
   function handleConfirm(): void {
     if (isUnavailable) return
-    applyFastMode(enableFastMode, setAppState)
-    logEvent('tengu_fast_mode_toggled', {
-      enabled: enableFastMode,
-      source:
-        'picker' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    })
-    if (enableFastMode) {
-      const fastIcon = getFastIconString(enableFastMode)
-      const modelUpdated = !isFastModeSupportedByModel(model)
-        ? ` · model set to ${FAST_MODE_MODEL_DISPLAY}`
-        : ''
-      onDone(`${fastIcon} Fast mode ON${modelUpdated} · ${pricing}`)
-    } else {
-      setAppState(prev => ({ ...prev, fastMode: false }))
-      onDone(`Fast mode OFF`)
-    }
+    void (async () => {
+      const denied = await applyFastMode(
+        enableFastMode,
+        () => store.getState(),
+        setAppState,
+        getMessages,
+        'picker',
+      )
+      if (denied) {
+        onDone(denied, { display: 'system' })
+        return
+      }
+      logEvent('tengu_fast_mode_toggled', {
+        enabled: enableFastMode,
+        source: 'picker' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      })
+      if (enableFastMode) {
+        const fastIcon = getFastIconString(enableFastMode)
+        const modelUpdated = !isFastModeSupportedByModel(model)
+          ? ` · model set to ${FAST_MODE_MODEL_DISPLAY}`
+          : ''
+        onDone(`${fastIcon} Fast mode ON${modelUpdated} · ${pricing}`)
+      } else {
+        onDone(`Fast mode OFF`)
+      }
+    })()
   }
 
   function handleCancel(): void {
     if (isUnavailable) {
       // Ensure fast mode is off if the org has disabled it
       if (initialFastMode) {
-        applyFastMode(false, setAppState)
+        void applyFastMode(false, () => store.getState(), setAppState, getMessages, 'picker')
       }
       onDone('Fast mode OFF', { display: 'system' })
       return
@@ -198,20 +228,23 @@ async function handleFastModeShortcut(
   enable: boolean,
   getAppState: () => AppState,
   setAppState: (f: (prev: AppState) => AppState) => void,
+  contextMessages: readonly Message[],
 ): Promise<string> {
   const unavailableReason = getFastModeUnavailableReason()
-  if (unavailableReason) {
-    return `Fast mode unavailable: ${unavailableReason}`
-  }
-
+  if (unavailableReason) return `Fast mode unavailable: ${unavailableReason}`
   const { mainLoopModel } = getAppState()
-  applyFastMode(enable, setAppState)
+  const denied = await applyFastMode(
+    enable,
+    getAppState,
+    setAppState,
+    () => contextMessages,
+    'command',
+  )
+  if (denied) return denied
   logEvent('tengu_fast_mode_toggled', {
     enabled: enable,
-    source:
-      'shortcut' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+    source: 'shortcut' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
-
   if (enable) {
     const fastIcon = getFastIconString(true)
     const modelUpdated = !isFastModeSupportedByModel(mainLoopModel)
@@ -219,9 +252,8 @@ async function handleFastModeShortcut(
       : ''
     const pricing = formatModelPricing(getOpus46CostTier(true))
     return `${fastIcon} Fast mode ON${modelUpdated} · ${pricing}`
-  } else {
-    return `Fast mode OFF`
   }
+  return `Fast mode OFF`
 }
 
 export async function call(
@@ -244,6 +276,7 @@ export async function call(
       arg === 'on',
       context.getAppState,
       context.setAppState,
+      context.messages,
     )
     onDone(result)
     return null
@@ -255,6 +288,10 @@ export async function call(
       '') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
   return (
-    <FastModePicker onDone={onDone} unavailableReason={unavailableReason} />
+    <FastModePicker
+      onDone={onDone}
+      unavailableReason={unavailableReason}
+      getMessages={() => context.messages}
+    />
   )
 }

@@ -42,6 +42,8 @@ export type SupervisorDeps = {
     reply: ReplyRecord | null
     argv: string[]
   }) => { command: string; args: string[] }
+  appendTranscript?: typeof appendTranscriptLocked
+  writeChildRecord?: (path: string, record: ChildRecord) => Promise<void>
 }
 
 function redactedArgv(argv: string[]): string[] {
@@ -259,6 +261,8 @@ export async function runJobSupervisor(
   }
   const job = await readJob(jobDirectory)
   const paths = getJobPaths(jobDirectory)
+  const appendJobTranscript = deps.appendTranscript ?? appendTranscriptLocked
+  const writeChildRecord = deps.writeChildRecord ?? writeJsonAtomic
   return withJobLock(jobDirectory, async () => {
     let state = await readJobState(jobDirectory)
     const replyId = state.active_reply_id
@@ -277,7 +281,7 @@ export async function runJobSupervisor(
     }
     await writeJsonAtomic(paths.supervisor, supervisor)
     await writeJobState(jobDirectory, state)
-    await appendTranscriptLocked(jobDirectory, {
+    await appendJobTranscript(jobDirectory, {
       job_id: job.job_id,
       direction: 'supervisor',
       kind: 'process',
@@ -325,6 +329,7 @@ export async function runJobSupervisor(
       void appendJobDiagnostic(jobDirectory, error.message)
     })
     const closePromise = once(child, 'close')
+    void closePromise.catch(() => {})
     if (!child.pid) {
       const spawnError = { code: 'SPAWN_FAILED', message: 'CLI child did not expose a PID' }
       state = mergeProcessOutcome(state, null, spawnError)
@@ -333,57 +338,76 @@ export async function runJobSupervisor(
       return state
     }
     const spawnedAt = new Date().toISOString()
-    childRecord = {
-      version: LOCAL_TEMPLATE_JOBS_VERSION,
-      job_id: job.job_id,
-      session_id: job.session_id,
-      reply_id: replyId,
-      pid: child.pid,
-      start_token: await getProcessStartToken(child.pid),
-      argv: redactedArgv(command.args),
-      spawned_at: spawnedAt,
-      ended_at: null,
-      exit_code: null,
-      signal: null,
-    }
-    await writeJsonAtomic(paths.child, childRecordSchema.parse(childRecord))
-    await appendTranscriptLocked(jobDirectory, {
-      job_id: job.job_id,
-      direction: 'supervisor',
-      kind: 'process',
-      payload: { event: 'spawn', pid: child.pid, argv: redactedArgv(command.args) },
-    })
-
-    if (child.stderr) {
-      const stderr = createInterface({ input: child.stderr })
-      stderr.on('line', line => {
-        void appendJobDiagnostic(jobDirectory, line)
-      })
-    }
+    let stdout: ReturnType<typeof createInterface> | undefined
+    let stderr: ReturnType<typeof createInterface> | undefined
+    let stdoutCompletion: Promise<void> | undefined
+    let spawnTranscript: Promise<unknown> | undefined
     try {
-      if (child.stdout) {
-        const stdout = createInterface({ input: child.stdout })
-        for await (const line of stdout) {
-          if (!line.trim()) continue
-          try {
-            const message = JSON.parse(line) as Record<string, unknown>
-            await appendTranscriptLocked(jobDirectory, {
+      // Attach the consumer before starting any transcript/token/record await.
+      // The spawn promise is a separate ordering gate: reading stdout must never
+      // wait for the spawn append, while inbound transcript writes must.
+      stdout = child.stdout ? createInterface({ input: child.stdout }) : undefined
+      stdoutCompletion = (async () => {
+        if (!stdout) return
+        try {
+          for await (const line of stdout) {
+            if (!line.trim()) continue
+            await spawnTranscript
+            let message: Record<string, unknown>
+            try {
+              message = JSON.parse(line) as Record<string, unknown>
+            } catch {
+              await appendJobTranscript(jobDirectory, {
+                job_id: job.job_id,
+                direction: 'supervisor',
+                kind: 'error',
+                payload: { code: 'INVALID_SDK_MESSAGE', message: 'CLI emitted non-JSON stdout' },
+              })
+              continue
+            }
+            await appendJobTranscript(jobDirectory, {
               job_id: job.job_id,
               direction: 'inbound',
               kind: 'sdk',
               payload: { message },
             })
-          } catch (error) {
-            if (error instanceof JobError) throw error
-            await appendTranscriptLocked(jobDirectory, {
-              job_id: job.job_id,
-              direction: 'supervisor',
-              kind: 'error',
-              payload: { code: 'INVALID_SDK_MESSAGE', message: 'CLI emitted non-JSON stdout' },
-            })
           }
+        } finally {
+          stdout.close()
         }
+      })()
+      void stdoutCompletion.catch(() => {})
+      spawnTranscript = Promise.resolve().then(() => appendJobTranscript(jobDirectory, {
+        job_id: job.job_id,
+        direction: 'supervisor',
+        kind: 'process',
+        payload: { event: 'spawn', pid: child.pid, argv: redactedArgv(command.args) },
+      }))
+      void spawnTranscript.catch(() => {})
+
+      await spawnTranscript!
+      childRecord = {
+        version: LOCAL_TEMPLATE_JOBS_VERSION,
+        job_id: job.job_id,
+        session_id: job.session_id,
+        reply_id: replyId,
+        pid: child.pid,
+        start_token: await getProcessStartToken(child.pid),
+        argv: redactedArgv(command.args),
+        spawned_at: spawnedAt,
+        ended_at: null,
+        exit_code: null,
+        signal: null,
       }
+      await writeChildRecord(paths.child, childRecordSchema.parse(childRecord))
+
+      if (child.stderr) {
+        stderr = createInterface({ input: child.stderr })
+        stderr.on('line', line => {
+          void appendJobDiagnostic(jobDirectory, line)
+        })
+      }
+      await stdoutCompletion
       const [exitCode, signal] = (await closePromise) as [number | null, string | null]
       const endedAt = new Date().toISOString()
       childRecord = {
@@ -392,8 +416,8 @@ export async function runJobSupervisor(
         exit_code: exitCode,
         signal,
       }
-      await writeJsonAtomic(paths.child, childRecord)
-      await appendTranscriptLocked(jobDirectory, {
+      await writeChildRecord(paths.child, childRecord)
+      await appendJobTranscript(jobDirectory, {
         job_id: job.job_id,
         direction: 'supervisor',
         kind: 'process',
@@ -407,7 +431,7 @@ export async function runJobSupervisor(
           ? { code: 'SPAWN_FAILED', message: (spawnFailure as Error).message }
           : undefined,
       )
-      await appendTranscriptLocked(jobDirectory, {
+      await appendJobTranscript(jobDirectory, {
         job_id: job.job_id,
         direction: 'supervisor',
         kind: 'classifier',
@@ -422,6 +446,16 @@ export async function runJobSupervisor(
       await finalizeReply(jobDirectory, reply, state)
       return state
     } catch (error) {
+      stdout?.close()
+      stderr?.close()
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill() } catch {}
+      }
+      await Promise.allSettled([
+        closePromise,
+        ...(stdoutCompletion ? [stdoutCompletion] : []),
+        ...(spawnTranscript ? [spawnTranscript] : []),
+      ])
       const now = new Date().toISOString()
       state = {
         ...(await readJobState(jobDirectory)),

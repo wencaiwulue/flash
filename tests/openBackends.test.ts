@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFile, spawn, type ChildProcess } from 'child_process'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'child_process'
 import { existsSync } from 'fs'
 import { mkdtemp, rm } from 'fs/promises'
 import { createServer, type Server } from 'http'
@@ -62,6 +62,16 @@ function childHasExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null
 }
 
+function processGroupMembers(pgid: number): number[] {
+  const output = execFileSync('ps', ['-Ao', 'pid=,pgid=,stat='], { encoding: 'utf8' })
+  return output.split('\n').flatMap(line => {
+    const [pidText, groupText, state] = line.trim().split(/\s+/)
+    const pid = Number(pidText)
+    const group = Number(groupText)
+    return Number.isInteger(pid) && group === pgid && pid !== process.pid && !state?.startsWith('Z') ? [pid] : []
+  })
+}
+
 function fakeChromeTreeExited(child: ChildProcess): boolean {
   if (process.platform === 'win32') return childHasExited(child)
   const pid = child.pid
@@ -70,7 +80,9 @@ function fakeChromeTreeExited(child: ChildProcess): boolean {
     process.kill(-pid, 0)
     return false
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return true
+    if (code === 'EPERM') return processGroupMembers(pid).length === 0
     throw error
   }
 }
@@ -115,7 +127,16 @@ async function signalFakeChrome(
     // that owned group so Chromium descendants cannot outlive the fixture.
     process.kill(-pid, signal)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return
+    if (code !== 'EPERM') throw error
+    // A restricted process-group operation does not prove that the group is
+    // empty. Probe real membership and signal each remaining owned descendant.
+    for (const member of processGroupMembers(pid)) {
+      try { process.kill(member, signal) } catch (memberError) {
+        if ((memberError as NodeJS.ErrnoException).code !== 'ESRCH') throw memberError
+      }
+    }
   }
 }
 
@@ -136,6 +157,41 @@ async function stopFakeChrome(child: ChildProcess): Promise<void> {
   }
   fakeChildren.delete(child)
 }
+
+test('cleans living descendants when process-group operations are denied', async () => {
+  if (process.platform === 'win32') return
+  const child = spawn('/bin/sh', ['-c', 'nohup /bin/sh -c \'trap "" TERM; while :; do sleep 1; done\' >/dev/null 2>&1 & wait'], {
+    detached: true,
+    stdio: 'ignore',
+  })
+  fakeChildren.add(child)
+  const originalKill = process.kill
+  const signals: Array<[number, NodeJS.Signals | undefined]> = []
+  const groupSpy = spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals) => {
+    signals.push([pid, signal])
+    if (pid < 0) throw Object.assign(new Error('group operation denied'), { code: 'EPERM' })
+    return originalKill(pid, signal)
+  }) as typeof process.kill)
+  try {
+    while (processGroupMembers(child.pid!).length === 0) await Bun.sleep(10)
+    originalKill(child.pid!, 'SIGKILL')
+    while (!childHasExited(child)) await Bun.sleep(10)
+    const descendant = processGroupMembers(child.pid!)[0]!
+    expect(processGroupMembers(child.pid!)).toContain(descendant)
+
+    await stopFakeChrome(child)
+    const term = signals.findIndex(([pid, signal]) => pid === descendant && signal === 'SIGTERM')
+    const kill = signals.findIndex(([pid, signal]) => pid === descendant && signal === 'SIGKILL')
+    expect(term).toBeGreaterThanOrEqual(0)
+    expect(kill).toBeGreaterThan(term)
+    expect(processGroupMembers(child.pid!)).toEqual([])
+    expect(fakeChildren.has(child)).toBe(false)
+  } finally {
+    groupSpy.mockRestore()
+    try { originalKill(-child.pid!, 'SIGKILL') } catch {}
+    fakeChildren.delete(child)
+  }
+}, 15_000)
 
 afterEach(async () => {
   const config = chromeMcpConfig

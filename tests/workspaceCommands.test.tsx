@@ -108,13 +108,19 @@ function setup() {
 
 function commandContext(): { context: LocalJSXCommandContext; state: ReturnType<typeof getDefaultAppState> } {
   const state = getDefaultAppState()
+  const messages: LocalJSXCommandContext['messages'] = []
   const context = {
+    abortController: new AbortController(),
     getAppState: () => state,
     setAppState: (update: (previous: typeof state) => typeof state) => {
       const next = update(state)
       Object.assign(state, next)
     },
-    messages: [],
+    setMessages: (updater: (previous: typeof messages) => typeof messages) => {
+      const next = updater(messages)
+      messages.splice(0, messages.length, ...next)
+    },
+    messages,
   } as unknown as LocalJSXCommandContext
   return { context, state }
 }

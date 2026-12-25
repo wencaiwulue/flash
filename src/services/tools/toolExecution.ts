@@ -114,6 +114,7 @@ import {
 import {
   McpAuthError,
   McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+  processMCPResult,
 } from '../mcp/client.js'
 import { mcpInfoFromString } from '../mcp/mcpStringUtils.js'
 import { normalizeNameForMCP } from '../mcp/normalization.js'
@@ -332,6 +333,42 @@ function getMcpServerBaseUrlFromToolName(
     return undefined
   }
   return getLoggingSafeMcpBaseUrl(serverConnection.config)
+}
+
+export function hasAutoModeClassifierVerdict(
+  decision: PermissionResult,
+): boolean {
+  return (
+    decision.behavior === 'deny' &&
+    decision.decisionReason?.type === 'classifier' &&
+    decision.decisionReason.classifier === 'auto-mode' &&
+    decision.decisionReason.verdict === 'deny'
+  )
+}
+
+export async function runPermissionDeniedHooksForDecision(
+  tool: Tool,
+  toolUseID: string,
+  processedInput: Record<string, unknown>,
+  permissionDecision: PermissionResult,
+  toolUseContext: ToolUseContext,
+  permissionMode: string,
+): Promise<boolean> {
+  if (!hasAutoModeClassifierVerdict(permissionDecision)) return false
+  let retry = false
+  const reason = permissionDecision.decisionReason
+  for await (const result of executePermissionDeniedHooks(
+    tool.name,
+    toolUseID,
+    processedInput,
+    reason?.type === 'classifier' ? reason.reason : 'Permission denied',
+    toolUseContext,
+    permissionMode,
+    toolUseContext.abortController.signal,
+  )) {
+    if (result.retry) retry = true
+  }
+  return retry
 }
 
 export async function* runToolUse(
@@ -890,6 +927,34 @@ async function checkPermissionsAndCallTool(
     }
   }
 
+  if (shouldPreventContinuation) {
+    const message = stopReason || 'Execution stopped by PreToolUse hook'
+    resultingMessages.push({
+      message: createUserMessage({
+        content: [
+          {
+            type: 'tool_result',
+            content: message,
+            is_error: true,
+            tool_use_id: toolUseID,
+          },
+        ],
+        toolUseResult: `Error: ${message}`,
+        sourceToolAssistantUUID: assistantMessage.uuid,
+      }),
+    })
+    resultingMessages.push({
+      message: createAttachmentMessage({
+        type: 'hook_stopped_continuation',
+        message,
+        hookName: `PreToolUse:${tool.name}`,
+        toolUseID,
+        hookEvent: 'PreToolUse',
+      }),
+    })
+    return resultingMessages
+  }
+
   const toolAttributes: Record<string, string | number | boolean> = {}
   if (processedInput && typeof processedInput === 'object') {
     if (tool.name === FILE_READ_TOOL_NAME && 'file_path' in processedInput) {
@@ -1072,23 +1137,15 @@ async function checkPermissionsAndCallTool(
 
     // Run PermissionDenied hooks for auto mode classifier denials.
     // If a hook returns {retry: true}, tell the model it may retry.
-    if (
-      feature('TRANSCRIPT_CLASSIFIER') &&
-      permissionDecision.decisionReason?.type === 'classifier' &&
-      permissionDecision.decisionReason.classifier === 'auto-mode'
-    ) {
-      let hookSaysRetry = false
-      for await (const result of executePermissionDeniedHooks(
-        tool.name,
+    if (feature('TRANSCRIPT_CLASSIFIER')) {
+      const hookSaysRetry = await runPermissionDeniedHooksForDecision(
+        tool,
         toolUseID,
         processedInput,
-        permissionDecision.decisionReason.reason ?? 'Permission denied',
+        permissionDecision,
         toolUseContext,
         permissionMode,
-        toolUseContext.abortController.signal,
-      )) {
-        if (result.retry) hookSaysRetry = true
-      }
+      )
       if (hookSaysRetry) {
         resultingMessages.push({
           message: createUserMessage({
@@ -1398,11 +1455,13 @@ async function checkPermissionsAndCallTool(
     let toolOutput = result.data
     const hookResults = []
     const toolContextModifier = result.contextModifier
-    const mcpMeta = result.mcpMeta
+    let mcpMeta = result.mcpMeta
+    let updatedMCPToolOutputIsError = false
 
     async function addToolResult(
       toolUseResult: unknown,
       preMappedBlock?: ToolResultBlockParam,
+      isError = false,
     ) {
       // Use the pre-mapped block when available (non-MCP tools where hooks
       // don't modify the output), otherwise map from scratch.
@@ -1413,6 +1472,9 @@ async function checkPermissionsAndCallTool(
             tool.maxResultSizeChars,
           )
         : await processToolResultBlock(tool, toolUseResult, toolUseID)
+      if (isError) {
+        toolResultBlock.is_error = true
+      }
 
       // Build content blocks - tool result first, then optional feedback
       const contentBlocks: ContentBlockParam[] = [toolResultBlock]
@@ -1493,7 +1555,43 @@ async function checkPermissionsAndCallTool(
     )) {
       if ('updatedMCPToolOutput' in hookResult) {
         if (isMcpTool(tool)) {
-          toolOutput = hookResult.updatedMCPToolOutput
+          const updatedOutput = hookResult.updatedMCPToolOutput
+          // A replacement owns the whole result; never retain original metadata.
+          updatedMCPToolOutputIsError = false
+          if (
+            updatedOutput &&
+            typeof updatedOutput === 'object' &&
+            ('content' in updatedOutput || 'structuredContent' in updatedOutput)
+          ) {
+            const replacement = updatedOutput as {
+              _meta?: Record<string, unknown>
+              structuredContent?: Record<string, unknown>
+              isError?: boolean
+            }
+            const mcpInfo = mcpInfoFromString(tool.name)
+            const serverName = findMcpServerConnection(
+              tool.name,
+              toolUseContext.options.mcpClients,
+            )?.name
+            toolOutput = (await processMCPResult(
+              replacement,
+              mcpInfo?.toolName ?? tool.name,
+              serverName ?? mcpInfo?.serverName ?? 'mcp',
+            )) as typeof toolOutput
+            mcpMeta =
+              replacement._meta || replacement.structuredContent
+                ? {
+                    ...(replacement._meta && { _meta: replacement._meta }),
+                    ...(replacement.structuredContent && {
+                      structuredContent: replacement.structuredContent,
+                    }),
+                  }
+                : undefined
+            updatedMCPToolOutputIsError = replacement.isError === true
+          } else {
+            toolOutput = updatedOutput
+            mcpMeta = undefined
+          }
         }
       } else if (isMcpTool(tool)) {
         hookResults.push(hookResult)
@@ -1538,7 +1636,7 @@ async function checkPermissionsAndCallTool(
     }
 
     if (isMcpTool(tool)) {
-      await addToolResult(toolOutput)
+      await addToolResult(toolOutput, undefined, updatedMCPToolOutputIsError)
     }
 
     // Show PostToolUse hook timing inline below tool result when > 500ms.
@@ -1568,19 +1666,6 @@ async function checkPermissionsAndCallTool(
         resultingMessages.push({ message })
       }
     }
-    // If hook indicated to prevent continuation after successful execution, yield a stop reason message
-    if (shouldPreventContinuation) {
-      resultingMessages.push({
-        message: createAttachmentMessage({
-          type: 'hook_stopped_continuation',
-          message: stopReason || 'Execution stopped by hook',
-          hookName: `PreToolUse:${tool.name}`,
-          toolUseID: toolUseID,
-          hookEvent: 'PreToolUse',
-        }),
-      })
-    }
-
     // Yield the remaining hook results after the other messages are sent
     for (const hookResult of hookResults) {
       resultingMessages.push(hookResult)

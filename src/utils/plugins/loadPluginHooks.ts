@@ -1,4 +1,4 @@
-import memoize from 'lodash-es/memoize.js'
+import { memoizeWithQueryScope as memoize } from '../sdkQueryScope.js'
 import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js'
 import {
   clearRegisteredPluginHooks,
@@ -7,6 +7,8 @@ import {
 } from '../../bootstrap/state.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
+import { refreshFileChangedWatcher } from '../hooks/fileChangedWatcher.js'
+import { getQueryScopeCacheKey } from '../sdkQueryScope.js'
 import { settingsChangeDetector } from '../settings/changeDetector.js'
 import {
   getSettings_DEPRECATED,
@@ -56,6 +58,12 @@ function convertPluginHooksToMatchers(
     InstructionsLoaded: [],
     CwdChanged: [],
     FileChanged: [],
+    PostToolBatch: [],
+    UserPromptExpansion: [],
+    PreModelSwitch: [],
+    PostModelSwitch: [],
+    DirectoryAdded: [],
+    MessageDisplay: [],
   }
 
   if (!plugin.hooksConfig) {
@@ -118,6 +126,12 @@ export const loadPluginHooks = memoize(async (): Promise<void> => {
     InstructionsLoaded: [],
     CwdChanged: [],
     FileChanged: [],
+    PostToolBatch: [],
+    UserPromptExpansion: [],
+    PreModelSwitch: [],
+    PostModelSwitch: [],
+    DirectoryAdded: [],
+    MessageDisplay: [],
   }
 
   // Process each enabled plugin
@@ -146,6 +160,9 @@ export const loadPluginHooks = memoize(async (): Promise<void> => {
   // atomic — old hooks stay valid until this point, new hooks take over.
   clearRegisteredPluginHooks()
   registerHookCallbacks(allPluginHooks)
+  // Initialization can precede asynchronous plugin discovery in both CLI and SDK.
+  // Rebuild only this query owner so newly registered static matchers take effect.
+  refreshFileChangedWatcher()
 
   const totalHooks = Object.values(allPluginHooks).reduce(
     (sum, matchers) => sum + matchers.reduce((s, m) => s + m.hooks.length, 0),
@@ -154,7 +171,7 @@ export const loadPluginHooks = memoize(async (): Promise<void> => {
   logForDebugging(
     `Registered ${totalHooks} hooks from ${enabled.length} plugins`,
   )
-})
+}, () => getQueryScopeCacheKey())
 
 export function clearPluginHookCache(): void {
   // Only invalidate the memoize — do NOT wipe STATE.registeredHooks here.
@@ -204,6 +221,9 @@ export async function pruneRemovedPluginHooks(): Promise<void> {
 
   clearRegisteredPluginHooks()
   registerHookCallbacks(survivors)
+  // Pruning changes the same static registry as a full load; rebuild this owner
+  // so removed plugin paths stop dispatching without requiring /reload-plugins.
+  refreshFileChangedWatcher()
 }
 
 /**

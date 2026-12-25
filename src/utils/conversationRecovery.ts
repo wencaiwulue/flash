@@ -35,6 +35,7 @@ import {
   normalizeMessages,
 } from './messages.js'
 import { copyPlanForResume } from './plans.js'
+import { getMainLoopModel } from './model/model.js'
 import { processSessionStartHooks } from './sessionStart.js'
 import {
   buildConversationChain,
@@ -456,6 +457,7 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
 export async function loadConversationForResume(
   source: string | LogOption | undefined,
   sourceJsonlFile: string | undefined,
+  options: { forkSession?: boolean } = {},
 ): Promise<{
   messages: Message[]
   turnInterruptionState: TurnInterruptionState
@@ -562,7 +564,15 @@ export async function loadConversationForResume(
     messages = deserialized.messages
 
     // Process session start hooks for resume
-    const hookMessages = await processSessionStartHooks('resume', { sessionId })
+    const hookMessages = await processSessionStartHooks(
+      options.forkSession ? 'fork' : 'resume',
+      {
+        sessionId,
+        model: getMainLoopModel(),
+        sessionTitle: log?.customTitle,
+        resumedMessages: messages,
+      },
+    )
 
     // Append hook messages to the conversation
     messages.push(...hookMessages)

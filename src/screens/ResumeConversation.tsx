@@ -36,6 +36,7 @@ import { createSystemMessage } from '../utils/messages.js'
 import {
   computeStandaloneAgentContext,
   restoreAgentFromSession,
+  restoreSessionModelFromLog,
   restoreWorktreeForResume,
 } from '../utils/sessionRestore.js'
 import {
@@ -234,7 +235,9 @@ export function ResumeConversation({
     }
 
     try {
-      const result = await loadConversationForResume(log, undefined)
+      const result = await loadConversationForResume(log, undefined, {
+        forkSession: !!forkSession,
+      })
       if (!result) {
         throw new Error('Failed to load conversation')
       }
@@ -283,6 +286,7 @@ export function ResumeConversation({
         mainThreadAgentDefinition,
         agentDefinitions,
       )
+      restoreSessionModelFromLog(result.messages, setAppState)
       setAppState(prev => ({ ...prev, agent: resolvedAgentDef?.agentType }))
 
       if (feature('COORDINATOR_MODE')) {

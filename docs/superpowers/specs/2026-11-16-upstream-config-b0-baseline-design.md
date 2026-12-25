@@ -16,7 +16,7 @@ status: approved
 
 - 2026-11-16 查询官方 `@anthropic-ai/claude-code` dist-tags：`stable=2.1.311`、`latest=2.1.326`、`next=2.1.326`。B0 固定 stable `2.1.311`，不是本机旧版 2.1.212，也不是 latest。
 - 原生二进制观测版本为 `2.1.311 (Claude Code)`，doctor 报告 commit `e7d3b8365a0f`、平台 `darwin-arm64`。
-- 文档是 2026-11-16 获取的实时页面快照；文件名中的版本只表示本批基线，不宣称官方提供版本化文档。证据包记录 URL、采集时间和 SHA-256。
+- 文档是 2026-11-17T08:57:19Z 获取的实时页面快照；spec/plan 文件名的 2026-11-16 是创建日期，版本目录只表示本批基线，不宣称官方提供版本化文档。证据包记录 URL、实际采集时间和 SHA-256。
 - 实时文档可能领先 stable。例如 `permissions.denyInsteadOfPrompting` 标注 Requires v2.1.319。此类条目仍进入清单，但记录 `introduced` 和 `afterBaseline:true`，本批 runtime 只能 blocked，不能声称已在 2.1.311 验证。
 - 文档快照包括 settings reference、settings、hooks reference 和 environment variables。证据包还记录 llms.txt 的索引 URL。
 - 不采用 `npm view claude-code` 的结果；该名称返回无关包 1.0.0。
@@ -52,12 +52,17 @@ status: approved
 | inventory 与 matrix 分离 | inventory 是上游事实；matrix 额外记录 flash 实现和验收 | 重采集不会覆盖人工验证结论 | 单一文件全部由生成器覆盖 | B0 需要可重生成与人工状态并存 |
 | 只自动 diff settings 与 hooks | settings 来自 JSON Schema，hooks 来自 `HOOK_EVENTS`；env 仍由矩阵证据约束 | 当前没有可信的全量 env 注册表，不能用 grep 冒充语义检查 | 对源码做字符串存在性检查即标记 aligned | 总路线“注入不算完成” |
 | 保留 deprecated/removed 标签 | 文档明确标记的项进入 inventory，再由 matrix 记录替代项或排除理由 | 防止悄悄漏项；区分不支持与故意迁移 | 解析时直接删除废弃行 | 总路线排除记录要求 |
+| 复合类型保留完整语义 | 仅规范化简单主类型；object/array 的属性、映射、union 与反引号 code span 全文保留；非主类型复合描述保留大小写 | 首个逗号/冒号可能属于属性列表或 code span，截断或整体小写化会伪造类型 | 按首个逗号/冒号切割全部类型；对未识别复合 Type 整体小写化 | 官方 settings reference 的 `hooks`、`permissions`、`sandbox.filesystem`、`strictPluginOnlyCustomization.*` Type 行；SHA-256 `7817edfb…6a6f2f` |
+| Type 声明的静态子键同等登记 | 非示例 Type 以 `object with` 开头时，提取该行的静态子键并生成父 anchor 下的 nested entry；已有 index/detail 路径优先 | 上游在父 Type 中明确声明的字段与显式小节一样是配置事实，不能因没有独立标题而漏项 | 只登记 11 个 schema 已知名；从 JSON 示例或动态 map 猜路径 | 同一文档 `modelPicker`、`autoMode`、`sandbox.ripgrep`、`spinnerTipsOverride`、`statusLine`、`voice` 等 Type 行；SHA-256 `7817edfb…6a6f2f` |
+| 默认值对齐固定基线 | `default` 表示 2.1.311 有效值；明确 `Before vX` 历史语句按版本边界选择 literal，当前原文留在 excerpt | 实时文档可能已修改默认值，不能把当前文档值误记为 stable 基线值 | 另设平行默认值体系；针对单条路径硬编码 | `sandbox.autoAllowBashIfSandboxed` Default：`false`，Before v2.1.324 为 `true`；同文档 SHA-256 `7817edfb…6a6f2f` |
 | 未列出不等于 removed | 只有文档明确标记才设 lifecycle；重采集消失记为 upstream-disappeared 并人工复核 | 实时文档可能调整结构 | 将消失项自动删除或宣称上游移除 | 文档非版本化快照 |
 | hooks 三类局部清洗 | 非对象 hooks、未知事件、已知事件非数组分别删除并诊断 | 与 2.1.311 黑盒观测一致，保留有效兄弟配置 | 全字段通用容错；继续整文件失败 | doctor probe；官方 settings 文档 |
 | 不扩散容错 | 已知事件数组内部的坏 matcher 仍走 schema；`model` 等普通字段不变 | 这些行为未在本批完整测量 | 递归清洗任意 hook 内容 | 2.1.311 仅证明三类局部行为 |
 | managed 默认不启用新增清洗 | managed file 显式关闭；MDM、remote、inline 原路径不变 | 新增容错不得削弱管理策略；待专项证据 | 所有来源复用同一 fail-open | 官方 managed 安全规则；总路线约束 5 |
 | warning 与 error 分型 | `ValidationError.severity` 缺省为 error；局部清洗和权限预过滤为 warning | UI 不能把“保留有效配置”显示成“文件整体跳过” | 全部沿用 Settings Error 文案 | 官方 Settings Warning/Error 分类 |
 | aligned 需要六维证据 | path/type/default/source/precedence/runtime 各自 aligned 且有证据 | schema 或注入不能代表运行时完成 | 只填一个状态字段 | 已批准总路线验收定义 |
+| Requires 原文优先且不可合成 | inventory 把完整 Requires 句放在 description 后、长 Scope/Type/Default/precedence 前；无法完整保留则抛错，matrix 只引用该原文 | 1000 字符截断不能把版本证据截成残句，也不能由 introduced 伪造上游引文 | 长元数据优先；缺失原文时生成 `(upstream inventory)` fallback | 官方快照 `permissions.blockWritesOutsideWorkingDirectories` 的完整 `Requires Claude Code v2.1.314 or later.`；长前缀与异常超长回归测试 |
+| matrix 入口先验校验 | 固定 `schemaVersion:1`，matrix baseline 必须等于 inventory 的固定 `2.1.311`；每条字段先校验 string[]/string 结构 | YAML 反序列化的类型断言不能替代运行时校验；非 aligned 允许空证据但不允许缺字段或错类型 | 强转后直接遍历；要求所有状态都有非空证据 | 合成 schemaVersion=2、baseline=2.1.310、缺 implementation/evidence 和非 string 数组元素测试 |
 
 ## 3. 目标与非目标
 
@@ -123,7 +128,7 @@ type UpstreamEntry = {
   path: string           // setting 为点路径；hook/env 为自身名称
   title: string
   types: string[]
-  default: unknown       // 文档未说明时为 null，另设 defaultDocumented=false
+  default: unknown       // 固定 2.1.311 的有效默认值；未说明时为 null，另设 defaultDocumented=false
   defaultDocumented: boolean
   scopes: string[]
   sourceRules: string   // 完整 Scope 与来源限制原文；不从 scope 名称推断额外规则
@@ -140,12 +145,23 @@ type UpstreamEntry = {
 
 生成器必须：
 
-1. 读取 settings reference 的有效设置表和嵌套小节，保留点路径、scope、完整来源限制、优先级/合并原文、类型、默认值、deprecated/removed 与 replacement。未找到优先级说明时 `precedenceDocumented:false`，不得把空串解释为固定优先级。
-2. 读取 hooks reference 的事件清单；二进制 doctor 列表用于交叉验证，不以文档缺行推断事件不存在。
-3. 读取 environment variables 的 Variables 表；包含 deprecated 项。
-4. 按 `kind`、`id` 稳定排序，拒绝重复 ID、空 path、非法 lifecycle 和无来源条目。
-5. 从 Requires 语句提取 `introduced`；版本高于 2.1.311 时设 `afterBaseline:true`，matrix 初始状态为 blocked，并在 notes 中记录文档领先 stable。
-6. 数量由当次文档重新计算，禁止把早期审核的 `99 + 22` 写成预期常量。
+1. 读取 settings reference 的有效设置表和嵌套小节，保留点路径、scope、完整来源限制、优先级/合并原文、类型、默认值、deprecated/removed。表格索引和详情标题只识别 fenced code block 外的结构行；目标表连续非空块中的畸形数据行必须抛错，正常空行或新标题结束表格。表格 cell 按连续反引号 run 识别 code span，span 内的 `|` 不分列。
+2. Scope 行中的 precedence/override/merge/highest/outrank 原文同样进入 `precedence`。未找到优先级说明时 `precedenceDocumented:false`，不得把空串解释为固定优先级。
+3. 简单主类型 string/boolean/number/object/array 可规范化为小写主类型；带描述的复合 object/array 必须保留完整语义，不得按逗号/冒号截断属性列表或反引号 code span。非主类型复合 Type 保留原文大小写及 code span/link 文本，只对已识别的主类型术语做小写规范化。Default 的反引号布尔、null、有限数字在后接空白或 `, . ; : ! ?` 时仍转 JSON 值；unset 和描述性默认值保留 `default:null`、`defaultDocumented:true`。`UpstreamEntry.default` 始终表示固定 2.1.311 的有效默认值：对明确的 `Before vX, the default was \`literal\``，baseline<X 时通用解析该历史 literal，baseline>=X 时使用当前 literal；当前文档 Default 原文继续完整保留在 excerpt，不新增平行默认值字段。
+4. 只有 lifecycle 为 deprecated/removed 时才从 `use \`replacement\`` 提取 replacement；active 条目的普通示例用语不得生成 replacement。详情警告实际驱动 deprecated/removed 时，必须把该警告原文纳入 excerpt；不得因此放宽 active replacement 提取。
+5. 读取 hooks reference 的事件清单；二进制 doctor 列表用于交叉验证，不以文档缺行推断事件不存在。
+6. 读取 environment variables 的 Variables 表；包含 deprecated 项。
+7. 按 `kind`、`id` 稳定排序，拒绝重复 ID、空 path、非法 lifecycle、无来源或空 source anchor 条目。
+8. 从 Requires 语句提取 `introduced`；版本高于 2.1.311 时设 `afterBaseline:true`，matrix 初始状态为 blocked，并在 notes 中记录文档领先 stable。完整 Requires 句在 excerpt 中紧随 description，优先于 Scope/Type/Default/precedence；excerpt 始终单行且不超过 1000 字符。若 Requires 句本身异常超长，或前序 description 使其无法完整保留，生成必须抛错，不得把截断残句当作完整原文；matrix runtime evidence 只能引用该完整原文，找不到时抛错，禁止由 `introduced` 合成 fallback。
+9. 数量由当次文档重新计算，禁止把早期审核的 `99 + 22` 写成预期常量。
+
+**Type-declared nested entries 数据契约：** 显式 index/detail 小节与父设置非示例 Type 中明确声明的静态子键都是上游事实。后者没有独立标题时也必须进入 inventory，但不能虚构独立小节的元数据。
+
+- 只处理规范化后以 `object with` 开头的父 Type，并且只读取同一 Type 行中的顶层反引号 code span。键名必须匹配静态标识符；括号内的枚举/类型注记、带引号字符串、数字、颜色/函数样值、`Boolean`/`string` 等类型词和 `false`/`null` 等字面量都不是路径。已有 index 或 detail 路径不重复生成。
+- `object mapping ... to an object with ...` 表示动态 map，`object keyed by hook event` 表示 hooks 的动态 event 结构；二者不生成去掉动态段的伪静态路径。`object with the sub-keys below` 没有在同行声明键时不猜测。hooks 的 event/matcher 和 JSON/fenced 配置示例均不是该提取器的输入。
+- `id`/`path`/`title` 使用 `parent.child`；`source.url`、`source.sha256`、`source.anchor` 指向父节，`excerpt` 保留父 Type 原文并可附父 Scope，确保事实可追溯。`scopes` 与 `sourceRules` 只继承父 Scope 的明确事实。
+- 子 entry 一律 `default:null`、`defaultDocumented:false`，不把父对象默认值或示例值当作子字段默认值。`precedence:''`、`precedenceDocumented:false`，不把父对象整体优先级推断成子键独立规则；不继承父 replacement。`lifecycle`、`introduced`、`afterBaseline` 只沿用父级明确事实。
+- `types` 默认为 `[]`；只有同一 Type 行把单数 `array`/`object`/`string`/`number`/`Boolean` 直接绑定到该子键、且无歧义提取时才记录对应小写主类型。共享复数类型后缀、字面量 union、动态 map 或仅从 prose/example 可见的类型保持 `[]`，父 Type 原文仍完整保留在 excerpt，未提取不等于宣称上游未说明。
 
 #### 4.1.3 compatibility 数据契约
 
@@ -175,8 +191,10 @@ schemaExclusions: []
 
 状态只允许 `aligned | partial | missing | different | blocked | excluded`。规则：
 
+- matrix envelope 必须满足 `schemaVersion === 1`，且 `matrix.baseline === inventory.baseline.version === '2.1.311'`；错误或缺失产生 `invalid-matrix-envelope`，不能依靠 TypeScript 强转放行。
 - 每个 inventory ID 恰好出现一次；matrix 不得出现 inventory 之外的配置项。
-- `aligned` 要求六个 dimension 全为 aligned 且 evidence 非空，implementation/tests 非空；外部 live 尚未验证时只能 blocked/partial。
+- 每条 `implementation`、`tests`、`evidence` 必须是 `string[]`（允许空数组），`notes` 必须是 string（允许空串）；六个 dimension 均必须有 string 类型的 `evidence`（非 aligned 允许空串）。缺失或错类型产生 `invalid-matrix-structure`。
+- `aligned` 要求六个 dimension 全为 aligned 且 evidence 非空，implementation/tests 非空；外部 live 尚未验证时只能 blocked/partial。不得把该非空要求扩散到非 aligned 条目。
 - `excluded` 必须填写 exclusion 的 `reason`、`evidence`，deprecated 项若有 replacement 必须记录；排除不等于完成。
 - `different` 必须记录 notes 和 evidence，属于已声明差异，不会被差异门禁当作“未记录漂移”。
 - `schemaExclusions` 只用于 flash 自有 schema 扩展，每项包含 path、reason、evidence；不能用通配符吞掉一组未来字段。
@@ -306,4 +324,3 @@ parse 返回的 settings 与 errors 继续一起进入 `settingsCache`；调用�
 | P1 | 实时文档含高于 2.1.311 的配置项 | 对应批次重新固定当时 stable，不能沿用 B0 的 runtime blocked 结论 | 中：默认值和合并语义可能变化 | 新基线差异报告及受影响行为测试 | M | 已证实：v2.1.319 Requires 语句 |
 | P1 | managed、matcher 内部、remote/inline 的错误语义证据不足 | 另做隔离 probe，只有证据明确时才扩大局部清洗 | 高：可能放宽管理策略 | 各来源有效兄弟配置与安全失败测试 | M | 待运行验证：managed hooks 与各来源错误语义尚未实测 |
 | P2 | 实时文档重采集可能出现条目消失 | 保留人工复核记录，不自动删除 matrix 或改写历史证据 | 低：仅影响证据维护 | 新旧 inventory 差异和消失项复核记录 | S | 设计推断 |
-

@@ -65,6 +65,7 @@ export type CreateLocalSSHSessionOptions = {
   cwd?: string
   permissionMode?: string
   dangerouslySkipPermissions: boolean
+  managedSettings?: string[]
   environment?: NodeJS.ProcessEnv
   socketDirectory?: string
   executablePath?: string
@@ -289,6 +290,9 @@ export async function createLocalSSHSession(
   ]
   if (options.permissionMode) args.push('--permission-mode', options.permissionMode)
   if (options.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions')
+  for (const settings of options.managedSettings ?? []) {
+    args.push('--managed-settings', settings)
+  }
 
   const bundled = options.executablePath ? false : isInBundledMode()
   const executable = options.executablePath ?? process.execPath

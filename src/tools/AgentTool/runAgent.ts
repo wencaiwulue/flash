@@ -55,6 +55,10 @@ import {
 import { registerFrontmatterHooks } from '../../utils/hooks/registerFrontmatterHooks.js'
 import { clearSessionHooks } from '../../utils/hooks/sessionHooks.js'
 import { executeSubagentStartHooks } from '../../utils/hooks.js'
+import {
+  acquireSubagentSlot,
+  getCurrentSubagentDepth,
+} from '../../utils/subagentLimits.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { getAgentModel } from '../../utils/model/agent.js'
 import type { ModelAlias } from '../../utils/model/aliases.js'
@@ -81,6 +85,7 @@ import type { ContentReplacementState } from '../../utils/toolResultStorage.js'
 import { createAgentId } from '../../utils/uuid.js'
 import { resolveAgentTools } from './agentToolUtils.js'
 import { type AgentDefinition, isBuiltInAgent } from './loadAgentsDir.js'
+import { missingSubagentStartContexts } from './subagentStartContext.js'
 
 /**
  * Initialize agent-specific MCP servers
@@ -533,6 +538,8 @@ export async function* runAgent({
     agentId,
     agentDefinition.agentType,
     agentAbortController.signal,
+    undefined,
+    toolUseContext,
   )) {
     if (
       hookResult.additionalContexts &&
@@ -542,11 +549,15 @@ export async function* runAgent({
     }
   }
 
-  // Add SubagentStart hook context as a user message (consistent with SessionStart/UserPromptSubmit)
-  if (additionalContexts.length > 0) {
+  // Add only context absent from the complete fork/resume transcript.
+  const contextsToAdd = agentAbortController.signal.aborted ||
+    (toolUseContext.agentType === 'teammate' && toolUseContext.abortController.signal.aborted)
+    ? []
+    : missingSubagentStartContexts(initialMessages, additionalContexts)
+  if (contextsToAdd.length > 0) {
     const contextMessage = createAttachmentMessage({
       type: 'hook_additional_context',
-      content: additionalContexts,
+      content: contextsToAdd,
       hookName: 'SubagentStart',
       toolUseID: randomUUID(),
       hookEvent: 'SubagentStart',
@@ -730,21 +741,26 @@ export async function* runAgent({
   }
 
   // Record initial messages before the query loop starts, plus the agentType
-  // so resume can route correctly when subagent_type is omitted. Both writes
-  // are fire-and-forget — persistence failure shouldn't block the agent.
-  void recordSidechainTranscript(initialMessages, agentId).catch(_err =>
-    logForDebugging(`Failed to record sidechain transcript: ${_err}`),
-  )
+  // so resume can route correctly when subagent_type is omitted. Metadata is
+  // fire-and-forget; the transcript parent must reflect the persisted chain.
+  const initialRecordedUuid = recordSidechainTranscript(initialMessages, agentId).catch(_err => {
+    logForDebugging(`Failed to record sidechain transcript: ${_err}`)
+    return null
+  })
   void writeAgentMetadata(agentId, {
     agentType: agentDefinition.agentType,
     ...(worktreePath && { worktreePath }),
     ...(description && { description }),
   }).catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
 
-  // Track the last recorded message UUID for parent chain continuity
-  let lastRecordedUuid: UUID | null = initialMessages.at(-1)?.uuid ?? null
+  // Track the last actually persisted message UUID for parent chain continuity.
+  let lastRecordedUuid: UUID | null = await initialRecordedUuid
 
+  let releaseSubagentSlot: (() => void) | undefined
   try {
+    // Subagent spawn limits (upstream 2.1.311): depth + concurrency caps.
+    // Throws SubagentLimitError when either cap is exceeded, refusing spawn.
+    releaseSubagentSlot = acquireSubagentSlot(getCurrentSubagentDepth())
     for await (const message of query({
       messages: initialMessages,
       systemPrompt: agentSystemPrompt,
@@ -791,15 +807,16 @@ export async function* runAgent({
 
       if (isRecordableMessage(message)) {
         // Record only the new message with correct parent (O(1) per message)
-        await recordSidechainTranscript(
+        const recordedUuid = await recordSidechainTranscript(
           [message],
           agentId,
           lastRecordedUuid,
-        ).catch(err =>
-          logForDebugging(`Failed to record sidechain transcript: ${err}`),
-        )
+        ).catch(err => {
+          logForDebugging(`Failed to record sidechain transcript: ${err}`)
+          return lastRecordedUuid
+        })
         if (message.type !== 'progress') {
-          lastRecordedUuid = message.uuid
+          lastRecordedUuid = recordedUuid
         }
         yield message
       }
@@ -814,6 +831,8 @@ export async function* runAgent({
       agentDefinition.callback()
     }
   } finally {
+    // Release the subagent concurrency slot (no-op if acquire threw)
+    releaseSubagentSlot?.()
     // Clean up agent-specific MCP servers (runs on normal completion, abort, or error)
     await mcpCleanup()
     // Clean up agent's session hooks

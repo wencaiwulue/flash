@@ -1210,6 +1210,28 @@ export async function runInProcessTeammate(
             preserveToolUseResults: true,
             availableTools: toolUseContext.options.tools,
             allowedTools,
+            // query() consumes initialMessages without yielding them. Hand off
+            // newly created attachments so the next fork retains their UUIDs.
+            onCacheSafeParams: ({ forkContextMessages: initialMessages }) => {
+              const knownUuids = new Set(allMessages.map(message => message.uuid))
+              const attachments = initialMessages.filter(message =>
+                message.type === 'attachment' && !knownUuids.has(message.uuid),
+              )
+              if (attachments.length === 0) return
+              iterationMessages.push(...attachments)
+              allMessages.push(...attachments)
+              updateTaskState(
+                taskId,
+                task => ({
+                  ...task,
+                  messages: attachments.reduce(
+                    (messages, message) => appendCappedMessage(messages, message),
+                    task.messages,
+                  ),
+                }),
+                setAppState,
+              )
+            },
             contentReplacementState: teammateReplacementState,
           })) {
             // Check lifecycle abort first (kills whole teammate)

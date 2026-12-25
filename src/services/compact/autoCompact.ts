@@ -4,12 +4,13 @@ import { getSdkBetas } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
-import { getGlobalConfig } from '../../utils/config.js'
+import { getAutoCompactEnabled } from '../../utils/config.js'
 import { getContextWindowForModel } from '../../utils/context.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
+import { PreCompactBlockedError } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
@@ -19,7 +20,9 @@ import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.
 import {
   type CompactionResult,
   compactConversation,
+  endCompactProgress,
   ERROR_MESSAGE_USER_ABORT,
+  executePreCompactHooksWithProgress,
   type RecompactionInfo,
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
@@ -153,8 +156,7 @@ export function isAutoCompactEnabled(): boolean {
     return false
   }
   // Check if user has disabled auto-compact in their settings
-  const userConfig = getGlobalConfig()
-  return userConfig.autoCompactEnabled
+  return getAutoCompactEnabled()
 }
 
 export async function shouldAutoCompact(
@@ -284,32 +286,49 @@ export async function autoCompactIfNeeded(
     querySource,
   }
 
-  // EXPERIMENT: Try session memory compaction first
-  const sessionMemoryResult = await trySessionMemoryCompaction(
-    messages,
-    toolUseContext.agentId,
-    recompactionInfo.autoCompactThreshold,
-  )
-  if (sessionMemoryResult) {
-    // Reset lastSummarizedMessageId since session memory compaction prunes messages
-    // and the old message UUID will no longer exist after the REPL replaces messages
-    setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup(querySource, toolUseContext)
-    // Reset cache read baseline so the post-compact drop isn't flagged as a
-    // break. compactConversation does this internally; SM-compact doesn't.
-    // BQ 2026-03-01: missing this made 20% of tengu_prompt_cache_break events
-    // false positives (systemPromptChanged=true, timeSinceLastAssistantMsg=-1).
-    if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
-      notifyCompaction(querySource ?? 'compact', toolUseContext.agentId)
-    }
-    markPostCompaction()
-    return {
-      wasCompacted: true,
-      compactionResult: sessionMemoryResult,
-    }
-  }
-
+  let preCompactCompleted = false
+  let downstreamOwnsProgress = false
   try {
+    const hookResult = await executePreCompactHooksWithProgress(
+      toolUseContext,
+      { trigger: 'auto', customInstructions: null },
+    )
+    preCompactCompleted = true
+
+    // Session memory cannot consume custom instructions supplied by PreCompact.
+    const sessionMemoryResult = hookResult.newCustomInstructions
+      ? null
+      : await trySessionMemoryCompaction(
+          messages,
+          toolUseContext.agentId,
+          recompactionInfo.autoCompactThreshold,
+        )
+    if (sessionMemoryResult) {
+      downstreamOwnsProgress = true
+      endCompactProgress(toolUseContext)
+      // Reset lastSummarizedMessageId since session memory compaction prunes messages
+      // and the old message UUID will no longer exist after the REPL replaces messages
+      setLastSummarizedMessageId(undefined)
+      runPostCompactCleanup(querySource, toolUseContext, { reloadMemory: true })
+      // Reset cache read baseline so the post-compact drop isn't flagged as a
+      // break. compactConversation does this internally; SM-compact doesn't.
+      // BQ 2026-03-01: missing this made 20% of tengu_prompt_cache_break events
+      // false positives (systemPromptChanged=true, timeSinceLastAssistantMsg=-1).
+      if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
+        notifyCompaction(querySource ?? 'compact', toolUseContext.agentId)
+      }
+      markPostCompaction()
+      const userDisplayMessage = [
+        hookResult.userDisplayMessage,
+        sessionMemoryResult.userDisplayMessage,
+      ].filter(Boolean).join('\n') || undefined
+      return {
+        wasCompacted: true,
+        compactionResult: { ...sessionMemoryResult, userDisplayMessage },
+      }
+    }
+
+    downstreamOwnsProgress = true
     const compactionResult = await compactConversation(
       messages,
       toolUseContext,
@@ -318,12 +337,13 @@ export async function autoCompactIfNeeded(
       undefined, // No custom instructions for autocompact
       true, // isAutoCompact
       recompactionInfo,
+      hookResult,
     )
 
     // Reset lastSummarizedMessageId since legacy compaction replaces all messages
     // and the old message UUID will no longer exist in the new messages array
     setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup(querySource, toolUseContext)
+    runPostCompactCleanup(querySource, toolUseContext, { reloadMemory: true })
 
     return {
       wasCompacted: true,
@@ -332,6 +352,10 @@ export async function autoCompactIfNeeded(
       consecutiveFailures: 0,
     }
   } catch (error) {
+    if (error instanceof PreCompactBlockedError) {
+      logForDebugging('autocompact: skipped because PreCompact blocked compaction')
+      return { wasCompacted: false, consecutiveFailures: tracking?.consecutiveFailures ?? 0 }
+    }
     if (!hasExactErrorMessage(error, ERROR_MESSAGE_USER_ABORT)) {
       logError(error)
     }
@@ -347,5 +371,9 @@ export async function autoCompactIfNeeded(
       )
     }
     return { wasCompacted: false, consecutiveFailures: nextFailures }
+  } finally {
+    if (preCompactCompleted && !downstreamOwnsProgress) {
+      endCompactProgress(toolUseContext)
+    }
   }
 }

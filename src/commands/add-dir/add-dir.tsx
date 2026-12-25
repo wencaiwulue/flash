@@ -16,10 +16,18 @@ import {
 } from '../../utils/permissions/PermissionUpdate.js'
 import type { PermissionUpdateDestination } from '../../utils/permissions/PermissionUpdateSchema.js'
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js'
+import { executeDirectoryAddedHooks } from '../../utils/hooks.js'
+import { createSystemMessage } from '../../utils/messages.js'
 import {
   addDirHelpMessage,
   validateDirectoryForWorkspace,
 } from './validation.js'
+import {
+  getAddDirGeneration,
+  isCurrentAddDirOwner,
+} from './lifecycle.js'
+
+export { invalidateAddDirOwner } from './lifecycle.js'
 
 function AddDirError({
   message,
@@ -57,9 +65,22 @@ export async function call(
 ): Promise<React.ReactNode> {
   const directoryPath = (args ?? '').trim()
   const appState = context.getAppState()
+  const owner = context.abortController
+  const isCurrentOwner = (generation: number) =>
+    isCurrentAddDirOwner(owner, generation)
+  const appendHookMessage = (text: string, generation: number, isError = false) => {
+    if (!isCurrentOwner(generation)) return
+    context.setMessages(prev => {
+      if (!isCurrentOwner(generation)) return prev
+      return [...prev, createSystemMessage(text, isError ? 'error' : 'info')]
+    })
+  }
 
   // Helper to handle adding a directory (shared by both with-path and no-path cases)
   const handleAddDirectory = async (path: string, remember = false) => {
+    // Generation marks the owner lifetime, not an individual addition. Every
+    // committed addition keeps its own reply; only owner close invalidates it.
+    const generation = getAddDirGeneration(owner)
     const destination: PermissionUpdateDestination = remember
       ? 'localSettings'
       : 'session'
@@ -106,6 +127,53 @@ export async function call(
 
     const messageWithHint = `${message} ${chalk.dim('· /permissions to manage')}`
     onDone(messageWithHint)
+
+    // The addition and its first reply are already settled. Hook feedback is a
+    // separate UI-only reply and must not settle onDone a second time.
+    void (async () => {
+      try {
+        for await (const result of executeDirectoryAddedHooks(
+          path,
+          'slash_command',
+          owner.signal,
+        )) {
+          if (result.blockingError) {
+            appendHookMessage(result.blockingError.blockingError, generation, true)
+          }
+          const message = result.message
+          const attachment = message && 'attachment' in message
+            ? message.attachment
+            : undefined
+          if (result.outcome === 'cancelled' && attachment?.type !== 'hook_cancelled') {
+            appendHookMessage(
+              'DirectoryAdded hook was cancelled or timed out',
+              generation,
+              true,
+            )
+          }
+          if (!attachment) continue
+          if (attachment.type === 'hook_system_message') {
+            appendHookMessage(attachment.content, generation)
+          } else if (attachment.type === 'hook_non_blocking_error') {
+            appendHookMessage(attachment.stderr, generation, true)
+          } else if (attachment.type === 'hook_error_during_execution') {
+            appendHookMessage(attachment.content, generation, true)
+          } else if (attachment.type === 'hook_cancelled') {
+            appendHookMessage(
+              'DirectoryAdded hook was cancelled or timed out',
+              generation,
+              true,
+            )
+          }
+        }
+      } catch (error) {
+        appendHookMessage(
+          `DirectoryAdded hook failed: ${error instanceof Error ? error.message : String(error)}`,
+          generation,
+          true,
+        )
+      }
+    })()
   }
 
   // When no path is provided, show AddWorkspaceDirectory input form directly

@@ -1,0 +1,29 @@
+schema_version: 1
+spec_id: upstream-integration-hooks
+spec: ../../superpowers/specs/2026-12-21-upstream-integration-hooks-design.md
+status: approved
+groups:
+  - id: wp2-integration-adapters
+    kind: source
+    section: 4
+    summary: WP2-D 新增 workspace/config 代际、SubagentStart 去重、Stop 快照、Elicitation 响应、独立异步/异常诊断 scope 与 worktree 路径辅助；既有消费者和 sink 仍由原 spec 主责
+    files:
+      - src/utils/hooks/workspaceEventState.ts
+      - src/utils/settings/configChangeGate.ts
+      - src/tools/AgentTool/subagentStartContext.ts
+      - src/utils/hooks/stopHookPayload.ts
+      - src/services/mcp/elicitationResponse.ts
+      - src/utils/elicitationDiagnosticScope.ts
+      - src/utils/worktreeHookPath.ts
+  - id: wp2-integration-tests
+    kind: test
+    section: 7
+    summary: 14 个剩余 hooks 与 Stop 守卫的真实 CLI/SDK/MCP/worktree 消费者、owner 隔离、失败路径、dist 离线验收及精确/仿冒 pluginSource 本地 fixture
+    files:
+      - tests/wp2WorkspaceHooks.test.ts
+      - tests/wp2AgentTaskHooks.test.ts
+      - tests/wp2ElicitationHooks.test.ts
+      - tests/wp2WorktreeHooks.test.ts
+      - tests/integration/sdk/wp2-integration-hooks.test.ts
+      - tests/integration/support/wp2-person-plugin.ts
+      - tests/integration/config-acceptance/wp2-integration-hooks.test.ts

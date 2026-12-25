@@ -27,6 +27,7 @@ export interface ScenarioContext {
   mock: MockAnthropic
   sandbox: Sandbox
   hookCommand: string // 完整 shell 命令（引擎拼好，含 marker 路径）
+  hookEvent?: string
 }
 
 export interface ScenarioResult {
@@ -65,21 +66,39 @@ export function assertHookEntryResult(entry: HookEntry, result: ScenarioResult):
     }
   }
   if (isMcpElicitation) {
-    expect(
-      result.elicitationFallbackCalls,
-      `${entry.id} elicitation fallback calls`,
-    ).toBe(0)
-    expect(
-      result.markersByEvent?.ElicitationResult?.content,
-      `${entry.id} first response content`,
-    ).toEqual({ answer: 'CONFIG_ELICITATION_ACCEPT_33B' })
-    expect(
-      result.finalElicitationResult,
-      `${entry.id} final response`,
-    ).toEqual({
-      action: 'accept',
-      content: { answer: 'CONFIG_ELICITATION_RESULT_ACCEPT_33B' },
-    })
+    if (entry.event === 'Elicitation') {
+      expect(
+        result.elicitationFallbackCalls,
+        `${entry.id} elicitation fallback calls`,
+      ).toBe(0)
+      expect(
+        result.markersByEvent?.ElicitationResult,
+        `${entry.id} must not run after the first response`,
+      ).toBeUndefined()
+      expect(
+        result.finalElicitationResult,
+        `${entry.id} hook response`,
+      ).toEqual({
+        action: 'accept',
+        content: { answer: 'CONFIG_ELICITATION_ACCEPT_33B' },
+      })
+    } else {
+      expect(
+        result.elicitationFallbackCalls,
+        `${entry.id} elicitation fallback calls`,
+      ).toBe(1)
+      expect(
+        result.markersByEvent?.ElicitationResult?.content,
+        `${entry.id} fallback response content`,
+      ).toEqual({ answer: 'CONFIG_ELICITATION_FALLBACK_33B' })
+      expect(
+        result.finalElicitationResult,
+        `${entry.id} final response`,
+      ).toEqual({
+        action: 'accept',
+        content: { answer: 'CONFIG_ELICITATION_RESULT_ACCEPT_33B' },
+      })
+    }
   }
 }
 
@@ -116,6 +135,11 @@ async function mcpElicitationScenario(ctx: ScenarioContext): Promise<ScenarioRes
   const calls: Array<Record<string, unknown>> = []
   const elicitationResults: ElicitResult[] = []
   let elicitationFallbackCalls = 0
+  const expectsResultHook = ctx.hookEvent === 'ElicitationResult'
+  const expectedFallbackCalls = expectsResultHook ? 1 : 0
+  const expectedAnswer = expectsResultHook
+    ? 'CONFIG_ELICITATION_RESULT_ACCEPT_33B'
+    : 'CONFIG_ELICITATION_ACCEPT_33B'
   const server = createFormElicitationEchoServer(
     sdk,
     'CONFIG_MCP_TOOL_33B',
@@ -202,10 +226,9 @@ async function mcpElicitationScenario(ctx: ScenarioContext): Promise<ScenarioRes
     marker,
     toolExecuted:
       calls.length === 1 &&
-      elicitationFallbackCalls === 0 &&
+      elicitationFallbackCalls === expectedFallbackCalls &&
       elicitationResults[0]?.action === 'accept' &&
-      elicitationResults[0]?.content?.answer ===
-        'CONFIG_ELICITATION_RESULT_ACCEPT_33B',
+      elicitationResults[0]?.content?.answer === expectedAnswer,
     stdout,
     markersByEvent,
     elicitationFallbackCalls,

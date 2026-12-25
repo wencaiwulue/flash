@@ -7,6 +7,7 @@ import {
   getFlagSettingsPath,
   getOriginalCwd,
   getUseCoworkPlugins,
+  setFlagSettingsInline,
 } from '../../bootstrap/state.js'
 import { getRemoteManagedSettingsSyncFromCache } from '../../services/remoteManagedSettings/syncCacheState.js'
 import { uniq } from '../array.js'
@@ -22,6 +23,11 @@ import { safeParseJSON } from '../json.js'
 import { logError } from '../log.js'
 import { getPlatform } from '../platform.js'
 import { clone, jsonStringify } from '../slowOperations.js'
+import {
+  getHostQueryScope,
+  getQueryScope,
+  getScopedStore,
+} from '../sdkQueryScope.js'
 import { profileCheckpoint } from '../startupProfiler.js'
 import {
   type EditableSettingSource,
@@ -33,6 +39,12 @@ import {
   getManagedFilePath,
   getManagedSettingsDropInDir,
 } from './managedPath.js'
+import {
+  composePolicySettings,
+  getParentManagedSettings,
+  setFileManagedSettingsLoader,
+  setParentManagedSettings,
+} from './managedSettingsRuntime.js'
 import { getHkcuSettings, getMdmSettings } from './mdm/settings.js'
 import {
   getCachedParsedFile,
@@ -46,6 +58,7 @@ import {
 } from './settingsCache.js'
 import { type SettingsJson, SettingsSchema } from './types.js'
 import {
+  filterInvalidHookSettings,
   filterInvalidPermissionRules,
   formatZodError,
   type SettingsWithErrors,
@@ -81,6 +94,7 @@ export function loadManagedFileSettings(): {
 
   const { settings, errors: baseErrors } = parseSettingsFile(
     getManagedSettingsFilePath(),
+    { allowHookEntryRecovery: false },
   )
   errors.push(...baseErrors)
   if (settings && Object.keys(settings).length > 0) {
@@ -103,6 +117,7 @@ export function loadManagedFileSettings(): {
     for (const name of entries) {
       const { settings, errors: fileErrors } = parseSettingsFile(
         join(dropInDir, name),
+        { allowHookEntryRecovery: false },
       )
       errors.push(...fileErrors)
       if (settings && Object.keys(settings).length > 0) {
@@ -120,6 +135,13 @@ export function loadManagedFileSettings(): {
   return { settings: found ? merged : null, errors }
 }
 
+setFileManagedSettingsLoader(loadManagedFileSettings)
+
+export {
+  getParentManagedSettings,
+  setParentManagedSettings,
+}
+
 /**
  * Check which file-based managed settings sources are present.
  * Used by /status to show "(file)", "(drop-ins)", or "(file + drop-ins)".
@@ -128,7 +150,10 @@ export function getManagedFileSettingsPresence(): {
   hasBase: boolean
   hasDropIns: boolean
 } {
-  const { settings: base } = parseSettingsFile(getManagedSettingsFilePath())
+  const { settings: base } = parseSettingsFile(
+    getManagedSettingsFilePath(),
+    { allowHookEntryRecovery: false },
+  )
   const hasBase = !!base && Object.keys(base).length > 0
 
   let hasDropIns = false
@@ -175,12 +200,20 @@ function handleFileSystemError(error: unknown, path: string): void {
  * @param source The source of the settings (optional, for error reporting)
  * @returns Parsed settings data and validation errors
  */
-export function parseSettingsFile(path: string): {
+type ParseSettingsOptions = {
+  allowHookEntryRecovery?: boolean
+}
+
+export function parseSettingsFile(
+  path: string,
+  options: ParseSettingsOptions = {},
+): {
   settings: SettingsJson | null
   errors: ValidationError[]
 } {
+  const allowHookEntryRecovery = options.allowHookEntryRecovery !== false
   const cached = getCachedParsedFile(path)
-  if (cached) {
+  if (cached?.allowHookEntryRecovery === allowHookEntryRecovery) {
     // Clone so callers (e.g. mergeWith in getSettingsForSourceUncached,
     // updateSettingsForSource) can't mutate the cached entry.
     return {
@@ -188,8 +221,8 @@ export function parseSettingsFile(path: string): {
       errors: cached.errors,
     }
   }
-  const result = parseSettingsFileUncached(path)
-  setCachedParsedFile(path, result)
+  const result = parseSettingsFileUncached(path, { allowHookEntryRecovery })
+  setCachedParsedFile(path, { ...result, allowHookEntryRecovery })
   // Clone the first return too — the caller may mutate before
   // another caller reads the same cache entry.
   return {
@@ -198,7 +231,10 @@ export function parseSettingsFile(path: string): {
   }
 }
 
-function parseSettingsFileUncached(path: string): {
+function parseSettingsFileUncached(
+  path: string,
+  options: Required<ParseSettingsOptions>,
+): {
   settings: SettingsJson | null
   errors: ValidationError[]
 } {
@@ -210,20 +246,25 @@ function parseSettingsFileUncached(path: string): {
       return { settings: {}, errors: [] }
     }
 
-    const data = safeParseJSON(content, false)
+    // Filters mutate their input; keep the memoized JSON value isolated across
+    // settings-cache resets and different hook recovery modes.
+    const data = clone(safeParseJSON(content, false))
 
     // Filter invalid permission rules before schema validation so one bad
     // rule doesn't cause the entire settings file to be rejected.
     const ruleWarnings = filterInvalidPermissionRules(data, path)
+    const hookWarnings = options.allowHookEntryRecovery
+      ? filterInvalidHookSettings(data, path)
+      : []
 
     const result = SettingsSchema().safeParse(data)
 
     if (!result.success) {
       const errors = formatZodError(result.error, path)
-      return { settings: null, errors: [...ruleWarnings, ...errors] }
+      return { settings: null, errors: [...ruleWarnings, ...hookWarnings, ...errors] }
     }
 
-    return { settings: result.data, errors: ruleWarnings }
+    return { settings: result.data, errors: [...ruleWarnings, ...hookWarnings] }
   } catch (error) {
     handleFileSystemError(error, path)
     return { settings: null, errors: [] }
@@ -306,6 +347,36 @@ export function getRelativeSettingsFilePathForSource(
   }
 }
 
+type QueryFlagSettings = {
+  value: Record<string, unknown> | null | undefined
+}
+
+const QUERY_FLAG_SETTINGS = Symbol('sdk-query-flag-settings')
+
+/** SDK flag mutations belong to the active query; host callers keep legacy state. */
+export function getSdkFlagSettingsInline(): Record<string, unknown> | null {
+  if (getQueryScope() === getHostQueryScope()) return getFlagSettingsInline()
+  const { value } = getScopedStore<QueryFlagSettings>(
+    QUERY_FLAG_SETTINGS,
+    () => ({ value: undefined }),
+  )
+  return value === undefined ? getFlagSettingsInline() : value
+}
+
+export function setSdkFlagSettingsInline(
+  settings: Record<string, unknown> | null,
+): void {
+  if (getQueryScope() === getHostQueryScope()) {
+    setFlagSettingsInline(settings)
+  } else {
+    getScopedStore<QueryFlagSettings>(
+      QUERY_FLAG_SETTINGS,
+      () => ({ value: undefined }),
+    ).value = settings
+  }
+  resetSettingsCache()
+}
+
 export function getSettingsForSource(
   source: SettingSource,
 ): SettingsJson | null {
@@ -319,28 +390,9 @@ export function getSettingsForSource(
 function getSettingsForSourceUncached(
   source: SettingSource,
 ): SettingsJson | null {
-  // For policySettings: first source wins (remote > HKLM/plist > file > HKCU)
   if (source === 'policySettings') {
-    const remoteSettings = getRemoteManagedSettingsSyncFromCache()
-    if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-      return remoteSettings
-    }
-
-    const mdmResult = getMdmSettings()
-    if (Object.keys(mdmResult.settings).length > 0) {
-      return mdmResult.settings
-    }
-
-    const { settings: fileSettings } = loadManagedFileSettings()
-    if (fileSettings) {
-      return fileSettings
-    }
-
-    const hkcu = getHkcuSettings()
-    if (Object.keys(hkcu.settings).length > 0) {
-      return hkcu.settings
-    }
-
+    const { settings: composed } = composePolicySettings()
+    if (composed && Object.keys(composed).length > 0) return composed
     return null
   }
 
@@ -351,7 +403,7 @@ function getSettingsForSourceUncached(
 
   // For flagSettings, merge in any inline settings set via the SDK
   if (source === 'flagSettings') {
-    const inlineSettings = getFlagSettingsInline()
+    const inlineSettings = getSdkFlagSettingsInline()
     if (inlineSettings) {
       const parsed = SettingsSchema().safeParse(inlineSettings)
       if (parsed.success) {
@@ -672,69 +724,23 @@ function loadSettingsFromDisk(): SettingsWithErrors {
 
     // Merge settings from each source in priority order with deep merging
     for (const source of getEnabledSettingSources()) {
-      // policySettings: "first source wins" — use the highest-priority source
-      // that has content. Priority: remote > HKLM/plist > managed-settings.json > HKCU
+      // policySettings: compose admin tiers and the restrictive parent slice.
       if (source === 'policySettings') {
-        let policySettings: SettingsJson | null = null
-        const policyErrors: ValidationError[] = []
-
-        // 1. Remote (highest priority)
-        const remoteSettings = getRemoteManagedSettingsSyncFromCache()
-        if (remoteSettings && Object.keys(remoteSettings).length > 0) {
-          const result = SettingsSchema().safeParse(remoteSettings)
-          if (result.success) {
-            policySettings = result.data
-          } else {
-            // Remote exists but is invalid — surface errors even as we fall through
-            policyErrors.push(
-              ...formatZodError(result.error, 'remote managed settings'),
-            )
-          }
-        }
-
-        // 2. Admin-only MDM (HKLM / macOS plist)
-        if (!policySettings) {
-          const mdmResult = getMdmSettings()
-          if (Object.keys(mdmResult.settings).length > 0) {
-            policySettings = mdmResult.settings
-          }
-          policyErrors.push(...mdmResult.errors)
-        }
-
-        // 3. managed-settings.json + managed-settings.d/ (file-based, requires admin)
-        if (!policySettings) {
-          const { settings, errors } = loadManagedFileSettings()
-          if (settings) {
-            policySettings = settings
-          }
-          policyErrors.push(...errors)
-        }
-
-        // 4. HKCU (lowest — user-writable, only if nothing above exists)
-        if (!policySettings) {
-          const hkcu = getHkcuSettings()
-          if (Object.keys(hkcu.settings).length > 0) {
-            policySettings = hkcu.settings
-          }
-          policyErrors.push(...hkcu.errors)
-        }
-
-        // Merge the winning policy source into the settings chain
-        if (policySettings) {
+        const { settings: composed, errors: compositionErrors } = composePolicySettings()
+        if (composed && Object.keys(composed).length > 0) {
           mergedSettings = mergeWith(
             mergedSettings,
-            policySettings,
+            composed,
             settingsMergeCustomizer,
           )
         }
-        for (const error of policyErrors) {
+        for (const error of compositionErrors) {
           const errorKey = `${error.file}:${error.path}:${error.message}`
           if (!seenErrors.has(errorKey)) {
             seenErrors.add(errorKey)
             allErrors.push(error)
           }
         }
-
         continue
       }
 
@@ -769,7 +775,7 @@ function loadSettingsFromDisk(): SettingsWithErrors {
 
       // For flagSettings, also merge any inline settings set via the SDK
       if (source === 'flagSettings') {
-        const inlineSettings = getFlagSettingsInline()
+        const inlineSettings = getSdkFlagSettingsInline()
         if (inlineSettings) {
           const parsed = SettingsSchema().safeParse(inlineSettings)
           if (parsed.success) {

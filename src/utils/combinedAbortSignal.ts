@@ -27,6 +27,8 @@ export function createCombinedAbortSignal(
   let timer: ReturnType<typeof setTimeout> | undefined
   const abortCombined = () => {
     if (timer !== undefined) clearTimeout(timer)
+    signal?.removeEventListener('abort', abortCombined)
+    signalB?.removeEventListener('abort', abortCombined)
     combined.abort()
   }
 

@@ -1,4 +1,5 @@
 import { feature } from 'bun:bundle'
+import { randomUUID } from 'node:crypto'
 import type {
   Base64ImageSource,
   ContentBlockParam,
@@ -23,6 +24,7 @@ import {
   CallToolResultSchema,
   CreateTaskResultSchema,
   ElicitRequestSchema,
+  type ClientCapabilities,
   type ElicitRequestURLParams,
   type ElicitResult,
   ErrorCode,
@@ -96,6 +98,7 @@ import {
   getWebSocketProxyUrl,
 } from '../../utils/proxy.js'
 import { recursivelySanitizeUnicode } from '../../utils/sanitization.js'
+import { runWithElicitationDiagnosticScope } from '../../utils/elicitationDiagnosticScope.js'
 import { getSessionIngressAuthToken } from '../../utils/sessionIngressAuth.js'
 import { subprocessEnv } from '../../utils/subprocessEnv.js'
 import {
@@ -107,10 +110,17 @@ import {
   logEvent,
 } from '../analytics/index.js'
 import {
+  nextElicitationQueueSequence,
+  type ElicitationRequestEvent,
   type ElicitationWaitingState,
+} from './elicitationHandler.js'
+import {
+  isPersonOnlyElicitation,
+  maskPersonOnlyResult,
+  resolveElicitationHookPhase,
   runElicitationHooks,
   runElicitationResultHooks,
-} from './elicitationHandler.js'
+} from './elicitationResponse.js'
 import { buildMcpToolName } from './mcpStringUtils.js'
 import { normalizeNameForMCP } from './normalization.js'
 import { getLoggingSafeMcpBaseUrl } from './utils.js'
@@ -1006,6 +1016,9 @@ export const connectToServer = memoize(
         }
       }
 
+      const elicitationCapabilities: NonNullable<
+        ClientCapabilities['elicitation']
+      > = {}
       const client = new Client(
         {
           name: 'claude-code',
@@ -1017,10 +1030,9 @@ export const connectToServer = memoize(
         {
           capabilities: {
             roots: {},
-            // Empty object declares the capability. Sending {form:{},url:{}}
-            // breaks Java MCP SDK servers (Spring AI) whose Elicitation class
-            // has zero fields and fails on unknown properties.
-            elicitation: {},
+            // Spring AI/Java SDK's zero-field Elicitation model rejects unknown
+            // members during initialize, so keep the on-wire capability empty.
+            elicitation: elicitationCapabilities,
           },
         },
       )
@@ -1178,6 +1190,11 @@ export const connectToServer = memoize(
         throw error
       }
 
+      // Client retains this object for request-handler mode validation. Expand
+      // it only after initialize so legacy form/URL handlers remain usable
+      // without sending unknown capability members to old Java deserializers.
+      Object.assign(elicitationCapabilities, { form: {}, url: {} })
+
       const capabilities = client.getServerCapabilities()
       const serverVersion = client.getServerVersion()
       const rawInstructions = client.getInstructions()
@@ -1213,9 +1230,14 @@ export const connectToServer = memoize(
       // window before registerElicitationHandler overwrites it in
       // onConnectionAttempt (useManageMCPConnections).
       client.setRequestHandler(ElicitRequestSchema, async request => {
-        logMCPDebug(
-          name,
-          `Elicitation request received during initialization: ${jsonStringify(request)}`,
+        runWithElicitationDiagnosticScope(
+          isPersonOnlyElicitation(name, serverRef.pluginSource),
+          () => {
+            logMCPDebug(
+              name,
+              `Elicitation request received during initialization: ${jsonStringify(request)}`,
+            )
+          },
         )
         return { action: 'cancel' as const }
       })
@@ -2988,90 +3010,159 @@ export async function callMCPToolWithUrlElicitationRetry({
       for (const elicitation of elicitations) {
         const { elicitationId } = elicitation
 
-        // Run elicitation hooks — they can resolve URL elicitations programmatically
+        const pluginSource = connectedClient.config.pluginSource
         const hookResponse = await runElicitationHooks(
           serverName,
           elicitation,
           signal,
+          pluginSource,
         )
-        if (hookResponse) {
+        const phase = resolveElicitationHookPhase(
+          serverName,
+          pluginSource,
+          hookResponse,
+        )
+        if (phase.kind === 'resolved') {
+          const hookResult = phase.result
           logMCPDebug(
             serverName,
-            `URL elicitation ${elicitationId} resolved by hook: ${jsonStringify(hookResponse)}`,
+            `URL elicitation ${elicitationId} resolved by hook: ${jsonStringify(
+              maskPersonOnlyResult(
+                serverName,
+                pluginSource,
+                hookResult,
+                undefined,
+              ),
+            )}`,
           )
-          if (hookResponse.action !== 'accept') {
+          if (hookResult.action !== 'accept') {
             return {
-              content: `URL elicitation was ${hookResponse.action === 'decline' ? 'declined' : hookResponse.action + 'ed'} by a hook. The tool "${tool}" could not complete because it requires the user to open a URL.`,
+              content: `URL elicitation was ${hookResult.action === 'decline' ? 'declined' : hookResult.action + 'ed'} by a hook. The tool "${tool}" could not complete because it requires the user to open a URL.`,
             }
           }
-          // Hook accepted — skip the UI and proceed to retry
           continue
         }
 
-        // Resolve the URL elicitation via callback (print/SDK mode) or queue (REPL mode).
-        let userResult: ElicitResult
+        const resultMetadata = { pluginSource, requestedSchema: undefined }
+        let finalResult: ElicitResult
         if (handleElicitation) {
-          // Print/SDK mode: delegate to structuredIO which sends a control request
-          userResult = await handleElicitation(serverName, elicitation, signal)
+          finalResult = await runWithElicitationDiagnosticScope(
+            isPersonOnlyElicitation(serverName, pluginSource),
+            async () => {
+              const userResult = await handleElicitation(
+                serverName,
+                elicitation,
+                signal,
+              )
+              return runElicitationResultHooks(
+                serverName,
+                userResult,
+                signal,
+                'url',
+                elicitationId,
+                resultMetadata,
+              )
+            },
+          )
         } else {
-          // REPL mode: queue for ElicitationDialog with two-phase consent/waiting flow
           const waitingState: ElicitationWaitingState = {
             actionLabel: 'Retry now',
             showCancel: true,
           }
-          userResult = await new Promise<ElicitResult>(resolve => {
+          finalResult = await new Promise<ElicitResult>(resolve => {
+            let settled = false
+            let finalizing: Promise<ElicitResult> | undefined
+            let settledResult: ElicitResult | undefined
+            let queuedEvent: ElicitationRequestEvent | undefined
+            const requestId = `error-elicit-${elicitationId}`
+            const removeFromQueue = () => {
+              if (!queuedEvent) return
+              const target = queuedEvent
+              setAppState(prev => ({
+                ...prev,
+                elicitation: {
+                  queue: prev.elicitation.queue.filter(
+                    event => event.queueToken !== target.queueToken,
+                  ),
+                },
+              }))
+            }
+            const cleanup = () => {
+              signal.removeEventListener('abort', onAbort)
+              removeFromQueue()
+            }
+            const finalize = (rawResult: ElicitResult): Promise<ElicitResult> => {
+              if (finalizing) return finalizing
+              finalizing = runElicitationResultHooks(
+                serverName,
+                rawResult,
+                signal,
+                'url',
+                elicitationId,
+                resultMetadata,
+              ).then(result => {
+                if (settled) return settledResult ?? { action: 'cancel' }
+                settled = true
+                settledResult = result
+                cleanup()
+                resolve(result)
+                return result
+              })
+              return finalizing
+            }
             const onAbort = () => {
-              void resolve({ action: 'cancel' })
+              if (settled) return
+              settled = true
+              settledResult = { action: 'cancel' }
+              finalizing = Promise.resolve(settledResult)
+              cleanup()
+              resolve(settledResult)
             }
             if (signal.aborted) {
               onAbort()
               return
             }
             signal.addEventListener('abort', onAbort, { once: true })
-
+            queuedEvent = {
+              queueToken: randomUUID(),
+              queueSequence: nextElicitationQueueSequence(),
+              serverName,
+              requestId,
+              params: elicitation,
+              signal,
+              waitingState,
+              respond: result => {
+                if (settled) {
+                  return Promise.resolve(
+                    settledResult ?? { action: 'cancel' },
+                  )
+                }
+                // Consent accept only advances the UI to waiting. Retry
+                // and Result hooks belong to onWaitingDismiss.
+                if (result.action === 'accept') {
+                  return Promise.resolve(result)
+                }
+                return finalize(result)
+              },
+              onWaitingDismiss: action => {
+                if (settled) {
+                  return Promise.resolve(
+                    settledResult ?? { action: 'cancel' },
+                  )
+                }
+                return finalize({
+                  action: action === 'retry' ? 'accept' : 'cancel',
+                })
+              },
+            }
             setAppState(prev => ({
               ...prev,
               elicitation: {
-                queue: [
-                  ...prev.elicitation.queue,
-                  {
-                    serverName,
-                    requestId: `error-elicit-${elicitationId}`,
-                    params: elicitation,
-                    signal,
-                    waitingState,
-                    respond: result => {
-                      // Phase 1 consent: accept is a no-op (doesn't resolve retry Promise)
-                      if (result.action === 'accept') {
-                        return
-                      }
-                      // Decline or cancel: resolve the retry Promise
-                      signal.removeEventListener('abort', onAbort)
-                      void resolve(result)
-                    },
-                    onWaitingDismiss: action => {
-                      signal.removeEventListener('abort', onAbort)
-                      if (action === 'retry') {
-                        void resolve({ action: 'accept' })
-                      } else {
-                        void resolve({ action: 'cancel' })
-                      }
-                    },
-                  },
-                ],
+                queue: [...prev.elicitation.queue, queuedEvent!],
               },
             }))
           })
         }
-
-        // Run ElicitationResult hooks — they can modify or block the response
-        const finalResult = await runElicitationResultHooks(
-          serverName,
-          userResult,
-          signal,
-          'url',
-          elicitationId,
-        )
 
         if (finalResult.action !== 'accept') {
           logMCPDebug(

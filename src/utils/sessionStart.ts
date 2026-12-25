@@ -1,232 +1,355 @@
 import { getMainThreadAgentType } from '../bootstrap/state.js'
-import type { HookResultMessage } from '../types/message.js'
+import type { AppState } from '../state/AppState.js'
+import type { ExitReason } from '../entrypoints/agentSdkTypes.js'
+import type { Command } from '../types/command.js'
+import type { HookResultMessage, Message } from '../types/message.js'
 import { createAttachmentMessage } from './attachments.js'
 import { logForDebugging } from './debug.js'
 import { withDiagnosticsTiming } from './diagLogs.js'
 import { isBareMode } from './envUtils.js'
-import { updateWatchPaths } from './hooks/fileChangedWatcher.js'
+import { addWatchPaths, getWatchPathsVersion, updateWatchPaths } from './hooks/fileChangedWatcher.js'
 import { shouldAllowManagedHooksOnly } from './hooks/hooksConfigSnapshot.js'
-import { executeSessionStartHooks, executeSetupHooks } from './hooks.js'
+import {
+  checkForAsyncHookResponses,
+} from './hooks/AsyncHookRegistry.js'
+import {
+  executeSessionEndHooks,
+  executeSessionStartHooks,
+  executeSetupHooks,
+  getSessionEndHookTimeoutMs,
+  type SessionStartSource,
+} from './hooks.js'
 import { logError } from './log.js'
 import { loadPluginHooks } from './plugins/loadPluginHooks.js'
+import { getScopedStore } from './sdkQueryScope.js'
+import { cacheSessionTitle } from './sessionStorage.js'
+import { getTokenCountFromUsage, getTokenUsage } from './tokens.js'
+import { MODEL_COSTS } from './modelCost.js'
+import { firstPartyNameToCanonical } from './model/model.js'
+import { isAbsolute } from 'node:path'
+import type { SyncHookJSONOutput } from '../entrypoints/agentSdkTypes.js'
 
-type SessionStartHooksOptions = {
+export type { SessionStartSource } from './hooks.js'
+export type SessionStartHooksOptions = {
   sessionId?: string
   agentType?: string
   model?: string
+  sessionTitle?: string
+  resumedMessages?: readonly Message[]
   forceSyncExecution?: boolean
 }
-
-// Set by processSessionStartHooks when a hook emits initialUserMessage;
-// consumed once by takeInitialUserMessage. This side channel avoids changing
-// the Promise<HookResultMessage[]> return type that main.tsx and print.ts
-// both already await on (sessionStartHooksPromise is kicked in main.tsx and
-// joined later — rippling a structural return-type change through that
-// handoff would touch five callsites for what is a print-mode-only value).
-let pendingInitialUserMessage: string | undefined
-
-export function takeInitialUserMessage(): string | undefined {
-  const v = pendingInitialUserMessage
-  pendingInitialUserMessage = undefined
-  return v
+export type ResumeCacheFields = {
+  seconds_since_last_response?: number
+  context_tokens?: number
+  prompt_cache_likely_expired?: boolean
+  estimated_cache_write_usd?: number
 }
 
-// Note to CLAUDE: do not add ANY "warmup" logic. It is **CRITICAL** that you do not add extra work on startup.
-export async function processSessionStartHooks(
-  source: 'startup' | 'resume' | 'clear' | 'compact',
-  {
-    sessionId,
-    agentType,
-    model,
-    forceSyncExecution,
-  }: SessionStartHooksOptions = {},
-): Promise<HookResultMessage[]> {
-  // --bare skips all hooks. executeHooks already early-returns under --bare
-  // (hooks.ts:1861), but this skips the loadPluginHooks() await below too —
-  // no point loading plugin hooks that'll never run.
-  if (isBareMode()) {
-    return []
+type SessionStartState = {
+  pendingInitial?: string
+  lateInitial?: string
+  initialAssigned: boolean
+  reloadSkills: boolean
+  reloadPromise?: Promise<Command[]>
+}
+const stateKey = Symbol('session-start-state')
+function state(): SessionStartState {
+  return getScopedStore(stateKey, () => ({ initialAssigned: false, reloadSkills: false }))
+}
+
+type SessionEndLease = { armed: boolean; completed: boolean; promise?: Promise<void> }
+const endLeaseKey = Symbol('session-end-lease')
+function endLease(): SessionEndLease {
+  return getScopedStore(endLeaseKey, () => ({ armed: false, completed: false }))
+}
+export function armSessionEndHooks(newLifecycle: boolean): void {
+  const lease = endLease()
+  if (newLifecycle && lease.completed) {
+    lease.promise = undefined
+    lease.completed = false
   }
+  lease.armed = true
+}
+export function runSessionEndHooksOnce(
+  reason: ExitReason,
+  options: {
+    getAppState?: () => AppState
+    setAppState?: (updater: (prev: AppState) => AppState) => void
+    signal?: AbortSignal
+    extraHookTimeoutsSeconds?: readonly (number | undefined)[]
+  } = {},
+): Promise<void> {
+  const lease = endLease()
+  if (lease.promise) return lease.promise
+  if (!lease.armed) return Promise.resolve()
+  lease.armed = false
+  lease.promise = (async () => {
+    const controller = new AbortController()
+    const budgetMs = getSessionEndHookTimeoutMs(options.extraHookTimeoutsSeconds ?? [])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const executor = executeSessionEndHooks(reason, {
+        getAppState: options.getAppState,
+        setAppState: options.setAppState,
+        signal: controller.signal,
+        timeoutMs: budgetMs,
+      })
+      const observedExecutor = executor.catch(error => {
+        logForDebugging(`SessionEnd cleanup failed: ${String(error).slice(0, 160)}`, { level: 'error' })
+      })
+      await Promise.race([
+        observedExecutor,
+        new Promise<void>(resolve => {
+          timer = setTimeout(() => {
+            controller.abort('session-end-budget')
+            resolve()
+          }, budgetMs)
+        }),
+      ])
+    } catch (error) {
+      logForDebugging(`SessionEnd cleanup failed: ${String(error).slice(0, 160)}`, { level: 'error' })
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      lease.completed = true
+    }
+  })()
+  return lease.promise
+}
+
+export function deriveResumeCacheFields(
+  messages: readonly Message[],
+  model: string | undefined,
+  nowMs = Date.now(),
+): ResumeCacheFields {
+  const last = messages.findLast(message => getTokenUsage(message) !== undefined)
+  const usage = last ? getTokenUsage(last) : undefined
+  const timestamp = last ? Date.parse(last.timestamp) : NaN
+  if (!last || !usage || !model || !Number.isFinite(timestamp)) return {}
+  const creation = (usage as unknown as {
+    cache_creation?: { ephemeral_1h_input_tokens?: number }
+  }).cache_creation
+  const ttlMs = (creation?.ephemeral_1h_input_tokens ?? 0) > 0 ? 3_600_000 : 300_000
+  const elapsedMs = Math.max(0, nowMs - timestamp)
+  const contextTokens = getTokenCountFromUsage(usage)
+  const canonical = firstPartyNameToCanonical(model)
+  const modelCosts = Object.hasOwn(MODEL_COSTS, canonical) ? MODEL_COSTS[canonical] : undefined
+  return {
+    seconds_since_last_response: Math.floor(elapsedMs / 1000),
+    context_tokens: contextTokens,
+    prompt_cache_likely_expired: elapsedMs > ttlMs,
+    ...(modelCosts ? {
+      estimated_cache_write_usd:
+        contextTokens * modelCosts.promptCacheWriteTokens / 1_000_000,
+    } : {}),
+  }
+}
+
+export function takeInitialUserMessage(): string | undefined {
+  const current = state()
+  const value = current.pendingInitial
+  current.pendingInitial = undefined
+  return value
+}
+
+export function takeLateInitialUserMessage(): string | undefined {
+  const current = state()
+  const value = current.lateInitial
+  current.lateInitial = undefined
+  return value
+}
+
+export function takeSessionStartReloadSkills(): boolean {
+  const current = state()
+  const value = current.reloadSkills
+  current.reloadSkills = false
+  return value
+}
+
+export function reloadSkillsAfterSessionStart(cwd: string): Promise<Command[] | undefined> {
+  const current = state()
+  if (current.reloadPromise) return current.reloadPromise
+  if (!takeSessionStartReloadSkills()) return Promise.resolve(undefined)
+  const promise = (async () => {
+    const { clearCommandsCache, getCommands } = await import('../commands.js')
+    clearCommandsCache()
+    const commands = await getCommands(cwd)
+    logForDebugging('SessionStart skill reload completed')
+    return commands
+  })()
+  current.reloadPromise = promise
+  void promise.then(
+    () => {
+      if (current.reloadPromise === promise) current.reloadPromise = undefined
+    },
+    () => {
+      if (current.reloadPromise === promise) {
+        current.reloadPromise = undefined
+        current.reloadSkills = true
+      }
+    },
+  )
+  return promise
+}
+
+export function captureLateSessionStartResponse(
+  response: SyncHookJSONOutput,
+  pluginId?: string,
+): string | undefined {
+  const output = response.hookSpecificOutput
+  if (output?.hookEventName !== 'SessionStart') return undefined
+  const current = state()
+  if (!pluginId && !current.initialAssigned && output.initialUserMessage) {
+    current.initialAssigned = true
+    current.lateInitial = output.initialUserMessage
+  }
+  if (output.reloadSkills === true) current.reloadSkills = true
+  if (output.watchPaths) addWatchPaths(output.watchPaths.filter(isAbsolute))
+  return current.lateInitial
+}
+
+export type LateSessionStartPollResult = {
+  messages: HookResultMessage[]
+  initialUserMessage?: string
+}
+
+export async function pollLateSessionStartResponses(): Promise<LateSessionStartPollResult> {
+  const responses = await checkForAsyncHookResponses({ hookEvent: 'SessionStart' })
+  const messages: HookResultMessage[] = []
+  let initialUserMessage: string | undefined
+  for (const item of responses) {
+    initialUserMessage = captureLateSessionStartResponse(item.response, item.pluginId) ?? initialUserMessage
+    messages.push(createAttachmentMessage({
+      type: 'async_hook_response', processId: item.processId,
+      hookName: item.hookName, hookEvent: item.hookEvent,
+      toolName: item.toolName, response: item.response,
+      stdout: item.stdout, stderr: item.stderr, exitCode: item.exitCode,
+    }))
+  }
+  return { messages, initialUserMessage: takeLateInitialUserMessage() ?? initialUserMessage }
+}
+
+export function clearSessionStartStateForTesting(): void {
+  const current = state()
+  current.pendingInitial = undefined
+  current.lateInitial = undefined
+  current.initialAssigned = false
+  current.reloadSkills = false
+  current.reloadPromise = undefined
+}
+
+export async function processSessionStartHooks(
+  source: SessionStartSource,
+  options: SessionStartHooksOptions = {},
+): Promise<HookResultMessage[]> {
+  if (isBareMode()) return []
+  const watchPathsVersion = getWatchPathsVersion()
+  const current = state()
+  current.pendingInitial = undefined
+  current.lateInitial = undefined
+  current.initialAssigned = false
+  current.reloadSkills = false
+  current.reloadPromise = undefined
   const hookMessages: HookResultMessage[] = []
   const additionalContexts: string[] = []
-  const allWatchPaths: string[] = []
-
-  // Skip loading plugin hooks if restricted to managed hooks only
-  // Plugin hooks are untrusted external code that should be blocked by policy
-  if (shouldAllowManagedHooksOnly()) {
-    logForDebugging('Skipping plugin hooks - allowManagedHooksOnly is enabled')
-  } else {
-    // Ensure plugin hooks are loaded before executing SessionStart hooks.
-    // loadPluginHooks() may be called early during startup (fire-and-forget, non-blocking)
-    // to pre-load hooks, but we must guarantee hooks are registered before executing them.
-    // This function is memoized, so if hooks are already loaded, this returns immediately
-    // with negligible overhead (just a cache lookup).
-    try {
-      await withDiagnosticsTiming('load_plugin_hooks', () => loadPluginHooks())
-    } catch (error) {
-      // Log error but don't crash - continue with session start without plugin hooks
-      /* eslint-disable no-restricted-syntax -- both branches wrap with context, not a toError case */
-      const enhancedError =
-        error instanceof Error
-          ? new Error(
-              `Failed to load plugin hooks during ${source}: ${error.message}`,
-            )
-          : new Error(
-              `Failed to load plugin hooks during ${source}: ${String(error)}`,
-            )
-      /* eslint-enable no-restricted-syntax */
-
-      if (error instanceof Error && error.stack) {
-        enhancedError.stack = error.stack
+  let watchPaths: string[] | undefined
+  let canonicalTitle: string | undefined
+  let aliasTitle: string | undefined
+  try {
+    if (shouldAllowManagedHooksOnly()) {
+      logForDebugging('Skipping plugin hooks - allowManagedHooksOnly is enabled')
+    } else {
+      try {
+        await withDiagnosticsTiming('load_plugin_hooks', () => loadPluginHooks())
+      } catch (error) {
+        logError(error instanceof Error ? error : new Error(String(error)))
+        logForDebugging('Failed to load plugin hooks; continuing without them', { level: 'warn' })
       }
-
-      logError(enhancedError)
-
-      // Provide specific guidance based on error type
-      const errorMessage =
-        error instanceof Error ? error.message : String(error)
-      let userGuidance = ''
-
-      if (
-        errorMessage.includes('Failed to clone') ||
-        errorMessage.includes('network') ||
-        errorMessage.includes('ETIMEDOUT') ||
-        errorMessage.includes('ENOTFOUND')
-      ) {
-        userGuidance =
-          'This appears to be a network issue. Check your internet connection and try again.'
-      } else if (
-        errorMessage.includes('Permission denied') ||
-        errorMessage.includes('EACCES') ||
-        errorMessage.includes('EPERM')
-      ) {
-        userGuidance =
-          'This appears to be a permissions issue. Check file permissions on ~/.claude/plugins/'
-      } else if (
-        errorMessage.includes('Invalid') ||
-        errorMessage.includes('parse') ||
-        errorMessage.includes('JSON') ||
-        errorMessage.includes('schema')
-      ) {
-        userGuidance =
-          'This appears to be a configuration issue. Check your plugin settings in .claude/settings.json'
-      } else {
-        userGuidance =
-          'Please fix the plugin configuration or remove problematic plugins from your settings.'
+    }
+    const cache = source === 'resume' || source === 'fork'
+      ? deriveResumeCacheFields(options.resumedMessages ?? [], options.model)
+      : {}
+    const fields = {
+      ...(options.sessionTitle === undefined ? {} : { session_title: options.sessionTitle }),
+      ...cache,
+    }
+    for await (const result of executeSessionStartHooks(
+      source, options.sessionId, options.agentType ?? getMainThreadAgentType(),
+      options.model, undefined, undefined, options.forceSyncExecution, fields,
+    )) {
+      if (result.message) hookMessages.push(result.message)
+      if (result.additionalContexts) additionalContexts.push(...result.additionalContexts)
+      if (result.plainTextOutput) additionalContexts.push(result.plainTextOutput)
+      if (!current.initialAssigned && result.initialUserMessage) {
+        current.initialAssigned = true
+        current.pendingInitial = result.initialUserMessage
       }
-
-      logForDebugging(
-        `Warning: Failed to load plugin hooks. SessionStart hooks from plugins will not execute. ` +
-          `Error: ${errorMessage}. ${userGuidance}`,
-        { level: 'warn' },
-      )
-
-      // Continue execution - plugin hooks won't be available, but project-level hooks
-      // from .claude/settings.json (loaded via captureHooksConfigSnapshot) will still work
+      if (result.watchPaths !== undefined) {
+        watchPaths = [...(watchPaths ?? []), ...result.watchPaths.filter(isAbsolute)]
+      }
+      if ((source === 'startup' || source === 'resume' || source === 'fork')) {
+        if (result.sessionTitle !== undefined) canonicalTitle = result.sessionTitle
+        if (result.title !== undefined) aliasTitle = result.title
+      }
+      if (result.reloadSkills === true) current.reloadSkills = true
     }
+    if (watchPaths !== undefined) {
+      const paths = [...new Set(watchPaths)]
+      if (getWatchPathsVersion() !== watchPathsVersion) addWatchPaths(paths)
+      else updateWatchPaths(paths)
+    }
+    if (additionalContexts.length > 0) {
+      hookMessages.push(createAttachmentMessage({
+        type: 'hook_additional_context', content: additionalContexts,
+        hookName: 'SessionStart', toolUseID: 'SessionStart', hookEvent: 'SessionStart',
+      }))
+    }
+    const title = canonicalTitle ?? aliasTitle
+    if (title !== undefined) cacheSessionTitle(title)
+    armSessionEndHooks(source !== 'compact')
+    return hookMessages
+  } catch (error) {
+    clearSessionStartStateForTesting()
+    if (getWatchPathsVersion() === watchPathsVersion) updateWatchPaths([])
+    throw error
   }
-
-  // Execute SessionStart hooks, ignoring blocking errors
-  // Use the provided agentType or fall back to the one stored in bootstrap state
-  const resolvedAgentType = agentType ?? getMainThreadAgentType()
-  for await (const hookResult of executeSessionStartHooks(
-    source,
-    sessionId,
-    resolvedAgentType,
-    model,
-    undefined,
-    undefined,
-    forceSyncExecution,
-  )) {
-    if (hookResult.message) {
-      hookMessages.push(hookResult.message)
-    }
-    if (
-      hookResult.additionalContexts &&
-      hookResult.additionalContexts.length > 0
-    ) {
-      additionalContexts.push(...hookResult.additionalContexts)
-    }
-    if (hookResult.initialUserMessage) {
-      pendingInitialUserMessage = hookResult.initialUserMessage
-    }
-    if (hookResult.watchPaths && hookResult.watchPaths.length > 0) {
-      allWatchPaths.push(...hookResult.watchPaths)
-    }
-  }
-
-  if (allWatchPaths.length > 0) {
-    updateWatchPaths(allWatchPaths)
-  }
-
-  // If hooks provided additional context, add it as a message
-  if (additionalContexts.length > 0) {
-    const contextMessage = createAttachmentMessage({
-      type: 'hook_additional_context',
-      content: additionalContexts,
-      hookName: 'SessionStart',
-      toolUseID: 'SessionStart',
-      hookEvent: 'SessionStart',
-    })
-    hookMessages.push(contextMessage)
-  }
-
-  return hookMessages
 }
 
 export async function processSetupHooks(
   trigger: 'init' | 'maintenance',
   { forceSyncExecution }: { forceSyncExecution?: boolean } = {},
 ): Promise<HookResultMessage[]> {
-  // Same rationale as processSessionStartHooks above.
-  if (isBareMode()) {
-    return []
-  }
+  if (isBareMode()) return []
   const hookMessages: HookResultMessage[] = []
   const additionalContexts: string[] = []
-
   if (shouldAllowManagedHooksOnly()) {
     logForDebugging('Skipping plugin hooks - allowManagedHooksOnly is enabled')
   } else {
     try {
       await loadPluginHooks()
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error)
+      const errorMessage = error instanceof Error ? error.message : String(error)
       logForDebugging(
         `Warning: Failed to load plugin hooks. Setup hooks from plugins will not execute. Error: ${errorMessage}`,
         { level: 'warn' },
       )
     }
   }
-
   for await (const hookResult of executeSetupHooks(
-    trigger,
-    undefined,
-    undefined,
-    forceSyncExecution,
+    trigger, undefined, undefined, forceSyncExecution,
   )) {
-    if (hookResult.message) {
-      hookMessages.push(hookResult.message)
-    }
-    if (
-      hookResult.additionalContexts &&
-      hookResult.additionalContexts.length > 0
-    ) {
+    if (hookResult.message) hookMessages.push(hookResult.message)
+    if (hookResult.additionalContexts && hookResult.additionalContexts.length > 0) {
       additionalContexts.push(...hookResult.additionalContexts)
     }
   }
-
   if (additionalContexts.length > 0) {
-    const contextMessage = createAttachmentMessage({
+    hookMessages.push(createAttachmentMessage({
       type: 'hook_additional_context',
       content: additionalContexts,
       hookName: 'Setup',
       toolUseID: 'Setup',
       hookEvent: 'Setup',
-    })
-    hookMessages.push(contextMessage)
+    }))
   }
-
   return hookMessages
 }

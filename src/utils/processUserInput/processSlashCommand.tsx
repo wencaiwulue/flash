@@ -27,6 +27,7 @@ import type {
 } from 'src/types/message.js'
 import { addInvokedSkill, getSessionId } from '../../bootstrap/state.js'
 import { COMMAND_MESSAGE_TAG, COMMAND_NAME_TAG } from '../../constants/xml.js'
+import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -57,7 +58,9 @@ import {
 import { getFsImplementation } from '../fsOperations.js'
 import { isFullscreenEnvEnabled } from '../fullscreen.js'
 import { toArray } from '../generators.js'
+import { setHookOwnerPromptId } from '../hooks/hookOwnerContext.js'
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js'
+import { executeUserPromptExpansionHooks } from '../hooks.js'
 import { logError } from '../log.js'
 import { enqueuePendingNotification } from '../messageQueueManager.js'
 import {
@@ -396,6 +399,7 @@ export async function processSlashCommand(
   uuid?: string,
   isAlreadyProcessing?: boolean,
   canUseTool?: CanUseToolFn,
+  querySource?: QuerySource,
 ): Promise<ProcessUserInputBaseResult> {
   const parsed = parseSlashCommand(inputString)
   if (!parsed) {
@@ -471,6 +475,7 @@ export async function processSlashCommand(
 
     const promptId = randomUUID()
     setPromptId(promptId)
+    setHookOwnerPromptId(promptId)
     logEvent('tengu_input_prompt', {})
     // Log user prompt event for OTLP
     void logOTelEvent('user_prompt', {
@@ -512,6 +517,7 @@ export async function processSlashCommand(
     isAlreadyProcessing,
     canUseTool,
     uuid,
+    querySource,
   )
 
   // Local slash commands that skip messages
@@ -699,6 +705,7 @@ async function getMessagesForSlashCommand(
   _isAlreadyProcessing?: boolean,
   canUseTool?: CanUseToolFn,
   uuid?: string,
+  querySource?: QuerySource,
 ): Promise<SlashCommandResult> {
   const command = getCommand(commandName, context.options.commands)
 
@@ -968,6 +975,7 @@ async function getMessagesForSlashCommand(
             precedingInputBlocks,
             imageContentBlocks,
             uuid,
+            querySource,
           )
         } catch (e) {
           // Handle abort errors specially to show proper "Interrupted" message
@@ -1092,6 +1100,7 @@ export async function processPromptSlashCommand(
   commands: Command[],
   context: ToolUseContext,
   imageContentBlocks: ContentBlockParam[] = [],
+  querySource?: QuerySource,
 ): Promise<SlashCommandResult> {
   const command = findCommand(commandName, commands)
   if (!command) {
@@ -1108,6 +1117,8 @@ export async function processPromptSlashCommand(
     context,
     [],
     imageContentBlocks,
+    undefined,
+    querySource,
   )
 }
 
@@ -1118,6 +1129,7 @@ async function getMessagesForPromptSlashCommand(
   precedingInputBlocks: ContentBlockParam[] = [],
   imageContentBlocks: ContentBlockParam[] = [],
   uuid?: string,
+  querySource?: QuerySource,
 ): Promise<SlashCommandResult> {
   // In coordinator mode (main thread only), skip loading the full skill content
   // and permissions. The coordinator only has Agent + TaskStop tools, so the
@@ -1169,6 +1181,67 @@ async function getMessagesForPromptSlashCommand(
 
   const result = await command.getPromptForCommand(args, context)
 
+  // UserPromptExpansion (upstream 2.1.311): fires when a prompt-type slash
+  // command expands. Matches on command_name; prompt is the raw user input.
+  // exit 2 / block / continue:false aborts the expansion (fail-closed).
+  // additionalContext is appended to the expansion; suppressOriginalPrompt
+  // drops the expanded text, keeping only the hook-provided context.
+  const rawPrompt = `/${command.name}${args ? ` ${args}` : ''}`
+  let expansionBlocking: string | undefined
+  const expansionContexts: string[] = []
+  let suppressOriginalPrompt = false
+  for await (const r of executeUserPromptExpansionHooks(
+    command.source === 'mcp' ? 'mcp_prompt' : 'slash_command',
+    command.name,
+    args,
+    command.source,
+    rawPrompt,
+    context,
+    context.getAppState().toolPermissionContext.mode,
+    context.abortController.signal,
+  )) {
+    if (r.blockingError) expansionBlocking = r.blockingError.blockingError
+    if (r.preventContinuation) {
+      expansionBlocking = r.stopReason || 'UserPromptExpansion hook stopped continuation'
+    }
+    if (r.additionalContexts) expansionContexts.push(...r.additionalContexts)
+    if (r.plainTextOutput) expansionContexts.push(r.plainTextOutput)
+    if (r.suppressOriginalPrompt !== undefined) {
+      suppressOriginalPrompt = r.suppressOriginalPrompt
+    }
+  }
+  if (expansionBlocking) {
+    return {
+      messages: [
+        createUserMessage({
+          content: expansionBlocking,
+          isMeta: true,
+        }),
+      ],
+      shouldQuery: false,
+      command,
+    }
+  }
+  const expansionContext: ContentBlockParam[] = expansionContexts.length
+    ? [{ type: 'text', text: expansionContexts.join('\n\n') }]
+    : []
+  const expandedResult: ContentBlockParam[] = suppressOriginalPrompt
+    ? expansionContext
+    : [...result, ...expansionContext]
+  const hasExpandedContent = expandedResult.some(block =>
+    block.type !== 'text' || block.text.trim().length > 0,
+  )
+  if (!hasExpandedContent) {
+    return {
+      messages: [createUserMessage({
+        content: 'UserPromptExpansion produced no prompt content',
+        isMeta: true,
+      })],
+      shouldQuery: false,
+      command,
+    }
+  }
+
   // Register skill hooks if defined. Under ["hooks"]-only (skills not locked),
   // user skills still load and reach this point — block hook REGISTRATION here
   // where source is known. Mirrors the agent frontmatter gate in runAgent.ts.
@@ -1211,14 +1284,21 @@ async function getMessagesForPromptSlashCommand(
   // Create content for the main message, including any pasted images
   const mainMessageContent: ContentBlockParam[] =
     imageContentBlocks.length > 0 || precedingInputBlocks.length > 0
-      ? [...imageContentBlocks, ...precedingInputBlocks, ...result]
-      : result
+      ? [...imageContentBlocks, ...precedingInputBlocks, ...expandedResult]
+      : expandedResult
 
   // Extract attachments from command arguments (@-mentions, MCP resources,
   // agent mentions in SKILL.md). skipSkillDiscovery prevents the SKILL.md
   // content itself from triggering discovery — it's meta-content, not user
   // intent, and a large SKILL.md (e.g. 110KB) would fire chunked AKI queries
   // adding seconds of latency to every skill invocation.
+  // SkillTool calls this helper directly, without processUserInput's source.
+  // Preserve REPL generic consumption while leaving SDK/print SessionStart
+  // responses for the dedicated late-initial consumer.
+  const attachmentQuerySource =
+    querySource ??
+    context.options.querySource ??
+    (context.options.isNonInteractiveSession ? 'sdk' : 'repl_main_thread')
   const attachmentMessages = await toArray(
     getAttachmentMessages(
       result
@@ -1229,8 +1309,12 @@ async function getMessagesForPromptSlashCommand(
       null,
       [], // queuedCommands - handled by query.ts for mid-turn attachments
       context.messages,
-      'repl_main_thread',
-      { skipSkillDiscovery: true },
+      attachmentQuerySource,
+      {
+        skipSkillDiscovery: true,
+        excludeHookEvent:
+          attachmentQuerySource === 'sdk' ? 'SessionStart' : undefined,
+      },
     ),
   )
 

@@ -185,6 +185,7 @@ import {
   checkForAsyncHookResponses,
   removeDeliveredAsyncHooks,
 } from './hooks/AsyncHookRegistry.js'
+import { runWithElicitationDiagnosticScope } from './elicitationDiagnosticScope.js'
 import {
   checkForLSPDiagnostics,
   clearAllLSPDiagnostics,
@@ -783,7 +784,7 @@ export async function getAttachments(
   queuedCommands: QueuedCommand[],
   messages?: Message[],
   querySource?: QuerySource,
-  options?: { skipSkillDiscovery?: boolean },
+  options?: { skipSkillDiscovery?: boolean; excludeHookEvent?: 'SessionStart' },
 ): Promise<Attachment[]> {
   if (
     isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS) ||
@@ -998,7 +999,7 @@ export async function getAttachments(
           getUnifiedTaskAttachments(toolUseContext),
         ),
         maybe('async_hook_responses', async () =>
-          getAsyncHookResponseAttachments(),
+          getAsyncHookResponseAttachments(options),
         ),
         maybe('token_usage', async () =>
           Promise.resolve(
@@ -3006,7 +3007,7 @@ export async function* getAttachmentMessages(
   queuedCommands: QueuedCommand[],
   messages?: Message[],
   querySource?: QuerySource,
-  options?: { skipSkillDiscovery?: boolean },
+  options?: { skipSkillDiscovery?: boolean; excludeHookEvent?: 'SessionStart' },
 ): AsyncGenerator<AttachmentMessage, void> {
   // TODO: Compute this upstream
   const attachments = await getAttachments(
@@ -3526,8 +3527,12 @@ async function getUnifiedTaskAttachments(
   }))
 }
 
-async function getAsyncHookResponseAttachments(): Promise<Attachment[]> {
-  const responses = await checkForAsyncHookResponses()
+async function getAsyncHookResponseAttachments(
+  options?: { excludeHookEvent?: 'SessionStart' },
+): Promise<Attachment[]> {
+  const responses = await checkForAsyncHookResponses({
+    excludeHookEvent: options?.excludeHookEvent,
+  })
 
   if (responses.length === 0) {
     return []
@@ -3537,18 +3542,18 @@ async function getAsyncHookResponseAttachments(): Promise<Attachment[]> {
     `Hooks: getAsyncHookResponseAttachments found ${responses.length} responses`,
   )
 
-  const attachments = responses.map(
-    ({
-      processId,
-      response,
-      hookName,
-      hookEvent,
-      toolName,
-      pluginId,
-      stdout,
-      stderr,
-      exitCode,
-    }) => {
+  const attachments = responses.map(item =>
+    runWithElicitationDiagnosticScope(item.maskDiagnostic, () => {
+      const {
+        processId,
+        response,
+        hookName,
+        hookEvent,
+        toolName,
+        stdout,
+        stderr,
+        exitCode,
+      } = item
       logForDebugging(
         `Hooks: Creating attachment for ${processId} (${hookName}): ${jsonStringify(response)}`,
       )
@@ -3563,7 +3568,7 @@ async function getAsyncHookResponseAttachments(): Promise<Attachment[]> {
         stderr,
         exitCode,
       }
-    },
+    }),
   )
 
   // Remove delivered hooks from registry to prevent re-processing

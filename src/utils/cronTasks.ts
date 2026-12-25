@@ -17,9 +17,12 @@ import {
   addSessionCronTask,
   getProjectRoot,
   getSessionCronTasks,
+  getSessionId,
   removeSessionCronTasks,
 } from '../bootstrap/state.js'
 import { computeNextCronRun, parseCronExpression } from './cron.js'
+import { getCurrentCronOwnerKey, isCronOwnerOpen } from './cronOwner.js'
+import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
 import { logForDebugging } from './debug.js'
 import { isFsInaccessible } from './errors.js'
 import { getFsImplementation } from './fsOperations.js'
@@ -67,6 +70,10 @@ export type CronTask = {
    * REPL's. Never written to disk (teammate crons are always session-only).
    */
   agentId?: string
+  /** Runtime-only public session owner. Never serialized to scheduled_tasks.json. */
+  ownerSessionId?: string
+  /** Runtime-only per-query owner. Never serialized to scheduled_tasks.json. */
+  ownerKey?: string
 }
 
 type CronFile = { tasks: CronTask[] }
@@ -169,11 +176,13 @@ export async function writeCronTasks(
   const root = dir ?? getProjectRoot()
   const directory = join(root, '.claude')
   await mkdir(directory, { recursive: true, mode: 0o700 })
-  // Strip the runtime-only `durable` flag — everything on disk is durable
-  // by definition, and keeping the flag out means readCronTasks() naturally
-  // yields durable: undefined without having to set it explicitly.
+  // Strip runtime-only flags and ownership fields — everything on disk is
+  // durable and belongs to the next host that reads it rather than the
+  // closing session.
   const body: CronFile = {
-    tasks: tasks.map(({ durable: _durable, ...rest }) => rest),
+    tasks: tasks.map(
+      ({ durable: _durable, agentId: _agentId, ownerSessionId: _owner, ownerKey: _ownerKey, ...rest }) => rest,
+    ),
   }
   const filePath = getCronFilePath(root)
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`
@@ -186,10 +195,16 @@ export async function writeCronTasks(
     handle = undefined
     await rename(temporaryPath, filePath)
     const directoryHandle = await open(directory, 'r')
+    let syncFailed = false
     try {
       await directoryHandle.sync()
+    } catch (error) {
+      syncFailed = true
+      throw error
     } finally {
-      await directoryHandle.close()
+      await directoryHandle.close().catch(error => {
+        if (!syncFailed) throw error
+      })
     }
   } catch (error) {
     if (handle) await handle.close().catch(() => undefined)
@@ -215,6 +230,10 @@ export async function addCronTask(
   durable: boolean,
   agentId?: string,
 ): Promise<string> {
+  const ownerKey = getCurrentCronOwnerKey()
+  if (!isCronOwnerOpen(ownerKey)) {
+    throw new Error('Cannot create a cron while its owning session is closing')
+  }
   // Short ID — 8 hex chars is plenty for MAX_JOBS=50, avoids slice/prefix
   // juggling between the tool layer (shows short IDs) and disk.
   const id = randomUUID().slice(0, 8)
@@ -226,7 +245,14 @@ export async function addCronTask(
     ...(recurring ? { recurring: true } : {}),
   }
   if (!durable) {
-    addSessionCronTask({ ...task, ...(agentId ? { agentId } : {}) })
+    const owner = getHookOwnerContext()
+    const ownerSessionId = owner?.sessionId ?? getSessionId()
+    addSessionCronTask({
+      ...task,
+      ownerSessionId,
+      ...(owner?.cronOwnerKey ? { ownerKey } : {}),
+      ...(agentId ? { agentId } : {}),
+    })
     return id
   }
   const tasks = await readCronTasks()
@@ -305,7 +331,11 @@ export async function markCronTasksFired(
 export async function listAllCronTasks(dir?: string): Promise<CronTask[]> {
   const fileTasks = await readCronTasks(dir)
   if (dir !== undefined) return fileTasks
-  const sessionTasks = getSessionCronTasks().map(t => ({
+  const owner = getHookOwnerContext()
+  const sessionTasks = getSessionCronTasks(
+    getCurrentCronOwnerKey(),
+    !owner,
+  ).map(t => ({
     ...t,
     durable: false as const,
   }))

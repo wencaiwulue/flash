@@ -1,11 +1,12 @@
 import { feature } from 'bun:bundle'
 import type { QuerySource } from '../../constants/querySource.js'
 import { clearSystemPromptSections } from '../../constants/systemPromptSections.js'
-import { getUserContext } from '../../context.js'
+import { clearUserContextCache, getUserContext } from '../../context.js'
 import { clearSpeculativeChecks } from '../../tools/BashTool/bashPermissions.js'
 import { clearClassifierApprovals } from '../../utils/classifierApprovals.js'
 import { resetGetMemoryFilesCache } from '../../utils/claudemd.js'
 import { clearSessionMessagesCache } from '../../utils/sessionStorage.js'
+import { logError } from '../../utils/log.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { clearBetaTracingState } from '../../utils/telemetry/betaSessionTracing.js'
 import { resetMicrocompactState } from './microCompact.js'
@@ -32,6 +33,7 @@ import { resetMicrocompactState } from './microCompact.js'
 export function runPostCompactCleanup(
   querySource?: QuerySource,
   toolUseContext?: ToolUseContext,
+  options: { reloadMemory?: boolean } = {},
 ): void {
   // Subagents (agent:*) run in the same process and share module-level
   // state with the main thread. Only reset main-thread module-level state
@@ -58,7 +60,7 @@ export function runPostCompactCleanup(
       /* eslint-enable @typescript-eslint/no-require-imports */
     }
   }
-  if (isMainThreadCompact) {
+  if (isMainThreadCompact && options.reloadMemory === true) {
     // getUserContext is a memoized outer layer wrapping getClaudeMds() →
     // getMemoryFiles(). If only the inner getMemoryFiles cache is cleared,
     // the next turn hits the getUserContext cache and never reaches
@@ -66,8 +68,15 @@ export function runPostCompactCleanup(
     // Manual /compact already clears this explicitly at its call sites;
     // auto-compact and reactive-compact did not — this centralizes the
     // clear so all compaction paths behave consistently.
-    getUserContext.cache.clear?.()
+    clearUserContextCache()
     resetGetMemoryFilesCache('compact')
+    // A compact is not necessarily followed by another user turn. Start the
+    // reload now so the compact InstructionsLoaded hook cannot depend on a
+    // background title/side-question request happening to miss this cache.
+    // getUserContext/getMemoryFiles are memoized per owner, so a subsequent
+    // consumer in this owner shares the load unless that owner explicitly
+    // invalidates it again; another owner's compact cannot evict it.
+    void getUserContext().catch(logError)
   }
   clearSystemPromptSections()
   clearClassifierApprovals()

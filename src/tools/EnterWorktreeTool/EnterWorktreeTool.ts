@@ -74,7 +74,7 @@ export const EnterWorktreeTool: Tool<InputSchema, Output> = buildTool({
   },
   renderToolUseMessage,
   renderToolResultMessage,
-  async call(input) {
+  async call(input, toolUseContext) {
     // Validate not already in a worktree created by this session
     if (getCurrentWorktreeSession()) {
       throw new Error('Already in a worktree session')
@@ -89,7 +89,13 @@ export const EnterWorktreeTool: Tool<InputSchema, Output> = buildTool({
 
     const slug = input.name ?? getPlanSlug()
 
-    const worktreeSession = await createWorktreeForSession(getSessionId(), slug)
+    const worktreeSession = await createWorktreeForSession(
+      getSessionId(),
+      slug,
+      undefined,
+      undefined,
+      toolUseContext.abortController?.signal,
+    )
 
     process.chdir(worktreeSession.worktreePath)
     setCwd(worktreeSession.worktreePath)

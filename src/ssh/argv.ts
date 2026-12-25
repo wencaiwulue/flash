@@ -65,11 +65,13 @@ export function validateExtraCliArgs(extraCliArgs: string[]): {
   continueSession: boolean
   resumeSessionId?: string
   model?: string
+  managedSettings: string[]
 } {
   let continueSession = false
   let resumeSessionId: string | undefined
   let model: string | undefined
   let seenModel = false
+  const managedSettings: string[] = []
 
   for (let i = 0; i < extraCliArgs.length; i++) {
     const arg = extraCliArgs[i]
@@ -93,12 +95,18 @@ export function validateExtraCliArgs(extraCliArgs: string[]): {
       model = value
       continue
     }
+    if (arg === '--managed-settings') {
+      const value = extraCliArgs[++i]
+      if (!value) invalid('--managed-settings requires a JSON value')
+      managedSettings.push(value)
+      continue
+    }
     invalid(`Argument is not allowed for SSH: ${arg ?? ''}`)
   }
   if (continueSession && resumeSessionId) {
     invalid('--continue and --resume cannot be used together')
   }
-  return { continueSession, resumeSessionId, model }
+  return { continueSession, resumeSessionId, model, managedSettings }
 }
 
 export function validatePermissionMode(mode: string | undefined): string | undefined {
@@ -287,6 +295,9 @@ export function buildRemoteCLICommand(options: {
     if (parsed.continueSession) args.push('--continue')
   }
   if (parsed.model) args.push('--model', parsed.model)
+  for (const settings of parsed.managedSettings) {
+    args.push('--managed-settings', settings)
+  }
   if (mode) args.push('--permission-mode', mode)
   if (options.cli.dangerouslySkipPermissions) {
     args.push('--dangerously-skip-permissions')

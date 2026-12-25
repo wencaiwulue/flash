@@ -377,7 +377,7 @@ describe('classic SDK in-process MCP', () => {
     }
   }, TEST_TIMEOUT_MS)
 
-  test('lets Elicitation hooks win before onElicitation and sends the final result-hook content', async () => {
+  test('lets Elicitation hooks win before onElicitation without running result hooks', async () => {
     const harness = await createSdkHarness()
     try {
       const elicitationResults: ElicitResult[] = []
@@ -437,14 +437,63 @@ describe('classic SDK in-process MCP', () => {
       expect(hookInputs[0]).toMatchObject({
         hook_event_name: 'Elicitation', mcp_server_name: 'mock', mode: 'form',
       })
+      expect(resultInputs).toEqual([])
+      expect(elicitationResults).toEqual([{
+        action: 'accept', content: { answer: 'SDK_MCP_HOOK_ANSWER_33B' },
+      }])
+      const result = toolResult(modelRequests(harness)[1]!, 'tool-sdk-elicit-hook-33b')
+      expect(JSON.stringify(result.content)).toContain('SDK_MCP_HOOK_ANSWER_33B')
+      expect(JSON.stringify(result.content)).not.toContain('SDK_MCP_RESULT_FINAL_33B')
+    } finally {
+      await harness.cleanup()
+    }
+  }, TEST_TIMEOUT_MS)
+
+  test('lets result hooks rewrite a real onElicitation user response', async () => {
+    const harness = await createSdkHarness()
+    try {
+      const elicitationResults: ElicitResult[] = []
+      const resultInputs: ElicitationResultHookInput[] = []
+      const server = createFormElicitationEchoServer(harness.sdk, 'SDK_MCP_USER_RESULT_33B', [], elicitationResults)
+      harness.mock.enqueue(
+        {
+          type: 'tool_use',
+          id: 'tool-sdk-elicit-user-result-33b',
+          name: 'mcp__mock__echo',
+          input: { text: 'user-result-input', elicit: true },
+        },
+        { type: 'text', text: 'SDK_MCP_USER_RESULT_DONE_33B' },
+      )
+      const query = harness.track(harness.sdk.query({
+        prompt: 'Call the form-eliciting tool.',
+        options: {
+          ...mcpOptions(harness, server),
+          onElicitation: async () => ({
+            action: 'accept', content: { answer: 'SDK_MCP_USER_ANSWER_33B' },
+          }),
+          hooks: {
+            ElicitationResult: [{ matcher: 'mock', hooks: [async input => {
+              resultInputs.push(input as ElicitationResultHookInput)
+              return { hookSpecificOutput: {
+                hookEventName: 'ElicitationResult',
+                action: 'accept',
+                content: { answer: 'SDK_MCP_RESULT_FINAL_33B' },
+              } }
+            }] }],
+          },
+        },
+      }))
+
+      const { error } = await harness.collect(query)
+      expect(error).toBeUndefined()
       expect(resultInputs).toHaveLength(1)
       expect(resultInputs[0]).toMatchObject({
-        action: 'accept', content: { answer: 'SDK_MCP_HOOK_ANSWER_33B' },
+        action: 'accept', content: { answer: 'SDK_MCP_USER_ANSWER_33B' },
       })
       expect(elicitationResults).toEqual([{
         action: 'accept', content: { answer: 'SDK_MCP_RESULT_FINAL_33B' },
       }])
-      const result = toolResult(modelRequests(harness)[1]!, 'tool-sdk-elicit-hook-33b')
+      const result = toolResult(modelRequests(harness)[1]!, 'tool-sdk-elicit-user-result-33b')
       expect(JSON.stringify(result.content)).toContain('SDK_MCP_RESULT_FINAL_33B')
     } finally {
       await harness.cleanup()

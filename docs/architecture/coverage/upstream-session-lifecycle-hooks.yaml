@@ -1,0 +1,24 @@
+schema_version: 1
+spec_id: upstream-session-lifecycle-hooks
+spec: ../../superpowers/specs/2026-12-19-upstream-session-lifecycle-hooks-design.md
+status: approved
+groups:
+  - id: wp2-session-display-adapters
+    kind: source
+    section: 4
+    summary: 新增 REPL/非交互 display adapter 与 executor terminalSequence 校验/注入 writer；既有 session、Query、compact、notifier、print/REPL 仍由原 spec 主责
+    files:
+      - src/utils/hooks/messageDisplay.ts
+      - src/utils/hooks/terminalSequence.ts
+  - id: wp2-session-lifecycle-tests
+    kind: test
+    section: 7
+    summary: SessionStart/End、Setup、Compact、Notification、Display 的 owner、真实消费者和 dist SDK/CLI/PTY 离线验收
+    files:
+      - tests/wp2SessionStartHooks.test.ts
+      - tests/wp2SessionEndHooks.test.ts
+      - tests/wp2CompactNotificationHooks.test.ts
+      - tests/compactPreCompact.test.ts
+      - tests/wp2MessageDisplayHooks.test.ts
+      - tests/integration/sdk/wp2-session-lifecycle.test.ts
+      - tests/integration/config-acceptance/wp2-session-lifecycle.test.ts

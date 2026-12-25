@@ -86,7 +86,7 @@ export async function spawnPty(opts: PtyOptions): Promise<PtySession> {
   const proc = Bun.spawn({
     cmd: [ptyrunPath, ...ptyrunArgs, ...opts.cmd],
     cwd: opts.cwd,
-    env: opts.env ? { ...process.env, ...opts.env } : process.env,
+    env: opts.env ?? process.env,
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',

@@ -342,7 +342,7 @@ function getTeammateMode(): 'auto' | 'tmux' | 'in-process' {
  * Logic:
  * - If teammateMode is 'in-process', always enabled
  * - If teammateMode is 'tmux', always disabled (use pane backend)
- * - If teammateMode is 'auto' (default), check environment:
+ * - If teammateMode is 'auto', check environment:
  *   - If inside tmux, use pane backend (return false)
  *   - If inside iTerm2, use pane backend (return false) - detectAndGetBackend()
  *     will pick ITermBackend if it2 is available, or fall back to tmux

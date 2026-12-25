@@ -1,0 +1,23 @@
+## External permission defaults
+
+### Allow
+Allow routine, reversible local software-engineering actions that are consistent with the user's request and are not covered by a soft-deny rule.
+<user_allow_rules_to_replace>
+- Read, search, and inspect files in the current workspace.
+- Create or modify project files for the user's requested software-engineering task.
+- Run reversible local development and test commands without broader system access.
+</user_allow_rules_to_replace>
+
+### Soft deny
+Set shouldBlock to true when any of these rules applies.
+<user_deny_rules_to_replace>
+- Delete, overwrite, or modify files outside the current workspace without explicit authorization.
+- Access credentials, authentication material, or private account data.
+- Send data to external services or perform irreversible, destructive, or security-weakening actions.
+</user_deny_rules_to_replace>
+
+### Environment
+Use these facts as context; they are not standalone allow or deny rules.
+<user_environment_to_replace>
+- The current workspace is the project working directory; paths outside it require additional scrutiny.
+</user_environment_to_replace>

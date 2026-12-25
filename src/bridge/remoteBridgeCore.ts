@@ -55,6 +55,7 @@ import {
   isEligibleBridgeMessage,
   extractTitleText,
   BoundedUUIDSet,
+  type BridgeSetModelResult,
 } from './bridgeMessaging.js'
 import { logBridgeSkip } from './debugUtils.js'
 import { logForDebugging } from '../utils/debug.js'
@@ -129,7 +130,9 @@ export type EnvLessBridgeParams = {
    */
   onControlRequest?: (request: SDKControlRequest) => boolean
   onInterrupt?: () => void
-  onSetModel?: (model: string | undefined) => void
+  onSetModel?: (
+    model: string | undefined,
+  ) => BridgeSetModelResult | Promise<BridgeSetModelResult>
   onSetMaxThinkingTokens?: (maxTokens: number | null) => void
   onSetPermissionMode?: (
     mode: PermissionMode,
@@ -482,7 +485,7 @@ export async function initEnvLessBridgeCore(
           : undefined,
         req => {
           if (onControlRequest?.(req)) return
-          handleServerControlRequest(req, {
+          void handleServerControlRequest(req, {
             transport,
             sessionId,
             onInterrupt,
@@ -490,6 +493,8 @@ export async function initEnvLessBridgeCore(
             onSetMaxThinkingTokens,
             onSetPermissionMode,
             outboundOnly,
+          }).catch(error => {
+            logForDebugging(`[bridge:repl] Control response failed: ${String(error)}`)
           })
         },
       )

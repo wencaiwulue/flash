@@ -2,12 +2,15 @@ import chalk from 'chalk'
 import * as React from 'react'
 import type { CommandResultDisplay } from '../../commands.js'
 import { ModelPicker } from '../../components/ModelPicker.js'
+import { Dialog } from '../../components/design-system/Dialog.js'
+import { Select } from '../../components/CustomSelect/index.js'
 import { COMMON_HELP_ARGS, COMMON_INFO_ARGS } from '../../constants/xml.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../../services/analytics/index.js'
-import { useAppState, useSetAppState } from '../../state/AppState.js'
+import { useAppState, useAppStateStore, useSetAppState } from '../../state/AppState.js'
+import type { Message } from '../../types/message.js'
 import type { LocalJSXCommandCall } from '../../types/command.js'
 import type { EffortLevel } from '../../utils/effort.js'
 import { isBilledAsExtraUsage } from '../../utils/extraUsage.js'
@@ -29,94 +32,118 @@ import {
 } from '../../utils/model/model.js'
 import { isModelAllowed } from '../../utils/model/modelAllowlist.js'
 import { validateModel } from '../../utils/model/validateModel.js'
+import { switchModelWithHooks } from '../../utils/model/modelSwitch.js'
+
+function useModelSwitchAsk(): {
+  confirmAsk: (reason: string) => Promise<boolean>
+  askDialog: React.ReactNode
+} {
+  const [reason, setReason] = React.useState<string | null>(null)
+  const resolver = React.useRef<((accepted: boolean) => void) | null>(null)
+  const confirmAsk = React.useCallback((nextReason: string) => {
+    setReason(nextReason)
+    return new Promise<boolean>(resolve => {
+      resolver.current = resolve
+    })
+  }, [])
+  const settle = React.useCallback((accepted: boolean) => {
+    resolver.current?.(accepted)
+    resolver.current = null
+    setReason(null)
+  }, [])
+  React.useEffect(() => () => resolver.current?.(false), [])
+  const askDialog = reason === null ? null : (
+    <Dialog title="Confirm model switch" subtitle={reason} onCancel={() => settle(false)}>
+      <Select
+        options={[
+          { label: 'Switch model', value: 'yes' },
+          { label: 'Keep current model', value: 'no' },
+        ]}
+        onChange={value => settle(value === 'yes')}
+      />
+    </Dialog>
+  )
+  return { confirmAsk, askDialog }
+}
 
 function ModelPickerWrapper({
   onDone,
+  getMessages,
 }: {
   onDone: (
     result?: string,
     options?: { display?: CommandResultDisplay },
   ) => void
+  getMessages: () => readonly Message[]
 }): React.ReactNode {
   const mainLoopModel = useAppState(s => s.mainLoopModel)
   const mainLoopModelForSession = useAppState(s => s.mainLoopModelForSession)
   const isFastMode = useAppState(s => s.fastMode)
   const setAppState = useSetAppState()
+  const store = useAppStateStore()
+  const { confirmAsk, askDialog } = useModelSwitchAsk()
 
   function handleCancel(): void {
     logEvent('tengu_model_command_menu', {
-      action:
-        'cancel' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      action: 'cancel' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    const displayModel = renderModelLabel(mainLoopModel)
-    onDone(`Kept model as ${chalk.bold(displayModel)}`, {
+    onDone(`Kept model as ${chalk.bold(renderModelLabel(mainLoopModel))}`, {
       display: 'system',
     })
   }
 
-  function handleSelect(
+  function handleSelect(model: string | null, effort: EffortLevel | undefined): void {
+    void handleSelectAsync(model, effort)
+  }
+
+  async function handleSelectAsync(
     model: string | null,
     effort: EffortLevel | undefined,
-  ): void {
+  ): Promise<void> {
     logEvent('tengu_model_command_menu', {
-      action:
-        model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      from_model:
-        mainLoopModel as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      to_model:
-        model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      action: model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      from_model: mainLoopModel as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      to_model: model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    setAppState(prev => ({
-      ...prev,
-      mainLoopModel: model,
-      mainLoopModelForSession: null,
-    }))
-
-    let message = `Set model to ${chalk.bold(renderModelLabel(model))}`
-    if (effort !== undefined) {
-      message += ` with ${chalk.bold(effort)} effort`
+    const readModel = () => store.getState().mainLoopModel ?? getDefaultMainLoopModelSetting()
+    const result = await switchModelWithHooks({
+      fromModel: mainLoopModel ?? getDefaultMainLoopModelSetting(),
+      toModel: model ?? getDefaultMainLoopModelSetting(),
+      requestedModel: model,
+      source: 'picker',
+      getMessages,
+      getCurrentModel: readModel,
+      confirmAsk,
+      apply: () => setAppState(prev => ({
+        ...prev, mainLoopModel: model, mainLoopModelForSession: null,
+      })),
+    })
+    if (result.status === 'denied') {
+      onDone(result.reason, { display: 'system' })
+      return
     }
 
-    // Turn off fast mode if switching to unsupported model
+    let message = `Set model to ${chalk.bold(renderModelLabel(model))}`
+    if (effort !== undefined) message += ` with ${chalk.bold(effort)} effort`
     let wasFastModeToggledOn = undefined
     if (isFastModeEnabled()) {
       clearFastModeCooldown()
       if (!isFastModeSupportedByModel(model) && isFastMode) {
-        setAppState(prev => ({
-          ...prev,
-          fastMode: false,
-        }))
+        setAppState(prev => ({ ...prev, fastMode: false }))
         wasFastModeToggledOn = false
-        // Do not update fast mode in settings since this is an automatic downgrade
-      } else if (
-        isFastModeSupportedByModel(model) &&
-        isFastModeAvailable() &&
-        isFastMode
-      ) {
+      } else if (isFastModeSupportedByModel(model) && isFastModeAvailable() && isFastMode) {
         message += ` · Fast mode ON`
         wasFastModeToggledOn = true
       }
     }
-
-    if (
-      isBilledAsExtraUsage(
-        model,
-        wasFastModeToggledOn === true,
-        isOpus1mMergeEnabled(),
-      )
-    ) {
+    if (isBilledAsExtraUsage(model, wasFastModeToggledOn === true, isOpus1mMergeEnabled())) {
       message += ` · Billed as extra usage`
     }
-
-    if (wasFastModeToggledOn === false) {
-      // Fast mode was toggled off, show suffix after extra usage billing
-      message += ` · Fast mode OFF`
-    }
-
+    if (wasFastModeToggledOn === false) message += ` · Fast mode OFF`
     onDone(message)
   }
 
-  return (
+  return askDialog ?? (
     <ModelPicker
       initial={mainLoopModel}
       sessionModel={mainLoopModelForSession}
@@ -124,10 +151,8 @@ function ModelPickerWrapper({
       onCancel={handleCancel}
       isStandaloneCommand
       showFastModeNotice={
-        isFastModeEnabled() &&
-        isFastMode &&
-        isFastModeSupportedByModel(mainLoopModel) &&
-        isFastModeAvailable()
+        isFastModeEnabled() && isFastMode &&
+        isFastModeSupportedByModel(mainLoopModel) && isFastModeAvailable()
       }
     />
   )
@@ -136,122 +161,91 @@ function ModelPickerWrapper({
 function SetModelAndClose({
   args,
   onDone,
+  getMessages,
 }: {
   args: string
   onDone: (
     result?: string,
     options?: { display?: CommandResultDisplay },
   ) => void
+  getMessages: () => readonly Message[]
 }): React.ReactNode {
   const isFastMode = useAppState(s => s.fastMode)
   const setAppState = useSetAppState()
+  const currentModel = useAppState(s => s.mainLoopModel)
+  const store = useAppStateStore()
+  const { confirmAsk, askDialog } = useModelSwitchAsk()
   const model = args === 'default' ? null : args
 
   React.useEffect(() => {
     async function handleModelChange(): Promise<void> {
       if (model && !isModelAllowed(model)) {
-        onDone(
-          `Model '${model}' is not available. Your organization restricts model selection.`,
-          { display: 'system' },
-        )
+        onDone(`Model '${model}' is not available. Your organization restricts model selection.`, { display: 'system' })
         return
       }
-
-      // @[MODEL LAUNCH]: Update check for 1M access.
       if (model && isOpus1mUnavailable(model)) {
-        onDone(
-          `Opus 4.6 with 1M context is not available for your account. Learn more: https://code.claude.com/docs/en/model-config#extended-context-with-1m`,
-          { display: 'system' },
-        )
+        onDone(`Opus 4.6 with 1M context is not available for your account. Learn more: https://code.claude.com/docs/en/model-config#extended-context-with-1m`, { display: 'system' })
         return
       }
-
       if (model && isSonnet1mUnavailable(model)) {
-        onDone(
-          `Sonnet 4.6 with 1M context is not available for your account. Learn more: https://code.claude.com/docs/en/model-config#extended-context-with-1m`,
-          { display: 'system' },
-        )
+        onDone(`Sonnet 4.6 with 1M context is not available for your account. Learn more: https://code.claude.com/docs/en/model-config#extended-context-with-1m`, { display: 'system' })
         return
       }
-
-      // Skip validation for default model
-      if (!model) {
-        setModel(null)
+      if (!model || isKnownAlias(model)) {
+        await setModel(model)
         return
       }
-
-      // Skip validation for known aliases - they're predefined and should work
-      if (isKnownAlias(model)) {
-        setModel(model)
-        return
-      }
-
-      // Validate and set custom model
       try {
-        // Don't use parseUserSpecifiedModel for non-aliases since it lowercases the input
-        // and model names are case-sensitive
         const { valid, error } = await validateModel(model)
-
-        if (valid) {
-          setModel(model)
-        } else {
-          onDone(error || `Model '${model}' not found`, {
-            display: 'system',
-          })
-        }
+        if (valid) await setModel(model)
+        else onDone(error || `Model '${model}' not found`, { display: 'system' })
       } catch (error) {
-        onDone(`Failed to validate model: ${(error as Error).message}`, {
-          display: 'system',
-        })
+        onDone(`Failed to validate model: ${(error as Error).message}`, { display: 'system' })
       }
     }
 
-    function setModel(modelValue: string | null): void {
-      setAppState(prev => ({
-        ...prev,
-        mainLoopModel: modelValue,
-        mainLoopModelForSession: null,
-      }))
-      let message = `Set model to ${chalk.bold(renderModelLabel(modelValue))}`
+    async function setModel(modelValue: string | null): Promise<void> {
+      const readModel = () => store.getState().mainLoopModel ?? getDefaultMainLoopModelSetting()
+      const result = await switchModelWithHooks({
+        fromModel: currentModel ?? getDefaultMainLoopModelSetting(),
+        toModel: modelValue ?? getDefaultMainLoopModelSetting(),
+        requestedModel: args || null,
+        source: 'command',
+        getMessages,
+        getCurrentModel: readModel,
+        confirmAsk,
+        apply: () => setAppState(prev => ({
+          ...prev, mainLoopModel: modelValue, mainLoopModelForSession: null,
+        })),
+      })
+      if (result.status === 'denied') {
+        onDone(result.reason, { display: 'system' })
+        return
+      }
 
+      let message = `Set model to ${chalk.bold(renderModelLabel(modelValue))}`
       let wasFastModeToggledOn = undefined
       if (isFastModeEnabled()) {
         clearFastModeCooldown()
         if (!isFastModeSupportedByModel(modelValue) && isFastMode) {
-          setAppState(prev => ({
-            ...prev,
-            fastMode: false,
-          }))
+          setAppState(prev => ({ ...prev, fastMode: false }))
           wasFastModeToggledOn = false
-          // Do not update fast mode in settings since this is an automatic downgrade
         } else if (isFastModeSupportedByModel(modelValue) && isFastMode) {
           message += ` · Fast mode ON`
           wasFastModeToggledOn = true
         }
       }
-
-      if (
-        isBilledAsExtraUsage(
-          modelValue,
-          wasFastModeToggledOn === true,
-          isOpus1mMergeEnabled(),
-        )
-      ) {
+      if (isBilledAsExtraUsage(modelValue, wasFastModeToggledOn === true, isOpus1mMergeEnabled())) {
         message += ` · Billed as extra usage`
       }
-
-      if (wasFastModeToggledOn === false) {
-        // Fast mode was toggled off, show suffix after extra usage billing
-        message += ` · Fast mode OFF`
-      }
-
+      if (wasFastModeToggledOn === false) message += ` · Fast mode OFF`
       onDone(message)
     }
 
     void handleModelChange()
   }, [model, onDone, setAppState])
 
-  return null
+  return askDialog
 }
 
 function isKnownAlias(model: string): boolean {
@@ -303,7 +297,7 @@ function ShowModelAndClose({
   return null
 }
 
-export const call: LocalJSXCommandCall = async (onDone, _context, args) => {
+export const call: LocalJSXCommandCall = async (onDone, context, args) => {
   args = args?.trim() || ''
   if (COMMON_INFO_ARGS.includes(args)) {
     logEvent('tengu_model_command_inline_help', {
@@ -323,10 +317,10 @@ export const call: LocalJSXCommandCall = async (onDone, _context, args) => {
     logEvent('tengu_model_command_inline', {
       args: args as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    return <SetModelAndClose args={args} onDone={onDone} />
+    return <SetModelAndClose args={args} onDone={onDone} getMessages={() => context.messages} />
   }
 
-  return <ModelPickerWrapper onDone={onDone} />
+  return <ModelPickerWrapper onDone={onDone} getMessages={() => context.messages} />
 }
 
 function renderModelLabel(model: string | null): string {

@@ -37,6 +37,13 @@ import {
   tryAcquireSchedulerLock,
 } from './cronTasksLock.js'
 import { logForDebugging } from './debug.js'
+import { getHookOwnerContext } from './hooks/hookOwnerContext.js'
+import {
+  getCurrentCronOwnerKey,
+  isCronOwnerOpen,
+  releaseCronOwner,
+  retainCronOwner,
+} from './cronOwner.js'
 
 const CHECK_INTERVAL_MS = 1000
 const FILE_STABILITY_MS = 300
@@ -162,6 +169,7 @@ export function createCronScheduler(
   const lockOpts = dir || lockIdentity ? { dir, lockIdentity } : undefined
 
   const nowFn = options.now ?? Date.now
+  let retainedCronOwnerKey: string | undefined
 
   // File-backed tasks only. Session tasks (durable: false) are NOT loaded
   // here — they can be added/removed mid-session with no file event, so
@@ -252,7 +260,8 @@ export function createCronScheduler(
     // Shared loop body. `isSession` routes the one-shot cleanup path:
     // session tasks are removed synchronously from memory, file tasks go
     // through the async removeCronTasks + chokidar reload.
-    function process(t: CronTask, isSession: boolean) {
+    function process(t: CronTask, isSession: boolean, sessionOwnerKey?: string) {
+      if (isSession && (!sessionOwnerKey || !isCronOwnerOpen(sessionOwnerKey))) return
       if (filter && !filter(t)) return
       seen.add(t.id)
       if (inFlight.has(t.id)) return
@@ -387,7 +396,11 @@ export function createCronScheduler(
     // is skipped on the daemon path (`dir !== undefined`) which never
     // touches bootstrap state.
     if (dir === undefined) {
-      for (const t of getSessionCronTasks()) process(t, true)
+      const ownerKey = getCurrentCronOwnerKey()
+      for (const t of getSessionCronTasks(
+        ownerKey,
+        getHookOwnerContext() === undefined,
+      )) process(t, true, ownerKey)
     }
 
     if (seen.size === 0) {
@@ -490,6 +503,10 @@ export function createCronScheduler(
       logForDebugging(
         `[ScheduledTasks] scheduler start() — enabled=${getScheduledTasksEnabled()}, hasTasks=${hasCronTasksSync()}`,
       )
+      if (retainedCronOwnerKey === undefined) {
+        retainedCronOwnerKey = getCurrentCronOwnerKey()
+        retainCronOwner(retainedCronOwnerKey)
+      }
       // Auto-enable when scheduled_tasks.json has entries. CronCreateTool
       // also sets this when a task is created mid-session.
       if (
@@ -515,6 +532,10 @@ export function createCronScheduler(
     },
     stop() {
       stopped = true
+      if (retainedCronOwnerKey !== undefined) {
+        releaseCronOwner(retainedCronOwnerKey)
+        retainedCronOwnerKey = undefined
+      }
       inFlight.clear()
       nextFireAt.clear()
       if (enablePoll) {

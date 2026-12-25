@@ -49,6 +49,7 @@ export async function ensureFreshDist(opts: StalenessOptions = {}): Promise<stri
         cwd: root,
         stdout: 'inherit',
         stderr: 'inherit',
+        env: { ...process.env, NODE_ENV: 'production' },
       })
       if ((await child.exited) !== 0) throw new Error('bun run build failed')
     }

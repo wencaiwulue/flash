@@ -164,6 +164,7 @@ export class SSETransport implements Transport {
   private onData?: (data: string) => void
   private onCloseCallback?: (closeCode?: number) => void
   private onEventCallback?: (event: StreamClientEvent) => void
+  private diagnosticRedactor?: (diagnostic: string) => string
   private headers: Record<string, string>
   private sessionId?: string
   private refreshHeaders?: () => Record<string, string>
@@ -424,22 +425,26 @@ export class SSETransport implements Transport {
    */
   private handleSSEFrame(eventType: string, data: string): void {
     if (eventType !== 'client_event') {
+      const redactedEventType =
+        this.diagnosticRedactor?.(eventType) ?? eventType
       logForDebugging(
-        `SSETransport: Unexpected SSE event type '${eventType}' on worker stream`,
+        `SSETransport: Unexpected SSE event type '${redactedEventType}' on worker stream`,
         { level: 'warn' },
       )
       logForDiagnosticsNoPII('warn', 'cli_sse_unexpected_event_type', {
-        event_type: eventType,
+        event_type: redactedEventType,
       })
       return
     }
 
     let ev: StreamClientEvent
     try {
-      ev = jsonParse(data) as StreamClientEvent
+      ev = jsonParse(data, undefined, this.diagnosticRedactor) as StreamClientEvent
     } catch (error) {
+      const diagnostic =
+        `SSETransport: Failed to parse client_event data: ${errorMessage(error)}`
       logForDebugging(
-        `SSETransport: Failed to parse client_event data: ${errorMessage(error)}`,
+        this.diagnosticRedactor?.(diagnostic) ?? diagnostic,
         { level: 'error' },
       )
       return
@@ -448,17 +453,17 @@ export class SSETransport implements Transport {
     const payload = ev.payload
     if (payload && typeof payload === 'object' && 'type' in payload) {
       const sessionLabel = this.sessionId ? ` session=${this.sessionId}` : ''
-      logForDebugging(
-        `SSETransport: Event seq=${ev.sequence_num} event_id=${ev.event_id} event_type=${ev.event_type} payload_type=${String(payload.type)}${sessionLabel}`,
-      )
+      const diagnostic =
+        `SSETransport: Event seq=${ev.sequence_num} event_id=${ev.event_id} event_type=${ev.event_type} payload_type=${String(payload.type)}${sessionLabel}`
+      logForDebugging(this.diagnosticRedactor?.(diagnostic) ?? diagnostic)
       logForDiagnosticsNoPII('info', 'cli_sse_message_received')
       // Pass the unwrapped payload as newline-delimited JSON,
       // matching the format that StructuredIO/WebSocketTransport consumers expect
       this.onData?.(jsonStringify(payload) + '\n')
     } else {
-      logForDebugging(
-        `SSETransport: Ignoring client_event with no type in payload: event_id=${ev.event_id}`,
-      )
+      const diagnostic =
+        `SSETransport: Ignoring client_event with no type in payload: event_id=${ev.event_id}`
+      logForDebugging(this.diagnosticRedactor?.(diagnostic) ?? diagnostic)
     }
 
     this.onEventCallback?.(ev)
@@ -662,6 +667,10 @@ export class SSETransport implements Transport {
 
   isClosedStatus(): boolean {
     return this.state === 'closed'
+  }
+
+  setDiagnosticRedactor(redactor: (diagnostic: string) => string): void {
+    this.diagnosticRedactor = redactor
   }
 
   setOnData(callback: (data: string) => void): void {

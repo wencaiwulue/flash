@@ -54,6 +54,8 @@ import {
 import {
   executePostCompactHooks,
   executePreCompactHooks,
+  type PreCompactHookResult,
+  PreCompactBlockedError,
 } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { MEMORY_TYPE_VALUES } from '../../utils/memory/types.js'
@@ -380,6 +382,37 @@ export function mergeHookInstructions(
   return `${userInstructions}\n\n${hookInstructions}`
 }
 
+export function endCompactProgress(context: ToolUseContext): void {
+  context.onCompactProgress?.({ type: 'compact_end' })
+  context.setSDKStatus?.(null)
+}
+
+/**
+ * Runs PreCompact with progress owned by an outer orchestration path. Once it
+ * succeeds, the downstream compactor owns compact_end; early failures do not.
+ */
+export async function executePreCompactHooksWithProgress(
+  context: ToolUseContext,
+  input: Parameters<typeof executePreCompactHooks>[0],
+  execute: typeof executePreCompactHooks = executePreCompactHooks,
+): Promise<PreCompactHookResult> {
+  context.onCompactProgress?.({
+    type: 'hooks_start',
+    hookType: 'pre_compact',
+  })
+  context.setSDKStatus?.('compacting')
+  try {
+    const hookResult = await execute(input, context.abortController.signal)
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
+    return hookResult
+  } catch (error) {
+    endCompactProgress(context)
+    throw error
+  }
+}
+
 /**
  * Creates a compact version of a conversation by summarizing older messages
  * and preserving recent conversation history.
@@ -392,7 +425,7 @@ export async function compactConversation(
   customInstructions?: string,
   isAutoCompact: boolean = false,
   recompactionInfo?: RecompactionInfo,
-  skipPreCompactHooks = false,
+  preCompactHookResult?: PreCompactHookResult,
 ): Promise<CompactionResult> {
   try {
     if (messages.length === 0) {
@@ -404,26 +437,25 @@ export async function compactConversation(
     const appState = context.getAppState()
     void logPermissionContextForAnts(appState.toolPermissionContext, 'summary')
 
-    context.onCompactProgress?.({
-      type: 'hooks_start',
-      hookType: 'pre_compact',
-    })
-
-    // Reactive callers run PreCompact separately to merge instructions before
-    // entering this shared implementation.
+    // Callers that already ran PreCompact pass the result through so hook
+    // instructions, display text, and progress are reused without duplication.
+    if (preCompactHookResult === undefined) {
+      context.onCompactProgress?.({
+        type: 'hooks_start',
+        hookType: 'pre_compact',
+      })
+    }
     context.setSDKStatus?.('compacting')
-    const hookResult = skipPreCompactHooks
-      ? {
-          newCustomInstructions: undefined,
-          userDisplayMessage: undefined,
-        }
-      : await executePreCompactHooks(
-          {
-            trigger: isAutoCompact ? 'auto' : 'manual',
-            customInstructions: customInstructions ?? null,
-          },
-          context.abortController.signal,
-        )
+    const hookResult = preCompactHookResult ?? await executePreCompactHooks(
+      {
+        trigger: isAutoCompact ? 'auto' : 'manual',
+        customInstructions: customInstructions ?? null,
+      },
+      context.abortController.signal,
+    )
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
     customInstructions = mergeHookInstructions(
       customInstructions,
       hookResult.newCustomInstructions,
@@ -829,6 +861,9 @@ export async function partialCompactConversation(
       },
       context.abortController.signal,
     )
+    if (hookResult.blockedBy) {
+      throw new PreCompactBlockedError(hookResult.blockedBy, hookResult.userDisplayMessage)
+    }
 
     // Merge hook instructions with user feedback
     let customInstructions: string | undefined

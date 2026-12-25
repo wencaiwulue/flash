@@ -8,6 +8,7 @@ import type {
 } from 'src/types/message.js'
 import { logEvent } from '../../services/analytics/index.js'
 import type { PermissionMode } from '../../types/permissions.js'
+import { setHookOwnerPromptId } from '../hooks/hookOwnerContext.js'
 import { createUserMessage } from '../messages.js'
 import { logOTelEvent, redactIfDisabled } from '../telemetry/events.js'
 import { startInteractionSpan } from '../telemetry/sessionTracing.js'
@@ -30,6 +31,7 @@ export function processTextPrompt(
 } {
   const promptId = randomUUID()
   setPromptId(promptId)
+  setHookOwnerPromptId(promptId)
 
   const userPromptText =
     typeof input === 'string'

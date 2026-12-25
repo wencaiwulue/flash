@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { CommandResultDisplay } from 'src/commands.js'
 import { logEvent } from 'src/services/analytics/index.js'
 import { logForDebugging } from 'src/utils/debug.js'
@@ -45,7 +45,16 @@ export function WorktreeExitDialog({
   const [changes, setChanges] = useState<string[]>([])
   const [commitCount, setCommitCount] = useState<number>(0)
   const [resultMessage, setResultMessage] = useState<string | undefined>()
+  const didComplete = useRef(false)
+  const cleanupOwner = useRef<AbortController | null>(null)
+  const cleanupSignal = (cleanupOwner.current ??= new AbortController()).signal
   const worktreeSession = getCurrentWorktreeSession()
+
+  useEffect(() => {
+    return () => {
+      cleanupOwner.current?.abort(new Error('Worktree exit dialog closed'))
+    }
+  }, [])
 
   useEffect(() => {
     async function loadChanges() {
@@ -70,22 +79,42 @@ export function WorktreeExitDialog({
         // If no changes and no commits, clean up silently
         if (changeLines.length === 0 && count === 0) {
           setStatus('removing')
-          void cleanupWorktree()
-            .then(() => {
+          void cleanupWorktree(cleanupSignal)
+            .then(async cleanupResult => {
+              if (!cleanupResult) {
+                throw new Error('No active worktree session')
+              }
+              if (worktreeSession.tmuxSessionName) {
+                await killTmuxSession(worktreeSession.tmuxSessionName)
+              }
               process.chdir(worktreeSession.originalCwd)
               setCwd(worktreeSession.originalCwd)
               recordWorktreeExit()
               getPlansDirectory.cache.clear?.()
-              setResultMessage('Worktree removed (no changes)')
+              logEvent(
+                cleanupResult.kind === 'removed'
+                  ? 'tengu_worktree_removed'
+                  : 'tengu_worktree_kept',
+                {
+                  commits: commitCount,
+                  changed_files: changeLines.length,
+                },
+              )
+              setResultMessage(
+                cleanupResult.kind === 'removed'
+                  ? 'Worktree removed (no changes)'
+                  : `Worktree kept (no changes) at ${worktreeSession.worktreePath}; the directory still exists.`,
+              )
+              setStatus('done')
             })
             .catch(error => {
               logForDebugging(`Failed to clean up worktree: ${error}`, {
                 level: 'error',
               })
-              setResultMessage('Worktree cleanup failed, exiting anyway')
-            })
-            .then(() => {
-              setStatus('done')
+              process.chdir(worktreeSession.worktreePath)
+              setCwd(worktreeSession.worktreePath)
+              setResultMessage(`Worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+              setStatus('asking')
             })
           return
         } else {
@@ -99,13 +128,16 @@ export function WorktreeExitDialog({
   }, [worktreeSession])
 
   useEffect(() => {
-    if (status === 'done') {
+    if (status === 'done' && !didComplete.current) {
+      didComplete.current = true
       onDone(resultMessage)
     }
   }, [status, onDone, resultMessage])
 
   if (!worktreeSession) {
-    onDone('No active worktree session found', { display: 'system' })
+    if (status !== 'done') {
+      onDone('No active worktree session found', { display: 'system' })
+    }
     return null
   }
 
@@ -159,29 +191,44 @@ export function WorktreeExitDialog({
       setStatus('done')
     } else if (value === 'remove' || value === 'remove-with-tmux') {
       setStatus('removing')
-      logEvent('tengu_worktree_removed', {
-        commits: commitCount,
-        changed_files: changes.length,
-      })
-      if (worktreeSession.tmuxSessionName) {
-        await killTmuxSession(worktreeSession.tmuxSessionName)
-      }
+      let cleanupResult: Awaited<ReturnType<typeof cleanupWorktree>>
       try {
-        await cleanupWorktree()
+        cleanupResult = await cleanupWorktree(cleanupSignal)
+        if (!cleanupResult) {
+          throw new Error('No active worktree session')
+        }
+        if (worktreeSession.tmuxSessionName) {
+          await killTmuxSession(worktreeSession.tmuxSessionName)
+        }
         process.chdir(worktreeSession.originalCwd)
         setCwd(worktreeSession.originalCwd)
         recordWorktreeExit()
         getPlansDirectory.cache.clear?.()
+        logEvent(
+          cleanupResult.kind === 'removed'
+            ? 'tengu_worktree_removed'
+            : 'tengu_worktree_kept',
+          {
+            commits: commitCount,
+            changed_files: changes.length,
+          },
+        )
       } catch (error) {
         logForDebugging(`Failed to clean up worktree: ${error}`, {
           level: 'error',
         })
-        setResultMessage('Worktree cleanup failed, exiting anyway')
-        setStatus('done')
+        process.chdir(worktreeSession.worktreePath)
+        setCwd(worktreeSession.worktreePath)
+        setResultMessage(`Worktree cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+        setStatus('asking')
         return
       }
       const tmuxNote = hasTmux ? ' Tmux session terminated.' : ''
-      if (commitCount > 0 && changes.length > 0) {
+      if (cleanupResult.kind === 'kept') {
+        setResultMessage(
+          `Worktree kept at ${worktreeSession.worktreePath}; the directory still exists.${tmuxNote}`,
+        )
+      } else if (commitCount > 0 && changes.length > 0) {
         setResultMessage(
           `Worktree removed. ${commitCount} ${commitCount === 1 ? 'commit' : 'commits'} and uncommitted changes were discarded.${tmuxNote}`,
         )
@@ -232,6 +279,9 @@ export function WorktreeExitDialog({
   } else {
     subtitle =
       'You are working in a worktree. Keep it to continue working there, or remove it to clean up.'
+  }
+  if (status === 'asking' && resultMessage) {
+    subtitle = resultMessage
   }
 
   function handleCancel() {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { copyFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type {
@@ -27,9 +28,14 @@ export type { MockAnthropic, Sandbox }
 
 const DEFAULT_TIMEOUT_MS = 15_000
 
-export async function loadDistSdk(): Promise<DistSdk> {
+export async function loadDistSdk(isolationDir?: string): Promise<DistSdk> {
   const sdkPath = await distSdkPath()
-  return import(pathToFileURL(sdkPath).href) as Promise<DistSdk>
+  if (!isolationDir) {
+    return import(pathToFileURL(sdkPath).href) as Promise<DistSdk>
+  }
+  const isolatedPath = join(isolationDir, `sdk-${randomUUID()}.mjs`)
+  await copyFile(sdkPath, isolatedPath)
+  return import(pathToFileURL(isolatedPath).href) as Promise<DistSdk>
 }
 
 export function userMessage(
@@ -200,8 +206,13 @@ export interface SdkHarness {
   cleanup(): Promise<void>
 }
 
+export interface SdkHarnessOptions {
+  isolateDist?: boolean
+}
+
 export async function createSdkHarness(
   sandboxOptions: SandboxOptions = {},
+  options: SdkHarnessOptions = {},
 ): Promise<SdkHarness> {
   const sandbox = await createSandbox(sandboxOptions)
   let mock: MockAnthropic
@@ -302,7 +313,7 @@ export async function createSdkHarness(
 
   try {
     applyOfflineEnv()
-    const sdk = await loadDistSdk()
+    const sdk = await loadDistSdk(options.isolateDist ? sandbox.home : undefined)
     return {
       sdk,
       sandbox,

@@ -19,6 +19,7 @@ import { createBufferedWriter } from './bufferedWriter.js'
 import { CACHE_PATHS } from './cachePaths.js'
 import { registerCleanup } from './cleanupRegistry.js'
 import { logForDebugging } from './debug.js'
+import { maskElicitationDiagnostic } from './elicitationDiagnosticScope.js'
 import { getFsImplementation } from './fsOperations.js'
 import { attachErrorLogSink, dateToFilename } from './log.js'
 import { jsonStringify } from './slowOperations.js'
@@ -125,9 +126,14 @@ function appendToLog(path: string, message: object): void {
   // opts out of retaining potentially sensitive error content on disk.
   if (!shouldPersistLocalLogs()) return
 
+  const diagnosticMessage = maskElicitationDiagnostic(message)
+  const safeMessage =
+    typeof diagnosticMessage === 'object' && diagnosticMessage !== null
+      ? diagnosticMessage
+      : { error: diagnosticMessage }
   const messageWithTimestamp = {
     timestamp: new Date().toISOString(),
-    ...message,
+    ...safeMessage,
     cwd: getFsImplementation().cwd(),
     userType: process.env.USER_TYPE,
     sessionId: getSessionId(),
@@ -212,12 +218,13 @@ function logMCPErrorImpl(serverName: string, error: unknown): void {
  */
 function logMCPDebugImpl(serverName: string, message: string): void {
   if (!shouldPersistLocalLogs()) return
-  logForDebugging(`MCP server "${serverName}": ${message}`)
+  const diagnostic = maskElicitationDiagnostic(message)
+  logForDebugging(`MCP server "${serverName}": ${diagnostic}`)
 
   const logFile = getMCPLogsPath(serverName)
 
   const debugInfo = {
-    debug: message,
+    debug: diagnostic,
     timestamp: new Date().toISOString(),
     sessionId: getSessionId(),
     cwd: getFsImplementation().cwd(),

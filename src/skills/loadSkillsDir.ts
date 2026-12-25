@@ -1,6 +1,5 @@
 import { realpath } from 'fs/promises'
 import ignore from 'ignore'
-import memoize from 'lodash-es/memoize.js'
 import {
   basename,
   dirname,
@@ -24,6 +23,13 @@ import {
   substituteArguments,
 } from '../utils/argumentSubstitution.js'
 import { logForDebugging } from '../utils/debug.js'
+import {
+  getQueryScope,
+  getQueryScopeCacheKey,
+  getScopedStore,
+  memoizeWithQueryScope as memoize,
+  type SdkQueryScope,
+} from '../utils/sdkQueryScope.js'
 import {
   EFFORT_LEVELS,
   type EffortValue,
@@ -777,7 +783,7 @@ export const getSkillDirCommands = memoize(
         skill.type === 'prompt' &&
         skill.paths &&
         skill.paths.length > 0 &&
-        !activatedConditionalSkillNames.has(skill.name)
+        !skillRuntime().activated.has(skill.name)
       ) {
         newConditionalSkills.push(skill)
       } else {
@@ -787,7 +793,7 @@ export const getSkillDirCommands = memoize(
 
     // Store conditional skills for later activation when matching files are touched
     for (const skill of newConditionalSkills) {
-      conditionalSkills.set(skill.name, skill)
+      skillRuntime().conditional.set(skill.name, skill)
     }
 
     if (newConditionalSkills.length > 0) {
@@ -804,15 +810,15 @@ export const getSkillDirCommands = memoize(
   },
   (cwd: string) => {
     const additionalDirs = getAdditionalDirectoriesForClaudeMd()
-    return skillCacheKey({ cwd, additionalDirs, remote: false })
+    return `${getQueryScopeCacheKey()}:${skillCacheKey({ cwd, additionalDirs, remote: false })}`
   },
 )
 
 export function clearSkillCaches() {
   getSkillDirCommands.cache?.clear?.()
   loadMarkdownFilesForSubdir.cache?.clear?.()
-  conditionalSkills.clear()
-  activatedConditionalSkillNames.clear()
+  skillRuntime().conditional.clear()
+  skillRuntime().activated.clear()
 }
 
 // Backwards-compatible aliases for tests
@@ -822,33 +828,43 @@ export { transformSkillFiles }
 
 // --- Dynamic skill discovery ---
 
-// State for dynamically discovered skills
-const dynamicSkillDirs = new Set<string>()
-const dynamicSkills = new Map<string, Command>()
+// Dynamic and conditional skill state belongs to the current query owner.
+// Host skills use the host scope, so query cleanup never clears host state.
+type SkillRuntimeState = {
+  dirs: Set<string>
+  skills: Map<string, Command>
+  conditional: Map<string, Command>
+  activated: Set<string>
+}
+const SKILL_RUNTIME_STATE = Symbol('skill-runtime-state')
 
-// --- Conditional skills (path-filtered) ---
-
-// Skills with paths frontmatter that haven't been activated yet
-const conditionalSkills = new Map<string, Command>()
-// Names of skills that have been activated (survives cache clears within a session)
-const activatedConditionalSkillNames = new Set<string>()
+function skillRuntime(): SkillRuntimeState {
+  return getScopedStore(SKILL_RUNTIME_STATE, () => ({
+    dirs: new Set(),
+    skills: new Map(),
+    conditional: new Map(),
+    activated: new Set(),
+  }))
+}
 
 // Signal fired when dynamic skills are loaded
-const skillsLoaded = createSignal()
+const skillsLoaded = createSignal<[SdkQueryScope]>()
 
 /**
  * Register a callback to be invoked when dynamic skills are loaded.
  * Used by other modules to clear caches without creating import cycles.
  * Returns an unsubscribe function.
  */
-export function onDynamicSkillsLoaded(callback: () => void): () => void {
+export function onDynamicSkillsLoaded(
+  callback: (sourceScope: SdkQueryScope) => void,
+): () => void {
   // Wrap at subscribe time so a throwing listener is logged and skipped
-  // rather than aborting skillsLoaded.emit() and breaking skill loading.
+  // rather than aborting skillsLoaded.emit(getQueryScope()) and breaking skill loading.
   // Same callSafe pattern as growthbook.ts — createSignal.emit() has no
   // per-listener try/catch.
-  return skillsLoaded.subscribe(() => {
+  return skillsLoaded.subscribe(sourceScope => {
     try {
-      callback()
+      callback(sourceScope)
     } catch (error) {
       logError(error)
     }
@@ -884,8 +900,8 @@ export async function discoverSkillDirsForPaths(
       // Skip if we've already checked this path (hit or miss) — avoids
       // repeating the same failed stat on every Read/Write/Edit call when
       // the directory doesn't exist (the common case).
-      if (!dynamicSkillDirs.has(skillDir)) {
-        dynamicSkillDirs.add(skillDir)
+      if (!skillRuntime().dirs.has(skillDir)) {
+        skillRuntime().dirs.add(skillDir)
         try {
           await fs.stat(skillDir)
           // Skills dir exists. Before loading, check if the containing dir
@@ -939,7 +955,7 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
     return
   }
 
-  const previousSkillNamesForLogging = new Set(dynamicSkills.keys())
+  const previousSkillNamesForLogging = new Set(skillRuntime().skills.keys())
 
   // Load skills from all directories
   const loadedSkills = await Promise.all(
@@ -956,14 +972,14 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
     }
     for (const { skill } of dirSkills) {
       if (skill.type === 'prompt') {
-        dynamicSkills.set(skill.name, skill)
+        skillRuntime().skills.set(skill.name, skill)
       }
     }
   }
 
   const newSkillCount = loadedSkills.flat().length
   if (newSkillCount > 0) {
-    const addedSkills = [...dynamicSkills.keys()].filter(
+    const addedSkills = [...skillRuntime().skills.keys()].filter(
       n => !previousSkillNamesForLogging.has(n),
     )
     logForDebugging(
@@ -974,7 +990,7 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
         source:
           'file_operation' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         previousCount: previousSkillNamesForLogging.size,
-        newCount: dynamicSkills.size,
+        newCount: skillRuntime().skills.size,
         addedCount: addedSkills.length,
         directoryCount: dirs.length,
       })
@@ -982,7 +998,7 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
   }
 
   // Notify listeners that skills were loaded (so they can clear caches)
-  skillsLoaded.emit()
+  skillsLoaded.emit(getQueryScope())
 }
 
 /**
@@ -990,7 +1006,7 @@ export async function addSkillDirectories(dirs: string[]): Promise<void> {
  * These are skills discovered from file paths during the session.
  */
 export function getDynamicSkills(): Command[] {
-  return Array.from(dynamicSkills.values())
+  return Array.from(skillRuntime().skills.values())
 }
 
 /**
@@ -1009,13 +1025,13 @@ export function activateConditionalSkillsForPaths(
   filePaths: string[],
   cwd: string,
 ): string[] {
-  if (conditionalSkills.size === 0) {
+  if (skillRuntime().conditional.size === 0) {
     return []
   }
 
   const activated: string[] = []
 
-  for (const [name, skill] of conditionalSkills) {
+  for (const [name, skill] of skillRuntime().conditional) {
     if (skill.type !== 'prompt' || !skill.paths || skill.paths.length === 0) {
       continue
     }
@@ -1039,9 +1055,9 @@ export function activateConditionalSkillsForPaths(
 
       if (skillIgnore.ignores(relativePath)) {
         // Activate this skill by moving it to dynamic skills
-        dynamicSkills.set(name, skill)
-        conditionalSkills.delete(name)
-        activatedConditionalSkillNames.add(name)
+        skillRuntime().skills.set(name, skill)
+        skillRuntime().conditional.delete(name)
+        skillRuntime().activated.add(name)
         activated.push(name)
         logForDebugging(
           `[skills] Activated conditional skill '${name}' (matched path: ${relativePath})`,
@@ -1055,14 +1071,14 @@ export function activateConditionalSkillsForPaths(
     logEvent('tengu_dynamic_skills_changed', {
       source:
         'conditional_paths' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      previousCount: dynamicSkills.size - activated.length,
-      newCount: dynamicSkills.size,
+      previousCount: skillRuntime().skills.size - activated.length,
+      newCount: skillRuntime().skills.size,
       addedCount: activated.length,
       directoryCount: 0,
     })
 
     // Notify listeners that skills were loaded (so they can clear caches)
-    skillsLoaded.emit()
+    skillsLoaded.emit(getQueryScope())
   }
 
   return activated
@@ -1072,24 +1088,24 @@ export function activateConditionalSkillsForPaths(
  * Gets the number of pending conditional skills (for testing/debugging).
  */
 export function getConditionalSkillCount(): number {
-  return conditionalSkills.size
+  return skillRuntime().conditional.size
 }
 
 /**
  * Clears dynamic skill state (for testing).
  */
 export function clearDynamicSkills(): void {
-  dynamicSkillDirs.clear()
-  dynamicSkills.clear()
-  conditionalSkills.clear()
-  activatedConditionalSkillNames.clear()
+  skillRuntime().dirs.clear()
+  skillRuntime().skills.clear()
+  skillRuntime().conditional.clear()
+  skillRuntime().activated.clear()
 }
 
 /**
  * Removes a directory from dynamicSkillDirs (for testing or when directory is deleted).
  */
 export function removeDynamicSkillDir(dir: string): void {
-  dynamicSkillDirs.delete(dir)
+  skillRuntime().dirs.delete(dir)
 }
 
 /**
@@ -1097,9 +1113,10 @@ export function removeDynamicSkillDir(dir: string): void {
  * Returns true if the skill was found and removed
  */
 export function removeDynamicSkill(name: string): boolean {
-  const existed = dynamicSkills.has(name)
-  dynamicSkills.delete(name)
-  activatedConditionalSkillNames.delete(name)
+  const runtime = skillRuntime()
+  const existed = runtime.skills.has(name)
+  runtime.skills.delete(name)
+  runtime.activated.delete(name)
   return existed
 }
 
@@ -1107,8 +1124,9 @@ export function removeDynamicSkill(name: string): boolean {
  * Deactivate a conditional skill (remove from activated set and dynamicSkills)
  */
 export function deactivateConditionalSkill(name: string): boolean {
-  const existed = activatedConditionalSkillNames.has(name)
-  activatedConditionalSkillNames.delete(name)
+  const runtime = skillRuntime()
+  const existed = runtime.activated.has(name)
+  runtime.activated.delete(name)
   // Note: We don't remove from dynamicSkills immediately, that's done
   // by removeDynamicSkill. This just clears the activation record.
   return existed
@@ -1118,7 +1136,7 @@ export function deactivateConditionalSkill(name: string): boolean {
  * Emit the skillsLoaded signal (called when skills are removed)
  */
 export function emitSkillsLoaded(): void {
-  skillsLoaded.emit()
+  skillsLoaded.emit(getQueryScope())
 }
 
 // Expose createSkillCommand + parseSkillFrontmatterFields to MCP skill

@@ -363,8 +363,10 @@ export const HOOK_EVENTS = [
   'PreToolUse',
   'PostToolUse',
   'PostToolUseFailure',
+  'PostToolBatch',
   'Notification',
   'UserPromptSubmit',
+  'UserPromptExpansion',
   'SessionStart',
   'SessionEnd',
   'Stop',
@@ -373,6 +375,8 @@ export const HOOK_EVENTS = [
   'SubagentStop',
   'PreCompact',
   'PostCompact',
+  'PreModelSwitch',
+  'PostModelSwitch',
   'PermissionRequest',
   'PermissionDenied',
   'Setup',
@@ -387,6 +391,8 @@ export const HOOK_EVENTS = [
   'InstructionsLoaded',
   'CwdChanged',
   'FileChanged',
+  'DirectoryAdded',
+  'MessageDisplay',
 ] as const
 
 export const HookEventSchema = lazySchema(() => z.enum(HOOK_EVENTS))
@@ -396,6 +402,7 @@ export const BaseHookInputSchema = lazySchema(() =>
     session_id: z.string(),
     transcript_path: z.string(),
     cwd: z.string(),
+    prompt_id: z.string().optional(),
     permission_mode: z.string().optional(),
     agent_id: z
       .string()
@@ -501,9 +508,14 @@ export const SessionStartHookInputSchema = lazySchema(() =>
   BaseHookInputSchema().and(
     z.object({
       hook_event_name: z.literal('SessionStart'),
-      source: z.enum(['startup', 'resume', 'clear', 'compact']),
+      source: z.enum(['startup', 'resume', 'clear', 'compact', 'fork']),
       agent_type: z.string().optional(),
       model: z.string().optional(),
+      session_title: z.string().optional(),
+      seconds_since_last_response: z.number().nonnegative().optional(),
+      context_tokens: z.number().int().nonnegative().optional(),
+      prompt_cache_likely_expired: z.boolean().optional(),
+      estimated_cache_write_usd: z.number().nonnegative().optional(),
     }),
   ),
 )
@@ -517,11 +529,36 @@ export const SetupHookInputSchema = lazySchema(() =>
   ),
 )
 
+export const BackgroundTaskHookItemSchema = lazySchema(() =>
+  z.object({
+    id: z.string(),
+    type: z.string(),
+    status: z.enum(['running', 'pending']),
+    description: z.string(),
+    command: z.string().optional(),
+    agent_type: z.string().optional(),
+    server: z.string().optional(),
+    tool: z.string().optional(),
+    name: z.string().optional(),
+  }),
+)
+
+export const SessionCronHookItemSchema = lazySchema(() =>
+  z.object({
+    id: z.string(),
+    schedule: z.string(),
+    recurring: z.boolean(),
+    prompt: z.string(),
+  }),
+)
+
 export const StopHookInputSchema = lazySchema(() =>
   BaseHookInputSchema().and(
     z.object({
       hook_event_name: z.literal('Stop'),
       stop_hook_active: z.boolean(),
+      background_tasks: z.array(BackgroundTaskHookItemSchema()).optional(),
+      session_crons: z.array(SessionCronHookItemSchema()).optional(),
       last_assistant_message: z
         .string()
         .optional()
@@ -562,6 +599,8 @@ export const SubagentStopHookInputSchema = lazySchema(() =>
       agent_id: z.string(),
       agent_transcript_path: z.string(),
       agent_type: z.string(),
+      background_tasks: z.array(BackgroundTaskHookItemSchema()).optional(),
+      session_crons: z.array(SessionCronHookItemSchema()).optional(),
       last_assistant_message: z
         .string()
         .optional()
@@ -751,13 +790,98 @@ export const FileChangedHookInputSchema = lazySchema(() =>
   ),
 )
 
+export const PostToolBatchHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema().and(
+    z.object({
+      hook_event_name: z.literal('PostToolBatch'),
+      tool_calls: z.array(
+        z.object({
+          tool_name: z.string(),
+          tool_input: z.unknown(),
+          tool_use_id: z.string(),
+          // 模型所见的序列化 content（string 或 content-block[]）；失败工具同样只有
+          // 序列化 content，无 error/is_error 字段；schema 允许缺失。
+          tool_response: z.unknown().optional(),
+        }),
+      ),
+    }),
+  ),
+)
+
+export const UserPromptExpansionHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema().and(
+    z.object({
+      hook_event_name: z.literal('UserPromptExpansion'),
+      expansion_type: z.enum(['slash_command', 'mcp_prompt']),
+      command_name: z.string(),
+      command_args: z.string(),
+      command_source: z.string().optional(),
+      // 原始输入（如 "/probe a b"），非扩展后的正文。
+      prompt: z.string(),
+    }),
+  ),
+)
+
+const modelSwitchFields = {
+  from_model: z.string(),
+  to_model: z.string(),
+  requested_model: z.string().nullable(),
+  context_tokens: z.number(),
+  prompt_cache_warm: z.boolean(),
+  cache_ttl: z.enum(['5m', '1h']),
+  estimated_cache_write_usd: z.number(),
+  pricing: z.enum(['configured', 'catalog', 'default']),
+}
+
+export const PreModelSwitchHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema().and(
+    z.object({
+      hook_event_name: z.literal('PreModelSwitch'),
+      ...modelSwitchFields,
+      source: z.enum(['command', 'picker', 'sdk']),
+    }),
+  ),
+)
+
+export const PostModelSwitchHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema().and(
+    z.object({
+      hook_event_name: z.literal('PostModelSwitch'),
+      ...modelSwitchFields,
+      source: z.enum(['command', 'picker', 'sdk', 'auto', 'resume']),
+    }),
+  ),
+)
+
+export const DirectoryAddedHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema().and(
+    z.object({
+      hook_event_name: z.literal('DirectoryAdded'),
+      directory: z.string(),
+      source: z.enum(['slash_command', 'register_repo_root']),
+    }),
+  ),
+)
+
+export const MessageDisplayHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema().and(
+    z.object({
+      hook_event_name: z.literal('MessageDisplay'),
+      turn_id: z.string(),
+      message_id: z.string(),
+      index: z.number().int(),
+      final: z.boolean(),
+      delta: z.string(),
+    }),
+  ),
+)
+
 export const EXIT_REASONS = [
   'clear',
   'resume',
   'logout',
   'prompt_input_exit',
   'other',
-  'bypass_permissions_disabled',
 ] as const
 
 export const ExitReasonSchema = lazySchema(() => z.enum(EXIT_REASONS))
@@ -800,6 +924,12 @@ export const HookInputSchema = lazySchema(() =>
     WorktreeRemoveHookInputSchema(),
     CwdChangedHookInputSchema(),
     FileChangedHookInputSchema(),
+    PostToolBatchHookInputSchema(),
+    UserPromptExpansionHookInputSchema(),
+    PreModelSwitchHookInputSchema(),
+    PostModelSwitchHookInputSchema(),
+    DirectoryAddedHookInputSchema(),
+    MessageDisplayHookInputSchema(),
   ]),
 )
 
@@ -833,6 +963,9 @@ export const SessionStartHookSpecificOutputSchema = lazySchema(() =>
     additionalContext: z.string().optional(),
     initialUserMessage: z.string().optional(),
     watchPaths: z.array(z.string()).optional(),
+    sessionTitle: z.string().optional(),
+    title: z.string().optional(),
+    reloadSkills: z.boolean().optional(),
   }),
 )
 
@@ -846,6 +979,13 @@ export const SetupHookSpecificOutputSchema = lazySchema(() =>
 export const SubagentStartHookSpecificOutputSchema = lazySchema(() =>
   z.object({
     hookEventName: z.literal('SubagentStart'),
+    additionalContext: z.string().optional(),
+  }),
+)
+
+export const SubagentStopHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('SubagentStop'),
     additionalContext: z.string().optional(),
   }),
 )
@@ -911,6 +1051,47 @@ export const FileChangedHookSpecificOutputSchema = lazySchema(() =>
   }),
 )
 
+export const UserPromptExpansionHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('UserPromptExpansion'),
+    additionalContext: z.string().optional(),
+    suppressOriginalPrompt: z.boolean().optional(),
+  }),
+)
+
+export const PostToolBatchHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('PostToolBatch'),
+    additionalContext: z.string().optional(),
+  }),
+)
+
+export const MessageDisplayHookSpecificOutputSchema = lazySchema(() =>
+  z
+    .object({
+      hookEventName: z.literal('MessageDisplay'),
+      displayContent: z.string().optional(),
+    })
+    .describe(
+      'Hook-specific output for the MessageDisplay event. Display-only: replaces the delta on screen without changing the stored message.',
+    ),
+)
+
+export const PreModelSwitchHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('PreModelSwitch'),
+    permissionDecision: z.enum(['allow', 'deny', 'ask']).optional(),
+    permissionDecisionReason: z.string().optional(),
+  }),
+)
+
+export const PostModelSwitchHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('PostModelSwitch'),
+    additionalContext: z.string().optional(),
+  }),
+)
+
 export const SyncHookJSONOutputSchema = lazySchema(() =>
   z.object({
     continue: z.boolean().optional(),
@@ -919,6 +1100,7 @@ export const SyncHookJSONOutputSchema = lazySchema(() =>
     decision: z.enum(['approve', 'block']).optional(),
     systemMessage: z.string().optional(),
     reason: z.string().optional(),
+    terminalSequence: z.string().optional(),
     hookSpecificOutput: z
       .union([
         PreToolUseHookSpecificOutputSchema(),
@@ -926,6 +1108,7 @@ export const SyncHookJSONOutputSchema = lazySchema(() =>
         SessionStartHookSpecificOutputSchema(),
         SetupHookSpecificOutputSchema(),
         SubagentStartHookSpecificOutputSchema(),
+        SubagentStopHookSpecificOutputSchema(),
         PostToolUseHookSpecificOutputSchema(),
         PostToolUseFailureHookSpecificOutputSchema(),
         PermissionDeniedHookSpecificOutputSchema(),
@@ -936,6 +1119,11 @@ export const SyncHookJSONOutputSchema = lazySchema(() =>
         CwdChangedHookSpecificOutputSchema(),
         FileChangedHookSpecificOutputSchema(),
         WorktreeCreateHookSpecificOutputSchema(),
+        UserPromptExpansionHookSpecificOutputSchema(),
+        PostToolBatchHookSpecificOutputSchema(),
+        MessageDisplayHookSpecificOutputSchema(),
+        PreModelSwitchHookSpecificOutputSchema(),
+        PostModelSwitchHookSpecificOutputSchema(),
       ])
       .optional(),
   }),

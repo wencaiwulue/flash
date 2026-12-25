@@ -224,7 +224,7 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
   },
   renderToolUseMessage,
   renderToolResultMessage,
-  async call(input) {
+  async call(input, toolUseContext) {
     const session = getCurrentWorktreeSession()
     if (!session) {
       // validateInput guards this, but the session is module-level mutable
@@ -283,18 +283,34 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
       }
     }
 
-    // action === 'remove'
+    // action === 'remove': do not kill tmux or commit the exit until cleanup
+    // has succeeded. A failed hook leaves a live, retryable worktree session.
+    let cleanupResult: Awaited<ReturnType<typeof cleanupWorktree>>
+    try {
+      cleanupResult = await cleanupWorktree(toolUseContext.abortController?.signal)
+    } catch (error) {
+      process.chdir(worktreePath)
+      setCwd(worktreePath)
+      throw error
+    }
+    if (!cleanupResult) {
+      throw new Error('No active worktree session')
+    }
     if (tmuxSessionName) {
       await killTmuxSession(tmuxSessionName)
     }
-    await cleanupWorktree()
     restoreSessionToOriginalCwd(originalCwd, projectRootIsWorktree)
 
-    logEvent('tengu_worktree_removed', {
-      mid_session: true,
-      commits,
-      changed_files: changedFiles,
-    })
+    logEvent(
+      cleanupResult.kind === 'removed'
+        ? 'tengu_worktree_removed'
+        : 'tengu_worktree_kept',
+      {
+        mid_session: true,
+        commits,
+        changed_files: changedFiles,
+      },
+    )
 
     const discardParts: string[] = []
     if (commits > 0) {
@@ -306,16 +322,22 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
       )
     }
     const discardNote =
-      discardParts.length > 0 ? ` Discarded ${discardParts.join(' and ')}.` : ''
+      cleanupResult.kind === 'removed' && discardParts.length > 0
+        ? ` Discarded ${discardParts.join(' and ')}.`
+        : ''
     return {
       data: {
         action: 'remove' as const,
         originalCwd,
         worktreePath,
         worktreeBranch,
-        discardedFiles: changedFiles,
-        discardedCommits: commits,
-        message: `Exited and removed worktree at ${worktreePath}.${discardNote} Session is now back in ${originalCwd}.`,
+        ...(cleanupResult.kind === 'removed'
+          ? { discardedFiles: changedFiles, discardedCommits: commits }
+          : {}),
+        message:
+          cleanupResult.kind === 'removed'
+            ? `Exited and removed worktree at ${worktreePath}.${discardNote} Session is now back in ${originalCwd}.`
+            : `Exited worktree. Worktree kept at ${worktreePath}${worktreeBranch ? ` on branch ${worktreeBranch}` : ''}; the directory still exists. Session is now back in ${originalCwd}.`,
       },
     }
   },

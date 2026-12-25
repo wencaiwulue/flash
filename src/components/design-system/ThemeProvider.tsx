@@ -7,7 +7,7 @@ import React, {
   useState,
 } from 'react'
 import useStdin from '../../ink/hooks/use-stdin.js'
-import { getGlobalConfig, saveGlobalConfig } from '../../utils/config.js'
+import { getThemeSetting, saveGlobalConfig } from '../../utils/config.js'
 import {
   getSystemThemeName,
   type SystemTheme,
@@ -44,7 +44,7 @@ type Props = {
 }
 
 function defaultInitialTheme(): ThemeSetting {
-  return getGlobalConfig().theme
+  return getThemeSetting()
 }
 
 function defaultSaveTheme(setting: ThemeSetting): void {

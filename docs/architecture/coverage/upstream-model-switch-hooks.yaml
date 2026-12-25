@@ -1,0 +1,23 @@
+schema_version: 1
+spec_id: upstream-model-switch-hooks
+spec: ../../superpowers/specs/2026-12-20-upstream-model-switch-hooks-design.md
+status: approved
+groups:
+  - id: wp2-model-switch-runtime
+    kind: source
+    section: 4
+    summary: Pre/apply 协调器、Post owner 队列和 cache/modelPricing 只读推导；既有模型写入、Query、settings 与 hooks 仍由原 spec 主责
+    files:
+      - src/utils/model/modelSwitch.ts
+      - src/utils/model/postModelSwitchQueue.ts
+      - src/utils/model/modelSwitchPricing.ts
+  - id: wp2-model-switch-tests
+    kind: test
+    section: 7
+    summary: Pre/Post 决策、cache/modelPricing、真实下一请求、SDK 原子性和 dist CLI/PTY 离线验收
+    files:
+      - tests/wp2PreModelSwitchHooks.test.ts
+      - tests/wp2PostModelSwitchHooks.test.ts
+      - tests/wp2ModelSwitchPricing.test.ts
+      - tests/integration/sdk/wp2-model-switch.test.ts
+      - tests/integration/config-acceptance/wp2-model-switch.test.ts

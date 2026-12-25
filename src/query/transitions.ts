@@ -17,6 +17,7 @@ export type Terminal =
         | 'aborted_streaming'
         | 'aborted_tools'
         | 'stop_hook_prevented'
+        | 'stop_hook_cap'
         | 'hook_stopped'
     }
   | { reason: 'model_error'; error: unknown }

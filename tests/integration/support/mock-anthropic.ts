@@ -19,11 +19,29 @@ export function createResponseGate(): ResponseGate {
   }
 }
 
-type Gated = { gate?: ResponseGate }
+type Gated = {
+  gate?: ResponseGate
+  usage?: {
+    input_tokens: number
+    output_tokens: number
+    cache_creation_input_tokens?: number
+    cache_read_input_tokens?: number
+  }
+}
+
+type ToolCall = {
+  id: string
+  name: string
+  input: Record<string, unknown>
+  inputJsonChunks?: string[]
+  inputJsonChunkGates?: Array<ResponseGate | undefined>
+}
 
 export type ScriptedResponse =
-  | ({ type: 'text'; text: string } & Gated)
-  | ({ type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } & Gated)
+  | ({ type: 'text'; text: string; stopReason?: 'end_turn' | 'max_tokens'; textChunks?: string[]; textChunkGates?: Array<ResponseGate | undefined> } & Gated)
+  | ({ type: 'tool_use' } & ToolCall & Gated)
+  | ({ type: 'tool_batch'; calls: ToolCall[]; deferContentBlockStops?: boolean; contentBlockStopGate?: ResponseGate } & Gated)
+  | ({ type: 'content_blocks'; blocks: ContentBlock[]; stopReason?: 'end_turn' | 'tool_use' | 'max_tokens' } & Gated)
   | ({ type: 'error'; status: number; body: Record<string, unknown> } & Gated)
 
 export interface RecordedRequest {
@@ -118,35 +136,107 @@ export async function createMockAnthropic(): Promise<MockAnthropic> {
     const id = `msg_mock_${++idCounter}`
     const content: ContentBlock[] = scripted.type === 'tool_use'
       ? [{ type: 'tool_use', id: scripted.id, name: scripted.name, input: scripted.input }]
-      : [{ type: 'text', text: scripted.text }]
-    const usage = { input_tokens: 10, output_tokens: 10 }
+      : scripted.type === 'tool_batch'
+        ? scripted.calls.map(call => ({
+            type: 'tool_use' as const,
+            id: call.id,
+            name: call.name,
+            input: call.input,
+          }))
+        : scripted.type === 'content_blocks'
+          ? scripted.blocks
+          : [{ type: 'text', text: scripted.text }]
+    const stopReason = scripted.type === 'content_blocks'
+      ? scripted.stopReason ?? (content.some(block => block.type === 'tool_use') ? 'tool_use' : 'end_turn')
+      : scripted.type === 'text'
+        ? scripted.stopReason ?? 'end_turn'
+        : 'end_turn'
+    const usage = scripted.usage ?? { input_tokens: 10, output_tokens: 10 }
 
     if (!request?.stream) {
       return Response.json({
         id, type: 'message', role: 'assistant', model, content,
-        stop_reason: 'end_turn', stop_sequence: null, usage,
+        stop_reason: stopReason,
+        stop_sequence: null, usage,
       })
     }
 
     const chunks: string[] = []
+    const chunkGates = new Map<number, ResponseGate>()
+    let textChunkIndex = 0
     chunks.push(sse('message_start', {
       type: 'message_start',
       message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage },
     }))
     content.forEach((block, index) => {
-      chunks.push(sse('content_block_start', { type: 'content_block_start', index, content_block: block }))
-      chunks.push(sse('content_block_delta', block.type === 'text'
-        ? { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }
-        : { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } },
-      ))
-      chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
+      const toolCall = scripted.type === 'tool_use'
+        ? scripted
+        : scripted.type === 'tool_batch'
+          ? scripted.calls[index]
+          : undefined
+      const inputJsonChunks = block.type === 'tool_use' ? toolCall?.inputJsonChunks : undefined
+      chunks.push(sse('content_block_start', {
+        type: 'content_block_start', index, content_block: block,
+      }))
+      if (block.type === 'text' && scripted.type === 'text' && scripted.textChunks) {
+        for (const text of scripted.textChunks) {
+          const gate = scripted.textChunkGates?.[textChunkIndex++]
+          if (gate) chunkGates.set(chunks.length, gate)
+          chunks.push(sse('content_block_delta', {
+            type: 'content_block_delta', index, delta: { type: 'text_delta', text },
+          }))
+        }
+      } else if (inputJsonChunks) {
+        for (const [inputIndex, partialJson] of inputJsonChunks.entries()) {
+          const gate = toolCall?.inputJsonChunkGates?.[inputIndex]
+          if (gate) chunkGates.set(chunks.length, gate)
+          chunks.push(sse('content_block_delta', {
+            type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: partialJson },
+          }))
+        }
+      } else {
+        chunks.push(sse('content_block_delta', block.type === 'text'
+          ? { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }
+          : { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } },
+        ))
+      }
+      if (!(scripted.type === 'tool_batch' && scripted.deferContentBlockStops)) {
+        chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
+      }
     })
+    if (scripted.type === 'tool_batch' && scripted.deferContentBlockStops) {
+      if (scripted.contentBlockStopGate) {
+        chunkGates.set(chunks.length, scripted.contentBlockStopGate)
+      }
+      content.forEach((_block, index) => {
+        chunks.push(sse('content_block_stop', { type: 'content_block_stop', index }))
+      })
+    }
     chunks.push(sse('message_delta', {
       type: 'message_delta',
-      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      delta: {
+        stop_reason: stopReason,
+        stop_sequence: null,
+      },
       usage: { output_tokens: usage.output_tokens },
     }))
     chunks.push(sse('message_stop', { type: 'message_stop' }))
+    if (chunkGates.size > 0) {
+      const stream = new ReadableStream<string>({
+        async start(controller) {
+          try {
+            for (const [index, chunk] of chunks.entries()) {
+              await waitForGate(chunkGates.get(index), req.signal)
+              controller.enqueue(chunk)
+            }
+            controller.close()
+          } catch (error) {
+            controller.error(error)
+          }
+        },
+      })
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+    }
     return new Response(chunks.join(''), { headers: { 'content-type': 'text/event-stream' } })
   }
 

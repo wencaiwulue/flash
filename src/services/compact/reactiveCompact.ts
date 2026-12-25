@@ -10,13 +10,20 @@ import { logForDebugging } from '../../utils/debug.js'
 import { isEnvDefinedFalsy } from '../../utils/envUtils.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import type { ToolUseContext } from '../../Tool.js'
-import { executePreCompactHooks } from '../../utils/hooks.js'
+import {
+  executePreCompactHooks,
+  type PreCompactHookResult,
+  PreCompactBlockedError,
+} from '../../utils/hooks.js'
 import { isMediaSizeErrorMessage, isPromptTooLongMessage } from '../api/errors.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.js'
 import {
   compactConversation,
   type CompactionResult,
+  endCompactProgress,
+  executePreCompactHooksWithProgress,
+  mergeHookInstructions,
   stripImagesFromMessages,
 } from './compact.js'
 import { suppressCompactWarning } from './compactWarningState.js'
@@ -43,7 +50,7 @@ const defaultDependencies = {
   preCompact: executePreCompactHooks,
   onSuccess(querySource: QuerySource, toolUseContext: ToolUseContext) {
     setLastSummarizedMessageId(undefined)
-    runPostCompactCleanup(querySource, toolUseContext)
+    runPostCompactCleanup(querySource, toolUseContext, { reloadMemory: true })
     suppressCompactWarning()
   },
 }
@@ -107,16 +114,24 @@ export async function tryReactiveCompact(
   if (attempt.querySource === 'compact' || attempt.querySource === 'session_memory') {
     return null
   }
-  const hookResult = await dependencies.preCompact(
-    { trigger: 'auto', customInstructions: null },
-    attempt.cacheSafeParams.toolUseContext.abortController.signal,
-  )
+  let hookResult: PreCompactHookResult
+  try {
+    hookResult = await executePreCompactHooksWithProgress(
+      attempt.cacheSafeParams.toolUseContext,
+      { trigger: 'auto', customInstructions: null },
+      dependencies.preCompact,
+    )
+  } catch (error) {
+    if (error instanceof PreCompactBlockedError) return null
+    throw error
+  }
   const outcome = await reactiveCompactOnPromptTooLong(
     attempt.messages,
     attempt.cacheSafeParams,
     {
-      customInstructions: hookResult.newCustomInstructions,
+      customInstructions: undefined,
       trigger: 'auto',
+      preCompactHookResult: hookResult,
     },
   )
   if (!outcome.ok) return null
@@ -142,50 +157,64 @@ export async function reactiveCompactOnPromptTooLong(
   options: {
     customInstructions: string | undefined
     trigger: 'manual' | 'auto'
+    preCompactHookResult: PreCompactHookResult
   },
 ): Promise<ReactiveCompactOutcome> {
-  if (cacheSafeParams.toolUseContext.abortController.signal.aborted) {
-    return { ok: false, reason: 'aborted' }
-  }
-  if (groupMessagesByApiRound(messages).length < 2) {
-    return { ok: false, reason: 'too_few_groups' }
-  }
-  const last = messages.at(-1)
-  if (
-    last?.type === 'assistant' &&
-    isMediaSizeErrorMessage(last) &&
-    !containsStrippableMedia(messages)
-  ) {
-    return { ok: false, reason: 'media_unstrippable' }
-  }
-
-  const stripped = stripImagesFromMessages(messages)
+  let downstreamOwnsProgress = false
   try {
-    const result = await dependencies.compact(
-      stripped,
-      cacheSafeParams.toolUseContext,
-      { ...cacheSafeParams, forkContextMessages: stripped },
-      true,
-      options.customInstructions,
-      options.trigger === 'auto',
-      undefined,
-      true,
-    )
-    return { ok: true, result }
-  } catch (error) {
-    if (
-      error instanceof APIUserAbortError ||
-      cacheSafeParams.toolUseContext.abortController.signal.aborted
-    ) {
+    if (cacheSafeParams.toolUseContext.abortController.signal.aborted) {
       return { ok: false, reason: 'aborted' }
     }
-    logForDebugging(`Reactive compaction failed: ${String(error)}`)
-    return {
-      ok: false,
-      reason:
-        error instanceof Error && error.message.includes('Prompt is too long')
-          ? 'exhausted'
-          : 'error',
+    if (groupMessagesByApiRound(messages).length < 2) {
+      return { ok: false, reason: 'too_few_groups' }
+    }
+    const last = messages.at(-1)
+    if (
+      last?.type === 'assistant' &&
+      isMediaSizeErrorMessage(last) &&
+      !containsStrippableMedia(messages)
+    ) {
+      return { ok: false, reason: 'media_unstrippable' }
+    }
+
+    const stripped = stripImagesFromMessages(messages)
+    const customInstructions = mergeHookInstructions(
+      options.customInstructions,
+      options.preCompactHookResult.newCustomInstructions,
+    )
+    downstreamOwnsProgress = true
+    try {
+      const result = await dependencies.compact(
+        stripped,
+        cacheSafeParams.toolUseContext,
+        { ...cacheSafeParams, forkContextMessages: stripped },
+        true,
+        customInstructions,
+        options.trigger === 'auto',
+        undefined,
+        // This outer reactive path owns the PreCompact display merge below.
+        {},
+      )
+      return { ok: true, result }
+    } catch (error) {
+      if (
+        error instanceof APIUserAbortError ||
+        cacheSafeParams.toolUseContext.abortController.signal.aborted
+      ) {
+        return { ok: false, reason: 'aborted' }
+      }
+      logForDebugging(`Reactive compaction failed: ${String(error)}`)
+      return {
+        ok: false,
+        reason:
+          error instanceof Error && error.message.includes('Prompt is too long')
+            ? 'exhausted'
+            : 'error',
+      }
+    }
+  } finally {
+    if (!downstreamOwnsProgress) {
+      endCompactProgress(cacheSafeParams.toolUseContext)
     }
   }
 }

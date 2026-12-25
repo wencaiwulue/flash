@@ -1,0 +1,35 @@
+schema_version: 1
+spec_id: upstream-settings-managed-parents
+spec: ../../superpowers/specs/2026-12-08-upstream-settings-managed-parents-design.md
+status: approved
+# 既有运行时代码继续由 settings、permissions、sdk-query-sessions 等 coverage
+# 主责；这里只登记本功能新增的 scope runtime 与测试，避免重复拥有文件。
+groups:
+  - id: sdk-parent-query-scope
+    kind: source
+    section: 4
+    summary: SDK parent/ALS owner scope 与按 owner 隔离的派生存储
+    files:
+      - src/utils/sdkQueryScope.ts
+  - id: managed-parents-tests
+    kind: test
+    section: 7
+    summary: Managed 来源组合、父层 restrictive-only、CLI/SDK 生命周期与真实 dist 验收
+    files:
+      - tests/wp1ManagedSettingsCompose.test.ts
+      - tests/wp1ParentManagedSettings.test.ts
+      - tests/wp1ManagedParentLifecycle.test.ts
+      - tests/wp1ManagedParentCli.test.ts
+      - tests/wp1ManagedParentSdkLease.test.ts
+      - tests/integration/config-acceptance/wp1-managed-parents.test.ts
+  - id: sdk-parent-scope-tests
+    kind: test
+    section: 7
+    summary: 真实 plugin/hook/cache、cleanup owner、主异常保留与 memoize eviction 回归
+    files:
+      - tests/sdkQueryPluginScope.test.ts
+      - tests/sdkQueryCleanupOwnership.test.ts
+      - tests/sdkQueryCleanupSnapshot.test.ts
+      - tests/sdkQueryPrimaryError.test.ts
+      - tests/sdkQueryRunPrimaryError.test.ts
+      - tests/sdkQueryScopeMemoize.test.ts

@@ -19,9 +19,22 @@ import { handleDirectoryDeletion, getTrackedDirs } from '../../skills/skillLifec
 import { resetSentSkillNames } from '../attachments.js'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
+import { errorMessage } from '../errors.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { executeConfigChangeHooks, hasBlockingResult } from '../hooks.js'
 import { createSignal } from '../signal.js'
+import {
+  configChangeGate,
+  type ConfigChangeLease,
+} from '../settings/configChangeGate.js'
+import {
+  getQueryScope,
+  getScopedStore,
+  isQueryScopeActive,
+  registerQueryScopeCleanup,
+  runWithQueryScope,
+  type SdkQueryScope,
+} from '../sdkQueryScope.js'
 
 /**
  * Time in milliseconds to wait for file writes to stabilize before processing.
@@ -63,64 +76,116 @@ const POLLING_INTERVAL_MS = 2000
  */
 const USE_POLLING = typeof Bun !== 'undefined'
 
-let watcher: FSWatcher | null = null
-let reloadTimer: ReturnType<typeof setTimeout> | null = null
-const pendingChangedPaths = new Set<string>()
-const watchedDynamicDirs = new Set<string>() // Track dynamically added watch paths
-let initialized = false
-let disposed = false
-let dynamicSkillsCallbackRegistered = false
-let unregisterCleanup: (() => void) | null = null
-const skillsChanged = createSignal()
-
-// Test overrides for timing constants
-let testOverrides: {
+type TimingOverrides = {
   stabilityThreshold?: number
   pollInterval?: number
   reloadDebounce?: number
   /** Chokidar fs.stat polling interval when USE_POLLING is active. */
   chokidarInterval?: number
-} | null = null
+}
 
-/**
- * Initialize file watching for skill directories
- */
+type SkillDetectorState = {
+  scope: SdkQueryScope
+  watcher: FSWatcher | null
+  reloadTimer: ReturnType<typeof setTimeout> | null
+  pendingChangedPaths: Set<string>
+  watchedDynamicDirs: Set<string>
+  initialized: boolean
+  disposed: boolean
+  initializationGeneration: number
+  unsubscribeDynamicSkills: (() => void) | null
+  unregisterCleanup: (() => void) | null
+  unregisterScopeCleanup: (() => void) | null
+  skillsChanged: ReturnType<typeof createSignal>
+  skillsLease: ConfigChangeLease | undefined
+  testOverrides: TimingOverrides | null
+}
+
+const SKILL_DETECTOR_STATE = Symbol('skill-detector-state')
+
+function skillDetectorState(): SkillDetectorState {
+  const scope = getQueryScope()
+  return getScopedStore(SKILL_DETECTOR_STATE, () => ({
+    scope,
+    watcher: null,
+    reloadTimer: null,
+    pendingChangedPaths: new Set<string>(),
+    watchedDynamicDirs: new Set<string>(),
+    initialized: false,
+    disposed: false,
+    initializationGeneration: 0,
+    unsubscribeDynamicSkills: null,
+    unregisterCleanup: null,
+    unregisterScopeCleanup: null,
+    skillsChanged: createSignal(),
+    skillsLease: undefined,
+    testOverrides: null,
+  }))
+}
+
+/** Initialize file watching for skill directories in the current query owner. */
 export async function initialize(): Promise<void> {
-  if (initialized || disposed) return
-  initialized = true
+  const state = skillDetectorState()
+  const scope = state.scope
+  if (state.initialized || state.disposed || !isQueryScopeActive(scope)) return
+  const generation = ++state.initializationGeneration
+  state.initialized = true
+  state.skillsLease = configChangeGate.acquire(scope, 'skills')
 
-  // Register callback for when dynamic skills are loaded (watch new dirs too)
-  if (!dynamicSkillsCallbackRegistered) {
-    dynamicSkillsCallbackRegistered = true
-    onDynamicSkillsLoaded(() => {
-      // Clear memoization caches so new skills are picked up
-      // Note: we use clearCommandMemoizationCaches (not clearCommandsCache)
-      // because clearCommandsCache would call clearSkillCaches which
-      // wipes out the dynamic skills we just loaded
-      clearCommandMemoizationCaches()
-      // Notify listeners that skills changed
-      skillsChanged.emit()
-      // Also watch any newly discovered directories
-      watchNewDynamicDirs()
+  // Each owner subscribes with its own scope. A dynamic load in owner A must
+  // never make owner B watch or delete A's directories (or vice versa).
+  if (!state.unsubscribeDynamicSkills) {
+    state.unsubscribeDynamicSkills = onDynamicSkillsLoaded(sourceScope => {
+      if (sourceScope !== scope) return
+      if (
+        state.disposed ||
+        !state.initialized ||
+        !isQueryScopeActive(scope)
+      ) {
+        return
+      }
+      runWithQueryScope(scope, () => {
+        // Clear memoization caches so new skills are picked up. Do not call
+        // clearCommandsCache here because that would wipe the dynamic skills.
+        clearCommandMemoizationCaches()
+        state.skillsChanged.emit()
+        watchNewDynamicDirs(state)
+      })
     })
   }
 
+  // Graceful shutdown can begin during the first asynchronous path scan.
+  // Register before that await so the cleanup snapshot includes this detector.
+  state.unregisterCleanup = registerCleanup(async () => {
+    await runWithQueryScope(scope, dispose)
+  })
+  state.unregisterScopeCleanup = registerQueryScopeCleanup(scope, () => {
+    void runWithQueryScope(scope, dispose).catch(() => undefined)
+  })
+
   const paths = await getWatchablePaths()
+  if (
+    state.disposed ||
+    generation !== state.initializationGeneration ||
+    !isQueryScopeActive(scope)
+  ) {
+    return
+  }
   if (paths.length === 0) return
 
   logForDebugging(
     `Watching for changes in skill/command directories: ${paths.join(', ')}...`,
   )
 
-  watcher = chokidar.watch(paths, {
+  const watcher = chokidar.watch(paths, {
     persistent: true,
     ignoreInitial: true,
     depth: 2, // Skills use skill-name/SKILL.md format
     awaitWriteFinish: {
       stabilityThreshold:
-        testOverrides?.stabilityThreshold ?? FILE_STABILITY_THRESHOLD_MS,
+        state.testOverrides?.stabilityThreshold ?? FILE_STABILITY_THRESHOLD_MS,
       pollInterval:
-        testOverrides?.pollInterval ?? FILE_STABILITY_POLL_INTERVAL_MS,
+        state.testOverrides?.pollInterval ?? FILE_STABILITY_POLL_INTERVAL_MS,
     },
     // Ignore special file types (sockets, FIFOs, devices) - they cannot be watched
     // and will error with EOPNOTSUPP on macOS. Only allow regular files and directories.
@@ -131,55 +196,74 @@ export async function initialize(): Promise<void> {
     }) as WatchOptions['ignored'],
     ignorePermissionErrors: true,
     usePolling: USE_POLLING,
-    interval: testOverrides?.chokidarInterval ?? POLLING_INTERVAL_MS,
+    interval: state.testOverrides?.chokidarInterval ?? POLLING_INTERVAL_MS,
     atomic: true,
   })
+  state.watcher = watcher
 
-  watcher.on('add', handleChange)
-  watcher.on('change', handleChange)
-  watcher.on('unlink', handleChange)
+  const isCurrent = () =>
+    !state.disposed &&
+    generation === state.initializationGeneration &&
+    isQueryScopeActive(scope)
+  const handleScopedChange = (path: string) => {
+    if (!isCurrent()) return
+    runWithQueryScope(scope, () => handleChange(state, path))
+  }
+  watcher.on('add', handleScopedChange)
+  watcher.on('change', handleScopedChange)
+  watcher.on('unlink', handleScopedChange)
 
-  // Also watch for directory deletions (for conditional skill cleanup)
-  watcher.on('unlinkDir', (dirPath) => {
-    logForDebugging(`[skills] Detected directory deletion: ${dirPath}`)
-    handleDirectoryDeletion(dirPath)
-    unwatchDir(dirPath)
-  })
-
-  // Register cleanup to properly dispose of the file watcher during graceful shutdown
-  unregisterCleanup = registerCleanup(async () => {
-    await dispose()
+  // Capture the owning scope and watcher generation at registration time.
+  // Closing an owner invalidates late unlinkDir callbacks synchronously.
+  watcher.on('unlinkDir', dirPath => {
+    if (!isCurrent()) return
+    runWithQueryScope(scope, () => {
+      logForDebugging(`[skills] Detected directory deletion: ${dirPath}`)
+      handleDirectoryDeletion(dirPath)
+      unwatchDir(state, dirPath)
+    })
   })
 }
 
-/**
- * Clean up file watcher
- */
+async function cleanupDetector(state: SkillDetectorState): Promise<void> {
+  state.disposed = true
+  state.initializationGeneration++
+  if (state.skillsLease) configChangeGate.dispose(state.skillsLease)
+  state.skillsLease = undefined
+  if (state.unsubscribeDynamicSkills) {
+    state.unsubscribeDynamicSkills()
+    state.unsubscribeDynamicSkills = null
+  }
+  if (state.unregisterCleanup) {
+    state.unregisterCleanup()
+    state.unregisterCleanup = null
+  }
+  if (state.unregisterScopeCleanup) {
+    state.unregisterScopeCleanup()
+    state.unregisterScopeCleanup = null
+  }
+  const closePromise = state.watcher
+    ? state.watcher.close()
+    : Promise.resolve()
+  state.watcher = null
+  if (state.reloadTimer) {
+    clearTimeout(state.reloadTimer)
+    state.reloadTimer = null
+  }
+  state.pendingChangedPaths.clear()
+  state.watchedDynamicDirs.clear()
+  state.skillsChanged.clear()
+  await closePromise
+}
+
+/** Clean up only the current query owner's file watcher. */
 export function dispose(): Promise<void> {
-  disposed = true
-  if (unregisterCleanup) {
-    unregisterCleanup()
-    unregisterCleanup = null
-  }
-  let closePromise: Promise<void> = Promise.resolve()
-  if (watcher) {
-    closePromise = watcher.close()
-    watcher = null
-  }
-  if (reloadTimer) {
-    clearTimeout(reloadTimer)
-    reloadTimer = null
-  }
-  pendingChangedPaths.clear()
-  watchedDynamicDirs.clear()
-  skillsChanged.clear()
-  return closePromise
+  return cleanupDetector(skillDetectorState())
 }
 
-/**
- * Subscribe to skill changes
- */
-export const subscribe = skillsChanged.subscribe
+/** Subscribe to skill changes in the current query owner. */
+export const subscribe = (listener: () => void): (() => void) =>
+  skillDetectorState().skillsChanged.subscribe(listener)
 
 async function getWatchablePaths(): Promise<string[]> {
   const fs = getFsImplementation()
@@ -247,14 +331,14 @@ async function getWatchablePaths(): Promise<string[]> {
   return paths
 }
 
-function handleChange(path: string): void {
+function handleChange(state: SkillDetectorState, path: string): void {
   logForDebugging(`Detected skill change: ${path}`)
   logEvent('tengu_skill_file_changed', {
     source:
       'chokidar' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
 
-  scheduleReload(path)
+  scheduleReload(state, path)
 }
 
 /**
@@ -265,84 +349,112 @@ function handleChange(path: string): void {
  * listener notification — 30 events means 30 full reload cycles, which can
  * deadlock the Bun event loop via rapid FSWatcher watch/unwatch churn.
  */
-function scheduleReload(changedPath: string): void {
-  pendingChangedPaths.add(changedPath)
-  if (reloadTimer) clearTimeout(reloadTimer)
-  reloadTimer = setTimeout(async () => {
-    reloadTimer = null
-    const paths = [...pendingChangedPaths]
-    pendingChangedPaths.clear()
-    // Fire ConfigChange hook once for the batch — the hook query is always
-    // 'skills' so firing per-path (which can be hundreds during a git
-    // operation) just spams the hook matcher with identical queries. Pass the
-    // first path as a representative; hooks can inspect all paths via the
-    // skills directory if they need the full set.
-    const results = await executeConfigChangeHooks('skills', paths[0]!)
-    if (hasBlockingResult(results)) {
-      logForDebugging(
-        `ConfigChange hook blocked skill reload (${paths.length} paths)`,
-      )
-      return
-    }
+async function processSkillsReload(
+  state: SkillDetectorState,
+  paths: string[],
+): Promise<void> {
+  const scope = state.scope
+  const lease = state.skillsLease
+  if (!lease || state.disposed || !isQueryScopeActive(scope)) return
+
+  let ticket
+  try {
+    ticket = await configChangeGate.begin(lease, paths)
+  } catch {
+    logForDebugging(`ConfigChange snapshot failed for skill paths: ${paths.join(', ')}`, { level: 'error' })
+    return
+  }
+  if (
+    state.disposed ||
+    state.skillsLease !== lease ||
+    !isQueryScopeActive(scope)
+  ) {
+    return
+  }
+
+  let results: Awaited<ReturnType<typeof executeConfigChangeHooks>> = []
+  try {
+    results = await runWithQueryScope(scope, () =>
+      executeConfigChangeHooks('skills', paths[0]!),
+    )
+  } catch (error) {
+    logForDebugging(`ConfigChange skill hook execution failed: ${errorMessage(error)}`)
+  }
+
+  let current: boolean
+  try {
+    current = await configChangeGate.isCurrent(lease, ticket)
+  } catch {
+    logForDebugging(`ConfigChange snapshot failed for skill paths: ${paths.join(', ')}`, { level: 'error' })
+    return
+  }
+  if (
+    !current ||
+    state.disposed ||
+    state.skillsLease !== lease ||
+    !isQueryScopeActive(scope)
+  ) {
+    return
+  }
+  if (hasBlockingResult(results)) {
+    logForDebugging(
+      `ConfigChange hook blocked skill reload (${paths.length} paths)`,
+    )
+    return
+  }
+  runWithQueryScope(scope, () => {
     clearSkillCaches()
     clearCommandsCache()
     resetSentSkillNames()
-    skillsChanged.emit()
-  }, testOverrides?.reloadDebounce ?? RELOAD_DEBOUNCE_MS)
+    state.skillsChanged.emit()
+  })
 }
 
-/**
- * Watch newly discovered dynamic skill directories
- * Idempotent - safe to call multiple times
- */
-function watchNewDynamicDirs(): void {
-  if (!watcher || disposed) return
+function scheduleReload(state: SkillDetectorState, changedPath: string): void {
+  state.pendingChangedPaths.add(changedPath)
+  if (state.reloadTimer) clearTimeout(state.reloadTimer)
+  state.reloadTimer = setTimeout(() => {
+    state.reloadTimer = null
+    const paths = [...state.pendingChangedPaths]
+    state.pendingChangedPaths.clear()
+    // Fire ConfigChange hook once for the batch and validate the whole ticket
+    // afterwards; any changed file invalidates a slow hook's reload.
+    void processSkillsReload(state, paths).catch(() => {
+      logForDebugging('ConfigChange skill processing failed', { level: 'error' })
+    })
+  }, state.testOverrides?.reloadDebounce ?? RELOAD_DEBOUNCE_MS)
+}
 
-  // Get all tracked directories from skillLifecycle
-  const trackedDirs = getTrackedDirs()
-  for (const dir of trackedDirs) {
-    if (!watchedDynamicDirs.has(dir)) {
+/** Watch newly discovered dynamic skill directories for the current owner. */
+function watchNewDynamicDirs(state: SkillDetectorState): void {
+  if (!state.watcher || state.disposed) return
+
+  for (const dir of getTrackedDirs()) {
+    if (!state.watchedDynamicDirs.has(dir)) {
       logForDebugging(`[skills] Now watching dynamically discovered dir: ${dir}`)
-      watcher.add(dir)
-      watchedDynamicDirs.add(dir)
+      state.watcher.add(dir)
+      state.watchedDynamicDirs.add(dir)
     }
   }
 }
 
-/**
- * Unwatch a directory (idempotent)
- */
-function unwatchDir(dir: string): void {
-  if (watchedDynamicDirs.has(dir)) {
-    watcher?.unwatch(dir)
-    watchedDynamicDirs.delete(dir)
+/** Unwatch a directory for the current owner (idempotent). */
+function unwatchDir(state: SkillDetectorState, dir: string): void {
+  if (state.watchedDynamicDirs.has(dir)) {
+    state.watcher?.unwatch(dir)
+    state.watchedDynamicDirs.delete(dir)
   }
 }
 
-/**
- * Reset internal state for testing purposes only.
- */
-export async function resetForTesting(overrides?: {
-  stabilityThreshold?: number
-  pollInterval?: number
-  reloadDebounce?: number
-  chokidarInterval?: number
-}): Promise<void> {
-  // Clean up existing watcher if present to avoid resource leaks
-  if (watcher) {
-    await watcher.close()
-    watcher = null
-  }
-  if (reloadTimer) {
-    clearTimeout(reloadTimer)
-    reloadTimer = null
-  }
-  pendingChangedPaths.clear()
-  watchedDynamicDirs.clear()
-  skillsChanged.clear()
-  initialized = false
-  disposed = false
-  testOverrides = overrides ?? null
+/** Reset only the current query owner's internal state for testing. */
+export async function resetForTesting(
+  overrides?: TimingOverrides,
+): Promise<void> {
+  const state = skillDetectorState()
+  await cleanupDetector(state)
+  state.initialized = false
+  state.disposed = false
+  state.testOverrides = overrides ?? null
 }
 
 export const skillChangeDetector = {

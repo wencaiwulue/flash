@@ -152,7 +152,9 @@ import { logError } from '../../utils/log.js'
 import {
   isOpus1mMergeEnabled,
   modelDisplayString,
+  getDefaultMainLoopModelSetting,
 } from '../../utils/model/model.js'
+import { switchModelWithHooks } from '../../utils/model/modelSwitch.js'
 import { setAutoModeActive } from '../../utils/permissions/autoModeState.js'
 import {
   cyclePermissionMode,
@@ -2607,43 +2609,52 @@ function PromptInput({
   // from visually "jumping" when notifications arrive.
   const handleModelSelect = useCallback(
     (model: string | null, _effort: EffortLevel | undefined) => {
-      let wasFastModeDisabled = false
-      setAppState(prev => {
-        wasFastModeDisabled =
-          isFastModeEnabled() &&
-          !isFastModeSupportedByModel(model) &&
-          !!prev.fastMode
-        return {
-          ...prev,
-          mainLoopModel: model,
-          mainLoopModelForSession: null,
-          // Turn off fast mode if switching to a model that doesn't support it
-          ...(wasFastModeDisabled && { fastMode: false }),
+      void (async () => {
+        const previous = store.getState().mainLoopModel
+        const wasFastModeDisabled = isFastModeEnabled() &&
+          !isFastModeSupportedByModel(model) && !!store.getState().fastMode
+        const result = await switchModelWithHooks({
+          fromModel: previous ?? getDefaultMainLoopModelSetting(),
+          toModel: model ?? getDefaultMainLoopModelSetting(),
+          requestedModel: model,
+          source: 'picker',
+          getMessages: () => messages,
+          getCurrentModel: () => store.getState().mainLoopModel ?? getDefaultMainLoopModelSetting(),
+          apply: () => setAppState(prev => ({
+            ...prev,
+            mainLoopModel: model,
+            mainLoopModelForSession: null,
+            ...(wasFastModeDisabled && { fastMode: false }),
+          })),
+        })
+        if (result.status === 'denied') {
+          addNotification({
+            key: 'model-switched-denied',
+            jsx: <Text>{result.reason}</Text>,
+            priority: 'immediate',
+            timeoutMs: 3000,
+          })
+          return
         }
-      })
-      setShowModelPicker(false)
-      const effectiveFastMode = (isFastMode ?? false) && !wasFastModeDisabled
-      let message = `Model set to ${modelDisplayString(model)}`
-      if (
-        isBilledAsExtraUsage(model, effectiveFastMode, isOpus1mMergeEnabled())
-      ) {
-        message += ' · Billed as extra usage'
-      }
-      if (wasFastModeDisabled) {
-        message += ' · Fast mode OFF'
-      }
-      addNotification({
-        key: 'model-switched',
-        jsx: <Text>{message}</Text>,
-        priority: 'immediate',
-        timeoutMs: 3000,
-      })
-      logEvent('tengu_model_picker_hotkey', {
-        model:
-          model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      })
+        setShowModelPicker(false)
+        const effectiveFastMode = (isFastMode ?? false) && !wasFastModeDisabled
+        let message = `Model set to ${modelDisplayString(model)}`
+        if (isBilledAsExtraUsage(model, effectiveFastMode, isOpus1mMergeEnabled())) {
+          message += ' · Billed as extra usage'
+        }
+        if (wasFastModeDisabled) message += ' · Fast mode OFF'
+        addNotification({
+          key: 'model-switched',
+          jsx: <Text>{message}</Text>,
+          priority: 'immediate',
+          timeoutMs: 3000,
+        })
+        logEvent('tengu_model_picker_hotkey', {
+          model: model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        })
+      })()
     },
-    [setAppState, addNotification, isFastMode],
+    [setAppState, addNotification, isFastMode, messages, store],
   )
 
   const handleModelCancel = useCallback(() => {
@@ -2702,10 +2713,11 @@ function PromptInput({
         <FastModePicker
           onDone={handleFastModeSelect}
           unavailableReason={getFastModeUnavailableReason()}
+          getMessages={() => messages}
         />
       </Box>
     )
-  }, [showFastModePicker, handleFastModeSelect])
+  }, [showFastModePicker, handleFastModeSelect, messages])
 
   // Memoized callbacks for thinking toggle
   const handleThinkingSelect = useCallback(

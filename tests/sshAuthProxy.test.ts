@@ -301,9 +301,11 @@ process.stdin.on('data', chunk => {
 })
 `,
     )
+    const managedSettings = '{"permissions":{"deny":["Read(parent-policy)"]}}'
     const session = await createLocalSSHSession({
       cwd: root,
       dangerouslySkipPermissions: false,
+      managedSettings: [managedSettings],
       executablePath: process.execPath,
       cliPath: fixture,
       socketDirectory: '/tmp',
@@ -346,6 +348,9 @@ process.stdin.on('data', chunk => {
     const child = JSON.parse(await readFile(envLog, 'utf8'))
     expect(child.argv).toContain('--input-format')
     expect(child.argv).toContain('stream-json')
+    const managedSettingsIndex = child.argv.indexOf('--managed-settings')
+    expect(managedSettingsIndex).toBeGreaterThanOrEqual(0)
+    expect(child.argv[managedSettingsIndex + 1]).toBe(managedSettings)
     expect(child.env.ANTHROPIC_API_KEY).toBe('ssh-api-key-placeholder')
     expect(child.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
     expect(child.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()

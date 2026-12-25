@@ -488,6 +488,7 @@ async function processUserInputBase(
       uuid,
       isAlreadyProcessing,
       canUseTool,
+      querySource,
     )
     return addImageMetadataMessage(slashResult, imageMetadataTexts)
   }
@@ -508,6 +509,7 @@ async function processUserInputBase(
           [], // queuedCommands - handled by query.ts for mid-turn attachments
           messages,
           querySource,
+          querySource === 'sdk' ? { excludeHookEvent: 'SessionStart' } : undefined,
         ),
       )
     : []
@@ -546,6 +548,7 @@ async function processUserInputBase(
       uuid,
       isAlreadyProcessing,
       canUseTool,
+      querySource,
     )
     return addImageMetadataMessage(slashResult, imageMetadataTexts)
   }

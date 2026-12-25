@@ -92,6 +92,14 @@ export type SDKControlMcpSetServersResponse = z.infer<
   ReturnType<typeof schemas.SDKControlMcpSetServersResponseSchema>
 >
 
+export type SDKControlRegisterRepoRootRequest = z.infer<
+  ReturnType<typeof schemas.SDKControlRegisterRepoRootRequestSchema>
+>
+
+export type SDKControlRegisterRepoRootResponse = z.infer<
+  ReturnType<typeof schemas.SDKControlRegisterRepoRootResponseSchema>
+>
+
 export type SDKControlReloadPluginsRequest = z.infer<
   ReturnType<typeof schemas.SDKControlReloadPluginsRequestSchema>
 >

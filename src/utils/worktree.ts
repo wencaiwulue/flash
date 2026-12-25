@@ -19,6 +19,7 @@ import { getCwd } from './cwd.js'
 import { logForDebugging } from './debug.js'
 import { errorMessage, getErrnoCode } from './errors.js'
 import { execFileNoThrow, execFileNoThrowWithCwd } from './execFileNoThrow.js'
+import { pathExists } from './file.js'
 import { parseGitConfigValue } from './git/gitConfigParser.js'
 import {
   getCommonDir,
@@ -679,6 +680,7 @@ export async function createWorktreeForSession(
   slug: string,
   tmuxSessionName?: string,
   options?: { prNumber?: number },
+  signal?: AbortSignal,
 ): Promise<WorktreeSession> {
   // Must run before the hook branch below — hooks receive the raw slug as an
   // argument, and the git branch builds a path from it via path.join.
@@ -688,7 +690,8 @@ export async function createWorktreeForSession(
 
   // Try hook-based worktree creation first (allows user-configured VCS)
   if (hasWorktreeCreateHook()) {
-    const hookResult = await executeWorktreeCreateHook(slug)
+    const hookResult = await executeWorktreeCreateHook(slug, signal)
+    signal?.throwIfAborted()
     logForDebugging(
       `Created hook-based worktree at: ${hookResult.worktreePath}`,
     )
@@ -785,86 +788,114 @@ export async function keepWorktree(): Promise<void> {
   }
 }
 
-export async function cleanupWorktree(): Promise<void> {
+export type WorktreeCleanupResult = {
+  kind: 'removed' | 'kept'
+  path: string
+}
+
+export async function cleanupWorktree(
+  signal?: AbortSignal,
+): Promise<WorktreeCleanupResult | undefined> {
   if (!currentWorktreeSession) {
-    return
+    return undefined
   }
 
-  try {
-    const { worktreePath, originalCwd, worktreeBranch, hookBased } =
-      currentWorktreeSession
+  const { worktreePath, originalCwd, worktreeBranch, hookBased } =
+    currentWorktreeSession
 
-    // Change back to original directory first
-    process.chdir(originalCwd)
+  // Never remove a directory while the process is still inside it.
+  process.chdir(originalCwd)
 
-    if (hookBased) {
-      // Hook-based worktree: delegate cleanup to WorktreeRemove hook
-      const hookRan = await executeWorktreeRemoveHook(worktreePath)
-      if (hookRan) {
+  if (hookBased) {
+    try {
+      const result = await executeWorktreeRemoveHook(worktreePath, signal)
+      signal?.throwIfAborted()
+      if (result.kind === 'failed') {
+        throw new Error(result.error ?? 'WorktreeRemove hook failed')
+      }
+      if (result.kind === 'removed') {
         logForDebugging(`Removed hook-based worktree at: ${worktreePath}`)
-      } else {
+      } else if (result.kind === 'kept') {
         logForDebugging(
-          `No WorktreeRemove hook configured, hook-based worktree left at: ${worktreePath}`,
+          `WorktreeRemove hook succeeded but kept the directory at: ${worktreePath}`,
           { level: 'warn' },
         )
+      } else {
+        // Only interactive session cleanup may try the documented git fallback.
+        // Agent/workflow cleanup never reaches this branch.
+        const { code: removeCode, stderr: removeError } =
+          await execFileNoThrowWithCwd(
+            gitExe(),
+            ['worktree', 'remove', '--force', worktreePath],
+            { cwd: originalCwd },
+          )
+        if (removeCode === 0) {
+          logForDebugging(
+            `No WorktreeRemove hook configured; removed the git worktree at: ${worktreePath}`,
+          )
+        } else {
+          logForDebugging(
+            `No WorktreeRemove hook configured and git did not recognize ${worktreePath}; worktree kept: ${removeError.trim()}`,
+            { level: 'warn' },
+          )
+        }
       }
+      signal?.throwIfAborted()
+    } catch (error) {
+      // Keep the in-memory and persisted recovery information, and put the
+      // caller back in the active worktree so Exit can be retried safely.
+      process.chdir(worktreePath)
+      throw error
+    }
+  } else {
+    // Git-based worktree: use git worktree remove. Explicit cwd is required
+    // because process.chdir does not update the state CWD used by exec.
+    const { code: removeCode, stderr: removeError } =
+      await execFileNoThrowWithCwd(
+        gitExe(),
+        ['worktree', 'remove', '--force', worktreePath],
+        { cwd: originalCwd },
+      )
+
+    if (removeCode !== 0) {
+      logForDebugging(`Failed to remove linked worktree: ${removeError}`, {
+        level: 'error',
+      })
     } else {
-      // Git-based worktree: use git worktree remove.
-      // Explicit cwd: process.chdir above does NOT update getCwd() (the state
-      // CWD that execFileNoThrow defaults to). If the model cd'd to a non-repo
-      // dir, the bare execFileNoThrow variant would fail silently here.
-      const { code: removeCode, stderr: removeError } =
-        await execFileNoThrowWithCwd(
-          gitExe(),
-          ['worktree', 'remove', '--force', worktreePath],
-          { cwd: originalCwd },
-        )
-
-      if (removeCode !== 0) {
-        logForDebugging(`Failed to remove linked worktree: ${removeError}`, {
-          level: 'error',
-        })
-      } else {
-        logForDebugging(`Removed linked worktree at: ${worktreePath}`)
-      }
+      logForDebugging(`Removed linked worktree at: ${worktreePath}`)
     }
+  }
 
-    // Clear the session
-    currentWorktreeSession = null
+  currentWorktreeSession = null
+  saveCurrentProjectConfig(current => ({
+    ...current,
+    activeWorktreeSession: undefined,
+  }))
 
-    // Update config
-    saveCurrentProjectConfig(current => ({
-      ...current,
-      activeWorktreeSession: undefined,
-    }))
+  // Hook-created branches are owned by the hook and are never deleted here.
+  if (!hookBased && worktreeBranch) {
+    await sleep(100)
+    const { code: deleteBranchCode, stderr: deleteBranchError } =
+      await execFileNoThrowWithCwd(
+        gitExe(),
+        ['branch', '-D', worktreeBranch],
+        { cwd: originalCwd },
+      )
 
-    // Delete the temporary worktree branch (git-based only)
-    if (!hookBased && worktreeBranch) {
-      // Wait a bit to ensure git has released all locks
-      await sleep(100)
-
-      const { code: deleteBranchCode, stderr: deleteBranchError } =
-        await execFileNoThrowWithCwd(
-          gitExe(),
-          ['branch', '-D', worktreeBranch],
-          { cwd: originalCwd },
-        )
-
-      if (deleteBranchCode !== 0) {
-        logForDebugging(
-          `Could not delete worktree branch: ${deleteBranchError}`,
-          { level: 'error' },
-        )
-      } else {
-        logForDebugging(`Deleted worktree branch: ${worktreeBranch}`)
-      }
+    if (deleteBranchCode !== 0) {
+      logForDebugging(
+        `Could not delete worktree branch: ${deleteBranchError}`,
+        { level: 'error' },
+      )
+    } else {
+      logForDebugging(`Deleted worktree branch: ${worktreeBranch}`)
     }
+  }
 
-    logForDebugging('Linked worktree cleaned up completely')
-  } catch (error) {
-    logForDebugging(`Error cleaning up worktree: ${error}`, {
-      level: 'error',
-    })
+  logForDebugging('Linked worktree session cleanup committed')
+  return {
+    kind: (await pathExists(worktreePath)) ? 'kept' : 'removed',
+    path: worktreePath,
   }
 }
 
@@ -929,7 +960,7 @@ export async function createAgentWorktree(slug: string): Promise<{
 /**
  * Remove a worktree created by createAgentWorktree.
  * For git-based worktrees, removes the worktree directory and deletes the temporary branch.
- * For hook-based worktrees, delegates to the WorktreeRemove hook.
+ * For hook-based worktrees, preserves the directory for its owning hook.
  * Must be called with the main repo's git root (for git worktrees), not the worktree path,
  * since the worktree directory is deleted during this operation.
  */
@@ -940,16 +971,13 @@ export async function removeAgentWorktree(
   hookBased?: boolean,
 ): Promise<boolean> {
   if (hookBased) {
-    const hookRan = await executeWorktreeRemoveHook(worktreePath)
-    if (hookRan) {
-      logForDebugging(`Removed hook-based agent worktree at: ${worktreePath}`)
-    } else {
-      logForDebugging(
-        `No WorktreeRemove hook configured, hook-based agent worktree left at: ${worktreePath}`,
-        { level: 'warn' },
-      )
-    }
-    return hookRan
+    // Agent/workflow owners do not have interactive recovery semantics. Keep
+    // hook-created directories rather than executing Remove or a git fallback.
+    logForDebugging(
+      `Kept hook-based agent worktree at: ${worktreePath}; automatic removal is disabled`,
+      { level: 'warn' },
+    )
+    return false
   }
 
   if (!gitRoot) {

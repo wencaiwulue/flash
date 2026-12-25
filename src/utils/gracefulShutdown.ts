@@ -9,6 +9,7 @@ import {
   getLastMainRequestId,
   getSessionId,
   isSessionPersistenceDisabled,
+  removeSessionCronTasksForOwner,
 } from '../bootstrap/state.js'
 import instances from '../ink/instances.js'
 import {
@@ -37,6 +38,11 @@ import {
 } from '../services/analytics/index.js'
 import type { AppState } from '../state/AppState.js'
 import { runCleanupFunctions } from './cleanupRegistry.js'
+import {
+  beginCronOwnerClose,
+  finishCronOwnerClose,
+  getCurrentCronOwnerKey,
+} from './cronOwner.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { isEnvTruthy } from './envUtils.js'
@@ -402,13 +408,13 @@ export async function gracefulShutdown(
     return
   }
   shutdownInProgress = true
+  const cronOwnerKey = getCurrentCronOwnerKey()
+  beginCronOwnerClose(cronOwnerKey)
 
   // Resolve the SessionEnd hook budget before arming the failsafe so the
   // failsafe can scale with it. Without this, a user-configured 10s hook
   // budget is silently truncated by the 5s failsafe (gh-32712 follow-up).
-  const { executeSessionEndHooks, getSessionEndHookTimeoutMs } = await import(
-    './hooks.js'
-  )
+  const { getSessionEndHookTimeoutMs } = await import('./hooks.js')
   const sessionEndTimeoutMs = getSessionEndHookTimeoutMs()
 
   // Failsafe: guarantee process exits even if cleanup hangs (e.g., MCP connections).
@@ -470,13 +476,13 @@ export async function gracefulShutdown(
   // overall execution via a single budget (CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS,
   // default 1.5s). hook.timeout in settings is respected up to this cap.
   try {
-    await executeSessionEndHooks(reason, {
-      ...options,
-      signal: AbortSignal.timeout(sessionEndTimeoutMs),
-      timeoutMs: sessionEndTimeoutMs,
-    })
+    const { runSessionEndHooksOnce } = await import('./sessionStart.js')
+    await runSessionEndHooksOnce(reason, options)
   } catch {
-    // Ignore SessionEnd hook exceptions (including AbortError on timeout)
+    // Preserve the primary shutdown result.
+  } finally {
+    finishCronOwnerClose(cronOwnerKey)
+    removeSessionCronTasksForOwner(cronOwnerKey)
   }
 
   // Log startup perf before analytics shutdown flushes/cancels timers

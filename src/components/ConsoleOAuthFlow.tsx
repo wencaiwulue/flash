@@ -12,7 +12,11 @@ import { useKeybinding } from '../keybindings/useKeybinding.js'
 import { getSSLErrorHint } from '../services/api/errorUtils.js'
 import { sendNotification } from '../services/notifier.js'
 import { OAuthService } from '../services/oauth/index.js'
-import { getOauthAccountInfo, validateForceLoginOrg } from '../utils/auth.js'
+import {
+  getForceLoginOrgPreselection,
+  getOauthAccountInfo,
+  validateForceLoginOrg,
+} from '../utils/auth.js'
 import { logError } from '../utils/log.js'
 import { getSettings_DEPRECATED } from '../utils/settings/settings.js'
 import { Select } from './CustomSelect/select.js'
@@ -51,7 +55,7 @@ export function ConsoleOAuthFlow({
 }: Props): React.ReactNode {
   const settings = getSettings_DEPRECATED() || {}
   const forceLoginMethod = forceLoginMethodProp ?? settings.forceLoginMethod
-  const orgUUID = settings.forceLoginOrgUUID
+  const orgUUID = getForceLoginOrgPreselection(settings)
   const forcedMethodMessage =
     forceLoginMethod === 'claudeai'
       ? 'Login method pre-selected: Subscription Plan (Claude Pro/Max)'

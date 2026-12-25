@@ -67,6 +67,7 @@ export const syncHookResponseSchema = lazySchema(() =>
       .string()
       .describe('Warning message shown to the user')
       .optional(),
+    terminalSequence: z.string().optional(),
     hookSpecificOutput: z
       .union([
         z.object({
@@ -88,6 +89,9 @@ export const syncHookResponseSchema = lazySchema(() =>
             .array(z.string())
             .describe('Absolute paths to watch for FileChanged hooks')
             .optional(),
+          sessionTitle: z.string().optional(),
+          title: z.string().optional(),
+          reloadSkills: z.boolean().optional(),
         }),
         z.object({
           hookEventName: z.literal('Setup'),
@@ -95,6 +99,10 @@ export const syncHookResponseSchema = lazySchema(() =>
         }),
         z.object({
           hookEventName: z.literal('SubagentStart'),
+          additionalContext: z.string().optional(),
+        }),
+        z.object({
+          hookEventName: z.literal('SubagentStop'),
           additionalContext: z.string().optional(),
         }),
         z.object({
@@ -159,6 +167,28 @@ export const syncHookResponseSchema = lazySchema(() =>
         z.object({
           hookEventName: z.literal('WorktreeCreate'),
           worktreePath: z.string(),
+        }),
+        z.object({
+          hookEventName: z.literal('UserPromptExpansion'),
+          additionalContext: z.string().optional(),
+          suppressOriginalPrompt: z.boolean().optional(),
+        }),
+        z.object({
+          hookEventName: z.literal('PostToolBatch'),
+          additionalContext: z.string().optional(),
+        }),
+        z.object({
+          hookEventName: z.literal('MessageDisplay'),
+          displayContent: z.string().optional(),
+        }),
+        z.object({
+          hookEventName: z.literal('PreModelSwitch'),
+          permissionDecision: z.enum(['allow', 'deny', 'ask']).optional(),
+          permissionDecisionReason: z.string().optional(),
+        }),
+        z.object({
+          hookEventName: z.literal('PostModelSwitch'),
+          additionalContext: z.string().optional(),
         }),
       ])
       .optional(),
@@ -268,6 +298,9 @@ export type HookResult = {
   hookPermissionDecisionReason?: string
   additionalContext?: string
   initialUserMessage?: string
+  sessionTitle?: string
+  title?: string
+  reloadSkills?: boolean
   updatedInput?: Record<string, unknown>
   updatedMCPToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult
@@ -283,6 +316,9 @@ export type AggregatedHookResult = {
   permissionBehavior?: PermissionResult['behavior']
   additionalContexts?: string[]
   initialUserMessage?: string
+  sessionTitle?: string
+  title?: string
+  reloadSkills?: boolean
   updatedInput?: Record<string, unknown>
   updatedMCPToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult

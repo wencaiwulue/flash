@@ -19,13 +19,17 @@ import {
 } from '../services/remoteManagedSettings/index.js'
 import { preconnectAnthropicApi } from '../utils/apiPreconnect.js'
 import { applyExtraCACertsFromConfig } from '../utils/caCertsConfig.js'
+import { getStartupConfigHomeSettings } from '../utils/configHomeSettings.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
 import { enableConfigs, recordFirstStartTime } from '../utils/config.js'
 import { logForDebugging } from '../utils/debug.js'
 import { detectCurrentRepository } from '../utils/detectRepository.js'
 import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
 import { initJetBrainsDetection } from '../utils/envDynamic.js'
-import { isEnvTruthy } from '../utils/envUtils.js'
+import {
+  isEnvTruthy,
+  pinClaudeConfigHome,
+} from '../utils/envUtils.js'
 import { ConfigParseError, errorMessage } from '../utils/errors.js'
 // showInvalidConfigDialog is dynamically imported in the error path to avoid loading React at init
 import {
@@ -45,6 +49,8 @@ import {
 // ~400KB of OpenTelemetry + protobuf modules until telemetry is actually initialized.
 // gRPC exporters (~700KB via @grpc/grpc-js) are further lazy-loaded within instrumentation.ts.
 import { configureGlobalAgents } from '../utils/proxy.js'
+import { pinProjectDirectoryName } from '../utils/projectDirectoryName.js'
+import { resetSettingsCache } from '../utils/settings/settingsCache.js'
 import { isBetaTracingEnabled } from '../utils/telemetry/betaSessionTracing.js'
 import { getTelemetryAttributes } from '../utils/telemetryAttributes.js'
 import { setShellIfWindows } from '../utils/windowsPaths.js'
@@ -62,6 +68,11 @@ export const init = memoize(async (): Promise<void> => {
   // Validate configs are valid and enable configuration system
   try {
     const configsStart = Date.now()
+    // Resolve and pin the target before validating its global config. An
+    // obsolete HOME file must not block a valid settings redirect.
+    pinClaudeConfigHome(getStartupConfigHomeSettings())
+    pinProjectDirectoryName()
+    resetSettingsCache()
     enableConfigs()
     logForDiagnosticsNoPII('info', 'init_configs_enabled', {
       duration_ms: Date.now() - configsStart,

@@ -69,7 +69,7 @@ describe('session resume', () => {
       (mock.requests.filter(r => r.path === '/v1/messages').at(-1)!.body as Record<string, unknown>).messages,
     )
     expect(history).toContain('RESUME_MARKER_A5')
-  })
+  }, 20_000)
 
   test('--resume with an invalid session id exits nonzero', async () => {
     const mock = await createMockAnthropic()

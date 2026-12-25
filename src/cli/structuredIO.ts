@@ -28,6 +28,11 @@ import type { Tool, ToolUseContext } from 'src/Tool.js'
 import { type HookCallback, hookJSONOutputSchema } from 'src/types/hooks.js'
 import { logForDebugging } from 'src/utils/debug.js'
 import { logForDiagnosticsNoPII } from 'src/utils/diagLogs.js'
+import {
+  MASKED_ELICITATION_DIAGNOSTIC,
+  maskElicitationDiagnostic,
+  shouldMaskElicitationDiagnostic,
+} from 'src/utils/elicitationDiagnosticScope.js'
 import { AbortError } from 'src/utils/errors.js'
 import {
   type Output as PermissionToolOutput,
@@ -125,6 +130,7 @@ type PendingRequest<T> = {
   reject: (error: unknown) => void
   schema?: z.Schema
   request: SDKControlRequest
+  maskDiagnostic: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -157,12 +163,19 @@ export class StructuredIO {
   readonly structuredInput: AsyncGenerator<StdinMessage | SDKMessage>
   private readonly pendingRequests = new Map<string, PendingRequest<unknown>>()
 
+  // Once any person-only request exists, late NDJSON cannot be attributed after
+  // pendingRequests is cleaned up. Keep one instance-lifetime bit rather than
+  // accumulating request UUIDs; mixed owners conservatively use the same mask.
+  private hasMaskedDiagnosticRequest = false
+
   // CCR external_metadata read back on worker start; null when the
   // transport doesn't restore. Assigned by RemoteIO.
   restoredWorkerState: Promise<SessionExternalMetadata | null> =
     Promise.resolve(null)
 
   private inputClosed = false
+  private sessionStartOpen = false
+  private sessionStartWaiters: Array<() => void> = []
   private unexpectedResponseCallback?: (
     response: SDKControlResponse,
   ) => Promise<void>
@@ -231,6 +244,13 @@ export class StructuredIO {
         parent_tool_use_id: null,
       } satisfies SDKUserMessage) + '\n',
     )
+    for (const resolve of this.sessionStartWaiters.splice(0)) resolve()
+  }
+
+  retainSessionStart(): void { this.sessionStartOpen = true }
+  releaseSessionStart(): void {
+    this.sessionStartOpen = false
+    for (const resolve of this.sessionStartWaiters.splice(0)) resolve()
   }
 
   private async *read() {
@@ -271,6 +291,10 @@ export class StructuredIO {
       if (message) {
         yield message
       }
+    }
+    while (this.sessionStartOpen) {
+      await new Promise<void>(resolve => this.sessionStartWaiters.push(resolve))
+      yield* splitAndProcess()
     }
     this.inputClosed = true
     for (const request of this.pendingRequests.values()) {
@@ -314,7 +338,11 @@ export class StructuredIO {
       request_id: requestId,
     })
     if (response.response.subtype === 'error') {
-      request.reject(new Error(response.response.error))
+      request.reject(new Error(
+        request.maskDiagnostic
+          ? MASKED_ELICITATION_DIAGNOSTIC
+          : response.response.error,
+      ))
     } else {
       const result = response.response.response
       if (request.schema) {
@@ -359,7 +387,11 @@ export class StructuredIO {
       return undefined
     }
     try {
-      const message = normalizeControlMessageKeys(jsonParse(line)) as
+      const message = normalizeControlMessageKeys(
+        jsonParse(line, undefined, diagnostic =>
+          this.maskInputDiagnostic(diagnostic),
+        ),
+      ) as
         | StdinMessage
         | SDKMessage
       if (message.type === 'keep_alive') {
@@ -376,7 +408,9 @@ export class StructuredIO {
           process.env[key] = value
         }
         logForDebugging(
-          `[structuredIO] applied update_environment_variables: ${keys.join(', ')}`,
+          this.maskInputDiagnostic(
+            `[structuredIO] applied update_environment_variables: ${keys.join(', ')}`,
+          ),
         )
         return undefined
       }
@@ -409,7 +443,9 @@ export class StructuredIO {
             this.resolvedToolUseIds.has(toolUseID)
           ) {
             logForDebugging(
-              `Ignoring duplicate control_response for already-resolved toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+              this.maskInputDiagnostic(
+                `Ignoring duplicate control_response for already-resolved toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+              ),
             )
             return undefined
           }
@@ -430,7 +466,11 @@ export class StructuredIO {
         }
 
         if (message.response.subtype === 'error') {
-          request.reject(new Error(message.response.error))
+          request.reject(new Error(
+            request.maskDiagnostic
+              ? MASKED_ELICITATION_DIAGNOSTIC
+              : message.response.error,
+          ))
           return undefined
         }
         const result = message.response.response
@@ -455,14 +495,17 @@ export class StructuredIO {
         message.type !== 'assistant' &&
         message.type !== 'system'
       ) {
-        logForDebugging(`Ignoring unknown message type: ${message.type}`, {
-          level: 'warn',
-        })
+        logForDebugging(
+          this.maskInputDiagnostic(
+            `Ignoring unknown message type: ${message.type}`,
+          ),
+          { level: 'warn' },
+        )
         return undefined
       }
       if (message.type === 'control_request') {
         if (!message.request) {
-          exitWithMessage(`Error: Missing request on control_request`)
+          this.exitWithMessage(`Error: Missing request on control_request`)
         }
         return message
       }
@@ -473,20 +516,35 @@ export class StructuredIO {
         const role = isRecord(message.message)
           ? message.message.role
           : undefined
-        exitWithMessage(
+        this.exitWithMessage(
           `Error: Expected message role 'user', got '${String(role)}'`,
         )
       }
       if (!isUserMessagePayload(message.message)) {
-        exitWithMessage('Error: Invalid user message content')
+        this.exitWithMessage('Error: Invalid user message content')
       }
       return message
     } catch (error) {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.error(`Error parsing streaming input line: ${line}: ${error}`)
+      console.error(
+        `Error parsing streaming input line: ${this.maskInputDiagnostic(`${line}: ${error}`)}`,
+      )
       // eslint-disable-next-line custom-rules/no-process-exit
       process.exit(1)
     }
+  }
+
+  maskInputDiagnostic(diagnostic: string): string {
+    return this.hasMaskedDiagnosticRequest
+      ? MASKED_ELICITATION_DIAGNOSTIC
+      : diagnostic
+  }
+
+  private exitWithMessage(message: string): never {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.error(this.maskInputDiagnostic(message))
+    // eslint-disable-next-line custom-rules/no-process-exit
+    process.exit(1)
   }
 
   async write(message: StdoutMessage): Promise<void> {
@@ -509,6 +567,10 @@ export class StructuredIO {
     }
     if (signal?.aborted) {
       throw new Error('Request aborted')
+    }
+    const maskDiagnostic = shouldMaskElicitationDiagnostic()
+    if (maskDiagnostic) {
+      this.hasMaskedDiagnosticRequest = true
     }
     this.outbound.enqueue(message)
     if (request.subtype === 'can_use_tool' && this.onControlRequestSent) {
@@ -547,6 +609,7 @@ export class StructuredIO {
           },
           reject,
           schema,
+          maskDiagnostic,
         })
       })
     } finally {
@@ -708,7 +771,10 @@ export class StructuredIO {
           return result
         } catch (error) {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.error(`Error in hook callback ${callbackId}:`, error)
+          console.error(
+            `Error in hook callback ${callbackId}:`,
+            maskElicitationDiagnostic(error),
+          )
           return {}
         }
       },
@@ -798,13 +864,6 @@ export class StructuredIO {
     )
     return response.mcp_response
   }
-}
-
-function exitWithMessage(message: string): never {
-  // biome-ignore lint/suspicious/noConsole:: intentional console output
-  console.error(message)
-  // eslint-disable-next-line custom-rules/no-process-exit
-  process.exit(1)
 }
 
 /**

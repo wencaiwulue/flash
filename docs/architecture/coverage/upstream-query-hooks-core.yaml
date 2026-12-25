@@ -1,0 +1,25 @@
+schema_version: 1
+spec_id: upstream-query-hooks-core
+spec: ../../superpowers/specs/2026-12-16-upstream-query-hooks-core-design.md
+status: approved
+groups:
+  - id: wp2-hook-owner-context
+    kind: source
+    section: 4
+    summary: SDK ALS 的 session/prompt/transcript/cwd 边界；既有 hooks、QueryEngine、sdkQuery、permissions 仍由原 spec 主责
+    files:
+      - src/utils/hooks/hookOwnerContext.ts
+      - src/utils/sdkHookMessageChannel.ts
+  - id: wp2-hook-core-tests
+    kind: test
+    section: 7
+    summary: 共用隔离、owner、工具权限、prompt/stop、真实 dist SDK/CLI/print/PTY 离线验收
+    files:
+      - tests/wp2HookExecutionIsolation.test.ts
+      - tests/wp2HookOwnerScope.test.ts
+      - tests/wp2SdkHookMessageQueue.test.ts
+      - tests/wp2SdkAsyncInitializationFailure.test.ts
+      - tests/wp2ToolPermissionHooks.test.ts
+      - tests/wp2PromptStopHooks.test.ts
+      - tests/integration/sdk/wp2-hooks-core.test.ts
+      - tests/integration/config-acceptance/wp2-hooks-core.test.ts

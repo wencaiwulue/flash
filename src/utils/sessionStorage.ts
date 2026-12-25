@@ -70,6 +70,7 @@ import { getCwd } from './cwd.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
+import { getProjectDirectoryName } from './projectDirectoryName.js'
 import { isFsInaccessible } from './errors.js'
 import type { FileHistorySnapshot } from './fileHistory.js'
 import { formatFileSize } from './format.js'
@@ -90,6 +91,7 @@ import {
   SKIP_PRECOMPACT_THRESHOLD,
 } from './sessionStoragePortable.js'
 import { recoverOrphanedParallelToolResults } from './sessionChainRecovery.js'
+import { getQueryScopeCacheKey, getScopedStore } from './sdkQueryScope.js'
 import { getSettings_DEPRECATED } from './settings/settings.js'
 import { jsonParse, jsonStringify } from './slowOperations.js'
 import type { ContentReplacementRecord } from './toolResultStorage.js'
@@ -430,14 +432,19 @@ export function isCustomTitleEnabled(): boolean {
   return true
 }
 
-// Memoized: called 12+ times per turn via hooks.ts createBaseHookInput
-// (PostToolUse path, 5×/turn) + various save* functions. Input is a cwd
-// string; homedir/env/regex are all session-invariant so the result is
-// stable for a given input. Worktree switches just change the key — no
-// cache clear needed.
-export const getProjectDir = memoize((projectDir: string): string => {
-  return join(getProjectsDir(), sanitizePath(projectDir))
-})
+// Memoized: called 12+ times per turn. The resolver includes every path input
+// so isolated SDK query scopes cannot reuse another config home/project key.
+export const getProjectDir = memoize(
+  (projectDir: string): string => {
+    const explicit = getProjectDirectoryName()
+    return join(getProjectsDir(), explicit ?? sanitizePath(projectDir))
+  },
+  projectDir => [
+    getClaudeConfigHomeDir(),
+    projectDir,
+    getProjectDirectoryName() ?? '',
+  ].join('\0'),
+)
 
 let project: Project | null = null
 let cleanupRegistered = false
@@ -537,7 +544,15 @@ const SESSION_FILE_LOCK_OPTIONS = {
   stale: 10000,
 } as const
 const sessionFileLocksHeld = new Set<string>()
+const sessionFileLockAcquisitionsPending = new Map<string, number>()
+const sessionFileLockFailedAcquisitions = new Set<string>()
 const pendingSessionFileSyncWrites = new Map<string, Array<() => void>>()
+
+function finishSessionFileLockAcquisition(filePath: string): void {
+  const count = sessionFileLockAcquisitionsPending.get(filePath) ?? 0
+  if (count <= 1) sessionFileLockAcquisitionsPending.delete(filePath)
+  else sessionFileLockAcquisitionsPending.set(filePath, count - 1)
+}
 
 function drainPendingSessionFileSyncWrites(filePath: string): void {
   // A thunk can enqueue another synchronous write; keep draining in FIFO order
@@ -591,8 +606,23 @@ async function withSessionFileLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   await ensureSessionFileExists(filePath)
-  const release = await lockfile.lock(filePath, SESSION_FILE_LOCK_OPTIONS)
+  sessionFileLockAcquisitionsPending.set(
+    filePath,
+    (sessionFileLockAcquisitionsPending.get(filePath) ?? 0) + 1,
+  )
+  let release: () => Promise<void>
+  try {
+    release = await lockfile.lock(filePath, SESSION_FILE_LOCK_OPTIONS)
+  } catch (error) {
+    // Deferred writes stay queued for the next successful critical section;
+    // executing them without exclusion could interleave with an external RMW.
+    sessionFileLockFailedAcquisitions.add(filePath)
+    finishSessionFileLockAcquisition(filePath)
+    throw error
+  }
   sessionFileLocksHeld.add(filePath)
+  sessionFileLockFailedAcquisitions.delete(filePath)
+  finishSessionFileLockAcquisition(filePath)
   try {
     return await fn()
   } finally {
@@ -612,13 +642,13 @@ const syncLockWaitArray = new Int32Array(new SharedArrayBuffer(4))
 // Sync metadata callers cannot await a lock. These retries block this process's
 // event loop, so keep critical sections small and the retry budget bounded.
 function withSessionFileLockSync(filePath: string, fn: () => void): void {
-  // An async operation in this process already owns the same lock. Recursing
-  // into lockSync would contend with ourselves, but executing inline could put
+  // An async operation in this process owns or is acquiring the same lock.
+  // Recursing into lockSync would contend with ourselves, and executing inline could put
   // an append between the async writer's truncate and positional rewrite.
   // Defer the whole sync write to the end of that critical section instead.
   // There is deliberately no read-after-write guarantee in the caller's stack;
   // this preserves mutual exclusion without self-ELOCKED or RMW corruption.
-  if (sessionFileLocksHeld.has(filePath)) {
+  if (sessionFileLocksHeld.has(filePath) || sessionFileLockAcquisitionsPending.has(filePath)) {
     const pending = pendingSessionFileSyncWrites.get(filePath) ?? []
     pending.push(fn)
     pendingSessionFileSyncWrites.set(filePath, pending)
@@ -648,6 +678,16 @@ function withSessionFileLockSync(filePath: string, fn: () => void): void {
         retryOptions.maxTimeout,
       )
       Atomics.wait(syncLockWaitArray, 0, 0, timeout)
+    }
+  }
+  if (sessionFileLockFailedAcquisitions.delete(filePath)) {
+    sessionFileLocksHeld.add(filePath)
+    try {
+      // Only a failed async acquisition needs a sync recovery drain. Keeping
+      // this out of ordinary sync writes preserves their existing semantics.
+      drainPendingSessionFileSyncWrites(filePath)
+    } finally {
+      sessionFileLocksHeld.delete(filePath)
     }
   }
   try {
@@ -1619,13 +1659,16 @@ export async function recordSidechainTranscript(
   messages: Message[],
   agentId?: string,
   startingParentUuid?: UUID | null,
-) {
+): Promise<UUID | null> {
+  const cleanedMessages = cleanMessagesForLogging(messages)
   await getProject().insertMessageChain(
-    cleanMessagesForLogging(messages),
+    cleanedMessages,
     true,
     agentId,
     startingParentUuid,
   )
+  const lastRecorded = cleanedMessages.findLast(isChainParticipant)
+  return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
 }
 
 export async function recordQueueOperation(queueOp: QueueOperationMessage) {
@@ -2821,13 +2864,16 @@ export function getCurrentSessionTag(sessionId: UUID): string | undefined {
   return undefined
 }
 
+const sessionTitleStoreKey = Symbol('session-title')
+type SessionTitleStore = { title?: string }
+
 export function getCurrentSessionTitle(
-  sessionId: SessionId,
+  sessionId: SessionId | string,
 ): string | undefined {
-  // Only returns title for current session (the only one we cache)
-  if (sessionId === getSessionId()) {
-    return getProject().currentSessionTitle
+  if (getQueryScopeCacheKey() !== 0) {
+    return getScopedStore<SessionTitleStore>(sessionTitleStoreKey, () => ({})).title
   }
+  if (sessionId === getSessionId()) return getProject().currentSessionTitle
   return undefined
 }
 
@@ -2953,6 +2999,10 @@ export function saveAgentSetting(agentSetting: string): void {
  * orphan metadata-only file is created before the session ID is finalized.
  */
 export function cacheSessionTitle(customTitle: string): void {
+  if (getQueryScopeCacheKey() !== 0) {
+    getScopedStore<SessionTitleStore>(sessionTitleStoreKey, () => ({})).title = customTitle
+    return
+  }
   getProject().currentSessionTitle = customTitle
 }
 
@@ -4200,6 +4250,14 @@ async function getStatOnlyLogsForWorktrees(
   limit?: number,
 ): Promise<LogOption[]> {
   const projectsDir = getProjectsDir()
+  const explicitProjectName = getProjectDirectoryName()
+  if (explicitProjectName) {
+    return getSessionFilesLite(
+      join(projectsDir, explicitProjectName),
+      limit,
+      getOriginalCwd(),
+    )
+  }
 
   if (worktreePaths.length <= 1) {
     const cwd = getOriginalCwd()
@@ -4442,7 +4500,8 @@ export function isLoggableMessage(m: Message): boolean {
   if (m.type === 'attachment' && getUserType() !== 'ant') {
     if (
       m.attachment.type === 'hook_additional_context' &&
-      isEnvTruthy(process.env.CLAUDE_CODE_SAVE_HOOK_ADDITIONAL_CONTEXT)
+      (m.attachment.hookEvent === 'SubagentStart' ||
+        isEnvTruthy(process.env.CLAUDE_CODE_SAVE_HOOK_ADDITIONAL_CONTEXT))
     ) {
       return true
     }

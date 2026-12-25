@@ -10,6 +10,7 @@ import type { UUID } from 'crypto'
 import { open as fsOpen, readdir, realpath, stat } from 'fs/promises'
 import { join } from 'path'
 import { getClaudeConfigHomeDir } from './envUtils.js'
+import { getProjectDirectoryName } from './projectDirectoryName.js'
 import { getWorktreePathsPortable } from './getWorktreePathsPortable.js'
 import { djb2Hash } from './hash.js'
 
@@ -327,7 +328,10 @@ export function getProjectsDir(): string {
 }
 
 export function getProjectDir(projectDir: string): string {
-  return join(getProjectsDir(), sanitizePath(projectDir))
+  return join(
+    getProjectsDir(),
+    getProjectDirectoryName() ?? sanitizePath(projectDir),
+  )
 }
 
 /**

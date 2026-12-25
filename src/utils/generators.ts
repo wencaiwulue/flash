@@ -32,42 +32,61 @@ type QueuedGenerator<A> = {
 export async function* all<A>(
   generators: AsyncGenerator<A, void>[],
   concurrencyCap = Infinity,
+  batchAbortController?: AbortController,
 ): AsyncGenerator<A, void> {
-  const next = (generator: AsyncGenerator<A, void>) => {
-    const promise: Promise<QueuedGenerator<A>> = generator
-      .next()
-      .then(({ done, value }) => ({
-        done,
-        value,
-        generator,
-        promise,
-      }))
-    return promise
-  }
   const waiting = [...generators]
   const promises = new Set<Promise<QueuedGenerator<A>>>()
-
-  // Start initial batch up to concurrency cap
-  while (promises.size < concurrencyCap && waiting.length > 0) {
-    const gen = waiting.shift()!
-    promises.add(next(gen))
+  const pendingGenerators = new Set<AsyncGenerator<A, void>>()
+  const next = (generator: AsyncGenerator<A, void>) => {
+    pendingGenerators.add(generator)
+    const promise: Promise<QueuedGenerator<A>> = generator.next().then(
+      ({ done, value }) => {
+        pendingGenerators.delete(generator)
+        return {
+          done,
+          value,
+          generator,
+          promise,
+        }
+      },
+      error => {
+        pendingGenerators.delete(generator)
+        throw error
+      },
+    )
+    promise.catch(() => {})
+    return promise
   }
 
-  while (promises.size > 0) {
-    const { done, value, generator, promise } = await Promise.race(promises)
-    promises.delete(promise)
-
-    if (!done) {
+  try {
+    while (promises.size < concurrencyCap && waiting.length > 0) {
+      const generator = waiting.shift()!
       promises.add(next(generator))
-      // TODO: Clean this up
-      if (value !== undefined) {
-        yield value
-      }
-    } else if (waiting.length > 0) {
-      // Start a new generator when one finishes
-      const nextGen = waiting.shift()!
-      promises.add(next(nextGen))
     }
+
+    while (promises.size > 0) {
+      const { done, value, generator, promise } = await Promise.race(promises)
+      promises.delete(promise)
+      if (!done) {
+        if (value !== undefined) yield value
+        promises.add(next(generator))
+      } else if (waiting.length > 0) {
+        const nextGenerator = waiting.shift()!
+        promises.add(next(nextGenerator))
+      }
+    }
+  } finally {
+    batchAbortController?.abort()
+    const returnsToAwait: Promise<IteratorResult<A, void>>[] = []
+    for (const generator of generators) {
+      const returnPromise = generator.return(undefined)
+      if (pendingGenerators.has(generator)) {
+        returnPromise.catch(() => {})
+      } else {
+        returnsToAwait.push(returnPromise)
+      }
+    }
+    await Promise.allSettled(returnsToAwait)
   }
 }
 

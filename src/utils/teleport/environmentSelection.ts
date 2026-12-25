@@ -1,14 +1,68 @@
-import { SETTING_SOURCES, type SettingSource } from '../settings/constants.js'
 import {
-  getSettings_DEPRECATED,
-  getSettingsForSource,
-} from '../settings/settings.js'
+  getEnabledSettingSources,
+  SETTING_SOURCES,
+  type SettingSource,
+} from '../settings/constants.js'
+import { getSettingsForSource } from '../settings/settings.js'
 import { type EnvironmentResource, fetchEnvironments } from './environments.js'
+
+export type IgnoredEnvironment = {
+  id: string
+  source: SettingSource
+}
+
+export type DefaultEnvironmentResolution = {
+  id: string | undefined
+  source: SettingSource | undefined
+  ignoredEnvironment: IgnoredEnvironment | null
+}
+
+/** Resolve defaults by source, ignoring repository-controlled self-hosted pools. */
+export function resolveDefaultEnvironment(): DefaultEnvironmentResolution {
+  let ignoredEnvironment: IgnoredEnvironment | null = null
+  const enabledSources = new Set(getEnabledSettingSources())
+
+  for (let i = SETTING_SOURCES.length - 1; i >= 0; i--) {
+    const source = SETTING_SOURCES[i]!
+    if (!enabledSources.has(source)) continue
+    const id = getSettingsForSource(source)?.remote?.defaultEnvironmentId
+    if (typeof id !== 'string') continue
+
+    const trustedPoolSource =
+      source === 'userSettings' ||
+      source === 'flagSettings' ||
+      source === 'policySettings'
+    if (id.startsWith('ccpool_') && !trustedPoolSource) {
+      ignoredEnvironment ??= { id, source }
+      continue
+    }
+
+    return {
+      id,
+      source,
+      ignoredEnvironment:
+        ignoredEnvironment?.id === id ? null : ignoredEnvironment,
+    }
+  }
+
+  return { id: undefined, source: undefined, ignoredEnvironment }
+}
+
+export function selectFallbackEnvironment(
+  environments: EnvironmentResource[],
+): EnvironmentResource | undefined {
+  return (
+    environments.find(env => env.kind === 'anthropic_cloud') ??
+    environments.find(env => env.kind !== 'bridge') ??
+    environments[0]
+  )
+}
 
 export type EnvironmentSelectionInfo = {
   availableEnvironments: EnvironmentResource[]
   selectedEnvironment: EnvironmentResource | null
   selectedEnvironmentSource: SettingSource | null
+  ignoredEnvironment: IgnoredEnvironment | null
 }
 
 /**
@@ -20,9 +74,10 @@ export type EnvironmentSelectionInfo = {
  *     or null if no environments are available
  *   - selectedEnvironmentSource: the SettingSource where defaultEnvironmentId is configured,
  *     or null if using the default (first environment)
+ *   - ignoredEnvironment: a repository-scoped ccpool_ value that was not applied
  */
 export async function getEnvironmentSelectionInfo(): Promise<EnvironmentSelectionInfo> {
-  // Fetch available environments
+  const resolution = resolveDefaultEnvironment()
   const environments = await fetchEnvironments()
 
   if (environments.length === 0) {
@@ -30,42 +85,22 @@ export async function getEnvironmentSelectionInfo(): Promise<EnvironmentSelectio
       availableEnvironments: [],
       selectedEnvironment: null,
       selectedEnvironmentSource: null,
+      ignoredEnvironment: resolution.ignoredEnvironment,
     }
   }
 
-  // Get the merged settings to see what would actually be used
-  const mergedSettings = getSettings_DEPRECATED()
-  const defaultEnvironmentId = mergedSettings?.remote?.defaultEnvironmentId
-
-  // Find which environment would be selected
   let selectedEnvironment: EnvironmentResource =
-    environments.find(env => env.kind !== 'bridge') ?? environments[0]!
+    selectFallbackEnvironment(environments)!
   let selectedEnvironmentSource: SettingSource | null = null
 
-  if (defaultEnvironmentId) {
+  if (resolution.id) {
     const matchingEnvironment = environments.find(
-      env => env.environment_id === defaultEnvironmentId,
+      env => env.environment_id === resolution.id,
     )
 
     if (matchingEnvironment) {
       selectedEnvironment = matchingEnvironment
-
-      // Find which source has this setting
-      // Iterate from lowest to highest priority, so the last match wins (highest priority)
-      for (let i = SETTING_SOURCES.length - 1; i >= 0; i--) {
-        const source = SETTING_SOURCES[i]
-        if (!source || source === 'flagSettings') {
-          // Skip flagSettings as it's not a normal source we check
-          continue
-        }
-        const sourceSettings = getSettingsForSource(source)
-        if (
-          sourceSettings?.remote?.defaultEnvironmentId === defaultEnvironmentId
-        ) {
-          selectedEnvironmentSource = source
-          break
-        }
-      }
+      selectedEnvironmentSource = resolution.source ?? null
     }
   }
 
@@ -73,5 +108,6 @@ export async function getEnvironmentSelectionInfo(): Promise<EnvironmentSelectio
     availableEnvironments: environments,
     selectedEnvironment,
     selectedEnvironmentSource,
+    ignoredEnvironment: resolution.ignoredEnvironment,
   }
 }

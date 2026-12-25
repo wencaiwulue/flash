@@ -24,6 +24,15 @@ import {
 } from './mdm/settings.js'
 import { getSettingsFilePathForSource } from './settings.js'
 import { resetSettingsCache } from './settingsCache.js'
+import {
+  configChangeGate,
+  type ConfigChangeLease,
+} from './configChangeGate.js'
+import {
+  getQueryScope,
+  runWithQueryScope,
+  type SdkQueryScope,
+} from '../sdkQueryScope.js'
 
 /**
  * Time in milliseconds to wait for file writes to stabilize before processing.
@@ -68,8 +77,11 @@ let mdmPollTimer: ReturnType<typeof setInterval> | null = null
 let lastMdmSnapshot: string | null = null
 let initialized = false
 let disposed = false
+let initializationGeneration = 0
 const pendingDeletions = new Map<string, ReturnType<typeof setTimeout>>()
 const settingsChanged = createSignal<[source: SettingSource]>()
+let watcherScope: SdkQueryScope | undefined
+let settingsLease: ConfigChangeLease | undefined
 
 // Test overrides for timing constants
 let testOverrides: {
@@ -85,7 +97,10 @@ let testOverrides: {
 export async function initialize(): Promise<void> {
   if (getIsRemoteMode()) return
   if (initialized || disposed) return
+  const generation = ++initializationGeneration
   initialized = true
+  watcherScope = getQueryScope()
+  settingsLease = configChangeGate.acquire(watcherScope, 'settings')
 
   // Start MDM poll for registry/plist changes (independent of filesystem watching)
   startMdmPoll()
@@ -94,7 +109,7 @@ export async function initialize(): Promise<void> {
   registerCleanup(dispose)
 
   const { dirs, settingsFiles, dropInDir } = await getWatchTargets()
-  if (disposed) return // dispose() ran during the await
+  if (disposed || generation !== initializationGeneration) return
   if (dirs.length === 0) return
 
   logForDebugging(
@@ -154,6 +169,10 @@ export async function initialize(): Promise<void> {
  */
 export function dispose(): Promise<void> {
   disposed = true
+  initializationGeneration++
+  if (settingsLease) configChangeGate.dispose(settingsLease)
+  settingsLease = undefined
+  watcherScope = undefined
   if (mdmPollTimer) {
     clearInterval(mdmPollTimer)
     mdmPollTimer = null
@@ -266,6 +285,53 @@ function settingSourceToConfigChangeSource(
   }
 }
 
+async function processConfigChange(
+  source: SettingSource,
+  path: string,
+): Promise<void> {
+  const scope = watcherScope
+  const lease = settingsLease
+  if (!scope || !lease || disposed) return
+
+  let ticket
+  try {
+    ticket = await configChangeGate.begin(lease, [path])
+  } catch {
+    logForDebugging(`ConfigChange snapshot failed for ${path}`, { level: 'error' })
+    return
+  }
+  if (disposed || settingsLease !== lease || watcherScope !== scope) return
+
+  let results: Awaited<ReturnType<typeof executeConfigChangeHooks>> = []
+  try {
+    results = await runWithQueryScope(scope, () =>
+      executeConfigChangeHooks(settingSourceToConfigChangeSource(source), path),
+    )
+  } catch (error) {
+    logForDebugging(`ConfigChange hook execution failed for ${path}: ${errorMessage(error)}`)
+  }
+
+  let current: boolean
+  try {
+    current = await configChangeGate.isCurrent(lease, ticket)
+  } catch {
+    logForDebugging(`ConfigChange snapshot failed for ${path}`, { level: 'error' })
+    return
+  }
+  if (!current || disposed || settingsLease !== lease) return
+  if (hasBlockingResult(results)) {
+    logForDebugging(`ConfigChange hook blocked change to ${path}`)
+    return
+  }
+  fanOut(source)
+}
+
+function observeConfigChange(source: SettingSource, path: string): void {
+  void processConfigChange(source, path).catch(() => {
+    logForDebugging(`ConfigChange processing failed for ${path}`, { level: 'error' })
+  })
+}
+
 function handleChange(path: string): void {
   const source = getSourceForPath(path)
   if (!source) return
@@ -289,17 +355,9 @@ function handleChange(path: string): void {
   logForDebugging(`Detected change to ${path}`)
 
   // Fire ConfigChange hook first — if blocked (exit code 2 or decision: 'block'),
-  // skip applying the change to the session
-  void executeConfigChangeHooks(
-    settingSourceToConfigChangeSource(source),
-    path,
-  ).then(results => {
-    if (hasBlockingResult(results)) {
-      logForDebugging(`ConfigChange hook blocked change to ${path}`)
-      return
-    }
-    fanOut(source)
-  })
+  // skip applying the change to the session. A stale or changed ticket must not
+  // reload content that was superseded while the hook was running.
+  observeConfigChange(source, path)
 }
 
 /**
@@ -341,17 +399,8 @@ function handleDelete(path: string): void {
     (p, src) => {
       pendingDeletions.delete(p)
 
-      // Fire ConfigChange hook first — if blocked, skip applying the deletion
-      void executeConfigChangeHooks(
-        settingSourceToConfigChangeSource(src),
-        p,
-      ).then(results => {
-        if (hasBlockingResult(results)) {
-          logForDebugging(`ConfigChange hook blocked deletion of ${p}`)
-          return
-        }
-        fanOut(src)
-      })
+      // Fire ConfigChange hook first — if blocked or stale, skip applying the deletion.
+      observeConfigChange(src, p)
     },
     testOverrides?.deletionGrace ?? DELETION_GRACE_MS,
     path,
@@ -465,6 +514,10 @@ export function resetForTesting(overrides?: {
   mdmPollInterval?: number
   deletionGrace?: number
 }): Promise<void> {
+  initializationGeneration++
+  if (settingsLease) configChangeGate.dispose(settingsLease)
+  settingsLease = undefined
+  watcherScope = undefined
   if (mdmPollTimer) {
     clearInterval(mdmPollTimer)
     mdmPollTimer = null

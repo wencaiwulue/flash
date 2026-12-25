@@ -33,7 +33,11 @@ import { logForDebugging } from '../debug.js'
 import { expandPath } from '../path.js'
 import { getPlatform, type Platform } from '../platform.js'
 import { settingsChangeDetector } from '../settings/changeDetector.js'
-import { SETTING_SOURCES, type SettingSource } from '../settings/constants.js'
+import {
+  isSettingSourceEnabled,
+  SETTING_SOURCES,
+  type SettingSource,
+} from '../settings/constants.js'
 import { getManagedSettingsDropInDir } from '../settings/managedPath.js'
 import {
   getInitialSettings,
@@ -57,6 +61,7 @@ import { errorMessage } from '../errors.js'
 import { getClaudeTempDir } from '../permissions/filesystem.js'
 import type { PermissionRuleValue } from '../permissions/PermissionRule.js'
 import { ripgrepCommand } from '../ripgrep.js'
+import { getQueryScope, getScopedStore } from '../sdkQueryScope.js'
 
 // Local copies to avoid circular dependency
 // (permissions.ts imports SandboxManager, bashPermissions.ts imports permissions.ts)
@@ -161,6 +166,49 @@ function shouldAllowManagedReadPathsOnly(): boolean {
     getSettingsForSource('policySettings')?.sandbox?.filesystem
       ?.allowManagedReadPathsOnly === true
   )
+}
+
+const TRUSTED_SANDBOX_SETTING_SOURCES = [
+  'policySettings',
+  'flagSettings',
+  'userSettings',
+] as const
+
+type WeakerSandboxSetting =
+  | 'enableWeakerNestedSandbox'
+  | 'enableWeakerNetworkIsolation'
+
+function getTrustedSandboxSettings(): SettingsJson[] {
+  return TRUSTED_SANDBOX_SETTING_SOURCES.filter(source =>
+    isSettingSourceEnabled(source),
+  )
+    .map(source => getSettingsForSource(source))
+    .filter((settings): settings is SettingsJson => settings != null)
+}
+
+function isSandboxAdminRequired(): boolean {
+  const policySandbox = getSettingsForSource('policySettings')?.sandbox
+  if (policySandbox?.network?.allowManagedDomainsOnly === true) return true
+  if (policySandbox?.allowUnsandboxedCommands !== undefined) {
+    return policySandbox.allowUnsandboxedCommands === false
+  }
+  return (
+    getSettingsForSource('flagSettings')?.sandbox?.allowUnsandboxedCommands ===
+    false
+  )
+}
+
+function getAdminRequiredWeakerSetting(
+  settings: SettingsJson,
+  trustedSettings: SettingsJson[],
+  key: WeakerSandboxSetting,
+): boolean | undefined {
+  // Repository false still applies. Repository true is not a trusted grant, so
+  // resolve it only from managed, --settings, or the developer's user settings.
+  if (settings.sandbox?.[key] === false) return false
+  return trustedSettings
+    .map(sourceSettings => sourceSettings.sandbox?.[key])
+    .find(value => value !== undefined)
 }
 
 /**
@@ -347,14 +395,19 @@ export function convertToSandboxRuntimeConfig(
       }
     }
   }
-  // Ripgrep config for sandbox. User settings take priority; otherwise pass our rg.
+  // Ripgrep config comes only from trusted sources; repository settings cannot
+  // point the sandbox at a different executable. Otherwise pass our rg.
   // In embedded mode (argv0='rg' dispatch), sandbox-runtime spawns with argv0 set.
+  const trustedSandboxSettings = getTrustedSandboxSettings()
   const { rgPath, rgArgs, argv0 } = ripgrepCommand()
-  const ripgrepConfig = settings.sandbox?.ripgrep ?? {
+  const ripgrepConfig = trustedSandboxSettings
+    .map(sourceSettings => sourceSettings.sandbox?.ripgrep)
+    .find(config => config !== undefined) ?? {
     command: rgPath,
     args: rgArgs,
     argv0,
   }
+  const adminRequired = isSandboxAdminRequired()
 
   return {
     network: {
@@ -373,9 +426,20 @@ export function convertToSandboxRuntimeConfig(
       denyWrite,
     },
     ignoreViolations: settings.sandbox?.ignoreViolations,
-    enableWeakerNestedSandbox: settings.sandbox?.enableWeakerNestedSandbox,
-    enableWeakerNetworkIsolation:
-      settings.sandbox?.enableWeakerNetworkIsolation,
+    enableWeakerNestedSandbox: adminRequired
+      ? getAdminRequiredWeakerSetting(
+          settings,
+          trustedSandboxSettings,
+          'enableWeakerNestedSandbox',
+        )
+      : settings.sandbox?.enableWeakerNestedSandbox,
+    enableWeakerNetworkIsolation: adminRequired
+      ? getAdminRequiredWeakerSetting(
+          settings,
+          trustedSandboxSettings,
+          'enableWeakerNetworkIsolation',
+        )
+      : settings.sandbox?.enableWeakerNetworkIsolation,
     ripgrep: ripgrepConfig,
   }
 }
@@ -386,6 +450,54 @@ export function convertToSandboxRuntimeConfig(
 
 let initializationPromise: Promise<void> | undefined
 let settingsSubscriptionCleanup: (() => void) | undefined
+
+const sandboxRuntimeConfigKey = Symbol('sandbox-runtime-config')
+type ScopedSandboxRuntimeConfig = { config?: SandboxRuntimeConfig }
+
+function getCurrentRuntimeConfig(): SandboxRuntimeConfig {
+  const state = getScopedStore<ScopedSandboxRuntimeConfig>(
+    sandboxRuntimeConfigKey,
+    () => ({}),
+  )
+  state.config ??= convertToSandboxRuntimeConfig(getSettings_DEPRECATED())
+  return state.config
+}
+
+function setCurrentRuntimeConfig(config: SandboxRuntimeConfig): void {
+  getScopedStore<ScopedSandboxRuntimeConfig>(
+    sandboxRuntimeConfigKey,
+    () => ({}),
+  ).config = config
+}
+
+function readWithCurrentRuntimeConfig<T>(read: () => T): T {
+  // sandbox-runtime keeps process-global state. Select the current owner before
+  // every synchronous read; wrapWithSandbox also receives the full owner config
+  // so a concurrent owner switch cannot change the command's filesystem policy.
+  BaseSandboxManager.updateConfig(getCurrentRuntimeConfig())
+  return read()
+}
+
+function mergeCustomRuntimeConfig(
+  customConfig: Partial<SandboxRuntimeConfig> | undefined,
+): SandboxRuntimeConfig {
+  const config = getCurrentRuntimeConfig()
+  if (!customConfig) return config
+  return {
+    ...config,
+    ...customConfig,
+    network: { ...config.network, ...customConfig.network },
+    filesystem: { ...config.filesystem, ...customConfig.filesystem },
+    ...(config.credentials || customConfig.credentials
+      ? {
+          credentials: {
+            ...config.credentials,
+            ...customConfig.credentials,
+          },
+        }
+      : {}),
+  }
+}
 
 // Cached main repo path for git worktrees, resolved once during initialize().
 // In a worktree, .git is a file containing "gitdir: /path/to/main/repo/.git/worktrees/name".
@@ -716,11 +828,13 @@ async function wrapWithSandbox(
     }
   }
 
-  return BaseSandboxManager.wrapWithSandbox(
-    command,
-    binShell,
-    customConfig,
-    abortSignal,
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.wrapWithSandbox(
+      command,
+      binShell,
+      mergeCustomRuntimeConfig(customConfig),
+      abortSignal,
+    ),
   )
 }
 
@@ -734,6 +848,7 @@ async function initialize(
   if (initializationPromise) {
     return initializationPromise
   }
+  const initializationScope = getQueryScope()
 
   // Check if sandboxing is enabled in settings
   if (!isSandboxingEnabled()) {
@@ -768,14 +883,20 @@ async function initialize(
 
       const settings = getSettings_DEPRECATED()
       const runtimeConfig = convertToSandboxRuntimeConfig(settings)
+      setCurrentRuntimeConfig(runtimeConfig)
 
       // Log monitor is automatically enabled for macOS
       await BaseSandboxManager.initialize(runtimeConfig, wrappedCallback)
 
       // Subscribe to settings changes to update sandbox config dynamically
       settingsSubscriptionCleanup = settingsChangeDetector.subscribe(() => {
+        // Notifications run in the emitter's async scope. A different query
+        // must not write its configuration into this owner's process-global
+        // proxy while the lifecycle lease is still active.
+        if (getQueryScope() !== initializationScope) return
         const settings = getSettings_DEPRECATED()
         const newConfig = convertToSandboxRuntimeConfig(settings)
+        setCurrentRuntimeConfig(newConfig)
         BaseSandboxManager.updateConfig(newConfig)
         logForDebugging('Sandbox configuration updated from settings change')
       })
@@ -799,6 +920,7 @@ function refreshConfig(): void {
   if (!isSandboxingEnabled()) return
   const settings = getSettings_DEPRECATED()
   const newConfig = convertToSandboxRuntimeConfig(settings)
+  setCurrentRuntimeConfig(newConfig)
   BaseSandboxManager.updateConfig(newConfig)
 }
 
@@ -811,6 +933,10 @@ async function reset(): Promise<void> {
   settingsSubscriptionCleanup = undefined
   worktreeMainRepoPath = undefined
   bareGitRepoScrubPaths.length = 0
+  getScopedStore<ScopedSandboxRuntimeConfig>(
+    sandboxRuntimeConfigKey,
+    () => ({}),
+  ).config = undefined
 
   // Clear memoized caches
   checkDependencies.cache.clear?.()
@@ -871,6 +997,44 @@ export function addToExcludedCommands(
   }
 
   return commandPattern
+}
+
+function getFsReadConfig(): FsReadRestrictionConfig {
+  return readWithCurrentRuntimeConfig(() => BaseSandboxManager.getFsReadConfig())
+}
+
+function getFsWriteConfig(): FsWriteRestrictionConfig {
+  return readWithCurrentRuntimeConfig(() => BaseSandboxManager.getFsWriteConfig())
+}
+
+function getNetworkRestrictionConfig(): NetworkRestrictionConfig {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getNetworkRestrictionConfig(),
+  )
+}
+
+function getAllowUnixSockets(): string[] | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getAllowUnixSockets(),
+  )
+}
+
+function getAllowLocalBinding(): boolean | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getAllowLocalBinding(),
+  )
+}
+
+function getIgnoreViolations(): IgnoreViolationsConfig | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getIgnoreViolations(),
+  )
+}
+
+function getEnableWeakerNestedSandbox(): boolean | undefined {
+  return readWithCurrentRuntimeConfig(() =>
+    BaseSandboxManager.getEnableWeakerNestedSandbox(),
+  )
 }
 
 // ============================================================================
@@ -942,16 +1106,16 @@ export const SandboxManager: ISandboxManager = {
   reset,
   checkDependencies,
 
-  // Forward to base sandbox manager
-  getFsReadConfig: BaseSandboxManager.getFsReadConfig,
-  getFsWriteConfig: BaseSandboxManager.getFsWriteConfig,
-  getNetworkRestrictionConfig: BaseSandboxManager.getNetworkRestrictionConfig,
-  getIgnoreViolations: BaseSandboxManager.getIgnoreViolations,
+  // Select the current query owner before every config-derived runtime read.
+  getFsReadConfig,
+  getFsWriteConfig,
+  getNetworkRestrictionConfig,
+  getIgnoreViolations,
   getLinuxGlobPatternWarnings,
   isSupportedPlatform,
-  getAllowUnixSockets: BaseSandboxManager.getAllowUnixSockets,
-  getAllowLocalBinding: BaseSandboxManager.getAllowLocalBinding,
-  getEnableWeakerNestedSandbox: BaseSandboxManager.getEnableWeakerNestedSandbox,
+  getAllowUnixSockets,
+  getAllowLocalBinding,
+  getEnableWeakerNestedSandbox,
   getProxyPort: BaseSandboxManager.getProxyPort,
   getSocksProxyPort: BaseSandboxManager.getSocksProxyPort,
   getLinuxHttpSocketPath: BaseSandboxManager.getLinuxHttpSocketPath,

@@ -1,18 +1,121 @@
 import memoize from 'lodash-es/memoize.js'
 import { homedir } from 'os'
-import { join } from 'path'
+import { isAbsolute, join } from 'path'
 import { checkProtectedNamespace } from './protectedNamespace.js'
 
-// Memoized: 150+ callers, many on hot paths. Keyed off CLAUDE_CONFIG_DIR so
-// tests that change the env var get a fresh value without explicit cache.clear.
+export type ClaudeConfigHomeSettings = {
+  user?: string
+  managed?: string
+}
+
+export type ClaudeConfigHomeResolution = {
+  path: string
+  source: 'launch' | 'managed' | 'user' | 'default'
+}
+
+let pinnedConfigHome: string | undefined
+let pinnedConfigHomeSource: ClaudeConfigHomeResolution['source'] | undefined
+let launchConfigHome: string | undefined
+
+export function getCurrentHomeDir(): string {
+  // Bun caches os.homedir() at process startup. SDK query options can
+  // deliberately replace HOME/USERPROFILE later, so honor the scoped value.
+  return process.platform === 'win32'
+    ? process.env.USERPROFILE || homedir()
+    : process.env.HOME || homedir()
+}
+
+function getDefaultConfigHome(): string {
+  return join(getCurrentHomeDir(), '.claude')
+}
+
+export function resolveClaudeConfigHome(
+  settings: ClaudeConfigHomeSettings = {},
+): ClaudeConfigHomeResolution {
+  const launch = process.env.CLAUDE_CONFIG_DIR
+  const source = launch !== undefined
+    ? 'launch'
+    : settings.managed !== undefined
+      ? 'managed'
+      : settings.user !== undefined
+        ? 'user'
+        : 'default'
+  const candidate = source === 'launch'
+    ? launch
+    : source === 'managed'
+      ? settings.managed
+      : source === 'user'
+        ? settings.user
+        : getDefaultConfigHome()
+  if (!candidate?.trim() || !isAbsolute(candidate)) {
+    throw new Error('CLAUDE_CONFIG_DIR must be a non-empty absolute path')
+  }
+  return { path: candidate.normalize('NFC'), source }
+}
+
+// Memoized: 150+ callers, many on hot paths. Before startup pinning, tests and
+// SDK query scopes key off the env var; afterwards the pinned path is the key.
 export const getClaudeConfigHomeDir = memoize(
   (): string => {
-    return (
-      process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
-    ).normalize('NFC')
+    if (pinnedConfigHome !== undefined) return pinnedConfigHome
+    return (process.env.CLAUDE_CONFIG_DIR ?? getDefaultConfigHome()).normalize('NFC')
   },
-  () => process.env.CLAUDE_CONFIG_DIR,
+  () => pinnedConfigHome ?? process.env.CLAUDE_CONFIG_DIR ?? `<default:${getDefaultConfigHome()}>`,
 )
+
+export function pinClaudeConfigHome(
+  settingsOrResolution: ClaudeConfigHomeSettings | ClaudeConfigHomeResolution = {},
+): void {
+  const resolved = 'path' in settingsOrResolution
+    ? settingsOrResolution
+    : resolveClaudeConfigHome(settingsOrResolution)
+  if (pinnedConfigHome !== undefined) {
+    if (pinnedConfigHome !== resolved.path) {
+      throw new Error('CLAUDE_CONFIG_DIR changed after startup; restart flash')
+    }
+    return
+  }
+  pinnedConfigHome = resolved.path
+  pinnedConfigHomeSource = resolved.source
+  launchConfigHome = process.env.CLAUDE_CONFIG_DIR
+  getClaudeConfigHomeDir.cache?.clear?.()
+}
+
+export function isClaudeConfigHomePinned(): boolean {
+  return pinnedConfigHome !== undefined
+}
+
+export function hasExplicitClaudeConfigHome(): boolean {
+  return pinnedConfigHomeSource !== undefined
+    ? pinnedConfigHomeSource !== 'default'
+    : process.env.CLAUDE_CONFIG_DIR !== undefined
+}
+
+export function getClaudeConfigHomeRestartWarning(
+  settings: ClaudeConfigHomeSettings = {},
+): string | undefined {
+  if (pinnedConfigHome === undefined) return undefined
+  const resolved = resolveClaudeConfigHome(settings)
+  const explicitChange =
+    process.env.CLAUDE_CONFIG_DIR !== launchConfigHome ||
+    settings.managed !== undefined ||
+    settings.user !== undefined
+  if (explicitChange && resolved.path !== pinnedConfigHome) {
+    return 'CLAUDE_CONFIG_DIR changed after startup; restart flash to use the new location'
+  }
+  return undefined
+}
+
+export function unpinClaudeConfigHome(): void {
+  pinnedConfigHome = undefined
+  pinnedConfigHomeSource = undefined
+  launchConfigHome = undefined
+  getClaudeConfigHomeDir.cache?.clear?.()
+}
+
+export function resetClaudeConfigHomeForTests(): void {
+  unpinClaudeConfigHome()
+}
 
 export function getTeamsDir(): string {
   return join(getClaudeConfigHomeDir(), 'teams')

@@ -15,8 +15,10 @@ import type { PermissionResult, PermissionUpdate, PermissionMode, HookInput, Hoo
 import type {
     SDKControlGetContextUsageResponse,
     SDKControlGetSettingsResponse,
+    SDKControlRegisterRepoRootResponse,
     SDKControlReloadPluginsResponse,
 } from './controlTypes.js';
+import type { SettingsJson } from '../../utils/settings/types.js';
 export type { SpawnOptions, SpawnedProcess, Transport };
 /**
  * Permission callback function for controlling tool usage.
@@ -377,6 +379,8 @@ export type Options = {
      * When true, `SDKPartialAssistantMessage` events will be emitted during streaming.
      */
     includePartialMessages?: boolean;
+    /** Emit hook_started, hook_progress and hook_response messages for this query. */
+    includeHookEvents?: boolean;
     /**
      * Maximum number of tokens the model can use for its thinking/reasoning process.
      * Helps control cost and latency for complex tasks.
@@ -517,6 +521,7 @@ export type Options = {
      * @see https://docs.anthropic.com/en/docs/claude-code/settings#sandbox-settings
      */
     sandbox?: SandboxSettings;
+    managedSettings?: SettingsJson;
     /**
      * Control which filesystem settings to load.
      * - `'user'` - Global user settings (`~/.claude/settings.json`)
@@ -612,6 +617,12 @@ export type InternalOptions = Options & {
 export interface InternalQuery extends Query {
     /** End the session, optionally recording why it was ended. */
     close(reason?: string): Promise<void>;
+    /** Register a strict child repository root in the launch workspace. */
+    registerRepoRoot(directory: string, options?: {
+        reloadClaudeMd?: boolean;
+        reloadPlugins?: boolean;
+        reloadSkills?: boolean;
+    }): Promise<SDKControlRegisterRepoRootResponse>;
     /** Reload plugins and return the refreshed session components. */
     reloadPlugins(): Promise<SDKControlReloadPluginsResponse>;
     /** Stop a running task. */

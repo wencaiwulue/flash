@@ -13,7 +13,7 @@ import type {
   ReferralEligibilityResponse,
 } from '../services/oauth/types.js'
 import { getCwd } from '../utils/cwd.js'
-import { registerCleanup } from './cleanupRegistry.js'
+import { registerCleanup, runWithCleanupScope } from './cleanupRegistry.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getGlobalClaudeFile } from './env.js'
@@ -30,6 +30,7 @@ import type { MemoryType } from './memory/types.js'
 import { normalizePathForConfigKey } from './path.js'
 import { getEssentialTrafficOnlyReason } from './privacyLevel.js'
 import { getManagedFilePath } from './settings/managedPath.js'
+import { getInitialSettings } from './settings/settings.js'
 import type { ThemeSetting } from './theme.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -523,7 +524,7 @@ export type GlobalConfig = {
   permissionExplainerEnabled?: boolean // Enable Haiku-generated explanations for permission requests (default: true)
 
   // Teammate spawn mode: 'auto' | 'tmux' | 'in-process'
-  teammateMode?: 'auto' | 'tmux' | 'in-process' // How to spawn teammates (default: 'auto')
+  teammateMode?: 'auto' | 'tmux' | 'in-process' // How to spawn teammates (default: 'in-process')
   // Model for new teammates when the tool call doesn't pass one.
   // undefined = hardcoded Opus (backward-compat); null = leader's model; string = model alias/ID.
   teammateDefaultModel?: string | null
@@ -866,9 +867,14 @@ export function saveGlobalConfig(
 }
 
 // Cache for global config
-let globalConfigCache: { config: GlobalConfig | null; mtime: number } = {
+let globalConfigCache: {
+  config: GlobalConfig | null
+  mtime: number
+  path: string | null
+} = {
   config: null,
   mtime: 0,
+  path: null,
 }
 
 // Tracking for config file operations (telemetry)
@@ -990,18 +996,43 @@ function removeProjectHistory(
 
 // fs.watchFile poll interval for detecting writes from other instances (ms)
 const CONFIG_FRESHNESS_POLL_MS = 1000
-let freshnessWatcherStarted = false
+let freshnessWatcherFile: string | undefined
+let freshnessWatcherCleanupRegistered = false
+const GLOBAL_CONFIG_WATCHER_CLEANUP_SCOPE = Symbol(
+  'global-config-watcher-cleanup',
+)
+
+function stopGlobalConfigFreshnessWatcher(): void {
+  if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
+  freshnessWatcherFile = undefined
+}
+
+export function _getGlobalConfigCachePathForTests(): string | null {
+  return globalConfigCache.path
+}
+
+export function _getGlobalConfigFreshnessWatcherPathForTests(): string | undefined {
+  return freshnessWatcherFile
+}
+
+export function _stopGlobalConfigFreshnessWatcherForTests(): void {
+  stopGlobalConfigFreshnessWatcher()
+}
 
 // fs.watchFile polls stat on the libuv threadpool and only calls us when mtime
 // changed — a stalled stat never blocks the main thread.
-function startGlobalConfigFreshnessWatcher(): void {
-  if (freshnessWatcherStarted || process.env.NODE_ENV === 'test') return
-  freshnessWatcherStarted = true
-  const file = getGlobalClaudeFile()
+function startGlobalConfigFreshnessWatcher(
+  file = getGlobalClaudeFile(),
+): void {
+  if (process.env.NODE_ENV === 'test') return
+  if (freshnessWatcherFile === file) return
+  if (freshnessWatcherFile) unwatchFile(freshnessWatcherFile)
+  freshnessWatcherFile = file
   watchFile(
     file,
     { interval: CONFIG_FRESHNESS_POLL_MS, persistent: false },
     curr => {
+      if (file !== getGlobalClaudeFile()) return
       // Our own writes fire this too — the write-through's Date.now()
       // overshoot makes cache.mtime > file mtime, so we skip the re-read.
       // Bun/Node also fire with curr.mtimeMs=0 when the file doesn't exist
@@ -1010,6 +1041,9 @@ function startGlobalConfigFreshnessWatcher(): void {
       void getFsImplementation()
         .readFile(file, { encoding: 'utf-8' })
         .then(content => {
+          if (file !== getGlobalClaudeFile() || globalConfigCache.path !== file) {
+            return
+          }
           // A write-through may have advanced the cache while we were reading;
           // don't regress to the stale snapshot watchFile stat'd.
           if (curr.mtimeMs <= globalConfigCache.mtime) return
@@ -1021,23 +1055,29 @@ function startGlobalConfigFreshnessWatcher(): void {
               ...(parsed as Partial<GlobalConfig>),
             }),
             mtime: curr.mtimeMs,
+            path: file,
           }
           lastReadFileStats = { mtime: curr.mtimeMs, size: curr.size }
         })
         .catch(() => {})
     },
   )
-  registerCleanup(async () => {
-    unwatchFile(file)
-    freshnessWatcherStarted = false
-  })
+  if (!freshnessWatcherCleanupRegistered) {
+    freshnessWatcherCleanupRegistered = true
+    runWithCleanupScope(GLOBAL_CONFIG_WATCHER_CLEANUP_SCOPE, () =>
+      registerCleanup(async () => {
+        stopGlobalConfigFreshnessWatcher()
+        freshnessWatcherCleanupRegistered = false
+      }),
+    )
+  }
 }
 
 // Write-through: what we just wrote IS the new config. cache.mtime overshoots
 // the file's real mtime (Date.now() is recorded after the write) so the
 // freshness watcher skips re-reading our own write on its next tick.
 function writeThroughGlobalConfigCache(config: GlobalConfig): void {
-  globalConfigCache = { config, mtime: Date.now() }
+  globalConfigCache = { config, mtime: Date.now(), path: getGlobalClaudeFile() }
   lastReadFileStats = null
 }
 
@@ -1046,10 +1086,11 @@ export function getGlobalConfig(): GlobalConfig {
     return TEST_GLOBAL_CONFIG_FOR_TESTING
   }
 
-  // Fast path: pure memory read. After startup, this always hits — our own
-  // writes go write-through and other instances' writes are picked up by the
-  // background freshness watcher (never blocks this path).
-  if (globalConfigCache.config) {
+  const file = getGlobalClaudeFile()
+  // A query-scoped cleanup can stop the watcher while this cache stays valid.
+  // Ensure it is running on cache hits as well as initial loads.
+  startGlobalConfigFreshnessWatcher(file)
+  if (globalConfigCache.config && globalConfigCache.path === file) {
     configCacheHits++
     return globalConfigCache.config
   }
@@ -1061,28 +1102,153 @@ export function getGlobalConfig(): GlobalConfig {
   try {
     let stats: { mtimeMs: number; size: number } | null = null
     try {
-      stats = getFsImplementation().statSync(getGlobalClaudeFile())
+      stats = getFsImplementation().statSync(file)
     } catch {
       // File doesn't exist
     }
     const config = migrateConfigFields(
-      getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig),
+      getConfig(file, createDefaultGlobalConfig, true),
     )
     globalConfigCache = {
       config,
       mtime: stats?.mtimeMs ?? Date.now(),
+      path: file,
     }
     lastReadFileStats = stats
       ? { mtime: stats.mtimeMs, size: stats.size }
       : null
-    startGlobalConfigFreshnessWatcher()
+    startGlobalConfigFreshnessWatcher(file)
     return config
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigParseError) throw error
     // If anything goes wrong, fall back to uncached behavior
     return migrateConfigFields(
-      getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig),
+      getConfig(file, createDefaultGlobalConfig),
     )
   }
+}
+
+/**
+ * Effective showTurnDuration (upstream 2.1.311): the merged settings-file value
+ * wins; a legacy `~/.claude.json` value applies only when no settings file sets
+ * it; defaults to true.
+ */
+export function getShowTurnDuration(): boolean {
+  return (
+    getInitialSettings().showTurnDuration ??
+    getGlobalConfig().showTurnDuration ??
+    true
+  )
+}
+
+/**
+ * Effective verbose (upstream 2.1.311) precedence: the `--verbose` CLI flag for
+ * one session, then the merged settings-file value, then the legacy
+ * `~/.claude.json` value; defaults to false. viewMode/sticky /focus overrides
+ * do not exist in flash.
+ */
+export function getVerbose(cliVerbose?: boolean): boolean {
+  return (
+    cliVerbose ?? getInitialSettings().verbose ?? getGlobalConfig().verbose ?? false
+  )
+}
+
+/**
+ * Effective theme (upstream 2.1.311): the merged settings-file value wins; a
+ * legacy `~/.claude.json` value applies only when no settings file sets it;
+ * defaults to "dark".
+ */
+export function getThemeSetting(): NonNullable<GlobalConfig['theme']> {
+  return (
+    (getInitialSettings().theme as GlobalConfig['theme']) ??
+    getGlobalConfig().theme ??
+    'dark'
+  )
+}
+
+/**
+ * Effective preferredNotifChannel (upstream 2.1.311): the merged settings-file
+ * value wins; a legacy `~/.claude.json` value applies only when no settings
+ * file sets it; defaults to "auto".
+ */
+export function getPreferredNotifChannel(): NonNullable<
+  GlobalConfig['preferredNotifChannel']
+> {
+  return (
+    (getInitialSettings()
+      .preferredNotifChannel as GlobalConfig['preferredNotifChannel']) ??
+    getGlobalConfig().preferredNotifChannel ??
+    'auto'
+  )
+}
+
+/**
+ * Effective terminalProgressBarEnabled (upstream 2.1.311): the merged
+ * settings-file value wins; a legacy `~/.claude.json` value applies only when
+ * no settings file sets it; defaults to true.
+ */
+export function getTerminalProgressBarEnabled(): boolean {
+  return (
+    getInitialSettings().terminalProgressBarEnabled ??
+    getGlobalConfig().terminalProgressBarEnabled ??
+    true
+  )
+}
+
+/**
+ * Effective autoCompactEnabled (upstream 2.1.311): the merged settings-file
+ * value wins; a legacy `~/.claude.json` value applies only when no settings
+ * file sets it; defaults to true. The DISABLE_AUTO_COMPACT env override for one
+ * session is handled by the caller (isAutoCompactEnabled).
+ */
+export function getAutoCompactEnabled(): boolean {
+  return (
+    getInitialSettings().autoCompactEnabled ??
+    getGlobalConfig().autoCompactEnabled ??
+    true
+  )
+}
+
+/**
+ * Effective fileCheckpointingEnabled (upstream 2.1.311): the merged
+ * settings-file value wins; a legacy `~/.claude.json` value applies only when
+ * no settings file sets it; defaults to true. The
+ * CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING env override is handled by the caller.
+ */
+export function getFileCheckpointingEnabled(): boolean {
+  return (
+    getInitialSettings().fileCheckpointingEnabled ??
+    getGlobalConfig().fileCheckpointingEnabled ??
+    true
+  )
+}
+
+/**
+ * Effective editorMode (upstream 2.1.311): the merged settings-file value wins;
+ * a legacy `~/.claude.json` value applies only when no settings file sets it;
+ * defaults to "normal".
+ */
+export function getEditorMode(): NonNullable<GlobalConfig['editorMode']> {
+  return (
+    (getInitialSettings().editorMode as GlobalConfig['editorMode']) ??
+    getGlobalConfig().editorMode ??
+    'normal'
+  )
+}
+
+/**
+ * Effective teammateMode (upstream 2.1.311): the merged settings-file value
+ * wins; a legacy `~/.claude.json` value applies only when no settings file sets
+ * it (upstream explicitly reads this legacy value); defaults to "in-process". The
+ * --teammate-mode CLI override for one session is handled by the caller
+ * (captureTeammateModeSnapshot).
+ */
+export function getTeammateMode(): NonNullable<GlobalConfig['teammateMode']> {
+  return (
+    (getInitialSettings().teammateMode as GlobalConfig['teammateMode']) ??
+    getGlobalConfig().teammateMode ??
+    'in-process'
+  )
 }
 
 /**
@@ -1330,6 +1496,10 @@ function saveConfigWithLock<A extends object>(
 
 // Flag to track if config reading is allowed
 let configReadingAllowed = false
+
+export function areConfigsEnabled(): boolean {
+  return configReadingAllowed
+}
 
 export function enableConfigs(): void {
   if (configReadingAllowed) {
@@ -1814,4 +1984,5 @@ export function _setGlobalConfigCacheForTesting(
 ): void {
   globalConfigCache.config = config
   globalConfigCache.mtime = config ? Date.now() : 0
+  globalConfigCache.path = config ? getGlobalClaudeFile() : null
 }

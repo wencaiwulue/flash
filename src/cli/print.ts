@@ -103,9 +103,9 @@ import {
 } from 'src/utils/fileStateCache.js'
 import { expandPath } from 'src/utils/path.js'
 import { extractReadFilesFromMessages } from 'src/utils/queryHelpers.js'
-import { registerHookEventHandler } from 'src/utils/hooks/hookEvents.js'
+import { registerHookEventDisplay } from 'src/utils/hooks/hookEvents.js'
 import { executeFilePersistence } from 'src/utils/filePersistence/filePersistence.js'
-import { finalizePendingAsyncHooks } from 'src/utils/hooks/AsyncHookRegistry.js'
+import { finalizePendingAsyncHooks, hasPendingSessionStartHooks } from 'src/utils/hooks/AsyncHookRegistry.js'
 import {
   gracefulShutdown,
   gracefulShutdownSync,
@@ -160,8 +160,10 @@ import { generateSessionTitle } from 'src/utils/sessionTitle.js'
 import { buildSideQuestionFallbackParams } from 'src/utils/queryContext.js'
 import { runSideQuestion } from 'src/utils/sideQuestion.js'
 import {
+  pollLateSessionStartResponses,
   processSessionStartHooks,
   processSetupHooks,
+  reloadSkillsAfterSessionStart,
   takeInitialUserMessage,
 } from 'src/utils/sessionStart.js'
 import {
@@ -197,7 +199,10 @@ import {
 import { getLastCacheSafeParams } from 'src/utils/forkedAgent.js'
 import { getAccountInformation } from 'src/utils/auth.js'
 import { OAuthService } from 'src/services/oauth/index.js'
-import { installOAuthTokens } from 'src/cli/handlers/auth.js'
+import {
+  installSDKOAuthTokens,
+  startSDKOAuthFlow,
+} from 'src/entrypoints/sdk/auth.js'
 import { getAPIProvider } from 'src/utils/model/providers.js'
 import type { HookCallbackMatcher } from 'src/types/hooks.js'
 import { AwsAuthStatusManager } from 'src/utils/awsAuthStatusManager.js'
@@ -242,10 +247,12 @@ import {
   revokeServerTokens,
 } from 'src/services/mcp/auth.js'
 import {
-  runElicitationHooks,
-  runElicitationResultHooks,
-} from 'src/services/mcp/elicitationHandler.js'
-import { executeNotificationHooks } from 'src/utils/hooks.js'
+  isPersonOnlyElicitation,
+  runDirectElicitationResponse,
+} from 'src/services/mcp/elicitationResponse.js'
+import { runWithElicitationDiagnosticScope } from 'src/utils/elicitationDiagnosticScope.js'
+import { executeDirectoryAddedHooks, executeNotificationHooks } from 'src/utils/hooks.js'
+import { CompletedMessageDisplay } from 'src/utils/hooks/messageDisplay.js'
 import {
   ElicitRequestSchema,
   ElicitationCompleteNotificationSchema,
@@ -279,6 +286,7 @@ import {
   modelDisplayString,
   parseUserSpecifiedModel,
 } from 'src/utils/model/model.js'
+import { switchModelWithHooks } from '../utils/model/modelSwitch.js'
 import { getModelOptions } from 'src/utils/model/modelOptions.js'
 import {
   modelSupportsEffort,
@@ -291,6 +299,7 @@ import { modelSupportsAutoMode } from 'src/utils/betas.js'
 import { ensureModelStringsInitialized } from 'src/utils/model/modelStrings.js'
 import {
   getSessionId,
+  getAdditionalDirectoriesForClaudeMd,
   setMainLoopModelOverride,
   setMainThreadAgentType,
   switchSession,
@@ -326,7 +335,11 @@ import {
 import { asSessionId } from 'src/types/ids.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
-import { getCommands, clearCommandsCache } from '../commands.js'
+import {
+  clearCommandsCache,
+  createLatestGenerationCommitter,
+  getCommands,
+} from '../commands.js'
 import {
   isBareMode,
   isEnvTruthy,
@@ -356,6 +369,16 @@ import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
 import { isExtractModeActive } from '../memdir/paths.js'
+import {
+  createSdkRepoRootRegistrationState,
+  registerSdkRepoRoot,
+} from '../utils/sdkControl.js'
+import { applyPermissionUpdate } from '../utils/permissions/PermissionUpdate.js'
+import {
+  clearMemoryFileCaches,
+  explicitlyReloadDirectoryClaudeMd,
+} from '../utils/claudemd.js'
+import { clearUserContextCache } from '../context.js'
 
 // Dead code elimination: conditional imports
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -647,56 +670,14 @@ export async function runHeadless(
   }
 
   if (options.outputFormat === 'stream-json' && options.verbose) {
-    registerHookEventHandler(event => {
-      const message: StdoutMessage = (() => {
-        switch (event.type) {
-          case 'started':
-            return {
-              type: 'system' as const,
-              subtype: 'hook_started' as const,
-              hook_id: event.hookId,
-              hook_name: event.hookName,
-              hook_event: event.hookEvent,
-              uuid: randomUUID(),
-              session_id: getSessionId(),
-            }
-          case 'progress':
-            return {
-              type: 'system' as const,
-              subtype: 'hook_progress' as const,
-              hook_id: event.hookId,
-              hook_name: event.hookName,
-              hook_event: event.hookEvent,
-              stdout: event.stdout,
-              stderr: event.stderr,
-              output: event.output,
-              uuid: randomUUID(),
-              session_id: getSessionId(),
-            }
-          case 'response':
-            return {
-              type: 'system' as const,
-              subtype: 'hook_response' as const,
-              hook_id: event.hookId,
-              hook_name: event.hookName,
-              hook_event: event.hookEvent,
-              output: event.output,
-              stdout: event.stdout,
-              stderr: event.stderr,
-              exit_code: event.exitCode,
-              outcome: event.outcome,
-              uuid: randomUUID(),
-              session_id: getSessionId(),
-            }
-        }
-      })()
+    registerHookEventDisplay(message => {
       void structuredIO.write(message)
     })
   }
 
-  if (options.setupTrigger) {
-    await processSetupHooks(options.setupTrigger)
-  }
+  const setupMessages = options.setupTrigger
+    ? await processSetupHooks(options.setupTrigger)
+    : []
 
   headlessProfilerCheckpoint('before_loadInitialMessages')
   const appState = getAppState()
@@ -714,6 +695,7 @@ export async function runHeadless(
     outputFormat: options.outputFormat,
     sessionStartHooksPromise: options.sessionStartHooksPromise,
     restoredWorkerState: structuredIO.restoredWorkerState,
+    model: options.userSpecifiedModel,
   })
 
   // SessionStart hooks can emit initialUserMessage — the first user turn for
@@ -722,9 +704,9 @@ export async function runHeadless(
   // respond to. The hook promise is awaited inside loadInitialMessages, so the
   // module-level pending value is set by the time we get here.
   const hookInitialUserMessage = takeInitialUserMessage()
-  if (hookInitialUserMessage) {
-    structuredIO.prependUserMessage(hookInitialUserMessage)
-  }
+  if (hookInitialUserMessage !== undefined) structuredIO.prependUserMessage(hookInitialUserMessage)
+  let hasSessionStartInitial = hookInitialUserMessage !== undefined
+  structuredIO.retainSessionStart()
 
   // Restore agent setting from the resumed session (if not overridden by current --agent flag
   // or settings-based agent, which would already have set mainThreadAgentType in main.tsx)
@@ -798,7 +780,17 @@ export async function runHeadless(
     (Boolean(validateUuid(options.resume)) || options.resume.endsWith('.jsonl'))
   const isUsingSdkUrl = Boolean(options.sdkUrl)
 
-  if (!inputPrompt && !hasValidResumeSessionId && !isUsingSdkUrl) {
+  if (!inputPrompt && !hasSessionStartInitial && !hasValidResumeSessionId && !isUsingSdkUrl) {
+    while (hasPendingSessionStartHooks()) {
+      const lateInitial = await pollPrintSessionStart(structuredIO, initialMessages)
+      if (lateInitial !== undefined) hasSessionStartInitial = true
+      if (hasPendingSessionStartHooks()) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    }
+  }
+
+  if (!inputPrompt && !hasSessionStartInitial && !hasValidResumeSessionId && !isUsingSdkUrl) {
     process.stderr.write(
       `Error: Input must be provided either through stdin or as a prompt argument when using --print\n`,
     )
@@ -813,6 +805,8 @@ export async function runHeadless(
     gracefulShutdownSync(1)
     return
   }
+
+  commands = await reloadSkillsAfterSessionStart(getCwd()) ?? commands
 
   // Filter out MCP tools that are in the deny list
   const allowedMcpTools = filterToolsByDenyRules(
@@ -883,29 +877,39 @@ export async function runHeadless(
       : null
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
-  for await (const message of runHeadlessStreaming(
+  const displayMessages = [...setupMessages, ...initialMessages]
+  const messageDisplay = new CompletedMessageDisplay()
+  for await (const message of withLatePrintInitial(
+    runHeadlessStreaming(
+      structuredIO,
+      appState.mcp.clients,
+      [...commands, ...appState.mcp.commands],
+      filteredTools,
+      displayMessages,
+      canUseTool,
+      sdkMcpConfigs,
+      getAppState,
+      setAppState,
+      agents,
+      options,
+      turnInterruptionState,
+      contextCollapseRestore,
+    ),
     structuredIO,
-    appState.mcp.clients,
-    [...commands, ...appState.mcp.commands],
-    filteredTools,
-    initialMessages,
-    canUseTool,
-    sdkMcpConfigs,
-    getAppState,
-    setAppState,
-    agents,
-    options,
-    turnInterruptionState,
-    contextCollapseRestore,
+    displayMessages,
   )) {
+    const displayedMessage =
+      message.type === 'user' || message.type === 'assistant' || message.type === 'result'
+        ? await messageDisplay.transform(message)
+        : message
     if (transformToStreamlined) {
       // Streamlined mode: transform messages and stream immediately
-      const transformed = transformToStreamlined(message)
+      const transformed = transformToStreamlined(displayedMessage)
       if (transformed) {
         await structuredIO.write(transformed)
       }
     } else if (options.outputFormat === 'stream-json' && options.verbose) {
-      await structuredIO.write(message)
+      await structuredIO.write(displayedMessage)
     }
     // Should not be getting control messages or stream events in non-stream mode.
     // Also filter out streamlined types since they're only produced by the transformer.
@@ -913,27 +917,27 @@ export async function runHeadless(
     // (session_state_changed(idle) and any late task_notification drain after
     // result in the finally block).
     if (
-      message.type !== 'control_response' &&
-      message.type !== 'control_request' &&
-      message.type !== 'control_cancel_request' &&
+      displayedMessage.type !== 'control_response' &&
+      displayedMessage.type !== 'control_request' &&
+      displayedMessage.type !== 'control_cancel_request' &&
       !(
-        message.type === 'system' &&
-        (message.subtype === 'session_state_changed' ||
-          message.subtype === 'task_notification' ||
-          message.subtype === 'task_started' ||
-          message.subtype === 'task_progress' ||
-          message.subtype === 'post_turn_summary')
+        displayedMessage.type === 'system' &&
+        (displayedMessage.subtype === 'session_state_changed' ||
+          displayedMessage.subtype === 'task_notification' ||
+          displayedMessage.subtype === 'task_started' ||
+          displayedMessage.subtype === 'task_progress' ||
+          displayedMessage.subtype === 'post_turn_summary')
       ) &&
-      message.type !== 'stream_event' &&
-      message.type !== 'keep_alive' &&
-      message.type !== 'streamlined_text' &&
-      message.type !== 'streamlined_tool_use_summary' &&
-      message.type !== 'prompt_suggestion'
+      displayedMessage.type !== 'stream_event' &&
+      displayedMessage.type !== 'keep_alive' &&
+      displayedMessage.type !== 'streamlined_text' &&
+      displayedMessage.type !== 'streamlined_tool_use_summary' &&
+      displayedMessage.type !== 'prompt_suggestion'
     ) {
       if (needsFullArray) {
-        messages.push(message)
+        messages.push(displayedMessage)
       }
-      lastMessage = message
+      lastMessage = displayedMessage
     }
   }
 
@@ -956,13 +960,10 @@ export async function runHeadless(
         throw new Error('No messages returned')
       }
       switch (lastMessage.subtype) {
-        case 'success':
-          writeToStdout(
-            lastMessage.result.endsWith('\n')
-              ? lastMessage.result
-              : lastMessage.result + '\n',
-          )
+        case 'success': {
+          writeToStdout(lastMessage.result.endsWith('\n') ? lastMessage.result : lastMessage.result + '\n')
           break
+        }
         case 'error_during_execution':
           writeToStdout(`Execution error`)
           break
@@ -994,6 +995,38 @@ export async function runHeadless(
   gracefulShutdownSync(
     lastMessage?.type === 'result' && lastMessage?.is_error ? 1 : 0,
   )
+}
+
+async function pollPrintSessionStart(
+  structuredIO: StructuredIO,
+  messages: Message[],
+): Promise<string | undefined> {
+  const late = await pollLateSessionStartResponses()
+  messages.push(...late.messages)
+  if (late.initialUserMessage) structuredIO.prependUserMessage(late.initialUserMessage)
+  if (!hasPendingSessionStartHooks()) structuredIO.releaseSessionStart()
+  return late.initialUserMessage
+}
+
+async function* withLatePrintInitial(
+  source: AsyncIterable<StdoutMessage>,
+  structuredIO: StructuredIO,
+  messages: Message[],
+): AsyncGenerator<StdoutMessage, void> {
+  let inFlight: Promise<void> | undefined
+  const poll = () => {
+    if (inFlight) return
+    inFlight = pollPrintSessionStart(structuredIO, messages)
+      .then(() => {})
+      .catch(() => {})
+      .finally(() => { inFlight = undefined })
+  }
+  const timer = setInterval(poll, 50)
+  try { yield* source } finally {
+    clearInterval(timer)
+    structuredIO.releaseSessionStart()
+    await inFlight
+  }
 }
 
 export function runHeadlessStreaming(
@@ -1042,6 +1075,14 @@ export function runHeadlessStreaming(
   let shutdownPromptInjected = false
   let heldBackResult: StdoutMessage | null = null
   let abortController: AbortController | undefined
+  const launchCwd = getCwd()
+  const launchAdditionalDirectories = [...getAdditionalDirectoriesForClaudeMd()]
+  const registrationState = createSdkRepoRootRegistrationState(
+    launchCwd,
+    launchAdditionalDirectories,
+  )
+  const directoryAddedOwner = new AbortController()
+  registerCleanup(async () => { directoryAddedOwner.abort() })
   // Same queue sendRequest() enqueues to — one FIFO for everything.
   const output = structuredIO.outbound
 
@@ -1299,9 +1340,17 @@ export function runHeadlessStreaming(
         connection.client.setRequestHandler(
           ElicitRequestSchema,
           async (request, extra) => {
-            logMCPDebug(
-              serverName,
-              `Elicitation request received in print mode: ${jsonStringify(request)}`,
+            runWithElicitationDiagnosticScope(
+              isPersonOnlyElicitation(
+                serverName,
+                connection.config.pluginSource,
+              ),
+              () => {
+                logMCPDebug(
+                  serverName,
+                  `Elicitation request received in print mode: ${jsonStringify(request)}`,
+                )
+              },
             )
 
             const mode = request.params.mode === 'url' ? 'url' : 'form'
@@ -1310,59 +1359,31 @@ export function runHeadlessStreaming(
               mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
             })
 
-            // Run elicitation hooks first — they can provide a response programmatically
-            const hookResponse = await runElicitationHooks(
+            const { result } = await runDirectElicitationResponse({
               serverName,
-              request.params,
-              extra.signal,
-            )
-            if (hookResponse) {
-              logMCPDebug(
-                serverName,
-                `Elicitation resolved by hook: ${jsonStringify(hookResponse)}`,
-              )
-              logEvent('tengu_mcp_elicitation_response', {
-                mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-                action:
-                  hookResponse.action as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-              })
-              return hookResponse
-            }
-
-            // Delegate to SDK consumer via control protocol
-            const url =
-              'url' in request.params
-                ? (request.params.url as string)
-                : undefined
-            const requestedSchema =
-              'requestedSchema' in request.params
-                ? (request.params.requestedSchema as
-                    | Record<string, unknown>
-                    | undefined)
-                : undefined
-
-            const elicitationId =
-              'elicitationId' in request.params
-                ? (request.params.elicitationId as string | undefined)
-                : undefined
-
-            const rawResult = await structuredIO.handleElicitation(
-              serverName,
-              request.params.message,
-              requestedSchema,
-              extra.signal,
-              mode,
-              url,
-              elicitationId,
-            )
-
-            const result = await runElicitationResultHooks(
-              serverName,
-              rawResult,
-              extra.signal,
-              mode,
-              elicitationId,
-            )
+              pluginSource: connection.config.pluginSource,
+              params: request.params,
+              signal: extra.signal,
+              handleElicitation: async (params, signal) => {
+                const requestedSchema =
+                  'requestedSchema' in params
+                    ? (params.requestedSchema as
+                        | Record<string, unknown>
+                        | undefined)
+                    : undefined
+                return structuredIO.handleElicitation(
+                  serverName,
+                  params.message,
+                  requestedSchema,
+                  signal,
+                  mode,
+                  'url' in params ? params.url : undefined,
+                  'elicitationId' in params
+                    ? (params.elicitationId as string | undefined)
+                    : undefined,
+                )
+              },
+            })
 
             logEvent('tengu_mcp_elicitation_response', {
               mode: mode as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -1767,6 +1788,11 @@ export function runHeadlessStreaming(
 
   // Mutable commands and agents for hot reloading
   let currentCommands = commands
+  const commitLatestCommands = createLatestGenerationCommitter<Command[]>(
+    newCommands => { currentCommands = newCommands },
+  )
+  const reloadCurrentCommands = (directory: string) =>
+    commitLatestCommands(() => getCommands(directory))
   let currentAgents = agents
 
   // Clear all plugin-related caches, reload commands/agents/hooks.
@@ -1786,7 +1812,7 @@ export function runHeadlessStreaming(
     // Headless-specific: currentCommands/currentAgents are local mutable refs
     // captured by the query loop (REPL uses AppState instead). getCommands is
     // fresh because refreshActivePlugins cleared its cache.
-    currentCommands = await getCommands(cwd())
+    await reloadCurrentCommands(cwd())
 
     // Preserve SDK-provided agents (--agents CLI flag or SDK initialize
     // control_request) — both inject via parseAgentsFromJson with
@@ -1842,9 +1868,7 @@ export function runHeadlessStreaming(
   // Subscribe to skill changes for hot reloading
   const unsubscribeSkillChanges = skillChangeDetector.subscribe(() => {
     clearCommandsCache()
-    void getCommands(cwd()).then(newCommands => {
-      currentCommands = newCommands
-    })
+    void reloadCurrentCommands(cwd())
   })
 
   // Proactive mode: schedule a tick to keep the model looping autonomously.
@@ -2238,6 +2262,8 @@ export function runHeadlessStreaming(
               forwardMessagesToBridge()
 
               if (message.type === 'result') {
+                // SessionStart survives the turn barrier; all other async hooks retain it.
+                await finalizePendingAsyncHooks({ excludeHookEvent: 'SessionStart' })
                 // Flush pending SDK events so they appear before result on the stream.
                 for (const event of drainSdkEvents()) {
                   output.enqueue(event)
@@ -2793,6 +2819,7 @@ export function runHeadlessStreaming(
       message,
       setAppState,
       handledToolUseIds: handledOrphanedToolUseIds,
+      maskDiagnostic: diagnostic => structuredIO.maskInputDiagnostic(diagnostic),
       onEnqueued: () => {
         // The first message of a session might be the orphaned permission
         // check rather than a user prompt, so kick off the loop.
@@ -2873,7 +2900,9 @@ export function runHeadlessStreaming(
           sendControlResponseSuccess(message)
         } else if (message.request.subtype === 'end_session') {
           logForDebugging(
-            `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
+            structuredIO.maskInputDiagnostic(
+              `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
+            ),
           )
           if (abortController) {
             abortController.abort()
@@ -2955,17 +2984,29 @@ export function runHeadlessStreaming(
           // notifySessionMetadataChanged that used to follow here is
           // now fired by onChangeAppState (with externalized mode name).
         } else if (message.request.subtype === 'set_model') {
-          const requestedModel = message.request.model ?? 'default'
-          const model =
-            requestedModel === 'default'
-              ? getDefaultMainLoopModel()
-              : requestedModel
-          activeUserSpecifiedModel = model
-          setMainLoopModelOverride(model)
-          notifySessionMetadataChanged({ model })
-          injectModelSwitchBreadcrumbs(requestedModel, model)
-
-          sendControlResponseSuccess(message)
+          const requested = message.request.model ?? 'default'
+          const target = requested === 'default'
+            ? getDefaultMainLoopModel()
+            : requested
+          const result = await switchModelWithHooks({
+            fromModel: getMainLoopModel(),
+            toModel: target,
+            requestedModel: requested === 'default' ? null : requested,
+            source: 'sdk',
+            getMessages: () => mutableMessages,
+            getCurrentModel: () => getMainLoopModel(),
+            apply: () => {
+              activeUserSpecifiedModel = target
+              setMainLoopModelOverride(target)
+              notifySessionMetadataChanged({ model: target })
+              injectModelSwitchBreadcrumbs(requested, target)
+            },
+          })
+          if (result.status === 'denied') {
+            sendControlResponseError(message, result.reason)
+          } else {
+            sendControlResponseSuccess(message)
+          }
         } else if (message.request.subtype === 'set_max_thinking_tokens') {
           if (message.request.max_thinking_tokens === null) {
             options.thinkingConfig = undefined
@@ -3094,6 +3135,80 @@ export function runHeadlessStreaming(
           if (sdkServersChanged) {
             void updateSdkMcp()
           }
+        } else if (message.request.subtype === 'register_repo_root') {
+          try {
+            const result = await registerSdkRepoRoot({
+              directory: message.request.directory,
+              cwd: launchCwd,
+              launchAdditionalDirectories,
+              registrationState,
+              getAppState,
+              setAppState,
+              applyDirectories: async resolved => {
+                setAppState(prev => ({
+                  ...prev,
+                  toolPermissionContext: applyPermissionUpdate(
+                    prev.toolPermissionContext,
+                    {
+                      type: 'addDirectories',
+                      directories: [resolved],
+                      destination: 'session',
+                    },
+                  ),
+                }))
+              },
+              refreshSandbox: () => SandboxManager.refreshConfig(),
+              runDirectoryAdded: async resolved => {
+                for await (const result of executeDirectoryAddedHooks(
+                  resolved,
+                  'register_repo_root',
+                  directoryAddedOwner.signal,
+                )) {
+                  if (result.blockingError) {
+                    logForDebugging(
+                      `DirectoryAdded: ${result.blockingError.blockingError}`,
+                    )
+                  }
+                  const message = result.message
+                  if (message && 'attachment' in message && message.attachment) {
+                    const attachment = message.attachment
+                    if (attachment.type === 'hook_system_message') {
+                      logForDebugging(`DirectoryAdded: ${attachment.content}`)
+                    } else if (attachment.type === 'hook_non_blocking_error') {
+                      logForDebugging(`DirectoryAdded: ${attachment.stderr}`)
+                    } else if (attachment.type === 'hook_error_during_execution') {
+                      logForDebugging(`DirectoryAdded: ${attachment.content}`)
+                    } else if (attachment.type === 'hook_cancelled') {
+                      logForDebugging('DirectoryAdded: hook cancelled or timed out')
+                    }
+                  }
+                }
+              },
+              reloadClaudeMd: message.request.reload_claude_md
+                ? resolved => {
+                    explicitlyReloadDirectoryClaudeMd(resolved)
+                    clearMemoryFileCaches()
+                    clearUserContextCache()
+                  }
+                : undefined,
+              reloadPlugins: message.request.reload_plugins
+                ? async () => {
+                    await refreshPluginState()
+                    await applyPluginMcpDiff()
+                  }
+                : undefined,
+              reloadSkills: message.request.reload_skills
+                ? async () => {
+                    clearCommandsCache()
+                    await reloadCurrentCommands(launchCwd)
+                  }
+                : undefined,
+              signal: directoryAddedOwner.signal,
+            })
+            sendControlResponseSuccess(message, result)
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
         } else if (message.request.subtype === 'reload_plugins') {
           try {
             if (
@@ -3120,13 +3235,11 @@ export function runHeadlessStreaming(
             // allSettled so one failure doesn't discard the others.
             let plugins: SDKControlReloadPluginsResponse['plugins'] = []
             const [cmdsR, mcpR, pluginsR] = await Promise.allSettled([
-              getCommands(cwd()),
+              reloadCurrentCommands(cwd()),
               applyPluginMcpDiff(),
               loadAllPluginsCacheOnly(),
             ])
-            if (cmdsR.status === 'fulfilled') {
-              currentCommands = cmdsR.value
-            } else {
+            if (cmdsR.status === 'rejected') {
               logError(cmdsR.reason)
             }
             if (mcpR.status === 'rejected') {
@@ -3574,25 +3687,22 @@ export function runHeadlessStreaming(
             urlResolver = resolve
           })
 
-          const flow = service
-            .startOAuthFlow(
-              async (manualUrl, automaticUrl) => {
-                // automaticUrl is always defined when skipBrowserOpen is set;
-                // the signature is optional only for the existing single-arg callers.
-                urlResolver({ manualUrl, automaticUrl: automaticUrl! })
-              },
-              {
-                loginWithClaudeAi: loginWithClaudeAi ?? true,
-                skipBrowserOpen: true,
-              },
-            )
+          const flow = startSDKOAuthFlow(
+            service,
+            loginWithClaudeAi,
+            async (manualUrl, automaticUrl) => {
+              // automaticUrl is always defined when skipBrowserOpen is set;
+              // the signature is optional only for the existing single-arg callers.
+              urlResolver({ manualUrl, automaticUrl: automaticUrl! })
+            },
+          )
             .then(async tokens => {
               // installOAuthTokens: performLogout (clear stale state) →
               // store profile → saveOAuthTokensIfNeeded → clearOAuthTokenCache
               // → clearAuthRelatedCaches. After this resolves, the memoized
               // getClaudeAIOAuthTokens in this process is invalidated; the
               // next API call re-reads keychain/file and works. No respawn.
-              await installOAuthTokens(tokens)
+              await installSDKOAuthTokens(tokens)
               logEvent('tengu_oauth_success', {
                 loginWithClaudeAi: loginWithClaudeAi ?? true,
               })
@@ -3729,62 +3839,56 @@ export function runHeadlessStreaming(
             sendControlResponseSuccess(message, {})
           }
         } else if (message.request.subtype === 'apply_flag_settings') {
-          // Snapshot the current model before applying — we need to detect
-          // model switches so we can inject breadcrumbs and notify listeners.
-          const prevModel = getMainLoopModel()
-
-          // Merge the provided settings into the in-memory flag settings
-          const existing = getFlagSettingsInline() ?? {}
           const incoming = message.request.settings
-          // Shallow-merge top-level keys; getSettingsForSource handles
-          // the deep merge with file-based flag settings via mergeWith.
-          // JSON serialization drops `undefined`, so callers use `null`
-          // to signal "clear this key". Convert nulls to deletions so
-          // SettingsSchema().safeParse() doesn't reject the whole object
-          // (z.string().optional() accepts string | undefined, not null).
-          const merged = { ...existing, ...incoming }
-          for (const key of Object.keys(merged)) {
-            if (merged[key as keyof typeof merged] === null) {
-              delete merged[key as keyof typeof merged]
+          const apply = (includeModel: boolean) => {
+            const prevModel = getMainLoopModel()
+            const existing = getFlagSettingsInline() ?? {}
+            const effectiveIncoming = { ...incoming }
+            if (!includeModel) delete effectiveIncoming.model
+            const merged = { ...existing, ...effectiveIncoming }
+            for (const key of Object.keys(merged)) {
+              if (merged[key as keyof typeof merged] === null) {
+                delete merged[key as keyof typeof merged]
+              }
+            }
+            setFlagSettingsInline(merged)
+            settingsChangeDetector.notifyChange('flagSettings')
+            if (includeModel && 'model' in incoming) {
+              setMainLoopModelOverride(
+                incoming.model == null ? undefined : String(incoming.model),
+              )
+            }
+            const newModel = getMainLoopModel()
+            if (includeModel && newModel !== prevModel) {
+              activeUserSpecifiedModel = newModel
+              const modelArg = incoming.model ? String(incoming.model) : 'default'
+              notifySessionMetadataChanged({ model: newModel })
+              injectModelSwitchBreadcrumbs(modelArg, newModel)
             }
           }
-          setFlagSettingsInline(merged)
-          // Route through notifyChange so fanOut() resets the settings cache
-          // before listeners run. The subscriber at :392 calls
-          // applySettingsChange for us. Pre-#20625 this was a direct
-          // applySettingsChange() call that relied on its own internal reset —
-          // now that the reset is centralized in fanOut, a direct call here
-          // would read stale cached settings and silently drop the update.
-          // Bonus: going through notifyChange also tells the other subscribers
-          // (loadPluginHooks, sandbox-adapter) about the change, which the
-          // previous direct call skipped.
-          settingsChangeDetector.notifyChange('flagSettings')
-
-          // If the incoming settings include a model change, update the
-          // override so getMainLoopModel() reflects it. The override has
-          // higher priority than the settings cascade in
-          // getUserSpecifiedModelSetting(), so without this update,
-          // getMainLoopModel() returns the stale override and the model
-          // change is silently ignored (matching set_model at :2811).
-          if ('model' in incoming) {
-            if (incoming.model != null) {
-              setMainLoopModelOverride(String(incoming.model))
-            } else {
-              setMainLoopModelOverride(undefined)
-            }
+          if (!('model' in incoming)) {
+            apply(false)
+            sendControlResponseSuccess(message)
+            continue
           }
-
-          // If the model changed, inject breadcrumbs so the model sees the
-          // mid-conversation switch, and notify metadata listeners (CCR).
-          const newModel = getMainLoopModel()
-          if (newModel !== prevModel) {
-            activeUserSpecifiedModel = newModel
-            const modelArg = incoming.model ? String(incoming.model) : 'default'
-            notifySessionMetadataChanged({ model: newModel })
-            injectModelSwitchBreadcrumbs(modelArg, newModel)
+          const target = incoming.model == null
+            ? getDefaultMainLoopModel()
+            : String(incoming.model)
+          const result = await switchModelWithHooks({
+            fromModel: getMainLoopModel(),
+            toModel: target,
+            requestedModel: incoming.model == null ? null : String(incoming.model),
+            source: 'sdk',
+            getMessages: () => mutableMessages,
+            getCurrentModel: () => getMainLoopModel(),
+            apply: () => apply(true),
+            applyOnUnchanged: () => apply(false),
+          })
+          if (result.status === 'denied') {
+            sendControlResponseError(message, result.reason)
+          } else {
+            sendControlResponseSuccess(message)
           }
-
-          sendControlResponseSuccess(message)
         } else if (message.request.subtype === 'get_settings') {
           const currentAppState = getAppState()
           const model = getMainLoopModel()
@@ -3986,11 +4090,27 @@ export function runHeadlessStreaming(
                   onInterrupt() {
                     abortController?.abort()
                   },
-                  onSetModel(model) {
+                  async onSetModel(model) {
                     const resolved =
                       model === 'default' ? getDefaultMainLoopModel() : model
-                    activeUserSpecifiedModel = resolved
-                    setMainLoopModelOverride(resolved)
+                    const target = resolved ?? getDefaultMainLoopModel()
+                    const result = await switchModelWithHooks({
+                      fromModel: getMainLoopModel(),
+                      toModel: target,
+                      requestedModel: model === 'default' ? null : (model ?? null),
+                      source: 'sdk',
+                      getMessages: () => mutableMessages,
+                      getCurrentModel: () => getMainLoopModel(),
+                      apply: () => {
+                        activeUserSpecifiedModel = resolved
+                        setMainLoopModelOverride(resolved)
+                        notifySessionMetadataChanged({ model: target })
+                        injectModelSwitchBreadcrumbs(model ?? 'default', target)
+                      },
+                    })
+                    return result.status === 'denied'
+                      ? { ok: false as const, error: result.reason }
+                      : { ok: true as const }
                   },
                   onSetMaxThinkingTokens(maxTokens) {
                     if (maxTokens === null) {
@@ -4940,6 +5060,7 @@ export async function loadInitialMessages(
     outputFormat: string | undefined
     sessionStartHooksPromise?: ReturnType<typeof processSessionStartHooks>
     restoredWorkerState: Promise<SessionExternalMetadata | null>
+    model: string | undefined
   },
 ): Promise<LoadInitialMessagesResult> {
   let contextCollapseRestore: QueryEngineConfig['contextCollapseRestore']
@@ -4952,6 +5073,7 @@ export async function loadInitialMessages(
       const result = await loadConversationForResume(
         undefined /* sessionId */,
         undefined /* file path */,
+        { forkSession: options.forkSession === true },
       )
       if (result) {
         // Match coordinator mode to the resumed session's mode
@@ -4994,7 +5116,9 @@ export async function loadInitialMessages(
             }
           }
         }
-        contextCollapseRestore = restoreSessionStateFromLog(result, setAppState)
+        contextCollapseRestore = restoreSessionStateFromLog(result, setAppState, {
+          preserveModel: options.model !== undefined,
+        })
         if (options.forkSession && contextCollapseRestore) {
           contextCollapseRestore = {
             ...contextCollapseRestore,
@@ -5122,6 +5246,7 @@ export async function loadInitialMessages(
       const result = await loadConversationForResume(
         parsedSessionId.sessionId,
         parsedSessionId.jsonlFile || undefined,
+        { forkSession: options.forkSession === true },
       )
 
       // hydrateFromCCRv2InternalEvents writes an empty transcript file for
@@ -5201,7 +5326,9 @@ export async function loadInitialMessages(
           await resetSessionFilePointer()
         }
       }
-      contextCollapseRestore = restoreSessionStateFromLog(result, setAppState)
+      contextCollapseRestore = restoreSessionStateFromLog(result, setAppState, {
+        preserveModel: options.model !== undefined,
+      })
       if (options.forkSession && contextCollapseRestore) {
         contextCollapseRestore = {
           ...contextCollapseRestore,
@@ -5297,11 +5424,13 @@ export async function handleOrphanedPermissionResponse({
   setAppState,
   onEnqueued,
   handledToolUseIds,
+  maskDiagnostic = diagnostic => diagnostic,
 }: {
   message: SDKControlResponse
   setAppState: (f: (prev: AppState) => AppState) => void
   onEnqueued?: () => void
   handledToolUseIds: Set<string>
+  maskDiagnostic?: (diagnostic: string) => string
 }): Promise<boolean> {
   if (
     message.response.subtype === 'success' &&
@@ -5315,7 +5444,9 @@ export async function handleOrphanedPermissionResponse({
     }
 
     logForDebugging(
-      `handleOrphanedPermissionResponse: received orphaned control_response for toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+      maskDiagnostic(
+        `handleOrphanedPermissionResponse: received orphaned control_response for toolUseID=${toolUseID} request_id=${message.response.request_id}`,
+      ),
     )
 
     // Prevent re-processing the same orphaned tool_use. Without this guard,
@@ -5325,7 +5456,9 @@ export async function handleOrphanedPermissionResponse({
     // Once corrupted, every retry accumulates more duplicates.
     if (handledToolUseIds.has(toolUseID)) {
       logForDebugging(
-        `handleOrphanedPermissionResponse: skipping duplicate orphaned permission for toolUseID=${toolUseID} (already handled)`,
+        maskDiagnostic(
+          `handleOrphanedPermissionResponse: skipping duplicate orphaned permission for toolUseID=${toolUseID} (already handled)`,
+        ),
       )
       return false
     }
@@ -5333,14 +5466,18 @@ export async function handleOrphanedPermissionResponse({
     const assistantMessage = await findUnresolvedToolUse(toolUseID)
     if (!assistantMessage) {
       logForDebugging(
-        `handleOrphanedPermissionResponse: no unresolved tool_use found for toolUseID=${toolUseID} (already resolved in transcript)`,
+        maskDiagnostic(
+          `handleOrphanedPermissionResponse: no unresolved tool_use found for toolUseID=${toolUseID} (already resolved in transcript)`,
+        ),
       )
       return false
     }
 
     handledToolUseIds.add(toolUseID)
     logForDebugging(
-      `handleOrphanedPermissionResponse: enqueuing orphaned permission for toolUseID=${toolUseID} messageID=${assistantMessage.message.id}`,
+      maskDiagnostic(
+        `handleOrphanedPermissionResponse: enqueuing orphaned permission for toolUseID=${toolUseID} messageID=${assistantMessage.message.id}`,
+      ),
     )
     enqueue({
       mode: 'orphaned-permission' as const,

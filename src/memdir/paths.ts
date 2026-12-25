@@ -1,5 +1,4 @@
 import memoize from 'lodash-es/memoize.js'
-import { homedir } from 'os'
 import { isAbsolute, join, normalize, sep } from 'path'
 import {
   isRealPathContainedSync,
@@ -14,10 +13,12 @@ import {
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import {
   getClaudeConfigHomeDir,
+  getCurrentHomeDir,
   isEnvDefinedFalsy,
   isEnvTruthy,
 } from '../utils/envUtils.js'
 import { findCanonicalGitRoot } from '../utils/git.js'
+import { getProjectDirectoryName } from '../utils/projectDirectoryName.js'
 import { sanitizePath } from '../utils/path.js'
 import {
   getInitialSettings,
@@ -137,7 +138,7 @@ function validateMemoryPath(
     if (restNorm === '.' || restNorm === '..') {
       return undefined
     }
-    candidate = join(homedir(), rest)
+    candidate = join(getCurrentHomeDir(), rest)
   }
   // normalize() may preserve a trailing separator; strip before adding
   // exactly one to match the trailing-sep contract of getAutoMemPath()
@@ -226,18 +227,29 @@ function getAutoMemBase(): string {
  * env vars / settings.json / CLAUDE_CONFIG_DIR are session-stable in
  * production and covered by per-test cache.clear.
  */
+function getEffectiveAutoMemPathOverride(): string | undefined {
+  return getAutoMemPathOverride() ?? getAutoMemPathSetting()
+}
+
 export const getAutoMemPath = memoize(
   (): string => {
-    const override = getAutoMemPathOverride() ?? getAutoMemPathSetting()
+    const override = getEffectiveAutoMemPathOverride()
     if (override) {
       return override
     }
     const projectsDir = join(getMemoryBaseDir(), 'projects')
+    const explicit = getProjectDirectoryName()
+    const projectKey = explicit ?? sanitizePath(getAutoMemBase())
     return (
-      join(projectsDir, sanitizePath(getAutoMemBase()), AUTO_MEM_DIRNAME) + sep
+      join(projectsDir, projectKey, AUTO_MEM_DIRNAME) + sep
     ).normalize('NFC')
   },
-  () => getProjectRoot(),
+  () => [
+    getProjectRoot(),
+    getMemoryBaseDir(),
+    getProjectDirectoryName() ?? '',
+    getEffectiveAutoMemPathOverride() ?? '',
+  ].join('\0'),
 )
 
 /**
