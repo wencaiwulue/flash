@@ -172,7 +172,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       let offset = pty.rawOutput().length
       pty.write('/model opus\r')
       await waitForInputCount(pre, 1)
-      await Bun.sleep(500)
+      await waitForOutput(pty, 'Esc to cancel', 30_000, offset)
       pty.write('\x1b[B')
       await Bun.sleep(100)
       pty.write('\r')
@@ -182,7 +182,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       offset = pty.rawOutput().length
       pty.write('/model opus\r')
       await waitForInputCount(pre, 2)
-      await Bun.sleep(100)
+      await waitForOutput(pty, 'Esc to cancel', 30_000, offset)
       offset = pty.rawOutput().length
       pty.write('\r')
       await waitForOutput(pty, 'Set model', 30_000, offset)
@@ -330,7 +330,7 @@ describe('WP2-C real dist CLI and PTY', () => {
       await waitForOutput(pty, 'Fast mode (research preview)', 30_000, offset)
       offset = pty.rawOutput().length
       pty.write('\t')
-      await Bun.sleep(100)
+      await Bun.sleep(500)
       pty.write('\r')
       await waitForInputCount(pre, 1)
       await waitForInputCount(post, 1)
