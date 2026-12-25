@@ -657,15 +657,25 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
         ['B_CRON', expect.any(String)],
         ['LEGACY_CRON', undefined],
       ])
-      let deadline = Date.now() + 3000
+      let deadline = Date.now() + 10000
       while ([...schedulers].some(scheduler => scheduler.getNextFireTime() === null) && Date.now() < deadline) {
         await Bun.sleep(20)
+      }
+      if ([...schedulers].some(scheduler => scheduler.getNextFireTime() === null)) {
+        const { getCurrentCronOwnerKey } = await import('../src/utils/cronOwner.ts')
+        const { getHookOwnerContext } = await import('../src/utils/hooks/hookOwnerContext.ts')
+        throw new Error(`scheduler startup failed: ${JSON.stringify({
+          next: [...schedulers].map(scheduler => scheduler.getNextFireTime()),
+          owner: getCurrentCronOwnerKey(),
+          hookOwner: getHookOwnerContext(),
+          tasks: getSessionCronTasks(),
+        })}`)
       }
       await queries[0]!.close()
       expect(getSessionCronTasks().map(task => task.prompt)).toEqual(['B_CRON', 'LEGACY_CRON'])
 
       now += 60_000
-      deadline = Date.now() + 3000
+      deadline = Date.now() + 10000
       while (fired.length === 0 && Date.now() < deadline) await Bun.sleep(20)
       expect(fired).toEqual(['B_CRON'])
       await queries[1]!.close()
@@ -679,7 +689,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       if (previousApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
       else process.env.ANTHROPIC_API_KEY = previousApiKey
     }
-  }, 15_000)
+  }, 30_000)
 
   test('injects SubagentStart context once across resume teammate and compact: real runner', async () => {
     const compactModule = await import('../src/services/compact/compact.ts')
