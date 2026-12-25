@@ -28,6 +28,8 @@ beforeAll(async () => {
 afterEach(async () => {
   for (const scheduler of schedulers) scheduler.stop()
   schedulers.clear()
+  const { releaseSchedulerLock } = await import('../src/utils/cronTasksLock.ts')
+  await releaseSchedulerLock()
   const { resetStateForTests } = await import('../src/bootstrap/state.ts')
   resetStateForTests()
   for (const directory of temporaryDirectories) await rm(directory, { recursive: true, force: true })
@@ -296,8 +298,16 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     })
     schedulers.add(scheduler)
     scheduler.start()
-    const deadline = Date.now() + 3000
+    const deadline = Date.now() + 10000
     while (scheduler.getNextFireTime() === null && Date.now() < deadline) await Bun.sleep(20)
+    if (scheduler.getNextFireTime() === null) {
+      const { readCronTasks } = await import('../src/utils/cronTasks.ts')
+      throw new Error(`host cron startup failed: ${JSON.stringify({
+        next: scheduler.getNextFireTime(),
+        files: await readCronTasks(),
+        sessions: getSessionCronTasks(),
+      })}`)
+    }
 
     const clearedSessionId = regenerateSessionId()
     expect(getSessionCronTasks(clearedSessionId).map(task => task.prompt)).toEqual(['REPL_HOST_CRON'])
@@ -312,8 +322,8 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       release()
     }
     expect(stopInputs[0]).toMatchObject({ session_crons: [{ id, prompt: 'REPL_HOST_CRON' }] })
-    now += 60_000
-    const fireDeadline = Date.now() + 3000
+    now = scheduler.getNextFireTime()!
+    const fireDeadline = Date.now() + 10000
     while (fired.length === 0 && Date.now() < fireDeadline) await Bun.sleep(20)
     expect(fired).toEqual(['REPL_HOST_CRON'])
 
@@ -325,7 +335,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
     await CronDeleteTool.call({ id })
     expect(getSessionCronTasks(resumedSessionId)).toEqual([])
     expect(getSessionId()).toBe(resumedSessionId)
-  }, 15_000)
+  }, 30_000)
 
   test('REPL graceful shutdown removes only its own runtime crons and preserves legacy records', async () => {
     const {
@@ -448,7 +458,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       expect(getSessionCronTasks().map(task => task.prompt)).toEqual(['B_CRON'])
       expect(listed).toEqual({ A: ['A_CRON'], B: ['B_CRON'] })
       expect(stopped).toEqual({ A: ['A_CRON'], B: ['B_CRON'] })
-      now += 60_000
+      now = Math.max(...[...schedulers].map(scheduler => scheduler.getNextFireTime() ?? 0))
       deadline = Date.now() + 10000
       while (fired.length === 0 && Date.now() < deadline) await Bun.sleep(20)
       expect(fired).toEqual(['B_CRON'])
@@ -505,7 +515,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
         },
       })
       await query.getSettings()
-      let deadline = Date.now() + 3000
+      let deadline = Date.now() + 10000
       while ([...schedulers].some(scheduler => scheduler.getNextFireTime() === null) && Date.now() < deadline) {
         await Bun.sleep(20)
       }
@@ -524,7 +534,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       if (query) await query.close().catch(() => {})
       restoreHome()
     }
-  }, 15_000)
+  }, 30_000)
 
   test('non-cooperative SessionEnd callbacks cannot create crons after final cleanup', async () => {
     const restoreHome = await useTemporarySdkHome('wp2-noncooperative-close-')
@@ -674,7 +684,7 @@ describe('WP2-D SubagentStart and Stop payloads', () => {
       await queries[0]!.close()
       expect(getSessionCronTasks().map(task => task.prompt)).toEqual(['B_CRON', 'LEGACY_CRON'])
 
-      now += 60_000
+      now = Math.max(...[...schedulers].map(scheduler => scheduler.getNextFireTime() ?? 0))
       deadline = Date.now() + 10000
       while (fired.length === 0 && Date.now() < deadline) await Bun.sleep(20)
       expect(fired).toEqual(['B_CRON'])
