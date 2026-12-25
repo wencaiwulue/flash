@@ -76,7 +76,7 @@ settings / SDK callbacks / plugin/session hooks
        来源启用 → matcher/if → managed/HTTP 限制
                        │
           ┌────────────┴─────────────┐
-          ▼                          ▼
+            ▼                             ▼
   callback / generator        command / prompt / agent
   独立异常边界                timeout / abort / stdout / exit
           └────────────┬─────────────┘

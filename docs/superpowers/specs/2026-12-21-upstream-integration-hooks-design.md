@@ -80,7 +80,7 @@ Shell / settings watcher / Agent / Task / MCP / SDK control / worktree
                   各事件专用结果归并器
                               │
           ┌───────────────────┼────────────────────┐
-          ▼                   ▼                    ▼
+            ▼                     ▼                    ▼
    owner-local 状态机     单次请求响应管线      有界副作用协调
    watcher/generation     Elicitation           worktree/removal
    Subagent resume        Task/Teammate         DirectoryAdded

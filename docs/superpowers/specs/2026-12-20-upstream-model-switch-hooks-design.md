@@ -72,7 +72,7 @@ WP2-C 负责两个 ignored 条目：`PreModelSwitch` 与 `PostModelSwitch`。目
   fields → decision → stale revalidate → apply?
                     │
           ┌─────────┴──────────┐
-          ▼                    ▼
+          ▼                      ▼
    模型值实际变化           拒绝/无变化
           │                    │
           ▼                    ▼

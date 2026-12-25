@@ -84,7 +84,7 @@ Options.managedSettings / --managed-settings <json>
                          │
           ┌──────────────┴──────────────┐
           │ host baseline/cache         │ query owner store
-          │ （最后 release 恢复）        │ settings/plugin/memo/hooks
+          │ （最后 release 恢复）       │ settings/plugin/memo/hooks
           └──────────────┬──────────────┘
                          ▼
               无 admin：唯一 policy tier

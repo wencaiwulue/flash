@@ -70,7 +70,7 @@ CLI / print / classic SDK / compact / notifier
         当前 owner 的 session/config/hooks
                     │
           ┌─────────┴──────────┐
-          ▼                    ▼
+          ▼                          ▼
  SessionStart 聚合器      MessageDisplay adapter
  rows/context/title       REPL: per-message chain
  initial/watch/reload     headless: completed-message copy
